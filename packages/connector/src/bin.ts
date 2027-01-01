@@ -42,7 +42,7 @@ import { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-li
 import { startSettingsResetServer } from "./settings-reset.ts";
 import {
   ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
-import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
 import { configuredReviewRoundWriter } from "./review-round-writer.ts";
 import { homedir, hostname } from "node:os";
@@ -64,6 +64,7 @@ import {
   resolveDispatchRosterPath,
   HERDR_DEFAULT_SESSION_LABEL,
   type CairnConfig,
+  type ConfigEnvironment,
 } from "@cairn/contract/config";
 import { CONNECTOR_REVOKED_EXIT_CODE, CORPUS_RELAY_READINESS_WAIT_MS, CORPUS_RELAY_REPLY_MARGIN_MS, sameAgentProfileIdentity, type DaemonFeedSource, type LaneCredential } from "@cairn/contract/fleet";
 import { resolveAgentIdentitiesPath } from "./agent-identities.ts";
@@ -218,13 +219,15 @@ export function createTrustSeeder(
 /** Only a gateway machine serves its balancers' accounts, codex-lb's always on the port it installed. */
 export function providerAccountOptions(
   config: CairnConfig, onDiagnostic: (message: string) => void, open: typeof createCodexLbAccounts = createCodexLbAccounts,
+  environment: ConfigEnvironment = process.env,
 ): { providerAccounts?: BalancerAccounts } {
   const gateway = config.connector?.modelGateway;
   if (gateway?.mode !== "gateway" || (gateway.claude === undefined && gateway.codex === undefined)) return {};
   const usage = config.connector?.providerUsage?.codex;
+  const recordPath = () => resolveHostInstallPaths(withSystemHome(environment), "").recordPath;
   return { providerAccounts: {
     ...(gateway.claude === undefined ? {} : {
-      claude: createClaudeAccounts({ docker: systemDockerRunner(process.platform, gateway.dockerHost), onDiagnostic }),
+      claude: createClaudeAccounts({ docker: systemDockerRunner(process.platform, gateway.dockerHost, { recordPath, onDiagnostic }), onDiagnostic }),
     }),
     ...(gateway.codex === undefined ? {} : {
       codex: open({ installedPort: gateway.codex.port, usagePort: usage?.port, adminLoginPath: usage?.adminLoginPath, onDiagnostic }),
@@ -1014,7 +1017,7 @@ export async function buildConnector(
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
-    ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic), environment, onDiagnostic),
+    ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic, undefined, environment), environment, onDiagnostic),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     defaultModel: defaultModelReader(connectorConfig.transcript, environment),
@@ -1189,6 +1192,7 @@ export function createModelGateway(config: CairnConfig, secret: string, nodeId: 
       ...(overrides.clock === undefined ? {} : { clock: overrides.clock }),
     }) }),
     ...(connectorConfig.codexGatewayImage === undefined ? {} : { codexImage: connectorConfig.codexGatewayImage }),
+    installRecordPath: resolveHostInstallPaths(withSystemHome(environment), nodeId).recordPath,
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     secret,
     nodeId,

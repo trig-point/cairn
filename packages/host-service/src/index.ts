@@ -107,8 +107,8 @@ export {
   type PrivateDirectoryPlan, type PrivateDirectoryRefusalKind, type ProtectPrivateDirectoryDependencies,
 } from "./private-directory.ts";
 export { createProfileStoragePrivacy, type ProfileStoragePrivacyCheck } from "./profile-storage-privacy.ts";
-export { createDockerBackendSelector } from "./docker-backend.ts";
-export type { DockerBackendSelection, DockerProbeResult } from "./docker-backend.ts";
+export { createDockerBackendSelector, findGatewayDockerBackend } from "./docker-backend.ts";
+export type { DockerBackendSelection, DockerProbeResult, GatewayDockerBackend, GatewayDockerProbe, GatewayDockerSearch } from "./docker-backend.ts";
 export { assertRunLockHeld, describeLockRefusal, protectInstallLock, readRunLockHolder, tryTakeRunLock, type LockAttempt, type LockRefusal, type RunLock } from "./run-lock.ts";
 export { readReportedMachines, SERVER_LOCK_COMMAND, type ReportedMachines } from "./reported-machines.ts";
 export { removeMachineConfigRow } from "./revoke-config.ts";

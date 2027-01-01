@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import childProcess, { type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
-import { systemDockerRunner } from "../src/model-gateway/docker-exec.ts";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { ANOTHER_DOCKER_DIAGNOSTIC, GATEWAY_DOCKER_MATCH_CACHE_MILLISECONDS, systemDockerRunner } from "../src/model-gateway/docker-exec.ts";
+import { GatewayLeftoverLook } from "../src/model-gateway/leftover-look.ts";
 
 function mockSpawn(context: TestContext, implementation: typeof childProcess.spawn) {
   return context.mock.method(childProcess, "spawn", implementation);
@@ -107,4 +112,121 @@ void test("a configured endpoint gets every command, never WSL, and an endpoint 
     observer.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+type FakeReply = Readonly<{ exitCode: number; stdout: string }>;
+
+function stubDocker(context: TestContext, respond: (program: string, argumentsList: readonly string[]) => FakeReply) {
+  const calls: Array<readonly [string, readonly string[]]> = [];
+  const observer = mockSpawn(context, ((program: string, argumentsList: readonly string[]) => {
+    calls.push([program, argumentsList]);
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
+    const reply = respond(program, argumentsList);
+    queueMicrotask(() => { child.stdout.end(reply.stdout); child.emit("close", reply.exitCode, null); });
+    return child as unknown as ChildProcess;
+  }) as typeof childProcess.spawn);
+  syncBuiltinESMExports();
+  return { calls, restore: () => { observer.mock.restore(); syncBuiltinESMExports(); } };
+}
+
+void test("Windows connector uses the Docker holding a recorded gateway container, caches matches briefly, and follows Docker Desktop added and removed", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "gateway-docker-exec-"));
+  const recordPath = join(directory, "install-record.json");
+  const containerId = "a".repeat(64);
+  const recordText = JSON.stringify({ version: 1, modelGateway: { resources: [{ kind: "container", name: "teamclaude", containerId }] } });
+  await writeFile(recordPath, recordText);
+  let now = 1_000;
+  let nativeReply: FakeReply = { exitCode: 127, stdout: "" };
+  let wslListReply: FakeReply = { exitCode: 0, stdout: `${containerId}\n` };
+  let wslCommandReply: FakeReply = { exitCode: 0, stdout: "ok" };
+  const diagnostics: string[] = [];
+  const stub = stubDocker(context, (program, args) => program === "docker" ? nativeReply : args.includes("ls") ? wslListReply : wslCommandReply);
+  try {
+    const runner = systemDockerRunner("win32", undefined, { recordPath, onDiagnostic: (line) => diagnostics.push(line), now: () => now });
+    assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 0, stdout: "ok" });
+    assert.equal(await readFile(recordPath, "utf8"), recordText, "connector must never write the install record");
+    now += 5_000;
+    assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 0, stdout: "ok" });
+    assert.deepEqual(stub.calls.map(([program]) => program), ["docker", "wsl.exe", "wsl.exe", "wsl.exe"]);
+    nativeReply = { exitCode: 0, stdout: "" };
+    now += GATEWAY_DOCKER_MATCH_CACHE_MILLISECONDS;
+    assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 0, stdout: "ok" });
+    assert.equal(stub.calls.at(-1)?.[0], "wsl.exe");
+    wslListReply = { exitCode: 0, stdout: "" };
+    wslCommandReply = { exitCode: 1, stdout: "" };
+    now += 1_000;
+    assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 127, stdout: "" });
+    assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 127, stdout: "" });
+    assert.deepEqual(diagnostics, [ANOTHER_DOCKER_DIAGNOSTIC]);
+    wslListReply = { exitCode: 0, stdout: `${containerId}\n` };
+    wslCommandReply = { exitCode: 0, stdout: "back" };
+    assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 0, stdout: "back" });
+    wslListReply = { exitCode: 0, stdout: "" };
+    now += GATEWAY_DOCKER_MATCH_CACHE_MILLISECONDS + 1_000;
+    assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 127, stdout: "" });
+    assert.deepEqual(diagnostics, [ANOTHER_DOCKER_DIAGNOSTIC, ANOTHER_DOCKER_DIAGNOSTIC]);
+  } finally { stub.restore(); await rm(directory, { recursive: true, force: true }); }
+});
+
+void test("Windows connector preserves 124 timeouts, treats failed listings as unanswered, and falls back without recorded IDs or off Windows", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "gateway-docker-exec-"));
+  const recordPath = join(directory, "install-record.json");
+  const containerId = "b".repeat(64);
+  await writeFile(recordPath, JSON.stringify({ version: 1, modelGateway: { resources: [{ kind: "container", name: "teamclaude", containerId }] } }));
+  let wslExit = 124;
+  const diagnostics: string[] = [];
+  const stub = stubDocker(context, (program, args) => program === "docker" ? { exitCode: 0, stdout: args.includes("info") ? "27.0\n" : "" } : { exitCode: wslExit, stdout: "" });
+  try {
+    const runner = systemDockerRunner("win32", undefined, { recordPath, onDiagnostic: (line) => diagnostics.push(line) });
+    assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 124, stdout: "" });
+    wslExit = 1;
+    assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 127, stdout: "" });
+    assert.deepEqual(diagnostics, [], "timeouts and failed listings must not report another Docker");
+    await writeFile(recordPath, "{");
+    assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 127, stdout: "" });
+    assert.equal(diagnostics.length, 1);
+    for (const setup of [() => writeFile(recordPath, JSON.stringify({ version: 1, modelGateway: { resources: [{ kind: "container", name: "teamclaude" }] } })), () => rm(recordPath)]) {
+      await setup();
+      stub.calls.length = 0;
+      assert.deepEqual(await systemDockerRunner("win32", undefined, { recordPath })(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 0, stdout: "" });
+      assert.deepEqual(stub.calls[0], ["docker", ["info", "--format", "{{.ServerVersion}}"]]);
+    }
+    for (const platform of ["darwin", "linux"] as const) {
+      stub.calls.length = 0;
+      assert.deepEqual(await systemDockerRunner(platform, undefined, { recordPath })(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 0, stdout: "" });
+      assert.deepEqual(stub.calls, [["docker", ["container", "inspect", "teamclaude"]]]);
+    }
+  } finally { stub.restore(); await rm(directory, { recursive: true, force: true }); }
+});
+
+void test("Windows leftover look reports another Docker as unchecked instead of gone and recovers when the recorded container returns", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "gateway-leftover-win-"));
+  const environment = { HOME: directory };
+  const { recordPath } = resolveHostInstallPaths(environment, "member");
+  await mkdir(dirname(recordPath), { recursive: true });
+  const containerId = "c".repeat(64);
+  await writeFile(recordPath, JSON.stringify({ version: 1, movedGateways: [{ resources: [{ kind: "container", name: "teamclaude", containerId, created: true }] }] }));
+  let wslState: "running" | "absent" | "unavailable" | "exited" = "running";
+  const diagnostics: string[] = [];
+  const stub = stubDocker(context, (program, args) => program === "docker" ? { exitCode: 0, stdout: "" }
+    : wslState === "unavailable" ? { exitCode: 1, stdout: "" }
+    : wslState === "absent" ? { exitCode: 0, stdout: "" }
+    : { exitCode: 0, stdout: args.includes("{{.ID}}") ? `${containerId}\n` : `${containerId}\tteamclaude\t${wslState}\n` });
+  try {
+    const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, platform: "win32", onDiagnostic: (line) => diagnostics.push(line), serves: () => false });
+    await look.look();
+    assert.deepEqual(look.runs(), { containers: ["teamclaude"] });
+    wslState = "absent";
+    await look.look();
+    await look.look();
+    assert.deepEqual(look.runs(), {}, "another Docker must report unchecked, never an empty container list");
+    assert.equal(diagnostics.filter((line) => line === ANOTHER_DOCKER_DIAGNOSTIC).length, 1);
+    wslState = "unavailable";
+    await look.look();
+    assert.deepEqual(look.runs(), {});
+    wslState = "exited";
+    await look.look();
+    assert.deepEqual(look.runs(), { containers: [] });
+    look.stop();
+  } finally { stub.restore(); await rm(directory, { recursive: true, force: true }); }
 });

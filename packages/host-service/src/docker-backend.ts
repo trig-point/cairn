@@ -1,10 +1,30 @@
 export type DockerProbeResult = Readonly<{ exitCode: number; stdout: string; stderr?: string }>;
-export type DockerBackendSelection = Readonly<{
-  backend: "native" | "wsl" | undefined;
-  result: DockerProbeResult;
-  native: DockerProbeResult;
-  wsl?: DockerProbeResult;
-}>;
+export type GatewayDockerBackend = "native" | "wsl";
+export type DockerBackendSelection = Readonly<{ backend: GatewayDockerBackend | undefined; result: DockerProbeResult; native: DockerProbeResult; wsl?: DockerProbeResult }>;
+export type GatewayDockerProbe = Readonly<{ status: "absent" | "unavailable"; result: DockerProbeResult }>;
+export type GatewayDockerSearch = Readonly<{ kind: "found"; backend: GatewayDockerBackend }> | Readonly<{ kind: "not-found"; native: GatewayDockerProbe; wsl: GatewayDockerProbe }>;
+
+const CONTAINER_LIST_ARGS = ["container", "ls", "--all", "--no-trunc", "--format", "{{.ID}}"] as const;
+
+export async function findGatewayDockerBackend(
+  probe: (program: string, argumentsList: readonly string[]) => Promise<DockerProbeResult>,
+  containerIds: ReadonlySet<string>,
+): Promise<GatewayDockerSearch> {
+  const inspect = async (program: string, argumentsList: readonly string[]): Promise<"found" | GatewayDockerProbe> => {
+    try {
+      const result = await probe(program, argumentsList);
+      if (result.exitCode !== 0) return { status: "unavailable", result };
+      return result.stdout.split(/\r?\n/u).some((id) => { const trimmed = id.trim(); return trimmed.length > 0 && containerIds.has(trimmed); })
+        ? "found" : { status: "absent", result };
+    } catch (error) {
+      return { status: "unavailable", result: { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : "command failed" } };
+    }
+  };
+  const native = await inspect("docker", CONTAINER_LIST_ARGS);
+  if (native === "found") return { kind: "found", backend: "native" };
+  const wsl = await inspect("wsl.exe", ["--exec", "docker", ...CONTAINER_LIST_ARGS]);
+  return wsl === "found" ? { kind: "found", backend: "wsl" } : { kind: "not-found", native, wsl };
+}
 
 export function createDockerBackendSelector(
   probe: (program: string, argumentsList: readonly string[]) => Promise<DockerProbeResult>,

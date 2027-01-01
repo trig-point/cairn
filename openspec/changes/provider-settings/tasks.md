@@ -443,7 +443,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [x] 10.27 A gateway move keeps the containers' own arguments out of the command log (CAI-8208)
 
 - [ ] 10.28 No new gateway move opens while a machine still has a saved role plan (CAI-8267)
-- [ ] 10.29 The connector uses the Docker that holds the gateways, and reports another one instead of missing gateways (CAI-8292)
+- [x] 10.29 The connector uses the Docker that holds the gateways, and reports another one instead of missing gateways (CAI-8292)
 - [ ] 10.30 A gateway move keeps each machine's own Docker engine apart (CAI-8293)
 - [ ] 10.31 When another Docker answers than the one that holds the gateways, the CLI stops and says so, and the person can confirm the new one (CAI-6633)
 

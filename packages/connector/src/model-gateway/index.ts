@@ -145,9 +145,13 @@ export class ModelGateway {
       ...(this.recordGate === undefined ? {} : { held: () => this.held() }),
       onDiagnostic: options.onDiagnostic,
     });
-    const docker = options.keyAdmin?.docker ?? systemDockerRunner(platform, config.dockerHost);
     const recordPath = options.installRecordPath ??
       (() => resolveHostInstallPaths({ ...process.env, HOME: process.env.HOME ?? homedir() }, options.nodeId).recordPath);
+    const docker = options.keyAdmin?.docker ?? systemDockerRunner(platform, config.dockerHost, {
+      recordPath,
+      onDiagnostic: options.onDiagnostic,
+      ...(options.clock === undefined ? {} : { now: () => options.clock!.now() }),
+    });
     if (config.mode === "gateway" && config.gemini !== undefined) {
       this.endpoints = createGatewayEndpoints({ open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic });
       const keyStore = { open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic };

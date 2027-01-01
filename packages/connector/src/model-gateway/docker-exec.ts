@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
-import { createDockerBackendSelector } from "@cairn/host-service";
+import { addAbortListener } from "node:events";
+import { readFile } from "node:fs/promises";
+import { createDockerBackendSelector, findGatewayDockerBackend, type GatewayDockerBackend } from "@cairn/host-service";
 
 /** A Docker reply that may carry a key on stdout, so neither the caller nor this module logs it. 124 means it was killed at its timeout. */
 export type DockerRun = Readonly<{ exitCode: number; stdout: string }>;
@@ -11,16 +13,57 @@ export type DockerRun = Readonly<{ exitCode: number; stdout: string }>;
  */
 export type DockerRunner = (argumentsList: readonly string[], input: string | undefined, timeoutMilliseconds: number, signal?: AbortSignal) => Promise<DockerRun>;
 
+export type SystemDockerRunnerOptions = Readonly<{
+  recordPath?: string | (() => string);
+  readContainerIds?: () => Promise<ReadonlySet<string>>;
+  onDiagnostic?: (message: string) => void;
+  now?: () => number;
+  cacheMilliseconds?: number;
+}>;
+
 const MAX_STDOUT_BYTES = 256 * 1024;
 const DOCKER_MISSING_EXIT = 127;
 const DOCKER_KILLED_EXIT = 124;
+export const GATEWAY_DOCKER_MATCH_CACHE_MILLISECONDS = 30_000;
+export const ANOTHER_DOCKER_DIAGNOSTIC = "model gateway: another Docker answered without any recorded gateway container";
+const UNREADABLE_RECORD_DIAGNOSTIC = "model gateway: gateway install record could not be read; refusing to select Docker";
+
+type RecordReading =
+  | Readonly<{ kind: "ids"; ids: ReadonlySet<string> }>
+  | Readonly<{ kind: "unreadable"; cause: unknown }>;
+
+type DiscoveryOutcome =
+  | Readonly<{ kind: "backend"; backend: GatewayDockerBackend }>
+  | Readonly<{ kind: "failed"; exitCode: number }>;
+
+async function readInstallRecordContainerIds(recordPath: string | (() => string)): Promise<RecordReading> {
+  try {
+    const parsed = JSON.parse(await readFile(typeof recordPath === "string" ? recordPath : recordPath(), "utf8")) as { version?: unknown; modelGateway?: unknown };
+    const gateway = parsed?.modelGateway;
+    if (parsed?.version !== 1 || (gateway !== undefined && (typeof gateway !== "object" || gateway === null || Array.isArray(gateway)))) {
+      return { kind: "unreadable", cause: new Error("Invalid gateway install record.") };
+    }
+    const resources = (gateway as { resources?: unknown } | undefined)?.resources;
+    if (resources === undefined) return { kind: "ids", ids: new Set() };
+    if (!Array.isArray(resources)) return { kind: "unreadable", cause: new Error("Invalid gateway install record.") };
+    return { kind: "ids", ids: new Set(resources.flatMap((entry) => {
+      const item = typeof entry === "object" && entry !== null ? entry as { kind?: unknown; containerId?: unknown } : undefined;
+      return item?.kind === "container" && typeof item.containerId === "string" && item.containerId.trim().length > 0 ? [item.containerId.trim()] : [];
+    })) };
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return { kind: "ids", ids: new Set() };
+    return { kind: "unreadable", cause: error };
+  }
+}
 
 /**
  * With `endpoint` (connector.modelGateway.dockerHost), every command goes to that endpoint only: no
  * WSL fallback and no remembered selection. A failure the endpoint cannot confirm it survived
  * becomes exit 127, which key admin reports as the gateway being unreachable.
  */
-export function systemDockerRunner(platform: NodeJS.Platform = process.platform, endpoint?: string): DockerRunner {
+export function systemDockerRunner(platform: NodeJS.Platform = process.platform, endpoint?: string, options?: SystemDockerRunnerOptions): DockerRunner {
+  const now = options?.now ?? (() => Date.now());
+  const cacheMilliseconds = options?.cacheMilliseconds ?? GATEWAY_DOCKER_MATCH_CACHE_MILLISECONDS;
   const execute = (program: string, argumentsList: readonly string[], input: string | undefined, timeoutMilliseconds: number, signal?: AbortSignal) => new Promise<DockerRun>((settle) => {
     if (signal?.aborted) { settle({ exitCode: 124, stdout: "" }); return; }
     const child = spawn(program, [...argumentsList], {
@@ -57,24 +100,95 @@ export function systemDockerRunner(platform: NodeJS.Platform = process.platform,
       return { exitCode: server.exitCode === DOCKER_KILLED_EXIT ? DOCKER_KILLED_EXIT : DOCKER_MISSING_EXIT, stdout: "" };
     };
   }
+  const hasRecord = options?.readContainerIds !== undefined || options?.recordPath !== undefined;
+  const readIds = async (): Promise<RecordReading> => {
+    if (options?.readContainerIds !== undefined) {
+      try { return { kind: "ids", ids: await options.readContainerIds() }; }
+      catch (error) { return { kind: "unreadable", cause: error }; }
+    }
+    return await readInstallRecordContainerIds(options!.recordPath!);
+  };
+  let remembered: Readonly<{ backend: GatewayDockerBackend; expiresAt: number }> | undefined;
+  let reportedDiagnostic: string | undefined;
   let probeDeadline: number | undefined;
-  const select = createDockerBackendSelector((program, argumentsList) => {
-    const remaining = (probeDeadline ?? Date.now()) - Date.now();
-    return remaining > 0 ? execute(program, argumentsList, undefined, remaining) : Promise.resolve({ exitCode: 124, stdout: "" });
-  });
-  let discovery: ReturnType<typeof select> | undefined;
-  return async (argumentsList, input, timeoutMilliseconds, signal) => {
-    if (platform !== "win32") return execute("docker", argumentsList, input, timeoutMilliseconds, signal);
-    const deadline = Date.now() + timeoutMilliseconds;
+  let discovery: Promise<DiscoveryOutcome> | undefined;
+  const reportOnce = (message: string) => {
+    if (reportedDiagnostic === message) return;
+    reportedDiagnostic = message;
+    options?.onDiagnostic?.(message);
+  };
+  const remember = (backend: GatewayDockerBackend) => {
+    reportedDiagnostic = undefined;
+    remembered = cacheMilliseconds > 0 ? { backend, expiresAt: now() + cacheMilliseconds } : undefined;
+  };
+  const runCommand = (backend: GatewayDockerBackend, argumentsList: readonly string[], input: string | undefined, deadline: number, signal?: AbortSignal) => {
+    const remaining = deadline - now();
+    if (remaining <= 0) return Promise.resolve({ exitCode: DOCKER_KILLED_EXIT, stdout: "" });
+    return execute(backend === "wsl" ? "wsl.exe" : "docker",
+      backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, remaining, signal);
+  };
+  const selectBackend = async (probe: (program: string, argumentsList: readonly string[]) => Promise<DockerRun>): Promise<DiscoveryOutcome> => {
+    if (hasRecord) {
+      const reading = await readIds();
+      if (reading.kind === "unreadable") { remembered = undefined; reportOnce(UNREADABLE_RECORD_DIAGNOSTIC); return { kind: "failed", exitCode: DOCKER_MISSING_EXIT }; }
+      if (reading.ids.size > 0) {
+        const found = await findGatewayDockerBackend(probe, reading.ids);
+        if (found.kind === "found") { remember(found.backend); return { kind: "backend", backend: found.backend }; }
+        remembered = undefined;
+        if (found.native.result.exitCode === DOCKER_KILLED_EXIT || found.wsl.result.exitCode === DOCKER_KILLED_EXIT || (probeDeadline ?? now()) - now() <= 0) {
+          return { kind: "failed", exitCode: DOCKER_KILLED_EXIT };
+        }
+        if (found.native.status === "absent" && found.wsl.status === "absent") reportOnce(ANOTHER_DOCKER_DIAGNOSTIC);
+        return { kind: "failed", exitCode: DOCKER_MISSING_EXIT };
+      }
+    }
+    const chosen = await createDockerBackendSelector(probe)();
+    if (chosen.backend === undefined) {
+      remembered = undefined;
+      return { kind: "failed", exitCode: chosen.native.exitCode === DOCKER_KILLED_EXIT || chosen.wsl?.exitCode === DOCKER_KILLED_EXIT ? DOCKER_KILLED_EXIT : DOCKER_MISSING_EXIT };
+    }
+    remember(chosen.backend);
+    return { kind: "backend", backend: chosen.backend };
+  };
+  const discover = (deadline: number): Promise<DiscoveryOutcome> => {
     if (discovery === undefined) {
       probeDeadline = deadline;
-      discovery = select().finally(() => { discovery = undefined; });
+      const probe = (program: string, argumentsList: readonly string[]) => {
+        const remaining = (probeDeadline ?? now()) - now();
+        return remaining > 0 ? execute(program, argumentsList, undefined, remaining) : Promise.resolve({ exitCode: DOCKER_KILLED_EXIT, stdout: "" });
+      };
+      discovery = selectBackend(probe).finally(() => { discovery = undefined; });
     }
-    const chosen = await discovery;
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return { exitCode: 124, stdout: "" };
-    if (chosen.backend === undefined) return { exitCode: chosen.native.exitCode === 124 || chosen.wsl?.exitCode === 124 ? 124 : 127, stdout: "" };
-    return execute(chosen.backend === "wsl" ? "wsl.exe" : "docker",
-      chosen.backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, remaining, signal);
+    return discovery;
+  };
+  const awaitDiscovery = async (deadline: number, signal?: AbortSignal): Promise<DiscoveryOutcome> => {
+    if (signal?.aborted) return { kind: "failed", exitCode: DOCKER_KILLED_EXIT };
+    const pending = discover(deadline);
+    if (signal === undefined) return await pending;
+    const aborted = Promise.withResolvers<DiscoveryOutcome>();
+    const listener = addAbortListener(signal, () => aborted.resolve({ kind: "failed", exitCode: DOCKER_KILLED_EXIT }));
+    try { return await Promise.race([pending, aborted.promise]); }
+    finally { listener[Symbol.dispose](); }
+  };
+  const runCached = async (cached: GatewayDockerBackend, argumentsList: readonly string[], input: string | undefined, deadline: number, signal?: AbortSignal) => {
+    const result = await runCommand(cached, argumentsList, input, deadline, signal);
+    if (result.exitCode === 0) return result;
+    // Drop the cached backend on failure so a Docker switch is caught immediately instead of returning exit 1.
+    remembered = undefined;
+    if (result.exitCode === DOCKER_KILLED_EXIT || signal?.aborted) return result;
+    const refreshed = await awaitDiscovery(deadline, signal);
+    if (refreshed.kind === "failed") return { exitCode: refreshed.exitCode, stdout: "" };
+    return refreshed.backend === cached ? result : await runCommand(refreshed.backend, argumentsList, input, deadline, signal);
+  };
+  return async (argumentsList, input, timeoutMilliseconds, signal) => {
+    if (platform !== "win32") return execute("docker", argumentsList, input, timeoutMilliseconds, signal);
+    const deadline = now() + timeoutMilliseconds;
+    const cached = remembered !== undefined && now() < remembered.expiresAt ? remembered.backend : undefined;
+    if (cached !== undefined) return await runCached(cached, argumentsList, input, deadline, signal);
+    const chosen = await awaitDiscovery(deadline, signal);
+    if (chosen.kind === "failed") return { exitCode: chosen.exitCode, stdout: "" };
+    const result = await runCommand(chosen.backend, argumentsList, input, deadline, signal);
+    if (result.exitCode === DOCKER_MISSING_EXIT || result.exitCode === DOCKER_KILLED_EXIT) remembered = undefined;
+    return result;
   };
 }

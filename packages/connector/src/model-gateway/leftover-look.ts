@@ -52,6 +52,7 @@ type Options = Readonly<{
   serves: () => boolean;
   docker?: (dockerHost: string | undefined) => DockerRunner;
   clock?: RelayClock;
+  platform?: NodeJS.Platform;
 }>;
 
 /** Looks which recorded gateway containers run on this machine's Docker hosts. It stops and repairs nothing. */
@@ -67,6 +68,8 @@ export class GatewayLeftoverLook {
   private timer: unknown;
   private watcher: FSWatcher | undefined;
   private stopped = false;
+  private localIds: ReadonlySet<string> = new Set();
+  private readonly runners = new Map<string | undefined, DockerRunner>();
 
   public constructor(options: Options) {
     this.options = options;
@@ -156,13 +159,29 @@ export class GatewayLeftoverLook {
       throw error;
     });
     const recorded = text === undefined ? [] : recordedContainers(text, route?.mode === "gateway" ? route.dockerHost : undefined);
+    this.localIds = new Set(recorded.flatMap((container) => container.dockerHost === undefined && container.id !== undefined ? [container.id] : []));
     this.none = recorded.length === 0;
     if (this.none) this.containers = [];
     return recorded;
   }
 
+  private runnerFor(dockerHost: string | undefined): DockerRunner {
+    let runner = this.runners.get(dockerHost);
+    if (runner === undefined) {
+      runner = systemDockerRunner(this.options.platform ?? process.platform, dockerHost, dockerHost !== undefined ? undefined : {
+        readContainerIds: () => Promise.resolve(this.localIds),
+        onDiagnostic: this.options.onDiagnostic,
+        ...(this.options.clock === undefined ? {} : { now: () => this.options.clock!.now() }),
+        // Each look runs one listing; skip caching so a Docker switch never reads back as an empty list.
+        cacheMilliseconds: 0,
+      });
+      this.runners.set(dockerHost, runner);
+    }
+    return runner;
+  }
+
   private async read(): Promise<void> {
-    const { docker = (host) => systemDockerRunner(process.platform, host) } = this.options;
+    const docker = this.options.docker ?? ((host: string | undefined) => this.runnerFor(host));
     const recorded = await this.recorded();
     if (recorded.length === 0) return;
     const running = new Set<string>();
