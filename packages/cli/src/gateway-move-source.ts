@@ -21,7 +21,7 @@ export async function dockerText(adapter: ModelGatewayDockerAdapter, argumentsLi
   return result.stdout.trim();
 }
 
-export function approvedGatewayDigest(kind: ModelBalancerId, reference: string, digests: readonly string[] | undefined): string | undefined {
+export function approvedGatewayDigest(kind: ModelBalancerId, reference: string, digests: readonly string[] | null | undefined): string | undefined {
   const pin = findGatewayPin(kind, reference);
   return digests?.find(candidate => candidate === pin?.repoDigest);
 }
