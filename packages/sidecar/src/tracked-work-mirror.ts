@@ -29,7 +29,7 @@ export function stageItemMirror(store: TrackedWorkStore, settings: MirrorSetting
     return;
   }
   if ([evidence.project[0], evidence.membership[0]].some((row) => row?.latest.outcome === "failed")) return;
-  if (state === "done" && store.hasPendingTicketMoves(item.projectRef, input.evaluatedAt, input.policy.refreshIntervalMs.membership ?? 0)) return;
+  if (state === "done" && store.hasPendingTicketMoves(item.projectRef, input.evaluatedAt, input.policy.refreshIntervalMs.membership)) return;
   const { staleness, work } = deriveAttention({ ...input, neglectWindowMs: neglectWindows(), claims: [] });
   // The plan's order needs lane facts, which the mirror leaves out, so it names no next step for a plan.
   const planned = hasPlan(item, evidence);

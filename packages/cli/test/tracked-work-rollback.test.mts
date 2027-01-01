@@ -61,21 +61,36 @@ void test("the restore exclusion list contains only the approved refresh entries
   ]);
 });
 
-void test("a ticket move recorded after backup does not block an unchanged-only restore", async (context) => {
-  const { run, storePath, folder } = await fixture(context);
-  const migrated = TrackedWorkStore.open(storePath);
-  assert.equal(migrated.kind, "opened");
-  migrated.store.close();
-  assert.equal((await run("backup", folder)).code, 0);
-  withDatabase(storePath, (database) => database.prepare("INSERT INTO ticket_move_workflows VALUES (?, ?, ?)").run("tracker", "project", "2026-12-05T11:00:00.000Z"));
-  withDatabase(storePath, (database) => database.prepare(`INSERT INTO ticket_moves
-    (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, outcome)
-    VALUES (?, ?, 'merge', ?, ?, ?, ?, ?, 'settled', 'left')`).run("tracker", "issue", '["github","example/project#1"]', "project", "EXAMPLE-1", "2026-12-05T12:00:00.000Z", "1234567"));
-  const restored = await run("restore", folder, "--if-unchanged");
-  assert.equal(restored.code, 0, restored.lines.join("\n"));
-  assert.equal(withDatabase(storePath, (database) => database.prepare("SELECT count(*) AS moves FROM ticket_moves").get()?.moves), 0);
-  assert.equal(withDatabase(storePath, (database) => database.prepare("SELECT count(*) AS workflows FROM ticket_move_workflows").get()?.workflows), 0);
-});
+for (const version of [21, 22]) {
+  void test(`a ticket move recorded after a version ${version} backup does not block an unchanged-only restore`, async (context) => {
+    const { run, storePath, folder } = await fixture(context);
+    const migrated = TrackedWorkStore.open(storePath);
+    assert.equal(migrated.kind, "opened");
+    migrated.store.close();
+    if (version === 21) withDatabase(storePath, (database) => database.exec("DROP TABLE ticket_moves; DROP TABLE ticket_move_workflows; PRAGMA user_version = 21"));
+    const backup = await run("backup", folder);
+    assert.equal(backup.code, 0);
+    assert.match(backup.lines[0]!, new RegExp(`version ${version},`, "u"));
+    if (version === 21) {
+      const upgraded = TrackedWorkStore.open(storePath);
+      assert.equal(upgraded.kind, "opened");
+      upgraded.store.close();
+    }
+    withDatabase(storePath, (database) => database.prepare("INSERT INTO ticket_move_workflows VALUES (?, ?, ?)").run("tracker", "project", "2026-12-05T11:00:00.000Z"));
+    withDatabase(storePath, (database) => database.prepare(`INSERT INTO ticket_moves
+      (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, outcome)
+      VALUES (?, ?, 'merge', ?, ?, ?, ?, ?, 'settled', 'left')`).run("tracker", "issue", '["github","example/project#1"]', "project", "EXAMPLE-1", "2026-12-05T12:00:00.000Z", "1234567"));
+    const restored = await run("restore", folder, "--if-unchanged");
+    assert.equal(restored.code, 0, restored.lines.join("\n"));
+    withDatabase(storePath, (database) => {
+      assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, version);
+      if (version === 22) {
+        assert.equal(database.prepare("SELECT count(*) AS moves FROM ticket_moves").get()?.moves, 0);
+        assert.equal(database.prepare("SELECT count(*) AS workflows FROM ticket_move_workflows").get()?.workflows, 0);
+      }
+    });
+  });
+}
 
 void test("CAI-5651: a rollback puts the version 1 store and the asks back so the previous release opens them", async (context) => {
   const { run, storePath, asksPath, folder, live } = await fixture(context);

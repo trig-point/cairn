@@ -307,12 +307,12 @@ type ObservationRows = Readonly<{
 
 type TicketMoveKey = Readonly<{ issue: ExternalRef; trigger: "merge"; pullRequest: ExternalRef }>;
 const HISTORY_WAIT_INTERVALS = 2;
-export type TicketMoveState =
+type TicketMoveState =
   | Readonly<{ kind: "pending"; since: number; failure: string | null }>
   | Readonly<{ kind: "sent" | "accepted"; targetId: string; since: number; sourceAt: number; failure: string | null }>
   | Readonly<{ kind: "settled"; outcome: "target"; targetId: string }>
   | Readonly<{ kind: "settled"; outcome: "left" | "cannot-tell" }>;
-export type TicketMove = TicketMoveKey & Readonly<{
+type TicketMove = TicketMoveKey & Readonly<{
   projectId: string; ticketKey: string; mergedAt: string; revision: string; state: TicketMoveState; addresses?: readonly string[];
 }>;
 

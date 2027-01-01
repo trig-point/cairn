@@ -64,6 +64,10 @@ void test("the first onMerge observation stays until cleared", (context) => {
   assert.equal(reopened.moveWorkflowSince(projectRef), null);
   reopened.recordMoveWorkflow(projectRef, at(7));
   assert.equal(reopened.moveWorkflowSince(projectRef), at(7));
+  const now = Date.parse(at(8));
+  assert.equal(reopened.saveTicketMove({ issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: projectRef.externalId,
+    ticketKey: "EXAMPLE-1", mergedAt: at(6), revision: "1234567", state: { kind: "pending", since: now, failure: null } }), true);
+  assert.equal(reopened.hasPendingTicketMoves(projectRef, now, 1000), false);
 });
 
 void test("ticket moves retain sent and settled outcomes after restart and project removal", (context) => {
