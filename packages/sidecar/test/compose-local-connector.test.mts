@@ -1583,6 +1583,16 @@ void test("launch recovery keeps a waiting replacement whose terminal moved", as
       launches.finish(other);
     }
     const reads: SidecarToConnectorFrame[] = [];
+    const terminalReading = () => {
+      const count = reads.filter(read => read.type === "connector.action.request" && read.action === "terminal.list").length;
+      if (["gone", "pending-gone", "retired-gone", "released-gone"].includes(status)) return { paneId: "old-pane", state: "gone" as const };
+      if (status === "becomes-replaced") return { paneId: "old-pane", state: count > 1 ? "replaced" as const : "live" as const };
+      if (status === "pending-line" || (status === "replaced-live" && count > 1)) return { paneId: "old-pane", state: "live" as const };
+      if (status.startsWith("replaced")) return { paneId: "old-pane", state: "replaced" as const };
+      return { paneId: "old-pane", state: "gone" as const, movedTo: { paneId: "moved-pane", workspaceId: "workspace" } };
+    };
+    const occupancy = (): "occupied" | "empty" | "unknown" => status === "reidentified" || status === "replaced" || status === "occupied"
+      ? "occupied" : status === "unknown" ? "unknown" : "empty";
     let remote: RawControlLeg | undefined;
     try {
       remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, activeSecret, "moved-terminal", {
@@ -1594,14 +1604,9 @@ void test("launch recovery keeps a waiting replacement whose terminal moved", as
           if (frame.type !== "connector.action.request") return;
           if (frame.action === "terminal.list" || frame.action === "pane.occupancy") reads.push(frame);
           if (frame.action === "terminal.list") socket.send(serializeFrame({ type: "connector.action.reply", requestId: frame.requestId,
-            action: frame.action, outcome: "ok", result: { terminals: [], panes: [
-              status === "gone" || status === "pending-gone" || status === "retired-gone" || status === "released-gone" ? { paneId: "old-pane", state: "gone" } :
-              status === "becomes-replaced" ? { paneId: "old-pane", state: reads.filter(read => read.type === "connector.action.request" && read.action === "terminal.list").length > 1 ? "replaced" : "live" } :
-              (status === "pending-line" || status === "replaced-live" && reads.filter(read => read.type === "connector.action.request" && read.action === "terminal.list").length > 1)
-                ? { paneId: "old-pane", state: "live" } : status.startsWith("replaced") ? { paneId: "old-pane", state: "replaced" } :
-                { paneId: "old-pane", state: "gone", movedTo: { paneId: "moved-pane", workspaceId: "workspace" } }] } }));
+            action: frame.action, outcome: "ok", result: { terminals: [], panes: [terminalReading()] } }));
           if (frame.action === "pane.occupancy") socket.send(serializeFrame({ type: "connector.action.reply", requestId: frame.requestId,
-            action: frame.action, outcome: "ok", result: { status: status === "reidentified" || status === "replaced" ? "occupied" : status === "replaced-empty" || status === "replaced-live" || status === "pending-line" || status === "becomes-replaced" ? "empty" : status } }));
+            action: frame.action, outcome: "ok", result: { status: occupancy() } }));
         },
       });
       const agents = status === "reidentified" ? [{ terminal_id: "changed-terminal", pane_id: "moved-pane", workspace_id: "workspace",

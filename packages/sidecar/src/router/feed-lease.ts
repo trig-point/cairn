@@ -2180,6 +2180,13 @@ export class FeedLeaseRouterController {
     return this.startRelease?.startEnded?.(nodeId, startAttemptId) === true ? "Start already ended" : "Reservation unavailable";
   }
 
+  private releaseGeneration(nodeId: string, launch: ReturnType<LaneReservations["launchForRelease"]>) {
+    const waiting = launch !== undefined && (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
+    const generation = waiting ? this.startRelease?.currentLaunchGeneration?.(nodeId) : undefined;
+    return { generation, tokenFields: waiting ? [generation] : [],
+      unchanged: () => !waiting || generation === this.startRelease?.currentLaunchGeneration?.(nodeId) };
+  }
+
   private async checkReleasePane(nodeId: string, before: ReturnType<LaneReservations["previewStartRelease"]>,
     launch: ReturnType<LaneReservations["launchForRelease"]>, requiresPaneProof: boolean, proofGeneration: number | undefined): Promise<"live" | "missing" | "unknown"> {
     const waiting = launch !== undefined && (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
@@ -2204,14 +2211,13 @@ export class FeedLeaseRouterController {
       context.send({ type: "error", requestId, code: "unauthorized", message: "Operator confirmation required" });
       return;
     }
-    const waiting = launch !== undefined && (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
-    const proofGeneration = waiting ? this.startRelease?.currentLaunchGeneration?.(nodeId) : undefined;
-    const pane = await this.checkReleasePane(nodeId, before, launch, requiresPaneProof, proofGeneration);
+    const proof = this.releaseGeneration(nodeId, launch);
+    const pane = await this.checkReleasePane(nodeId, before, launch, requiresPaneProof, proof.generation);
     if (!this.requireCurrent(requestId, context, current())) return;
     const reservation = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
     if (reservation === undefined || JSON.stringify(before) !== JSON.stringify(reservation)
       || JSON.stringify(launch) !== JSON.stringify(this.startRelease?.launchForRelease?.(nodeId, startAttemptId))
-      || (waiting && proofGeneration !== this.startRelease?.currentLaunchGeneration?.(nodeId))) {
+      || !proof.unchanged()) {
       context.send({ type: "error", requestId, code: "internal", message: this.unreleasableStart(nodeId, startAttemptId) });
       return;
     }
@@ -2228,7 +2234,7 @@ export class FeedLeaseRouterController {
     const expiresAt = confirmed ? Number(confirmationToken?.split(".", 1)[0]) : latestExpiry;
     const signature = createHmac("sha256", this.startReleaseKey)
       .update(JSON.stringify([previewOwner, nodeId, startAttemptId, reservation, expiresAt, launch?.generation, pane,
-        ...(waiting ? [proofGeneration] : [])])).digest("hex");
+        ...proof.tokenFields])).digest("hex");
     const token = `${expiresAt}.${signature}`;
     if (!confirmed) {
       context.send({ type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "confirm",
@@ -2244,7 +2250,7 @@ export class FeedLeaseRouterController {
       return;
     }
     if (this.startRelease?.releaseStart(nodeId, startAttemptId, operator, {
-      paneId: reservation.paneId, pane, generation: launch?.generation, proofGeneration, operatorConfirmed: isLiveOperator(context),
+      paneId: reservation.paneId, pane, generation: launch?.generation, proofGeneration: proof.generation, operatorConfirmed: isLiveOperator(context),
     }) !== true) {
       context.send({ type: "error", requestId, code: "internal", message: "Reservation unavailable" });
       return;
