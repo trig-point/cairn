@@ -12,6 +12,7 @@ export const OWNER_CEILING_MS = 10_000;
 const POLL_MS = 25;
 const MAX_LSOF_BYTES = 64 * 1024;
 
+export const LISTENER_UNCONFIRMED_MESSAGE = "Seat route listener could not be confirmed";
 export const LISTENER_FAILURE_REASONS = [
   "owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
   "ambiguous socket rows", "malformed socket row",

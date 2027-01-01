@@ -9,7 +9,8 @@ import {
   credentialEndpoint, credentialTempLocation, openCredentialHeader, privateCredentialDirectory, SeatRouteUnavailable, verifyPrivateAccess,
   type CredentialKind,
 } from "./seat-credential.ts";
-import { listenerFailureReason, LISTENER_CLOSED_EXIT, LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, OWNER_CEILING_MS } from "./seat-listener-owner.ts";
+import { listenerFailureReason, LISTENER_CLOSED_EXIT, LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT,
+  LISTENER_UNCONFIRMED_MESSAGE, OWNER_CEILING_MS } from "./seat-listener-owner.ts";
 import { windowsDirectory } from "./windows-directory.ts";
 import { apiStageBudgetMs } from "./review-time-limits.ts";
 import { WINDOWS_OWNER_CEILING_MS } from "./seat-listener-owner-windows.ts";
@@ -46,7 +47,7 @@ export class SeatListenerUnconfirmed extends SeatRequestNotSent {}
 function listenerRefusal(code: number | null): SeatListenerUnconfirmed | undefined {
   const reason = listenerFailureReason(code);
   if (code !== LISTENER_UNCONFIRMED_EXIT && reason === undefined) return undefined;
-  return new SeatListenerUnconfirmed(`Seat route listener could not be confirmed${reason === undefined ? "" : `: ${reason}`}`);
+  return new SeatListenerUnconfirmed(`${LISTENER_UNCONFIRMED_MESSAGE}${reason === undefined ? "" : `: ${reason}`}`);
 }
 export class SeatGatewayRejected extends SeatRouteUnavailable {
   readonly status = 401;

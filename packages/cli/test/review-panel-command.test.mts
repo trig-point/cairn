@@ -1648,6 +1648,18 @@ void test("a stop reason repeats Cairn's own error text and no other", () => {
     ["AbortError", "TimeoutError", "Error", "Error"]);
 });
 
+void test("a stop reason retains only known listener failure reasons", () => {
+  const prefix = "Seat route listener could not be confirmed";
+  assert.equal(roundStop("Launch refused", { error: new Error(prefix) }).message, `Launch refused: ${prefix}`);
+  for (const detail of ["owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
+    "ambiguous socket rows", "malformed socket row", "socket holder unreadable", "account unavailable",
+    "invalid owner deadline", "invalid connection"]) {
+    const message = `${prefix}: ${detail}`;
+    assert.equal(roundStop("Launch refused", { error: new Error(message) }).message, `Launch refused: ${message}`);
+  }
+  assert.equal(roundStop("Launch refused", { error: new Error(`${prefix}: /private/socket`) }).message, "Launch refused");
+});
+
 async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {
   const round = await gatewayRound(context, listing);
   assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));

@@ -1,6 +1,6 @@
 import { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED } from "@cairn/connector";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
-import { receiptWatch } from "@cairn/critic-harness";
+import { LISTENER_FAILURE_REASONS, LISTENER_UNCONFIRMED_MESSAGE, receiptWatch } from "@cairn/critic-harness";
 
 // Only these texts of our own are repeated; any other error text may carry a path, an address or an account.
 const repeatable = new Set([
@@ -9,7 +9,7 @@ const repeatable = new Set([
   "Review start refused: no slot is free", "Review ran past its end time",
   "Review process could not start", "Review calibration stopped", "Review calibration owner changed",
   "Seat route could not be reached", "Seat route stopped sending data", "Seat route returned an invalid HTTP response",
-  "Seat route listener could not be confirmed",
+  LISTENER_UNCONFIRMED_MESSAGE, ...LISTENER_FAILURE_REASONS.map(reason => `${LISTENER_UNCONFIRMED_MESSAGE}: ${reason}`),
 ]);
 // What a seat reports when the round's stop, not its own work, ended it.
 const stoppedSeatReasons = new Set(["Seat stopped", "CLI seat stopped", "Seat could not complete", "Review preparation failed",
