@@ -11,7 +11,7 @@ On the host, use `cairn tracked-work workflow-setting <item id> --value <JSON or
 
 With a readable repository `.cairn/workflow.json`, Cairn can move tickets after GitHub's Linear integration sets their completed status at merge. Set `onMerge` in the file or the project setting to a completed status in the ticket's own team. The project setting takes precedence. The rule applies to merges after Cairn first sees `onMerge` for the project.
 
-Cairn reads the ticket just before updating it, so a status somebody sets at the same moment can be replaced. If the move fails, the project page and `cairn tracked-work show` list the affected tickets and Cairn retries.
+Cairn reads the ticket just before updating it, so a status somebody sets at the same moment can be replaced. Failed reads and writes are retried while the rule is enabled. A move settles when history confirms the result or the wait for history ends. Settled moves are final. If Cairn cannot verify the history, the project page and `cairn tracked-work show` list tickets that are still completed in another status.
 
 ## Read this first
 

@@ -72,8 +72,8 @@ export type TrackerDriver = Readonly<{
   readLinks(issueIds: readonly string[], signal: AbortSignal, keepReserve?: boolean): Promise<LinkReads>;
   readWorkflowTeams?(projectId: string, signal: AbortSignal): Promise<Readonly<{ result: RefreshResult<"workflow-teams">; cost: ReadCost }>>;
   readInitiative(initiativeId: string, signal: AbortSignal): Promise<InitiativeRead>;
-  readMoveTicket?(issueId: string, projectId: string, pullRequests: readonly string[], signal: AbortSignal): Promise<MoveTicketRead>;
-  writeMoveTicket?(issueId: string, stateId: string, signal: AbortSignal): Promise<MirrorWrite>;
+  readMoveTicket?(issueId: string, projectId: string, pullRequests: readonly string[], signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<MoveTicketRead>;
+  writeMoveTicket?(issueId: string, stateId: string, signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<MirrorWrite>;
   mirror?: TrackerMirror;
 }>;
 

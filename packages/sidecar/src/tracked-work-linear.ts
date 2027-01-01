@@ -488,12 +488,12 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  readMoveTicket(issueId: string, projectId: string, pullRequests: readonly string[], signal: AbortSignal): Promise<MoveTicketRead> {
-    return readLinearWriteSource(this.#writeSource, MOVE_TICKET_QUERY, { id: issueId }, signal, (data): MoveTicketRead => {
+  readMoveTicket(issueId: string, projectId: string, pullRequests: readonly string[], signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<MoveTicketRead> {
+    return readLinearWriteSource((query, variables) => this.#mirrorSend(query, variables, signal, spend), MOVE_TICKET_QUERY, { id: issueId }, signal, (data): MoveTicketRead => {
       try {
         const issue = fields(data.issue);
-        if (text(issue.id) !== issueId || typeof issue.trashed !== "boolean") return malformed();
-        if (issue.trashed || issue.project === null) return { kind: "left" };
+        if (text(issue.id) !== issueId) return malformed();
+        if (issue.trashed === true || issue.project === null) return { kind: "left" };
         const project = fields(issue.project);
         if (text(project.id) !== projectId && text(project.slugId) !== projectId) return { kind: "left" };
         const attachments = fields(issue.attachments);
@@ -527,8 +527,8 @@ export class LinearDriver implements TrackerDriver {
     });
   }
 
-  writeMoveTicket(issueId: string, stateId: string, signal: AbortSignal): Promise<MirrorWrite> {
-    return writeLinearWriteSource(this.#writeSource, MOVE_TICKET_MUTATION, { id: issueId, stateId }, signal, "issueUpdate", "status-rejected");
+  writeMoveTicket(issueId: string, stateId: string, signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<MirrorWrite> {
+    return writeLinearWriteSource((query, variables) => this.#mirrorSend(query, variables, signal, spend), MOVE_TICKET_MUTATION, { id: issueId, stateId }, signal, "issueUpdate", "status-rejected");
   }
 
   openRound(): () => void {
@@ -973,7 +973,7 @@ export class LinearDriver implements TrackerDriver {
   }
 
   /** The mirror's only way out: the reads' token file and transport, behind the admission that keeps a follow-up read's reserve. */
-  async #mirrorSend(query: string, variables: Fields, signal: AbortSignal): Promise<Exchange> {
+  async #mirrorSend(query: string, variables: Fields, signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<Exchange> {
     if (signal.aborted) return { kind: "unsent", reason: "aborted", deferred: true };
     let token: string;
     try {
@@ -986,6 +986,7 @@ export class LinearDriver implements TrackerDriver {
     const admission = this.#quota.admit(true);
     if ("refusal" in admission) return { kind: "unsent", reason: admission.refusal, deferred: true };
     const sent = await LinearDriver.#send({ fetch: this.#fetch, quota: this.#quota }, token, signal, query, variables, admission.spend);
+    spend?.({ requests: 1, points: sent.kind === "replied" ? sent.cost : null });
     if (sent.kind === "no-reply") return sent;
     const data = sent.body?.data;
     return {

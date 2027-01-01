@@ -38,7 +38,8 @@ const githubChange = { toStateId: mergeState.id, at: T0, sourceActor: githubActo
 for (const [scenario, history, state, expected] of [
   ["GitHub set the current completed status at merge", [githubChange], mergeState, "write"],
   ["a newer unrelated history row does not hide the GitHub status change", [{ ...githubChange, at: T0 + 1, toStateId: null }, githubChange], mergeState, "write"],
-  ["the ticket is already in the target", [], { ...mergeState, id: mergeTarget }, "target"],
+  ["the ticket is already in the target", [{ ...githubChange, toStateId: mergeTarget }], { ...mergeState, id: mergeTarget }, "target"],
+  ["the target was set before the merge", [{ ...githubChange, toStateId: mergeTarget, at: T0 - 1 }], { ...mergeState, id: mergeTarget }, "pending"],
   ["a person set the same completed status after GitHub", [githubChange, { ...githubChange, at: T0 + 1, sourceActor: null }], mergeState, "left"],
   ["an API caller set the completed status", [{ ...githubChange, sourceActor: { type: "oauthClient", subType: null } }], mergeState, "left"],
   ["the history has no status changes", [{ ...githubChange, toStateId: null }], mergeState, "pending"],
@@ -48,9 +49,18 @@ for (const [scenario, history, state, expected] of [
   ["two newest status changes share a timestamp", [githubChange, { ...githubChange, sourceActor: null }], mergeState, "pending"],
 ] as const) {
   void test(`a merge move decides when ${scenario}`, () => {
-    assert.equal(decideMergeMove(state, history, T0, mergeTarget), expected);
+    const decision = decideMergeMove(state, history, T0, mergeTarget);
+    assert.equal(typeof decision === "object" ? decision.kind : decision, expected);
   });
 }
+
+void test("only unclear history becomes unknown when the merge wait ends", () => {
+  const earlier = { ...githubChange, at: T0 - 1, sourceActor: null };
+  assert.equal(decideMergeMove(mergeState, [earlier], T0, mergeTarget, true), "left");
+  assert.equal(decideMergeMove({ ...mergeState, id: mergeTarget }, [{ ...earlier, toStateId: mergeTarget }], T0, mergeTarget, true), "target");
+  assert.equal(decideMergeMove(mergeState, [], T0, mergeTarget, true), "cannot-tell");
+  assert.equal(decideMergeMove(mergeState, [githubChange, { ...githubChange, sourceActor: null }], T0, mergeTarget, true), "cannot-tell");
+});
 
 const policy: DerivePolicy = {
   refreshIntervalMs: { project: HOUR, membership: HOUR },

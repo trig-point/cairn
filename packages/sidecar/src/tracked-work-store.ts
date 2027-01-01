@@ -260,7 +260,7 @@ export const MIGRATIONS = [
     connection_id TEXT NOT NULL, issue_id TEXT NOT NULL, trigger TEXT NOT NULL, pull_request TEXT NOT NULL,
     project_id TEXT NOT NULL, ticket_key TEXT NOT NULL, merged_at TEXT NOT NULL, revision TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('pending', 'sent', 'accepted', 'settled')),
-    target_id TEXT, decision_at REAL, outcome TEXT CHECK (outcome IN ('target', 'left', 'cannot-tell')), failure TEXT,
+    target_id TEXT, decision_at REAL, outcome TEXT CHECK (outcome IN ('target', 'left', 'cannot-tell')), failure TEXT, addresses TEXT,
     PRIMARY KEY (connection_id, issue_id, trigger, pull_request)
   ) STRICT;
   CREATE INDEX ticket_moves_by_project ON ticket_moves (connection_id, project_id)`,
@@ -307,7 +307,7 @@ export type TicketMoveState =
   | Readonly<{ kind: "settled"; outcome: "target"; targetId: string }>
   | Readonly<{ kind: "settled"; outcome: "left" | "cannot-tell" }>;
 export type TicketMove = TicketMoveKey & Readonly<{
-  projectId: string; ticketKey: string; mergedAt: string; revision: string; state: TicketMoveState;
+  projectId: string; ticketKey: string; mergedAt: string; revision: string; state: TicketMoveState; addresses?: readonly string[];
 }>;
 
 export class TrackedWorkStore {
@@ -1176,10 +1176,13 @@ export class TrackedWorkStore {
     return row === undefined ? undefined : readMirrorRow(row);
   }
 
-  public recordMoveWorkflow(project: ExternalRef, firstSeen: string | null): void {
+  public recordMoveWorkflow(project: ExternalRef, firstSeen: string | null): boolean {
     const keys = [project.connectionId, project.externalId];
-    if (firstSeen === null) this.#database.prepare("DELETE FROM ticket_move_workflows WHERE connection_id = ? AND project_id = ?").run(...keys);
-    else this.#database.prepare("INSERT INTO ticket_move_workflows VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(...keys, firstSeen);
+    return writeTransaction(this.#database, () => {
+      if (firstSeen === null) this.#database.prepare("DELETE FROM ticket_move_workflows WHERE connection_id = ? AND project_id = ?").run(...keys);
+      else this.#database.prepare("INSERT INTO ticket_move_workflows VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(...keys, firstSeen);
+      return true;
+    }) === true;
   }
 
   public moveWorkflowSince(project: ExternalRef): string | null {
@@ -1195,32 +1198,33 @@ export class TrackedWorkStore {
 
   public saveTicketMove(move: TicketMove): boolean {
     const { state } = move;
-    return this.#database.prepare(`INSERT INTO ticket_moves
-      (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, target_id, decision_at, outcome, failure)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    return writeTransaction(this.#database, () => this.#database.prepare(`INSERT INTO ticket_moves
+      (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, target_id, decision_at, outcome, failure, addresses)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT DO UPDATE SET project_id = excluded.project_id, ticket_key = excluded.ticket_key, kind = excluded.kind,
-        target_id = excluded.target_id, decision_at = excluded.decision_at, outcome = excluded.outcome, failure = excluded.failure
+        target_id = excluded."target_id", decision_at = excluded."decision_at", outcome = excluded."outcome", failure = excluded."failure",
+        addresses = excluded."addresses"
       WHERE ticket_moves.kind <> 'settled'`).run(...ticketMoveKey(move),
       move.projectId, move.ticketKey, move.mergedAt, move.revision, state.kind,
       "targetId" in state ? state.targetId : null, "sourceAt" in state ? state.sourceAt : state.kind === "pending" ? state.since : null,
-      state.kind === "settled" ? state.outcome : null, state.kind === "settled" ? null : state.failure).changes === 1;
+      state.kind === "settled" ? state.outcome : null, state.kind === "settled" ? null : state.failure,
+      move.addresses === undefined ? null : JSON.stringify(move.addresses)).changes === 1) === true;
   }
 
-  public projectTicketMoves(project: ExternalRef): readonly Readonly<{ ticketKey: string; state: TicketMoveState }>[] {
-    return this.#database.prepare("SELECT * FROM ticket_moves WHERE connection_id = ? AND project_id = ? ORDER BY ticket_key")
-      .all(project.connectionId, project.externalId).map((row) => ({ ticketKey: text(row.ticket_key), state: readTicketMoveState(row) }));
+  public projectTicketMoves(project: ExternalRef, pending = false): readonly TicketMove[] {
+    return this.#database.prepare(`SELECT * FROM ticket_moves WHERE connection_id = ? AND project_id = ?${pending ? " AND kind <> 'settled'" : ""} ORDER BY ticket_key`)
+      .all(project.connectionId, project.externalId).map((row) => ({
+        issue: { connectionId: project.connectionId, externalId: text(row.issue_id) }, trigger: "merge",
+        pullRequest: refFromKey(text(row.pull_request)), projectId: project.externalId, ticketKey: text(row.ticket_key),
+        mergedAt: text(row.merged_at), revision: text(row.revision), state: readTicketMoveState(row),
+        ...(row.addresses === null ? {} : { addresses: (JSON.parse(text(row.addresses)) as string[]).map(text) }),
+      }));
   }
 
   public hasPendingTicketMoves(project: ExternalRef): boolean {
     return this.#database.prepare(`SELECT 1 FROM ticket_moves JOIN ticket_move_workflows USING (connection_id, project_id)
       WHERE connection_id = ? AND project_id = ? AND kind <> 'settled' AND merged_at > first_seen LIMIT 1`)
       .get(project.connectionId, project.externalId) !== undefined;
-  }
-
-  public settleDepartedTicketMoves(project: ExternalRef, presentIds: readonly string[]): void {
-    this.#database.prepare(`UPDATE ticket_moves SET kind = 'settled', outcome = 'left', failure = NULL
-      WHERE connection_id = ? AND project_id = ? AND kind <> 'settled' AND issue_id NOT IN (SELECT value FROM json_each(?))`)
-      .run(project.connectionId, project.externalId, JSON.stringify(presentIds));
   }
 
   /** Null when the item is not mirrored or its row is withdrawn. */
@@ -1499,6 +1503,11 @@ function readTimes(row: Row, prefix: Prefix): ReadTimes {
 
 function ticketMoveKey({ issue, trigger, pullRequest }: TicketMoveKey) {
   return [issue.connectionId, issue.externalId, trigger, refKey(pullRequest)];
+}
+
+function refFromKey(key: string): ExternalRef {
+  const [connectionId, externalId] = JSON.parse(key) as unknown[];
+  return externalRefSchema.parse({ connectionId, externalId });
 }
 
 function readTicketMoveState(row: Row): TicketMoveState {

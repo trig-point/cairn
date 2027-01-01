@@ -41,6 +41,7 @@ export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> =
   refresh_counter: "Refresh advances its sequence through #begin (tracked-work-refresh.ts) and beginRefresh (tracked-work-store.ts).",
   required_checks: "Refresh asks GitHub again what each target branch requires in #readRequiredChecks (tracked-work-refresh.ts). A restore puts back the backup's lists, and the next pass goes on from them.",
   ticket_moves: "The host records merge status moves as it refreshes. A restore puts back the backup's records, and any new attempt checks the current Linear status and history first.",
+  ticket_move_workflows: "The host records when it first reads an onMerge rule. A restore puts back the backup's first reads.",
   ticket_requirements: "Refresh asks Linear again for the ticket descriptions it judges in #askTicketRequirements (tracked-work-refresh.ts), and this table holds only those answers.",
   "tracked_initiatives.name": "Each initiative read sets the name through syncInitiative (tracked-work-store.ts).",
   "tracked_items.initiative_id": "Each initiative read groups the listed projects through syncInitiative (tracked-work-store.ts), and the next read groups them again.",

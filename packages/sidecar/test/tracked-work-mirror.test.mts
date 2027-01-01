@@ -8,7 +8,7 @@ import { TrackerDriverRegistry } from "../src/tracked-work-drivers.ts";
 import { LinearDriver, type LinearDriverConnection } from "../src/tracked-work-linear.ts";
 import { connectionPolicy, keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
-import { stageItemMirror } from "../src/tracked-work-mirror.ts";
+import { drainMirrors, stageItemMirror } from "../src/tracked-work-mirror.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
@@ -53,14 +53,15 @@ function mirrorLab(options: Readonly<{ keelSource?: KeelSource; statuses?: Reado
     return () => void pending.splice(pending.indexOf(entry), 1);
   };
   const connection: LinearDriverConnection = { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: INTERVAL_MS / 1000, mirror: { projects: ["tracked-work"], statuses: options.statuses ?? MAPPED } };
-  const boot = () => {
-    const driver = new LinearDriver({
+  const createDriver = () => new LinearDriver({
       connectionId: "linear-work", connection, keySource: keyFileSource(tokenPath), now, quota: options.quota?.(now) ?? new LinearQuota(now),
       fetchRequest: async (url, init) => {
         await options.hold?.(/(?:query|mutation) (\w+)/u.exec(typeof init.body === "string" ? init.body : "")?.[1] ?? "");
         return fake.fetchRequest(url, init);
       },
-    });
+  });
+  const boot = () => {
+    const driver = createDriver();
     return new TrackedWorkRefresher({ store, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), policies: new Map([["linear-work", connectionPolicy(connection)]]), now, schedule });
   };
   /** Fires the connection's latest poll timer and waits for its pass and drain. */
@@ -69,7 +70,7 @@ function mirrorLab(options: Readonly<{ keelSource?: KeelSource; statuses?: Reado
     await refresher.idle();
   };
   const sent = (from = 0) => fake.calls.slice(from).map((call: Call) => call.name).filter((name) => name.startsWith("Mirror"));
-  return { mirror, source, store, itemId, clock, boot, poll, sent, calls: fake.calls, row: () => store.mirrorRow(itemId)! };
+  return { mirror, source, store, itemId, clock, boot, poll, sent, createDriver, now, calls: fake.calls, row: () => store.mirrorRow(itemId)! };
 }
 
 void test("CAI-5795: a pass writes the mapped status and one update, and reads both back as synced", async () => {
@@ -101,6 +102,22 @@ void test("a pending ticket move keeps a project from being mirrored as done", (
   lab.store.saveTicketMove({ ...move, state: { kind: "settled", outcome: "left" } });
   stage();
   assert.equal(lab.row().desired.state, "done");
+});
+
+void test("the mirror drain leaves an already staged done row alone while a ticket move is pending", async () => {
+  const lab = mirrorLab();
+  const item = lab.store.item(lab.itemId)!;
+  const at = lab.now().toISOString();
+  lab.store.recordMoveWorkflow(item.projectRef, new Date(START - 1).toISOString());
+  lab.store.saveTicketMove({ issue: { ...item.projectRef, externalId: "issue" }, trigger: "merge",
+    pullRequest: { connectionId: "github-work", externalId: "example/project#1" }, ticketKey: "EXAMPLE-1", projectId: item.projectRef.externalId,
+    mergedAt: at, revision: "1234567", state: { kind: "pending", since: START, failure: null } });
+  lab.store.stageMirror(lab.itemId, { targetStatusId: "status-started", state: "done", nextStep: null, stale: false }, "State: Done");
+  const mirror = lab.createDriver().mirror;
+  assert.ok(mirror);
+  await drainMirrors({ store: lab.store, mirror, connectionId: item.projectRef.connectionId, now: lab.now, intervalMs: INTERVAL_MS, signal: new AbortController().signal });
+  assert.deepEqual(lab.sent(), []);
+  assert.equal(lab.row().outcome, "pending");
 });
 
 void test("CAI-5795: an interrupted mirror is recovered on the next run, after the status write and after a lost create reply, with one update", async () => {

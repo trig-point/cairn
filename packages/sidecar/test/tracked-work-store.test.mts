@@ -83,8 +83,30 @@ void test("ticket moves retain sent and settled outcomes after restart and proje
   assert.equal(reopened.saveTicketMove({ ...move, state: settled }), true);
   reopened.remove(id);
   assert.equal(reopened.saveTicketMove({ ...move, projectId: "new-project" }), false);
-  assert.deepEqual(reopened.projectTicketMoves(ref("project")), [{ ticketKey: move.ticketKey, state: settled }]);
+  assert.deepEqual(reopened.projectTicketMoves(ref("project")), [{ ...move, state: settled }]);
   assert.equal(reopened.saveTicketMove({ ...move, pullRequest: ref("8", "github") }), true);
+});
+
+void test("ticket move writes leave both tables unchanged while the database is busy", (context) => {
+  const path = scratch(context);
+  const store = openStore(path, { busyTimeoutMs: 0 });
+  const holder = new DatabaseSync(path);
+  context.after(() => { holder.close(); store.close(); });
+  const projectRef = ref("project");
+  const move = { issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: projectRef.externalId, ticketKey: "EXAMPLE-1",
+    mergedAt: at(10), revision: "1234567", state: { kind: "pending", since: Date.parse(at(10)), failure: null } } as const;
+  assert.equal(store.recordMoveWorkflow(projectRef, at(5)), true);
+  holder.exec("BEGIN IMMEDIATE");
+  try {
+    assert.equal(store.recordMoveWorkflow(projectRef, null), false);
+    assert.equal(store.recordMoveWorkflow(ref("other-project"), at(5)), false);
+    assert.equal(store.saveTicketMove(move), false);
+    assert.equal(store.moveWorkflowSince(projectRef), at(5));
+    assert.equal(store.ticketMoveState(move), undefined);
+  } finally {
+    holder.exec("ROLLBACK");
+  }
+  assert.equal(store.saveTicketMove(move), true);
 });
 
 function begin<Scope extends RefreshScope>(store: TrackedWorkStore, subject: ExternalRef, scope: Scope, minute = 1): RefreshTicket<Scope["role"]> {

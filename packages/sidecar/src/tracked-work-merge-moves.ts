@@ -1,15 +1,15 @@
 import type { ExternalRef, StoredSnapshot, TrackedItem } from "@cairn/contract/tracked-work";
 import { storedRepositoryNames } from "./repository-names.ts";
-import type { MoveTicketRead, TrackerDriver } from "./tracked-work-drivers.ts";
+import type { MoveTicketRead, ReadCost, TrackerDriver } from "./tracked-work-drivers.ts";
 import type { GitHubMergeReader } from "./tracked-work-github.ts";
 import { openLinksFor, presentMembers } from "./tracked-work-pr-status.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
 import { decideMergeMove, refKey, resolvePostMerge } from "./tracked-work-state.ts";
 import type { TicketMove, TicketMoveState, TrackedWorkStore } from "./tracked-work-store.ts";
 
-type Move = Omit<TicketMove, "state"> & Readonly<{ addresses: readonly string[] }>;
+type Move = Omit<TicketMove, "state">;
 type MoveContext = Readonly<{ store: TrackedWorkStore; item: TrackedItem; driver: TrackerDriver; github: Pick<GitHubMergeReader, "readMerges">;
-  signal: AbortSignal; workflowAfter: number; now: () => Date; named?: ReadonlySet<string> }>;
+  signal: AbortSignal; workflowAfter: number; now: () => Date; spend: (cost: ReadCost) => void; named?: ReadonlySet<string> }>;
 type Candidate = Readonly<{ issueRef: ExternalRef; identifier: string; prRef: ExternalRef; addresses?: readonly string[] | undefined; merge?: StoredSnapshot<"merge">; at?: string }>;
 type Member = ReturnType<typeof presentMembers>[number];
 type ActiveMove = Exclude<TicketMoveState, { kind: "settled" }>;
@@ -53,16 +53,22 @@ async function collectMoves(context: MoveContext, members: readonly Member[], re
   const reads = unresolved.length > 0
     ? (await github.readMerges([...new Map(unresolved.map(({ prRef }) => [refKey(prRef), prRef])).values()], signal, true)).reads
     : undefined;
-  return eligible.flatMap((entry): Move[] => {
+  const moves = new Map(pendingMoves(context).map((move) => [moveKey(move), move]));
+  for (const entry of eligible) {
     const result = reads?.get(refKey(entry.prRef))?.result;
     const merge = entry.merge ?? (result?.outcome === "read" ? result.snapshot : undefined);
     const at = entry.at ?? (result?.outcome === "read" ? result.sourceChangedAt : null);
-    if (merge?.state !== "merged" || at === null || Date.parse(at) <= since) return [];
-    return [{ issue: entry.issueRef, trigger: "merge", pullRequest: entry.prRef, projectId: item.projectRef.externalId,
-      ticketKey: entry.identifier, mergedAt: at, revision: merge.deliveredRevision, addresses: entry.addresses ?? [entry.prRef.externalId] }];
-  }).sort((left, right) => Date.parse(right.mergedAt) - Date.parse(left.mergedAt));
+    if (merge?.state !== "merged" || at === null || Date.parse(at) <= since) continue;
+    const move: Move = { issue: entry.issueRef, trigger: "merge", pullRequest: entry.prRef, projectId: item.projectRef.externalId,
+      ticketKey: entry.identifier, mergedAt: at, revision: merge.deliveredRevision, addresses: entry.addresses ?? [entry.prRef.externalId] };
+    moves.set(moveKey(move), move);
+  }
+  return [...moves.values()].sort((left, right) => Date.parse(right.mergedAt) - Date.parse(left.mergedAt));
 }
 
+const moveKey = (move: Move) => JSON.stringify([refKey(move.issue), refKey(move.pullRequest)]);
+const pendingMoves = ({ store, item, named }: MoveContext): readonly Move[] =>
+  store.projectTicketMoves(item.projectRef, true).filter(({ issue }) => named === undefined || named.has(issue.externalId));
 const settledLeft = { kind: "settled", outcome: "left" } as const;
 const settledTarget = (targetId: string) => ({ kind: "settled", outcome: "target", targetId }) as const;
 
@@ -70,29 +76,26 @@ function decideAttempt(answer: Extract<MoveTicketRead, { kind: "read" }>, previo
   const matching = answer.statuses.filter(({ name }) => name === target);
   const [status] = matching;
   const configuredId = matching.length === 1 && status?.type === "completed" ? status.id : undefined;
-  const targetId = "targetId" in previous ? previous.targetId : configuredId;
+  const targetId = previous.kind === "accepted" ? previous.targetId : configuredId;
   if (targetId === undefined) return { kind: "save", state: { ...previous, failure: "target is missing, ambiguous, or not completed" } };
-  const decision = decideMergeMove(answer.state, answer.history, mergedAt, targetId);
+  const since = previous.kind === "pending" ? previous.since : previous.sourceAt;
+  const decision = decideMergeMove(answer.state, answer.history, mergedAt, targetId, since <= cutoff);
+  if (typeof decision === "object") {
+    if ("sourceAt" in previous && previous.sourceAt !== decision.at) return { kind: "save", state: settledLeft };
+    if (previous.kind === "accepted") return { kind: "save", state: { ...previous, failure: UNCONFIRMED } };
+    return { kind: "send", state: { kind: "sent", targetId, sourceAt: decision.at, failure: previous.failure } };
+  }
   switch (decision) {
     case "target": return { kind: "save", state: settledTarget(targetId) };
     case "left": return { kind: "save", state: settledLeft };
-    case "pending": {
-      const since = previous.kind === "pending" ? previous.since : previous.sourceAt;
-      return since <= cutoff ? { kind: "save", state: { kind: "settled", outcome: "cannot-tell" } } : { kind: "wait" };
-    }
-    case "write": {
-      const sourceAt = Math.max(...answer.history.filter(({ toStateId }) => toStateId !== null).map(({ at }) => at));
-      if ("sourceAt" in previous && previous.sourceAt !== sourceAt) return { kind: "save", state: settledLeft };
-      if (previous.kind === "accepted") return { kind: "save", state: { ...previous, failure: UNCONFIRMED } };
-      if (configuredId !== targetId) return { kind: "save", state: { ...previous, failure: "target changed before the write" } };
-      return { kind: "send", state: { kind: "sent", targetId, sourceAt, failure: previous.failure } };
-    }
+    case "pending": return { kind: "wait" };
+    case "cannot-tell": return { kind: "save", state: { kind: "settled", outcome: decision } };
   }
 }
 
 async function sendMove(context: MoveContext, transport: Transport, move: Move, sent: SentMove, read: () => Promise<MoveTicketRead>,
   save: (state: TicketMoveState) => boolean): Promise<void> {
-  const written = await transport.write(move.issue.externalId, sent.targetId, context.signal);
+  const written = await transport.write(move.issue.externalId, sent.targetId, context.signal, context.spend);
   const checked = written.kind === "accepted" ? { ...sent, kind: "accepted" as const } : sent;
   if (written.kind === "accepted") save(checked);
   else if (written.kind !== "deferred") save({ ...sent, failure: written.reason });
@@ -106,7 +109,18 @@ async function sendMove(context: MoveContext, transport: Transport, move: Move, 
   else if (written.kind === "accepted") save({ ...checked, failure: UNCONFIRMED });
 }
 
-async function applyMoves(context: MoveContext, transport: Transport, moves: readonly Move[], target: string, newestWorkflow: number | undefined): Promise<boolean> {
+type ActiveWorkflow = Readonly<{ target: string; repository: string; since: number }>;
+
+function decideRead(answer: MoveTicketRead, move: Move, previous: ActiveMove, workflow: ActiveWorkflow | null, cutoff: number): Decision {
+  if (answer.kind === "left") return { kind: "save", state: settledLeft };
+  if (answer.kind !== "read") return { kind: "save", state: { ...previous, failure: answer.reason } };
+  if (workflow === null) return { kind: "wait" };
+  const mergedAt = Date.parse(move.mergedAt);
+  if (mergedAt <= workflow.since || move.pullRequest.externalId.split("#")[0]?.toLowerCase() !== workflow.repository) return { kind: "save", state: settledLeft };
+  return decideAttempt(answer, previous, workflow.target, mergedAt, cutoff);
+}
+
+async function applyMoves(context: MoveContext, transport: Transport, moves: readonly Move[], workflow: ActiveWorkflow | null, newestWorkflow: number | undefined): Promise<boolean> {
   const { store, item, signal, now, driver } = context;
   const current = () => !signal.aborted && store.item(item.itemId)?.version === item.version
     && store.listObservations("workflow", item.projectRef)[0]?.latest.sequence === newestWorkflow;
@@ -123,12 +137,10 @@ async function applyMoves(context: MoveContext, transport: Transport, moves: rea
       return written;
     };
     if (state === undefined && !save(previous)) continue;
-    const read = () => transport.read(move.issue.externalId, move.projectId, move.addresses, signal);
+    const read = () => transport.read(move.issue.externalId, move.projectId, move.addresses ?? [move.pullRequest.externalId], signal, context.spend);
     const answer = await read();
     if (!current() || answer.kind === "deferred") break;
-    if (answer.kind === "left") { save(settledLeft); continue; }
-    if (answer.kind !== "read") { save({ ...previous, failure: answer.reason }); continue; }
-    const decision = decideAttempt(answer, previous, target, Date.parse(move.mergedAt), now().getTime() - driver.refreshIntervalMs * HISTORY_WAIT_INTERVALS);
+    const decision = decideRead(answer, move, previous, workflow, now().getTime() - driver.refreshIntervalMs * HISTORY_WAIT_INTERVALS);
     if (decision.kind === "save") save(decision.state);
     if (decision.kind !== "send" || attempted.has(move.issue.externalId) || !save(decision.state)) continue;
     attempted.add(move.issue.externalId);
@@ -137,23 +149,25 @@ async function applyMoves(context: MoveContext, transport: Transport, moves: rea
   return observedTarget;
 }
 
+function activeWorkflow({ store, item, workflowAfter }: MoveContext, evidence: ReturnType<typeof loadItemEvidence>): ActiveWorkflow | null {
+  const { latest, postMerge } = resolvePostMerge(item, evidence);
+  if (latest === undefined || latest.latest.sequence <= workflowAfter || latest.latest.outcome === "failed" || latest.scope.repository === null) return null;
+  const target = latest.latest.outcome === "read" ? postMerge?.onMerge : undefined;
+  if (!store.recordMoveWorkflow(item.projectRef, target === undefined ? null : latest.latest.readAt) || target === undefined) return null;
+  const firstSeen = store.moveWorkflowSince(item.projectRef);
+  return firstSeen === null ? null : { target, repository: storedRepositoryNames(store).first(latest.scope.repository).toLowerCase(), since: Date.parse(firstSeen) };
+}
+
 export async function moveMergedTickets(context: MoveContext): Promise<boolean> {
-  const { store, driver, signal, workflowAfter } = context;
+  const { store, driver, signal } = context;
   const item = store.item(context.item.itemId);
   if (item === undefined || item.abandonment !== null || driver.readMoveTicket === undefined || driver.writeMoveTicket === undefined || signal.aborted) return false;
-  const evidence = loadItemEvidence(store, item);
-  const { latest, postMerge } = resolvePostMerge(item, evidence);
-  if (latest === undefined || latest.latest.sequence <= workflowAfter || latest.latest.outcome === "failed" || latest.scope.repository === null) return false;
-  const target = latest.latest.outcome === "read" ? postMerge?.onMerge : undefined;
-  store.recordMoveWorkflow(item.projectRef, target === undefined ? null : latest.latest.readAt);
-  const firstSeen = store.moveWorkflowSince(item.projectRef);
-  const membership = evidence.membership[0];
-  if (target === undefined || firstSeen === null || membership?.latest.outcome !== "read") return false;
-  const members = presentMembers(membership);
-  store.settleDepartedTicketMoves(item.projectRef, members.map(({ issueRef }) => issueRef.externalId));
-  const repository = storedRepositoryNames(store).first(latest.scope.repository).toLowerCase();
   const current = { ...context, item };
-  const moves = await collectMoves(current, members, repository, Date.parse(firstSeen));
+  const evidence = loadItemEvidence(store, item);
+  const workflow = activeWorkflow(current, evidence);
+  const membership = evidence.membership[0];
+  const moves = workflow === null || membership?.latest.outcome !== "read" ? pendingMoves(current)
+    : await collectMoves(current, presentMembers(membership), workflow.repository, workflow.since);
   return applyMoves(current, { read: driver.readMoveTicket.bind(driver), write: driver.writeMoveTicket.bind(driver) },
-    moves, target, evidence.workflow?.[0]?.latest.sequence);
+    moves, membership?.latest.outcome === "read" ? workflow : null, evidence.workflow?.[0]?.latest.sequence);
 }

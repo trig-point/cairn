@@ -8,7 +8,7 @@ import { LinearDriver, type LinearKeySource } from "../src/tracked-work-linear.t
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
 import { confirmedParts, mirrorTarget } from "../src/tracked-work-linear-mirror.ts";
-import type { TrackerMirror } from "../src/tracked-work-drivers.ts";
+import type { ReadCost, TrackerMirror } from "../src/tracked-work-drivers.ts";
 import { PROJECT_UUID, fakeLinear, notFound, type MirrorSource, type Source } from "./tracked-work-linear-fake.mts";
 
 const directory = mkdtempSync(join(tmpdir(), "tracked-work-linear-mirror-"));
@@ -48,7 +48,7 @@ void test("one fresh Linear request reads move evidence and the write uses the i
   const toStateId = state.id;
   const statuses = [{ id: "state-waiting", name: "Awaiting release", type: "completed" }];
   const page = <Entry,>(nodes: Entry[]) => ({ nodes, pageInfo: { hasNextPage: false } });
-  const issue = { id: "issue", trashed: false, project: { id: PROJECT_UUID, slugId: "project" }, state,
+  const issue = { id: "issue", trashed: null, project: { id: PROJECT_UUID, slugId: "project" }, state,
     team: { states: page(statuses) }, attachments: page([{ url: `https://${GITHUB_HOST}/example/project/pull/6` }]),
     history: page([{ createdAt, toStateId, sourceActor }]) };
   const now = () => new Date(createdAt);
@@ -61,16 +61,19 @@ void test("one fresh Linear request reads move evidence and the write uses the i
       assert.ok(typeof body === "string");
       const call = JSON.parse(body) as (typeof calls)[number];
       calls.push(call);
-      if (call.query.includes("mutation MergeMoveSetState")) return Promise.resolve(Response.json({ data: { issueUpdate: { success: true } } }));
+      if (call.query.includes("mutation MergeMoveSetState")) return Promise.resolve(Response.json({ data: { issueUpdate: { success: true } } }, { headers: { "x-complexity": "3" } }));
       assert.match(call.query, /toStateId createdAt sourceActor \{ type subType \}/u);
       return Promise.resolve(Response.json({ data: { issue } }));
     },
   });
-  const read = () => driver.readMoveTicket(issue.id, PROJECT_UUID, ["example/project#6"], signal);
+  const costs: ReadCost[] = [];
+  const spend = (cost: ReadCost) => { costs.push(cost); };
+  const read = () => driver.readMoveTicket(issue.id, PROJECT_UUID, ["example/project#6"], signal, spend);
   assert.deepEqual(await read(), { kind: "read", state: { id: state.id, category: state.type }, statuses, history: [{ toStateId, at: Date.parse(createdAt), sourceActor }] });
   assert.equal(calls.length, 1);
-  assert.deepEqual(await driver.writeMoveTicket(issue.id, "state-waiting", signal), { kind: "accepted" });
+  assert.deepEqual(await driver.writeMoveTicket(issue.id, "state-waiting", signal, spend), { kind: "accepted" });
   assert.deepEqual(calls[1]?.variables, { id: issue.id, stateId: "state-waiting" });
+  assert.deepEqual(costs, [{ requests: 1, points: null }, { requests: 1, points: 3 }]);
   issue.attachments.nodes = [];
   assert.deepEqual(await read(), { kind: "left" });
 });

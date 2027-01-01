@@ -57,7 +57,7 @@ async function fixture(context: TestContext) {
 
 void test("the restore exclusion list contains only the approved refresh entries", () => {
   assert.deepEqual(Object.keys(TRACKED_WORK_REFRESH_EXCLUSIONS).sort(), [
-    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "mirrors", "notice_hours", "observations", "outside_tickets", "ready_waits", "refresh_counter", "required_checks", "ticket_moves", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
+    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "mirrors", "notice_hours", "observations", "outside_tickets", "ready_waits", "refresh_counter", "required_checks", "ticket_move_workflows", "ticket_moves", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
   ]);
 });
 
@@ -67,6 +67,7 @@ void test("a ticket move recorded after backup does not block an unchanged-only 
   assert.equal(migrated.kind, "opened");
   migrated.store.close();
   assert.equal((await run("backup", folder)).code, 0);
+  withDatabase(storePath, (database) => database.prepare("INSERT INTO ticket_move_workflows VALUES (?, ?, ?)").run("tracker", "project", "2026-12-05T11:00:00.000Z"));
   withDatabase(storePath, (database) => database.prepare(`INSERT INTO ticket_moves
     (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, outcome)
     VALUES (?, ?, 'merge', ?, ?, ?, ?, ?, 'settled', 'left')`).run("tracker", "issue", '["github","example/project#1"]', "project", "EXAMPLE-1", "2026-12-05T12:00:00.000Z", "1234567"));

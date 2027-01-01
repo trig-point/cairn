@@ -894,8 +894,10 @@ export class TrackedWorkRefresher {
     await this.#readWorkflowWithoutPlan(item, signal);
     const prs = new Set([...this.#mergeGroups(projectRef)].filter(([, group]) => group.scopes.some(({ memberRef }) => named.has(memberRef.externalId))).map(([key]) => key));
     await this.#readMerges(projectRef, driver.refreshIntervalMs, itemId, signal, prs);
-    const moved = await moveMergedTickets({ store: this.#store, item, driver, github: this.#merges, signal, workflowAfter, now: this.#now, named });
-    return moved ? (await this.#readMembership(item, signal))?.cost ?? NO_COST : NO_COST;
+    let cost = NO_COST;
+    const moved = await moveMergedTickets({ store: this.#store, item, driver, github: this.#merges, signal, workflowAfter, now: this.#now, named,
+      spend: (used) => { cost = addCost(cost, used); } });
+    return moved ? addCost(cost, (await this.#readMembership(item, signal))?.cost ?? NO_COST) : cost;
   }
 
   #settleSignal(signalled: PendingProject, served: boolean): void {
@@ -957,10 +959,12 @@ export class TrackedWorkRefresher {
     spent = addCost(spent, await this.#readOpenLinks(item, driver, signal, catchUp, catchUp ? new Set(this.#ticketsToRead(ref).map((issue) => issue.externalId)) : undefined));
     await this.#readClosedStatuses(item, signal, passAt, catchUp, pending);
     await this.#readWorkflowWithoutPlan(item, signal);
-    this.#log(ref, membership.outcome, addCost(spent, await this.#readWorkflowTeams(item, driver, signal)));
-    if (await moveMergedTickets({ store: this.#store, item, driver, github: this.#merges, signal, workflowAfter, now: this.#now })) {
-      await this.#readMembership(item, signal);
+    spent = addCost(spent, await this.#readWorkflowTeams(item, driver, signal));
+    if (await moveMergedTickets({ store: this.#store, item, driver, github: this.#merges, signal, workflowAfter, now: this.#now,
+      spend: (used) => { spent = addCost(spent, used); } })) {
+      spent = addCost(spent, (await this.#readMembership(item, signal))?.cost ?? NO_COST);
     }
+    this.#log(ref, membership.outcome, spent);
     return !pending.retry;
   }
 
