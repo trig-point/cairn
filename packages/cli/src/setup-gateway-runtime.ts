@@ -79,9 +79,9 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
   const adapter = context.docker;
   return {
     signal,
-    adapter: { ...adapter, get unavailableReason() { return adapter.unavailableReason; }, get commandPrefix() { return adapter.commandPrefix ?? "docker"; }, run: async (args, mode, inner) => {
+    adapter: { ...adapter, get unavailableReason() { return adapter.unavailableReason; }, get commandPrefix() { return adapter.commandPrefix ?? "docker"; }, run: async (args, mode, inner, privateArguments) => {
       signal.throwIfAborted();
-      const result = await adapter.run(args, mode, inner === undefined ? signal : AbortSignal.any([signal, inner]));
+      const result = await adapter.run(args, mode, inner === undefined ? signal : AbortSignal.any([signal, inner]), privateArguments);
       signal.throwIfAborted();
       return result;
     }, runCleanup: (args, mode, inner) => (adapter.runCleanup ?? adapter.run)(args, mode, inner), ...(adapter.runWithInput === undefined ? {} : { runWithInput: (args, input, inner, output, mode) => adapter.runWithInput!(args, input, inner === undefined ? signal : AbortSignal.any([signal, inner]), output, mode) }) },

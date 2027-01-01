@@ -92,6 +92,12 @@ function agentState(
   };
 }
 
+void test("a queue wait in the agent message reaches the Fleet row", () => {
+  const message = { ...agentState("machine-a", "lane", "waiting"), reviewPullRequest: 42, reviewQueueWaiting: true as const };
+  assert.equal(mapAgentStateMessage(message, "live").reviewQueueWaiting, true);
+  assert.equal(mapAgentStateMessage(agentState("machine-a", "lane", "waiting"), "live").reviewQueueWaiting, undefined);
+});
+
 void test("lists a never-connected machine by name and keeps its reason as detail", () => {
   const snapshot = reduceFleetMessage(
     emptySnapshot(),

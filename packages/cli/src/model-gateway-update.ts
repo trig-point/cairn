@@ -547,7 +547,8 @@ export function limited(adapter: ModelGatewayDockerAdapter, clock: AdmissionCloc
     try { return await call(signal === undefined ? limit.signal : AbortSignal.any([signal, limit.signal])); }
     finally { cancel(); }
   };
-  const run: ModelGatewayDockerAdapter["run"] = (argumentsList, outputMode, signal) => withLimit(signal, (limit) => adapter.run(argumentsList, outputMode, limit));
+  const run: ModelGatewayDockerAdapter["run"] = (argumentsList, outputMode, signal, privateArguments) =>
+    withLimit(signal, (limit) => adapter.run(argumentsList, outputMode, limit, privateArguments));
   const syncWsl = (signal?: AbortSignal) => withLimit(signal, async (limit) => adapter.syncWsl?.(limit));
   return Object.create(adapter, { run: { value: run, enumerable: true }, syncWsl: { value: syncWsl, enumerable: true } }) as ModelGatewayDockerAdapter;
 }
@@ -564,10 +565,10 @@ export async function docker(adapter: ModelGatewayDockerAdapter, argumentsList: 
 /** Ctrl+C reaches the Docker client too, so a call it ended is made again. */
 export function survivingSignals(run: Readonly<{ context: Pick<GatewayUpdateContext, "adapter">; signals: MoveRun["signals"] }>): ModelGatewayDockerAdapter {
   const adapter = run.context.adapter;
-  const call: ModelGatewayDockerAdapter["run"] = async (argumentsList, outputMode, signal) => {
+  const call: ModelGatewayDockerAdapter["run"] = async (argumentsList, outputMode, signal, privateArguments) => {
     while (true) {
       const before = run.signals.count;
-      const result = await adapter.run(argumentsList, outputMode, signal);
+      const result = await adapter.run(argumentsList, outputMode, signal, privateArguments);
       // The signal and the client's exit can arrive in either order.
       await new Promise((resolve) => setImmediate(resolve));
       if (result.exitCode === 0 || run.signals.count === before) return result;

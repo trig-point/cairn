@@ -132,6 +132,10 @@ void test("a lane in review counts as idle, and one on a stopped feed as unknown
   );
 });
 
+void test("a lane waiting for a merge batch counts as idle", () => {
+  assert.equal(laneStatus(row("lane", { reviewPullRequest: 42, reviewQueueWaiting: true })), "idle");
+});
+
 const agentId = (digit: number): string => `${String(digit).repeat(8)}-1111-4111-8111-111111111111`;
 
 const groupedRows = [

@@ -46,6 +46,7 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
   Two or three pictures of a calmer page, problems first. Nothing is built before the operator picks one.
 - [x] 3.6 On a narrow screen the Fleet page scrolls only its list, and no empty page follows below it (CAI-7757) (merged: #1405)
 - [ ] 3.7 "Stuck starts" moves from the home page to Settings (CAI-7762)
+- [ ] 3.8 Fleet identifies lanes waiting for a merge batch (CAI-8206)
 
 ## 4. Asks and answers
 
@@ -83,6 +84,7 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
     { "task": "3.3", "ticket": "CAI-4504", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.6", "ticket": "CAI-7757", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.7", "ticket": "CAI-7762", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.8", "ticket": "CAI-8206", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-7148", "noPr": null, "dependsOn": [], "waitsFor": "The operator answers a real ask with a picture, once on a computer and once on a phone.", "complexity": "judgment", "gate": "none" },
     { "task": "5.8", "ticket": "CAI-4570", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator says yes to two test alerts.", "complexity": "mechanical", "gate": "none" }
   ]

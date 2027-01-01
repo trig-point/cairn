@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, UNRECORDED_LAUNCH_VALUE, checkAgentMessageText, fleetParentRefFromWire, fleetParentRefKey, fleetParentRefToWire, resolveFleetParentRef, resolveRelativeAgentSender,
   liveFaultSchema, stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type AgentStateMessage, type FleetAgentsResultMessage, type PromptSender } from "@cairn/contract";
+import { WAITING_FOR_BATCH_WORD } from "@cairn/contract/tracked-work";
 
 import { listedAgents, mayBeAgent, messageRole, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
 import { agentMessageTargetKey, type AgentMessageDelivery, type HeldRoute, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
@@ -134,7 +135,7 @@ function fleetAgentState(message: AgentStateMessage, role: AgentRole | "unknown"
     case "running": return message.background ? "background" : "working";
     case "waiting":
       if (message.activeRun) return "waiting on run";
-      if (message.reviewPullRequest && role === "lane") return "in PR";
+      if (message.reviewPullRequest && role === "lane") return message.reviewQueueWaiting ? WAITING_FOR_BATCH_WORD : "in PR";
       return "idle";
     case "starting":
       if (message.hasWorked) return "running";

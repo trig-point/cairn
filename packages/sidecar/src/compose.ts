@@ -1136,11 +1136,11 @@ function movedMachines(stated: Map<string, HarnessStatusField>, statuses: Readon
 const ownerAccessFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : (owner: string) => readOwnerAccess(vault, owner));
 const readyOwnersFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : () => readReadyOwners(vault));
 /** One reader, so merge, status, keel and map reads share each key's send slot, cooldown and budget. */
-function githubReaderFor(vault: CredentialVault | undefined): GitHubMergeReader | undefined {
+function githubReaderFor(vault: CredentialVault | undefined, diagnostics: (message: unknown) => void): GitHubMergeReader | undefined {
   const access = ownerAccessFor(vault);
   const readyOwners = readyOwnersFor(vault);
   return access === undefined || readyOwners === undefined ? undefined
-    : new GitHubMergeReader({ access, readyOwners, refreshIntervalMs: SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 });
+    : new GitHubMergeReader({ access, readyOwners, diagnostics, refreshIntervalMs: SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 });
 }
 
 const mapSourceFor = (github: GitHubMergeReader | undefined) => (github === undefined ? undefined : githubMapSource(github));
@@ -1414,7 +1414,7 @@ async function composeStartedSidecar(
   const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
   const githubVault = githubAccessVault(cairnStateDirectory);
   const hostUpdateNotice = new HostUpdateNotice(cairnStateDirectory, (error) => diagnostics(error));
-  const github = githubReaderFor(githubVault);
+  const github = githubReaderFor(githubVault, diagnostics);
   const machineReports = new MachineReports({
     path: resolveMachineReportsPath(statePath),
     admittedGeneration: (nodeId) => machineRegistry.admittedGenerations().get(nodeId),
