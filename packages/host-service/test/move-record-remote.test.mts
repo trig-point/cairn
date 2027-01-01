@@ -222,7 +222,7 @@ void test("gateway pair saves both numbered requests and resumes the saved key r
   });
   const { environment, clock, asked } = fixture;
   await askGatewayStep("new", { action: "dispatch", request: RESTART }, environment, { clock });
-  for (const invalid of [{ ...PAIR, receiverKey: undefined }, { ...PAIR, old: PAIR.destination }]) {
+  for (const invalid of [{ phase: PAIR.phase, number: PAIR.number, recordAt: PAIR.recordAt, runStartedAt: PAIR.runStartedAt, old: PAIR.old, destination: PAIR.destination }, { ...PAIR, old: PAIR.destination }]) {
     await assert.rejects(askGatewayStepPair(invalid, "dispatch", environment, { clock }), /pair cannot start/u);
   }
   const stop = new AbortController();
@@ -295,7 +295,7 @@ for (const destination of ["silent", "still cleaning"] as const) void test(`gate
   });
   await askGatewayStepPair(PAIR, "cancel", environment, { clock });
   assert.equal(await readHostGatewaySteps(environment), undefined);
-  assert.deepEqual(asked, []);
+  assert.equal(asked.length, 0);
   await assert.rejects(askGatewayStepPair(PAIR, "dispatch", environment, { clock }), MachineNotReached);
   asked.length = 0;
   const lines: string[] = [];
