@@ -187,3 +187,6 @@ changing" and moves on to the new session.
 Opening an agent that left gives you a page with its name, its machine, "This agent left the fleet:
 <reason>.", its session id, any processes an earlier kill found still running, and a button back to
 the board.
+
+For a harness switch, ending the old agent closes its whole pane with everything in it. If the
+close stays unconfirmed, end the old agent by hand, then check that it ended and release the restart hold.

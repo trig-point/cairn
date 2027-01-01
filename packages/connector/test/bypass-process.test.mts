@@ -279,9 +279,51 @@ void test("the reader keeps launch evidence when the same terminal also has a ha
   });
   held.observe(event, markerOnly, "default");
   await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(held.readingFor("term-1"), undefined, "Muse reads are disabled");
+  held.observe(event, markerOnly, "default", true);
+  await new Promise<void>(resolve => setImmediate(resolve));
   const proof = held.readingFor("term-1");
   assert.deepEqual(proof?.process, LAUNCH_PROCESS);
   assert.ok(proof?.readAtMs !== undefined && proof.readAtMs > 1);
+});
+
+void test("an unreadable Windows Muse hold keeps launch evidence without a generic read", async context => {
+  let now = 0;
+  context.mock.method(performance, "now", () => now);
+  const row = { ...snapshot("term-1", "w1:p1", SESSION), agent: "muse",
+    agent_session: { agent: "muse", source: "herdr:muse", kind: "id", value: SESSION } } as const;
+  const record = bypassRecord({ agentKind: "muse" });
+  let readTable = true;
+  let throwRead = false;
+  let calls = 0;
+  const reader = new AgentProcessReader({
+    readProcessInfo: () => {
+      calls += 1;
+      if (throwRead) return Promise.reject(new Error("pane unavailable"));
+      return Promise.resolve({ shell_pid: 1, foreground_process_group_id: 2, foreground_processes: [{ pid: 2, argv: ["pwsh.exe"] }] });
+    },
+    readStartedAtMs: () => Promise.resolve(LAUNCH_PROCESS.startedAtMs),
+    readWindowsMuseTable: () => Promise.resolve(readTable ? [
+      { kind: "valid", pid: 1, parentPid: 0, startedAtMs: LAUNCH_PROCESS.startedAtMs - 1, basename: "pwsh.exe", state: undefined },
+      { kind: "valid", pid: LAUNCH_PROCESS.pid, parentPid: 1, startedAtMs: LAUNCH_PROCESS.startedAtMs,
+        basename: "muse-bin-fixture.exe", commandLine: "muse-bin-fixture.exe --yolo", state: undefined },
+    ] : []),
+  });
+  reader.observe(list(row), bypassStore([record]), "default", true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const launch = reader.readingFor("term-1");
+  assert.deepEqual(launch, { process: LAUNCH_PROCESS, listedSession: SESSION, bypassLaunch: true });
+  const held = bypassStore([{ ...record, harnessEnd: { id: "switch-fixture", phase: "pending", markedAtMs: 1, children: null,
+    target: { paneId: row.pane_id, terminalId: row.terminal_id, sessionId: SESSION, process: LAUNCH_PROCESS } } }]);
+  readTable = false;
+  for (const fails of [false, true]) {
+    throwRead = fails;
+    now += 2_000;
+    reader.observe(list(row), held, "default", true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(reader.readingFor("term-1"), launch);
+  }
+  assert.equal(calls, 3);
 });
 
 void test("a failed or shell-led read, or a process with no start time, leaves no reading", async () => {

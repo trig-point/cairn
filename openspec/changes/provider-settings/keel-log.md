@@ -183,3 +183,5 @@
 - 2027-01-01 | 10.13 | dependency | split | Waits for abandoned move cleanup in 10.26 and the saved role plan check in 10.28.
 - 2027-01-01 | 12.28 | added | split | Shares the checked secret reader and adds third-source status to reset news.
 - 2027-01-01 | 12.25 | dependency | split | Waits for the shared reader and third-source status in 12.28.
+- 2027-01-01 | 12.29 | added | split | Move post classification and reset notices out of 12.25.
+- 2027-01-01 | 12.26 | dependency | split | Wait for post notices in 12.29.
