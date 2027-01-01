@@ -1999,3 +1999,12 @@ void test("shared MCP refuses both agent inbox tools with the CLI fallback befor
 	assert.deepEqual(ack, {isError: true, text: `[pane-proof-needed] Run cairn agent inbox ack -- --json ${quotedId} from your pane.`});
 	assert.deepEqual(sidecar.connections, []);
 });
+
+void test("agents_not_back_read returns the saved model selection and the late model reason", async context => {
+	const saved = {id: "switch-1", permissionMode: "default", state: "closed", reason: "other-model",
+		launch: {to: {model: "gemini-new", effort: null}, from: {model: "gemini-old", effort: null}, next: "from"}};
+	const listed = {...LISTED, entries: [{...LISTED.entries[0], kind: "gemini", switch: saved}]};
+	const sidecar = await host(context, () => restarts(listed));
+	const {call} = await machine(context, sidecar.port, {});
+	assert.deepEqual(await call(notBack()), {text: JSON.stringify([listed]), isError: false});
+});

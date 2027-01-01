@@ -212,3 +212,13 @@ void test("the start role crosses the feed wire into agent.state", () => {
   assert.ok(event.event === "agent.list");
   assert.equal(mapRawAgentSnapshot(event.agents[0]!, "occurrence-1")?.startedRole, "lane");
 });
+
+void test("a Gemini switch that finds another model names the observed launch", () => {
+  const store = new LaunchRecordStore();
+  store.record(NODE_ID, PANE_ID, { agentName: AGENT_NAME, harness: "gemini", model: "gemini-requested" });
+  const message = mapRawAgentSnapshot(snapshot({ agent: "agy", observed_launch: { source: "observed", model: "gemini-running" },
+    agent_switch: { id: "switch-1", state: "closed", permissionMode: "default", reason: "other-model" } }),
+    "occurrence-1", undefined, undefined, undefined, contextWith(store));
+  assert.deepEqual(message?.modelObservation, { value: "gemini-running", source: "at-start" });
+  assert.equal(message?.agentSwitch?.reason, "other-model");
+});

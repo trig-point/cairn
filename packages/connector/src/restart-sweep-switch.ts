@@ -1,7 +1,7 @@
 import { museInFront } from "./muse-sessions.ts";
 import { museRefusalVerdict } from "./muse-restart.ts";
 import { geminiRefusalVerdict } from "./gemini-restart.ts";
-import { AGENT_SWITCH_REFUSALS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
+import { chosenSwitchModel, AGENT_SWITCH_REFUSALS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { CodexSpeed } from "@cairn/contract";
 import type { ListedPane } from "@cairn/herdr-client";
@@ -29,6 +29,7 @@ export type SwitchStartOptions = Readonly<{
   /** Removes the switch and records the new mode, in one write. */
   complete(switchId: string, launched: SwitchedLaunch): Promise<void>;
   readBirth(pid: number): Promise<ProcessIdentity | undefined>;
+  prepareGeminiSwitch?(snapshot: RawAgentSnapshot, info: unknown, birth: ProcessIdentity, switchId: string): Promise<(() => void) | undefined>;
   /** The switch as the store holds it now. */
   read(switchId: string): Promise<SavedSwitch | undefined>;
   /** One pane as Herdr holds it now; undefined where it has none. */
@@ -298,6 +299,14 @@ export class SwitchStarts {
       progress.look = waited;
       return;
     }
+    if (record.agentKind === "gemini" && saved.launch !== undefined) {
+      const stage = await this.sweep.switches.prepareGeminiSwitch?.(listed, info, birth, saved.id);
+      if (stage !== undefined) {
+        const current = await this.sweep.processInfo(pane.paneId);
+        if (agentProcessId(current) !== birth.pid || (await this.sweep.switches.readBirth(birth.pid))?.startedAtMs !== birth.startedAtMs) return;
+        stage();
+      }
+    }
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
     await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
@@ -337,7 +346,7 @@ export class SwitchStarts {
     }
     if (kind !== "gemini" || saved.launch === undefined) return true;
     const runs = argv === undefined ? undefined : geminiPair(geminiLaunch(argv));
-    if (runs !== undefined && sameGeminiPair(runs, saved.launch.to)) return true;
+    if (runs !== undefined && sameGeminiPair(runs, chosenSwitchModel(saved.launch))) return true;
     await this.close(saved, "other-model");
     return false;
   }
@@ -436,7 +445,7 @@ export class SwitchStarts {
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
         ...(claude ? namedMode(saved) : {}),
-        ...(saved.launch === undefined ? {} : { launch: saved.launch.to }),
+        ...(saved.launch === undefined ? {} : { launch: chosenSwitchModel(saved.launch), ...(saved.launch.next === "from" ? { returningModel: true as const } : {}) }),
         ...(saved.codexSpeed === undefined ? {} : { codexSpeed: saved.codexSpeed, ownLogin: true as const }),
         ...(saved.agentRole === undefined ? {} : { agentRole: saved.agentRole }),
         ...way,

@@ -217,12 +217,15 @@ export async function readGeminiSessionVersion(
 
 export async function readGeminiSessionLaunch(
   target: GeminiSessionLaunchTarget,
-  options: Readonly<{ geminiHome: string; tailBytes?: number }>,
-): Promise<SettingsLaunch> {
+  options: Readonly<{ geminiHome: string; tailBytes?: number; includeAnswerTime?: true }>,
+): Promise<SettingsLaunch & Readonly<{ answerAtMs?: number }>> {
   const lines = await sessionTail(target, options);
-  const created = newestGeminiPlannerRecord(lines)?.created_at;
+  const record = newestGeminiPlannerRecord(lines);
+  const created = record?.created_at;
   const older = target.sinceMs !== undefined && typeof created === "string" && Date.parse(created) < target.sinceMs;
-  return older ? {} : newestGeminiPlannerLaunch(lines);
+  if (older) return {};
+  const answerAtMs = options.includeAnswerTime === true && typeof created === "string" ? Date.parse(created) : Number.NaN;
+  return { ...parseGeminiModelAndEffort(record?.model), ...(Number.isNaN(answerAtMs) ? {} : { answerAtMs }) };
 }
 
 /** The newest answer's model and when it was given; undefined where either is unread. */
@@ -259,10 +262,6 @@ async function sessionTail(
   } finally {
     await fileHandle.close();
   }
-}
-
-function newestGeminiPlannerLaunch(lines: readonly string[]): SettingsLaunch {
-  return parseGeminiModelAndEffort(newestGeminiPlannerRecord(lines)?.model);
 }
 
 /** Walks back from the last line for the newest PLANNER_RESPONSE model record. */

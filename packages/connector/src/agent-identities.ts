@@ -1,4 +1,4 @@
-import { managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute } from "@cairn/contract/fleet";
+import { chosenSwitchModel, managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute } from "@cairn/contract/fleet";
 import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -656,7 +656,7 @@ export type SwitchedLaunch = Readonly<{ paneId: string; terminalId: string; proc
 /** A confirmed model switch's pair replaces the record's, effort and all. */
 function switchedSettings(settings: SavedLaunchSettings | undefined, launch: SavedSwitch["launch"]) {
   if (launch === undefined) return settings;
-  const { model, effort } = launch.to;
+  const { model, effort } = chosenSwitchModel(launch);
   return { ...(settings === undefined ? {} : without(settings, "model", "effort", "effortAuto")), model,
     ...(effort === null ? {} : { effort }) };
 }

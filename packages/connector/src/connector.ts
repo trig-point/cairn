@@ -1217,6 +1217,8 @@ export class FleetConnector {
     const switches = updateSwitch === undefined || completeSwitch === undefined || processReader === undefined ? undefined : {
       update: async (switchId: string, change: Parameters<typeof updateSwitch>[1]) => await updateSwitch(switchId, change),
       complete: async (switchId: string, launched: Parameters<typeof completeSwitch>[1]) => await completeSwitch(switchId, launched),
+      prepareGeminiSwitch: async (...args: Parameters<LaunchReadback["prepareGeminiSwitch"]>) =>
+        await this.options.launchReadback?.prepareGeminiSwitch(...args),
       readBirth: async (pid: number) => await processReader.readBirth(pid),
       read: async (switchId: string) => {
         const store = await identities.port.read();

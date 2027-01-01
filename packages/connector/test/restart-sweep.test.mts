@@ -2887,3 +2887,31 @@ void test("a rapid Muse resume can commit before the second list confirms the ol
   await made.list([shellPane()], [{ ...agent(1), agent: "muse", agent_session: tuple }]);
   assert.equal((await made.stored()).switch, undefined);
 });
+
+void test("a retry of the old Gemini model finds either late process before typing", async (context) => {
+  const tuple = { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) };
+  const launch = { to: { model: "gemini-4-neon", effort: "high" },
+    from: { model: "gemini-4-neon", effort: "low" }, next: "from" } as const;
+  for (const [effort, reason] of [["high", "other-model"], ["low", undefined]] as const) {
+    const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini", tuple });
+    const made = await switchRig(context, goneSwitch({ state: "waiting", permissionMode: "default", launch }),
+      { geminiBack: () => Promise.resolve(true), geminiHeld: () => Promise.resolve(true) }, [gemini]);
+    made.state.processes.set("w1:p1", { shell_pid: 10, foreground_process_group_id: 20,
+      foreground_processes: [{ pid: 20, argv: ["agy", "--conversation", sessionOf(1), "--model", `gemini-4-neon-${effort}`] }] });
+    await made.list([shellPane()], [{ ...agent(1, "new-1"), agent: "agy", agent_session: tuple }]);
+    const stored = await made.stored();
+    assert.deepEqual([stored.switch?.reason, made.state.started], [reason, []]);
+    if (reason === undefined) assert.equal(stored.launchSettings?.effort, "low");
+    else assert.deepEqual((await made.sweep.answer()).entries?.[0]?.switch, { id: "switch-1", permissionMode: "default",
+      state: "closed", reason, launch });
+  }
+});
+
+void test("a stopped Gemini switch retries with the saved old pair", async (context) => {
+  const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) } });
+  const launch = { to: { model: "gemini-new", effort: null }, from: { model: "gemini-old", effort: null }, next: "from" } as const;
+  const made = await switchRig(context, goneSwitch({ launch, permissionMode: "default" }), {}, [gemini]);
+  await made.list([shellPane()]);
+  assert.deepEqual(made.state.started.map(({ launch: pair, returningModel }) => [pair, returningModel]), [[launch.from, true]]);
+});

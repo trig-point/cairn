@@ -2828,6 +2828,7 @@ export type AgentRestartsRequestMessage = {
   dismiss?: string | undefined;
   switchId?: string | undefined;
   switchStep?: "start" | "cancel" | undefined;
+  next?: "to" | "from" | undefined;
 };
 
 export type AgentSessionsListMessage = {
@@ -3832,6 +3833,7 @@ export type AgentStateMessage = {
         model: string;
         effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
       } | undefined;
+      next?: "to" | "from" | undefined;
     } | undefined;
     forRole?: true | undefined;
     codexSpeed?: "default" | "priority" | undefined;
@@ -4191,6 +4193,7 @@ export type AgentRestartsResultMessage = {
             model: string;
             effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
           } | undefined;
+          next?: "to" | "from" | undefined;
         } | undefined;
         forRole?: true | undefined;
         codexSpeed?: "default" | "priority" | undefined;

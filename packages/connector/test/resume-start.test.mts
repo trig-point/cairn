@@ -4582,3 +4582,17 @@ void test("a later Codex speed change takes precedence over the saved launch", a
   const args = harness.daemon.starts[0]?.args as string[];
   assert.deepEqual(args.filter(argument => argument.startsWith("service_tier=")), ["service_tier=default"]);
 });
+
+void test("returning to a previous Gemini model skips the gateway model list", async (context) => {
+  const harness = await world(context, { trustWorkspace: true });
+  harness.daemon.cwd = harness.directory;
+  const routes = harness.executor as unknown as Record<"checkStartRoute" | "asksGeminiGateway", () => unknown>;
+  context.mock.method(routes, "checkStartRoute", () => Promise.resolve({ accepted: true, flags: [],
+    managedRoute: { label: "Gemini gateway", revision: "fixture" } }));
+  context.mock.method(routes, "asksGeminiGateway", () => true);
+  const target = { ...restoreTarget(harness.directory), kind: "gemini", sessionId: SESSION, switchId: "switch-1",
+    launch: { model: "gemini-previous", effort: null }, unasked: true, stillFree: () => Promise.resolve(true) } as const;
+  await assert.rejects(harness.resume(target, 0), /Gemini is not served by the gateway/u);
+  await harness.resume({ ...target, returningModel: true }, 0);
+  assert.ok(harness.daemon.starts[0]?.args.includes("gemini-previous"));
+});

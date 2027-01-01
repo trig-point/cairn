@@ -7269,7 +7269,7 @@ export class ActionExecutor {
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
     const launchFlags = buildLaunchFlags(request.payload);
     if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
-    await this.requireInstalledGatewayModel(requireGatewayModel(asksGateway, launchFlags.flags));
+    if (local?.returningModel !== true) await this.requireInstalledGatewayModel(requireGatewayModel(asksGateway, launchFlags.flags));
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);

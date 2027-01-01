@@ -1069,3 +1069,19 @@ void test("Codex speed save refuses unsafe input and unread, unchanged or alread
   await assert.rejects(runAgentSwitch({ ...target, switchId: "other-switch", codexSpeed: "priority" }, deps),
     { message: new RegExp(AGENT_SWITCH_REFUSALS.open, "u") });
 });
+
+void test("Start can select the old saved model only when it is known", async (context) => {
+  for (const known of [true, false]) {
+    const { deps } = await scratch(context, { ...geminiProcess(...(known ? ["--model", "gemini-4-neon-low"] : [])), model: quiet });
+    const { switch: saved } = await runAgentSwitch(modelSave, deps);
+    await deps.identities.updateSwitch!(saved.id, current => ({ ...current, state: "stopped", goneAtMs: 10 }));
+    const start = { step: "start", switchId: saved.id, next: "from" } as const;
+    if (!known) {
+      await assert.rejects(runAgentSwitch(start, deps), /Previous model unknown/u);
+      continue;
+    }
+    const { switch: started } = await runAgentSwitch(start, deps);
+    assert.equal(started.state, "starting");
+    assert.deepEqual(started.launch, { ...saved.launch, next: "from" });
+  }
+});
