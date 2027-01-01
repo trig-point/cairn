@@ -217,8 +217,10 @@ void test("Compact shows a refused start and disables itself on a machine withou
     await page.getByText("Agent is busy", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Compact anyway" }).count(), 0);
     await story.evaluate((mounted) => mounted.withdrawCompact());
-    await page.getByText("Update Cairn on that machine").waitFor();
-    assert.equal(await compact.isDisabled(), true);
+    await compact.and(page.locator(":disabled")).waitFor();
+    assert.equal(await compact.getAttribute("title"), "Update Cairn on that machine");
+    assert.equal(await compact.getAttribute("aria-description"), "Update Cairn on that machine");
+    assert.equal(await page.getByRole("status").filter({ hasText: "Update Cairn on that machine" }).count(), 0);
     assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["start"]);
   });
 });

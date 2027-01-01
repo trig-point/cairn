@@ -56,7 +56,7 @@ function compactPresentation(press: PressReading, request: RequestState | undefi
   const compactOff = compact?.kind !== "available" || compactPending || startingConversation || (!compactRunning && busy);
   const retry = press.step === "ended" && press.reason !== undefined && ENDINGS[press.reason].retry
     && (request?.kind !== "unknown" || request.reading.reason !== press.reason);
-  const notice = [compactStatus(press), requestNotice, unavailable].filter(Boolean).join(" · ");
+  const notice = [compactStatus(press), requestNotice].filter(Boolean).join(" · ");
   return { compactPending, compactRunning, unavailable, compactOff, retry, notice };
 }
 
@@ -112,7 +112,8 @@ export function AgentCommandControls({ actions, compact, press, disabled, asking
   return (
     <div className="ms-1 flex shrink-0 items-center gap-1 in-data-[agent-header-compact]:hidden" ref={row} tabIndex={-1}>
       {compact === undefined ? null : (
-        <Button data-touch-exempt="agent-header" disabled={compactOff} title={unavailable}
+        <Button data-touch-exempt="agent-header" disabled={compactOff} title={unavailable} aria-description={unavailable}
+          className="disabled:pointer-events-auto"
           onClick={() => { void requestCompact(compactRunning ? "cancel" : "start"); }} type="button" variant="outline">
           {compactRunning ? "Cancel Compact" : "Compact"}
         </Button>
