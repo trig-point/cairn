@@ -1097,10 +1097,10 @@ void test("Muse saves the foreground Muse process and refuses a redundant permis
   assert.deepEqual(read.records[0]?.switch?.process, { pid: 12, startedAtMs: 100 });
 });
 
-const harnessTarget = {
-  cairnAgentId: "ca0c970f-0049-4166-9387-b629c3ea3a7f", switchId: "c56db456-337f-48ce-b48c-d4df25bfd661", paneId: save.paneId, terminalId: save.terminalId,
-  sessionId: save.sessionId, process: { pid: 11, startedAtMs: 100 },
-};
+const harnessOccurrence = { paneId: save.paneId, terminalId: save.terminalId, sessionId: save.sessionId,
+  process: { pid: 11, startedAtMs: 100 } };
+const harnessTarget = { ...harnessOccurrence,
+  cairnAgentId: "ca0c970f-0049-4166-9387-b629c3ea3a7f", switchId: "c56db456-337f-48ce-b48c-d4df25bfd661" };
 
 async function recordHarnessTarget(path: string, kind = "claude") {
   const record = {
@@ -1169,11 +1169,7 @@ void test("harness end follows one process occurrence through its guarded close 
     let writes = 0;
     let lists = 0;
     const lost = new Error("close reply lost");
-    const read = async () => {
-      const store = await readAgentIdentities(path);
-      assert.ok(store.kind === "ok" && store.records[0] !== undefined);
-      return store.records[0];
-    };
+    const read = () => readHarnessRecord(path);
     const deps = () => ({
       read: () => readAgentIdentities(path),
       update: (id: string, change: Parameters<typeof updateHarnessEnd>[2]) => updateHarnessEnd(path, id, change),
@@ -1208,8 +1204,8 @@ void test("harness end follows one process occurrence through its guarded close 
     const check = () => endHarnessAgent({ ...close, step: "check" }, deps());
     const cancel = () => endHarnessAgent({ ...close, step: "cancel" }, deps());
     if (scenario === "restart-before") {
-      const { cairnAgentId, switchId, step: _step, ...target } = close;
-      await updateHarnessEnd(path, cairnAgentId, () => ({ target, id: switchId, phase: "prepared", markedAtMs: 1_000, children: null }));
+      await updateHarnessEnd(path, close.cairnAgentId,
+        () => ({ target: harnessOccurrence, id: close.switchId, phase: "prepared", markedAtMs: 1_000, children: null }));
       assert.equal((await read()).harnessEnd?.phase, "prepared");
       assert.deepEqual(await cancel(), { kind: "cancelled" });
       assert.equal(holdsHarnessRestart(await read()), false);
