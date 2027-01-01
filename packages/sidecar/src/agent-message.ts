@@ -582,7 +582,7 @@ export function reportInbox(options: InboxRouting & { inbox: Pick<ReturnType<typ
 }
 const inboxId = (scope: string, id: string): string => roleFaultAskId([scope, id]).replace(/^(?<first>........-....-).(?<middle>...-)./u, "$<first>5$<middle>8");
 const hostSender = (node: string): AgentRoleRef => ({ kind: "cairn", node, value: NOTICE_SENDER });
-function postHostNotice(inbox: InboxRouting["inbox"], owner: AgentMessageInbox, sender: AgentRoleRef, id: string, text: string, delivery?: NoticeDelivery) {
+export function postHostNotice(inbox: InboxRouting["inbox"], owner: AgentMessageInbox, sender: AgentRoleRef, id: string, text: string, delivery?: NoticeDelivery) {
   if (owner.kind === "director") return inbox.postMessage({ id, sender, name: "Cairn", machine: sender.node, text, hostNotice: true });
   if (typeof delivery === "object" && "noticeKind" in delivery) return inbox.hostInbox.upsertNotice({ ref: owner.ref }, { ...delivery, text });
   return inbox.hostInbox.appendNotice({ ref: owner.ref }, { id, box: delivery === "orchestrators" ? delivery : "lanes", subject: sender, text });
