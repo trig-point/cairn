@@ -549,7 +549,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [ ] 12.27 Usage says when no Google account can serve a Gemini model, and until when (CAI-8244)
 
-- [ ] 12.29 Send reset notices from the Codex and Antigravity leads (CAI-8287)
+- [x] 12.29 Send reset notices from the Codex and Antigravity leads (CAI-8287)
 
   Starts after 12.25.
 

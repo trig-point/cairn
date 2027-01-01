@@ -1108,6 +1108,27 @@ void test("SocialData omits absent settings and rechecks a refused key with an o
   assert.equal(requests.length, 2);
 });
 
+void test("SocialData saves partial reads and retries delivery across restart", async context => {
+  const { state, notices, requests, openNews } = await resetPostsFixture(context);
+  const id = idAt(state.now - 1_000);
+  state.allow = false;
+  state.posts = () => requests.length === 1 ? postPage([postRow(id)], "more") : new Response(null, { status: 500 });
+  const first = openNews();
+  await first.poll();
+  assert.equal(first.read()?.posts, "incomplete");
+  assert.equal(requests[1]?.searchParams.get("cursor"), "more");
+  assert.equal(notices.size, 0);
+  first.close();
+  state.now += 4 * postsHour;
+  state.allow = true;
+  const restarted = openNews();
+  await restarted.poll();
+  assert.equal(restarted.read()?.posts, "unread");
+  assert.equal(requests[0]?.searchParams.get("query"), requests[2]?.searchParams.get("query"));
+  assert.match([...notices.values()][0] ?? "", /@thsottiaux mentioned a reset\./u);
+  assert.equal(notices.size, 1);
+});
+
 void test("SocialData bounds pages and validates rows before filtering reset text", async context => {
   for (const [mode, expected, count] of [
     ["limit", "incomplete", 5], ["repeat", "incomplete", 2], ["duplicates", "read", 3],
@@ -1131,8 +1152,100 @@ void test("SocialData bounds pages and validates rows before filtering reset tex
     await news.poll();
     assert.equal(news.read()?.posts, expected, mode);
     assert.equal(requests.length, count, mode);
-    assert.equal(notices.size, 0, mode);
+    assert.equal(notices.size, mode === "duplicates" ? 1 : 0, mode);
   }
+});
+
+void test("SocialData mentions the right product and leaves account drop notices alone", async context => {
+  for (const [id, author, product] of [
+    ["2137657618319728735", "_mohansolo", "Gemini"], ["2065159034869830019", "_anshulr", "Gemini"],
+    [idAt(Date.parse(observedAt)), "thsottiaux", "Codex"],
+  ]) {
+    const time = Number((BigInt(id!) >> 22n) + postEpoch);
+    const { state, openNews, notices, requests, key, errors, inspect } = await resetPostsFixture(context, time - postsHour);
+    const news = openNews();
+    await news.poll();
+    state.now = time;
+    state.used = 0;
+    state.posts = () => postPage([postRow(id!, "New RESET policy\n", author!.toUpperCase())]);
+    await news.poll();
+    assert.equal(notices.size, 1, product);
+    assert.match([...notices.keys()][0]!, new RegExp(`^${product!.toLowerCase()}:posted:post:`));
+    assert.ok([...notices.values()][0]?.startsWith(`@${author} mentioned a reset.`));
+    state.now += postsHour;
+    state.posts = () => new Response(key, { status: 402 });
+    await news.poll();
+    assert.equal(news.read()?.posts, "unpaid");
+    assert.ok([...notices.values()].some(text => text.startsWith("Codex looks like a reset, no site reports it.")));
+    assert.ok(!JSON.stringify([news.read(), [...notices], errors, requests, inspect("SELECT * FROM source_status")]).includes(key));
+  }
+});
+
+void test("SocialData joins stored SI numeric aliases and lets landed text update a mention", async context => {
+  for (const firstSource of ["si", "posts"] as const) {
+    const { state, notices, openNews } = await resetPostsFixture(context);
+    const id = idAt(state.now);
+    const first = openNews();
+    if (firstSource === "si") state.watch = id;
+    else state.posts = () => postPage([postRow(id)]);
+    await first.poll();
+    assert.equal(notices.size, 1);
+    const incident = [...notices.keys()][0]!;
+    first.close();
+    state.now += postsHour;
+    const second = openNews();
+    if (firstSource === "si") state.posts = () => postPage([postRow(id)]);
+    else state.landed = id;
+    await second.poll();
+    assert.deepEqual([...notices.keys()], [incident]);
+    assert.match(notices.get(incident)!, firstSource === "si" ? /reset announced/u : /reset reported/u);
+  }
+});
+
+void test("SocialData does not take a landed report from its account drop", async context => {
+  for (const mentionFirst of [true, false]) {
+    const { state, notices, openNews } = await resetPostsFixture(context);
+    const news = openNews();
+    const id = idAt(state.now + 1);
+    if (mentionFirst) state.posts = () => postPage([postRow(id)]);
+    await news.poll();
+    state.used = 0;
+    state.now += postsHour;
+    await news.poll();
+    state.landed = id;
+    state.now += postsHour;
+    await news.poll();
+    assert.equal(notices.size, mentionFirst ? 2 : 1);
+    assert.ok([...notices.values()].some(text => text.startsWith("Codex reset landed.")));
+    if (!mentionFirst) {
+      const before = [...notices];
+      state.posts = () => postPage([postRow(id)]);
+      state.now += postsHour;
+      await news.poll();
+      assert.deepEqual([...notices], before);
+    }
+  }
+});
+
+void test("SocialData leaves independently reported announcements and landings in place", async context => {
+  const { state, notices, openNews } = await resetPostsFixture(context);
+  const news = openNews();
+  const id = idAt(state.now);
+  state.watch = id;
+  await news.poll();
+  const announcement = [...notices.keys()][0]!;
+  state.now += postsHour + 1;
+  state.landed = id;
+  await news.poll();
+  state.now += postsHour;
+  state.posts = () => postPage([postRow(id)]);
+  await news.poll();
+  const before = [...notices];
+  assert.equal(before.length, 2);
+  assert.match(notices.get(announcement)!, /reset announced/u);
+  state.now += postsHour;
+  await news.poll();
+  assert.deepEqual([...notices], before);
 });
 
 void test("SocialData restores status before polling and discards broken stored readings", async context => {
@@ -1142,6 +1255,7 @@ void test("SocialData restores status before polling and discards broken stored 
   await first.poll();
   assert.equal(first.read()?.posts, "unpaid");
   first.close();
+  inspect("UPDATE source_status SET data = json_remove(data, '$.events') WHERE id = 'posts' RETURNING id");
   const restarted = openNews();
   const restoring = restarted.poll();
   assert.equal(restarted.read()?.posts, "unpaid");
