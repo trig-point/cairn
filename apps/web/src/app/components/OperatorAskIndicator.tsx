@@ -40,7 +40,7 @@ export function OperatorAskIndicator({ connecting, pinned = false, transport }: 
   const quiet = recovering || (dropped && transport?.noticeDelay === "waiting");
   const openAsks = dropped ? held.current?.asks : reading;
   const unreadAnswers = dropped ? held.current?.answers ?? 0 : answerReading;
-  const unknown = dropped && !quiet ? <p className="fixed end-2 top-24 z-20 m-0 bg-bg px-2 text-step--1 text-ink-2" data-operator-asks="unknown" role="status">Operator asks unknown</p> : null;
+  const unknown = dropped && !quiet ? <p className="pointer-events-none fixed end-2 top-24 z-20 m-0 bg-bg px-2 text-step--1 text-ink-2" data-operator-asks="unknown" role="status">Operator asks unknown</p> : null;
   if (openAsks === "unavailable") {
     if (connecting) return null;
     return <p className={`${rowClassName} m-0 text-ink-2`} data-operator-asks="unknown" role="status" {...pinnedMark}>Operator asks unknown</p>;

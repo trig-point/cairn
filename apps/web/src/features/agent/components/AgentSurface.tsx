@@ -1095,6 +1095,10 @@ function useShowBoxForImage(boxHidden: boolean, onShowBox: () => void, formRef: 
 
 const carriedPromptRoute = (route: string): true | undefined => (route === "prompt" ? true : undefined);
 
+function composerFieldState(disabled: boolean, preserveSelection: boolean) {
+  return { disabled: disabled && !preserveSelection, readOnly: disabled && preserveSelection };
+}
+
 function PromptInput({
   preserveSelection = false,
   pageRef,
@@ -1309,8 +1313,7 @@ function PromptInput({
     onPaste: images.onPaste,
     placeholder,
     role: "combobox",
-    disabled: promptIsDisabled && !preserveSelection,
-    readOnly: promptIsDisabled && preserveSelection,
+    ...composerFieldState(promptIsDisabled, preserveSelection),
   } as const;
   const actionButton = (
     <PromptDeliveryButtons
@@ -1503,6 +1506,10 @@ function KeyboardNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.
   );
 }
 
+function inputReadingForDisplay(agent: AgentRow, hidden: boolean | undefined): React.JSX.Element | null {
+  return hidden === true && agent.inputUnknownReason === "inference-unavailable" ? null : <InputReadingNotice agent={agent} />;
+}
+
 function TerminalConnectionNotice({ terminal, disabled = false }: { terminal: SurfaceTerminal; disabled?: boolean | undefined }): React.JSX.Element {
   // Before the early return: a pane that flips to not connected and back must call the same hooks.
   const compact = useLayoutRange() !== "desktop";
@@ -1569,7 +1576,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
   return (
     <div className={`${props.phone ? `${PHONE_NOTICES} ${EMPTY_GIVES_WAY}` : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
       aria-label="Agent notices" role="region" data-agent-notices="" ref={props.targetRef} tabIndex={props.phone ? 0 : undefined}>
-      {props.hideConnectionNotices === true && agent.inputUnknownReason === "inference-unavailable" ? null : <InputReadingNotice agent={agent} />}
+      {inputReadingForDisplay(agent, props.hideConnectionNotices)}
       <span data-send-outcome-line="" data-outcome="" role="status" className="text-caution" title={sendOutcome === null ? undefined : [sendOutcome.text, sendOutcome.detail].filter((part) => part !== null).join(": ")}>
         {sendOutcome?.text}
       </span>
@@ -1629,6 +1636,16 @@ function useBoxPlace(hasChat: boolean, view: string, showPrompt: boolean): { box
 /** The place is kept while there is nothing to stop, so the header row never grows or shrinks for it. */
 function headerStop(boxHidden: boolean, visible: boolean, pendingCount: number, press: (() => boolean) | undefined): { visible: boolean; pending: boolean; press: typeof press } | undefined {
   return boxHidden && press !== undefined ? { visible, pending: pendingCount > 0, press } : undefined;
+}
+
+function useShownTerminal(terminal: SurfaceTerminal, hidden: boolean | undefined): SurfaceTerminal {
+  const shown = useRef(terminal);
+  useLayoutEffect(() => { if (hidden !== true) shown.current = terminal; });
+  return hidden === true ? shown.current : terminal;
+}
+
+function preserveSelectionDuringReconnect(preserve: boolean | undefined, lease: LeaseState | undefined): boolean {
+  return preserve === true || heldLeaseReconnecting(lease);
 }
 
 export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
@@ -1706,17 +1723,15 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
         ? terminal.keyboardRefusalReason ?? null
         : null,
   };
-  const shownTerminal = useRef(effectiveTerminal);
-  useLayoutEffect(() => {
-    if (props.hideConnectionNotices !== true) shownTerminal.current = effectiveTerminal;
-  });
+  const shownTerminal = useShownTerminal(effectiveTerminal, props.hideConnectionNotices);
+  const preserveSelection = preserveSelectionDuringReconnect(props.preserveComposerSelection, leaseState);
 
   const { rowNotice, sentInComposer } = useSendNoticeSlots(sends, { phone, showPrompt: boxShown });
 
   const answerDraft = useAnswerDraft(agent, question, answerRecord);
   const [noticeTarget, setNoticeTarget] = useState<HTMLDivElement | null>(null);
   // The phone's row and the header's line have a fixed height, so a notice that comes or goes cannot refit the terminal.
-  const notices = <SurfaceNotices {...props} terminal={props.hideConnectionNotices === true ? shownTerminal.current : effectiveTerminal} sendOutcome={rowNotice} phone={phone} targetRef={setNoticeTarget} />;
+  const notices = <SurfaceNotices {...props} terminal={shownTerminal} sendOutcome={rowNotice} phone={phone} targetRef={setNoticeTarget} />;
   const terminalFrame = (
     <TerminalFrame
       {...effectiveTerminal}
@@ -1729,7 +1744,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   );
   const promptInput = showPrompt ? (
     <PromptInput
-      preserveSelection={props.preserveComposerSelection === true || heldLeaseReconnecting(leaseState)}
+      preserveSelection={preserveSelection}
       draft={composerDraft}
       pageRef={pageRef}
       noticeTarget={noticeTarget}
@@ -1847,7 +1862,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
           />
           {answer === null ? null : (
             <SurfaceAnswer answer={answer} draft={answerDraft} className={classes.question} phone={phone} noticeTarget={noticeTarget}
-              preserveSelection={props.preserveComposerSelection === true || heldLeaseReconnecting(leaseState)} hideConnectionNotice={props.hideConnectionNotices} />
+              preserveSelection={preserveSelection} hideConnectionNotice={props.hideConnectionNotices} />
           )}
         </div>
         <div className={classes.columns} data-agent-surface-columns>

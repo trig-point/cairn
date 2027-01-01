@@ -12,6 +12,7 @@
 
 .cairn-transport-notice {
   position: absolute;
+  pointer-events: none;
   z-index: 20;
   top: 3.75rem;
   right: var(--spacing-2);
@@ -19,6 +20,8 @@
   padding: var(--spacing-1) var(--spacing-2);
   background: var(--color-bg);
 }
+
+[data-layout-range]:not([data-layout-range="phone"]) .cairn-transport-notice { top: var(--spacing-2); }
 
 .cairn-app-bar__home {
   display: inline-flex;
