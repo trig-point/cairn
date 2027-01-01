@@ -334,7 +334,8 @@ void test("cleanup archives the old gateway's done plan with a stale record", sk
   const archive = `${plan.savedPath}.${entry.number}`, lines: string[] = [];
   const cleanup = moveCommand(fixture, lines).bind(undefined, "--cleanup-gateways");
   await writeFile(archive, "existing archive");
-  assert.equal(await cleanup(), 1);
+  assert.equal(await cleanup(), 1, lines.join("\n"));
+  assert.ok(lines.at(-1)?.includes(archive));
   assert.equal(await readFile(archive, "utf8"), "existing archive");
   await rm(archive);
   assert.equal(await cleanup(), 0);
