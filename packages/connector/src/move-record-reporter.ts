@@ -1,12 +1,14 @@
+import { GatewayPrepareRefusal } from "./gateway-prepare-child.ts";
 import { isDeepStrictEqual } from "node:util";
 import { MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
+import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
+import { CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols, type EndedMove, type MachineCredential } from "@cairn/contract/fleet";
-import { gatewayStepGrantSchema, permitsGatewayStep, type GatewayStepRequest, type GatewayStepResult, MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
+import { GATEWAY_STEP_LIMIT_MILLISECONDS, gatewayRestartPath, readGatewayRestart, gatewayStepGrantSchema, isGatewayPrepare, permitsGatewayStep, type GatewayPrepareFacts, type GatewayStepCall, type GatewayRestartState, type GatewayStepRequest, type GatewayStepResult, MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import { followRecord, readRecordEntries, readRunningMove, saveRecordCopy } from "@cairn/contract/host-record";
 import { followEndedMove } from "@cairn/contract/program-run";
-import { describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock, withMoveRecordSave } from "@cairn/host-service";
+import { createWindowsConfigWriteOperations, describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock, withMoveRecordSave } from "@cairn/host-service";
 
 import { createMoveReceiver } from "@cairn/host-service/move-transfer";
 
@@ -79,52 +81,127 @@ export function createMoveRecordReporter(environment: ConfigEnvironment) {
   };
 }
 
-type GatewayStepHandler = (request: GatewayStepRequest, signal: AbortSignal) => Promise<void>;
-const GATEWAY_STEP_LIMIT_MILLISECONDS = 30 * 60_000;
+type ReconcileRestart = (attempt: GatewayRestartState["attempt"],
+  action: "inspect" | "cancel") => Promise<"busy" | "queued" | "settled">;
+type GatewayStepHandler = (request: GatewayStepRequest, signal: AbortSignal) => Promise<void | "detached" | GatewayPrepareFacts>;
 
-function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined) {
-  let job: { request: GatewayStepRequest; result: GatewayStepResult } | undefined;
+async function confirmGatewayRestart(environment: ConfigEnvironment, replaced: boolean, controlConnected: () => boolean, expiresAt: number): Promise<GatewayStepResult> {
+  if (!replaced || !controlConnected()) return Date.now() < expiresAt ? { status: "running" }
+    : { status: "failed", reason: "The replacement connector did not reconnect in time." };
+  const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
+  await confirmConfigFileSurvives(gatewayRestartPath(environment), writes);
+  return { status: controlConnected() ? "done" : "running" };
+}
+
+export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined, connector: string | undefined, controlConnected: () => boolean, reconcile?: ReconcileRestart, clock = systemRetryClock, log?: (message: string) => void) {
+  type Job = { request: GatewayStepRequest; result: GatewayStepResult; facts?: GatewayPrepareFacts; stop: AbortController };
+  let job: Job | undefined;
+  let lastPrepareFailure: { request: GatewayStepRequest; detail: string } | undefined;
+  function answerError(request: GatewayStepRequest | undefined, error: unknown): string {
+    if (request === undefined || !isGatewayPrepare(request.step)) return reason(error);
+    const detail = error instanceof Error && error.cause !== undefined ? `${reason(error)} Cause: ${reason(error.cause)}` : reason(error);
+    if (lastPrepareFailure?.detail !== detail || !isDeepStrictEqual(lastPrepareFailure.request, request)) {
+      lastPrepareFailure = { request, detail };
+      log?.(detail);
+    }
+    return error instanceof GatewayPrepareRefusal ? reason(error) : "The gateway prepare failed. Check the connector log on that machine.";
+  }
   async function permitted(request: GatewayStepRequest): Promise<boolean> {
     return !lifetime.aborted && permitsGatewayStep(request, nodeId, await readRecordEntries(environment));
   }
+  let inspection: Promise<"busy" | "queued" | "settled"> | undefined;
+  async function inspectRestart(attempt: GatewayRestartState["attempt"], remainingMilliseconds: number) {
+    if (reconcile === undefined) return undefined;
+    const budget = Math.min(CONNECT_RETRY_BUDGET_MILLISECONDS / 2, remainingMilliseconds - 1_000);
+    if (budget <= 0) return undefined;
+    inspection ??= reconcile(attempt, "inspect").finally(() => { inspection = undefined; });
+    const timer = new AbortController();
+    try {
+      return await Promise.race([inspection, clock.wait(budget, timer.signal).then(() => undefined)]);
+    } finally { timer.abort(); }
+  }
+  async function restartAnswer({ request, action }: GatewayStepCall, admitted: boolean, remainingMilliseconds: number): Promise<GatewayStepResult | undefined> {
+    if (connector === undefined || (!admitted && action !== "cancel")) return undefined;
+    let saved = await readGatewayRestart(environment);
+    if (saved === undefined) return undefined;
+    const matches = isDeepStrictEqual(saved.attempt.request, request);
+    if (!admitted && !matches) return undefined;
+    if (saved.result.status === "running" && reconcile !== undefined) {
+      if (matches && action === "cancel") return { status: "ready" };
+      if (await inspectRestart(saved.attempt, remainingMilliseconds) === "settled") saved = await readGatewayRestart(environment);
+    }
+    return restartResult(request, saved);
+  }
+  function restartResult(request: GatewayStepRequest, saved: GatewayRestartState | undefined): GatewayStepResult | Promise<GatewayStepResult> | undefined {
+    if (saved === undefined) return undefined;
+    const previous = saved.attempt.request;
+    if (isDeepStrictEqual(previous, request)) return saved.result.status === "done"
+      ? confirmGatewayRestart(environment, saved.attempt.connector !== connector, controlConnected, saved.attempt.expiresAt) : saved.result;
+    if (saved.result.status === "running") return { status: "failed", reason: "A gateway restart is still running." };
+    if (request.step === "restart" && previous.runStartedAt === request.runStartedAt
+      && previous.number === request.number && previous.attempt >= request.attempt) {
+      return { status: "failed", reason: "This gateway restart attempt was superseded." };
+    }
+    return undefined;
+  }
+  function localAnswer({ request, action }: GatewayStepCall, admitted: boolean): GatewayStepResult {
+    if (action === "cancel" && job !== undefined && isDeepStrictEqual(job.request, request)) {
+      return job.result.status === "running" && !job.stop.signal.aborted ? { status: "ready" } : job.result;
+    }
+    if (!admitted) return { status: "failed", reason: "The local move phase or participant differs." };
+    if (job?.request.runStartedAt === request.runStartedAt && job.request.number === request.number
+      && job.request.recordAt === request.recordAt && job.request.attempt >= request.attempt) {
+      return isDeepStrictEqual(job.request, request) ? job.result : { status: "failed", reason: "This gateway step attempt was superseded." };
+    }
+    if (action !== "dispatch") return { status: "failed", reason: "This gateway step attempt is unknown." };
+    if (job?.result.status === "running") return { status: "failed", reason: "Another gateway step is still running." };
+    return { status: "ready" };
+  }
   return {
-    async answer({ question, stepCall }: Question): Promise<Answer> {
+    async answer({ question, stepCall }: Question, remainingMilliseconds = CONNECT_RETRY_BUDGET_MILLISECONDS): Promise<Answer> {
       try {
         const entries = await readRecordEntries(environment);
-        const denied = (message: string): Answer => ({ question, entries: [...entries], stepResult: { status: "failed", reason: message } });
-        if (stepCall === undefined || run === undefined) return denied("Gateway move steps are unavailable here.");
-        const { request, action } = stepCall;
-        if (!permitsGatewayStep(request, nodeId, entries)) return denied("The local move phase or participant differs.");
-        if (job?.request.runStartedAt === request.runStartedAt && job.request.number === request.number
-          && job.request.recordAt === request.recordAt && job.request.attempt >= request.attempt) {
-          if (!isDeepStrictEqual(job.request, request)) return denied("This gateway step attempt was superseded.");
-          return { question, entries: [...entries], stepResult: job.result };
+        if (stepCall === undefined || run === undefined) {
+          return { question, entries: [...entries], stepResult: { status: "failed", reason: "Gateway move steps are unavailable here." } };
         }
-        if (action === "poll") return denied("This gateway step attempt is unknown.");
-        if (job?.result.status === "running") return denied("Another gateway step is still running.");
-        return { question, entries: [...entries], stepResult: { status: "ready" } };
+        const admitted = permitsGatewayStep(stepCall.request, nodeId, entries);
+        const stepResult = await restartAnswer(stepCall, admitted, remainingMilliseconds) ?? localAnswer(stepCall, admitted);
+        const facts = stepCall.action !== "cancel" && stepResult.status === "done" && job !== undefined
+          && isDeepStrictEqual(job.request, stepCall.request) ? job.facts : undefined;
+        return { question, entries: [...entries], stepResult,
+          ...(facts === undefined ? {} : { prepareFacts: { attempt: stepCall.request.attempt, facts } }) };
       } catch (error) {
-        return { question, failed: reason(error) };
+        return { question, failed: answerError(stepCall?.request, error) };
       }
     },
-    async start(request: GatewayStepRequest): Promise<void> {
+    async start({ action, request }: GatewayStepCall): Promise<void> {
+      if (action === "cancel") {
+        if (job !== undefined && isDeepStrictEqual(job.request, request)) job.stop.abort();
+        const saved = reconcile === undefined || request.step !== "restart" ? undefined : await readGatewayRestart(environment);
+        if (saved?.result.status === "running" && isDeepStrictEqual(saved.attempt.request, request)) await reconcile?.(saved.attempt, "cancel");
+        return;
+      }
       if (run === undefined || !await permitted(request) || job?.result.status === "running") return;
-      const current = { request, result: { status: "running" } as GatewayStepResult };
+      const current: Job = { request, stop: new AbortController(), result: { status: "running" } };
       job = current;
-      const signal = AbortSignal.any([lifetime, AbortSignal.timeout(GATEWAY_STEP_LIMIT_MILLISECONDS)]);
-      const settle = (result: GatewayStepResult) => {
-        if (current.result.status === "running") current.result = result;
-        signal.removeEventListener("abort", stopped);
-      };
-      const stopped = () => settle({ status: "failed", reason: "The gateway step was stopped." });
-      signal.addEventListener("abort", stopped, { once: true });
-      if (signal.aborted) { stopped(); return; }
+      const signal = AbortSignal.any([lifetime, current.stop.signal, AbortSignal.timeout(GATEWAY_STEP_LIMIT_MILLISECONDS)]);
+      const stopped = { status: "failed", reason: "The gateway step was stopped." } as const;
       void Promise.resolve().then(() => {
         signal.throwIfAborted();
         return run(request, signal);
       }).then(
-        () => settle({ status: "done" }),
-        (error: unknown) => settle({ status: "failed", reason: reason(error) }),
+        (result) => {
+          if (result === "detached") { if (job === current) job = undefined; }
+          else {
+            if (result !== undefined && !signal.aborted) current.facts = result;
+            current.result = signal.aborted ? stopped : { status: "done" };
+          }
+        },
+        (error: unknown) => {
+          const failure = answerError(request, error);
+          current.result = signal.aborted && !(isGatewayPrepare(request.step) && error instanceof GatewayPrepareRefusal)
+            ? stopped : { status: "failed", reason: failure };
+        },
       );
     },
   };
@@ -133,13 +210,13 @@ function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, 
 /** Without a control link, look for questions the heartbeat cannot deliver. */
 export function followMoveRecords(options: {
   environment: ConfigEnvironment; uplinkUrl: string; credential: MachineCredential; signal: AbortSignal;
-  log: (message: string) => void; controlConnected: () => boolean; clock?: RetryClock; runGatewayStep?: GatewayStepHandler;
+  log: (message: string) => void; controlConnected: () => boolean; clock?: RetryClock; runGatewayStep?: GatewayStepHandler; restartConnector?: string; reconcileRestart?: ReconcileRestart;
 }) {
   const { environment, uplinkUrl, credential, signal, log, controlConnected, clock = systemRetryClock } = options;
   const url = new URL(MOVE_RECORD_PATH, uplinkUrl).href;
   const protocols = machineSubprotocols(credential.secret);
   const reporter = createMoveRecordReporter(environment);
-  const steps = gatewayStepParticipant(environment, credential.nodeId, signal, options.runGatewayStep);
+  const steps = gatewayStepParticipant(environment, credential.nodeId, signal, options.runGatewayStep, options.restartConnector, controlConnected, options.reconcileRestart, clock, log);
   const isParticipant = async () => {
     const move = await readRunningMove(environment);
     return move?.machine === credential.nodeId || move?.previousMachine === credential.nodeId;
@@ -151,15 +228,15 @@ export function followMoveRecords(options: {
     while (!signal.aborted) {
       try {
         if (!await isParticipant() && controlConnected() && clock.now() >= until) return;
-        let ready: GatewayStepRequest | undefined;
+        let ready: GatewayStepCall | undefined;
         let granted: number | undefined;
-        const confirmed = await exchangeMoveRecord(url, protocols, MAX_CLIENT_FRAME_BYTES, signal, async (message) => {
+        const confirmed = await exchangeMoveRecord(url, protocols, MAX_CLIENT_FRAME_BYTES, signal, async (message, remainingMilliseconds) => {
           const question = moveQuestionMessageSchema.parse(message);
           if (question.question === null) return undefined;
           until = clock.now() + MOVE_ANSWER_WITHIN_MILLISECONDS;
           if (question.stepCall !== undefined) {
-            const answer = await steps.answer(question);
-            if (answer.stepResult?.status === "ready") ready = question.stepCall.request;
+            const answer = await steps.answer(question, remainingMilliseconds);
+            if (answer.stepResult?.status === "ready") ready = question.stepCall;
             return answer;
           }
           const save = question.save;
@@ -169,7 +246,7 @@ export function followMoveRecords(options: {
           }
           return reporter.answer(question);
         }, reply => { granted = gatewayStepGrantSchema.parse(reply).attempt; });
-        if (confirmed && ready !== undefined && ready.attempt === granted) await steps.start(ready);
+        if (confirmed && ready !== undefined && ready.request.attempt === granted) await steps.start(ready);
         problem = undefined;
       } catch (error) {
         const line = reason(error);

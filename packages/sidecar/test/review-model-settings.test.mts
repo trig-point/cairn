@@ -168,3 +168,35 @@ void test("invalid review settings return pinned-model and numeric floor refusal
   assert.partialDeepStrictEqual(await write({ ...defaults, fast: "invalid" }), { code: "validation", issues: [{ path: ["fast"] }] });
   assert.equal((await store.read()).status, "not-set");
 });
+void test("first save accepts an unchanged disabled default whose model is unavailable", async context => {
+  const store = createReviewModelSettings(await settingsPath(context), () => [{ muse: ["muse-ember-1.1"] }],
+    () => Promise.resolve(undefined), assert.fail);
+  const document = defaultReviewModelSettings();
+  const result = await store.write({ revision: "unset", document }, () => "Operator");
+  assert.partialDeepStrictEqual(result.body, { status: "fresh", document });
+});
+
+void test("saved retired reviewer settings remain readable and undo restores them", async context => {
+  const path = await settingsPath(context);
+  const old = defaultReviewModelSettings();
+  old.full = old.full.filter(row => row.provider !== "gemini" || row.model !== "gemini-4-neon");
+  old.full.push({ provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true });
+  const savedAt = "2026-12-28T00:00:00.000Z";
+  await writeFile(path, JSON.stringify({ document: old, savedBy: "Operator", savedAt,
+    saveId: "a1a1a1a1-a1a1-41a1-81a1-a1a1a1a1a1a1", previous: { document: old, savedBy: "Operator", savedAt } }));
+  const store = createReviewModelSettings(path, () => [], () => Promise.resolve(undefined), () => {});
+  const author = () => "Operator";
+  const read = await store.read();
+  assert.equal(read.status, "fresh");
+  assert.deepEqual(read.document, old);
+  assert.deepEqual(read.previous?.document, old);
+  assert.equal(reviewModelSettingsAnswerSchema.safeParse(read).success, true);
+  assert.equal((await store.write({ revision: read.revision, document: old }, author)).body.status, "refused");
+  const reset = (await store.write({ revision: read.revision, document: null }, author)).body;
+  assert.equal(reset.status, "not-set");
+  const undo = (await store.write({ revision: reset.revision, undo: true }, author)).body;
+  assert.equal(undo.status, "fresh");
+  assert.deepEqual(undo.document, old);
+  assert.equal((await store.read()).status, "fresh");
+  assert.equal((await store.write({ revision: undo.revision, document: defaultReviewModelSettings() }, author)).body.status, "fresh");
+});

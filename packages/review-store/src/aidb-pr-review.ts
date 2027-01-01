@@ -59,7 +59,7 @@ function renderSeats(seats: readonly HistoryRow<"review_seat">[], { census = [],
   if (count.reviewers.length > 0) {
     lines.push("", "## Counted reviewers", "", ...tableHeading);
     for (const voter of count.reviewers) {
-      lines.push(`| ${[voter.reviewer, voter.company, voter.models.join(", "), voter.own, voter.effective, voter.reasons.join(", ")].map(text).join(" | ")} |`);
+      lines.push(`| ${[voter.reviewer, voter.company ?? "Unknown", voter.models.join(", "), voter.own, voter.effective, voter.reasons.join(", ")].map(text).join(" | ")} |`);
     }
   }
   return lines;

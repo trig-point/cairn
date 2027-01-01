@@ -5,7 +5,7 @@ import { CAIRN_CREATED_LABEL, GATEWAY_MOVE_LABEL } from "./model-gateway-record.
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { createContainerArguments } from "./model-gateway-install.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
-import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source.ts";
+import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source-types.ts";
 
 /** Marks what this move makes: its value is the ID of the container being moved. */
 export const moveLabel = (containerId: string) => `${GATEWAY_MOVE_LABEL}=${containerId}`;

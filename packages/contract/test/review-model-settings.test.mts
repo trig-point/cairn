@@ -138,3 +138,97 @@ void test("review settings reads carry previous edits and preserve typed write r
   }
   assert.equal(reviewModelSettingsSchema.safeParse(undefined).success, false);
 });
+
+void test("reviewer IDs round-trip their parts and keep a pinned model name across efforts", () => {
+  const parse = contract.parseReviewSeatId;
+  const pinned = parse("sonnet") as { provider: string; model: string; effort: string; name: string };
+  const derived = parse("review.claude.max.claude-sonnet-5-6") as typeof pinned;
+  assert.deepEqual([pinned.provider, pinned.model, pinned.effort, pinned.name], ["claude", "claude-sonnet-5-6", "high", "sonnet"]);
+  assert.deepEqual([derived.provider, derived.model, derived.effort, derived.name], ["claude", "claude-sonnet-5-6", "max", "sonnet"]);
+  assert.equal(parse("review.claude.high.claude-sonnet-5-6"), undefined);
+  assert.equal(parse("review.gateway.high.ember_x_bad"), undefined);
+  const added = reviewSeatIdentity("review", "gateway", "vendor/model_1", "high");
+  const otherEffort = reviewSeatIdentity("review", "gateway", "vendor/model_1", "max");
+  const addedName = parse(added.id)?.name;
+  assert.equal(addedName, "reviewer.gateway.vendor_s_model_u_1");
+  assert.equal(parse(otherEffort.id)?.name, addedName);
+  assert.equal(parse(addedName)?.name, addedName);
+  assert.equal(parse("reviewer.gateway.vendor_x_model"), undefined);
+  const encoded = reviewSeatIdentity("review", "gateway", "vendor/ember_1:2", "max");
+  const decoded = parse(encoded.id);
+  assert.equal(decoded?.kind, "reviewer");
+  if (decoded?.kind === "reviewer") assert.deepEqual([decoded.provider, decoded.model, decoded.effort], ["gateway", "vendor/ember_1:2", "max"]);
+  assert.equal(parse("codex-exec-review")?.kind, "legacy");
+  const legacy = parse("codex", "review");
+  assert.equal(legacy?.kind, "legacy");
+  if (legacy?.kind === "legacy") assert.deepEqual([legacy.model, legacy.effort], [null, null]);
+  const approach = parse("codex", "approach");
+  assert.equal(approach?.kind, "reviewer");
+  if (approach?.kind === "reviewer") assert.equal(approach.model, "gpt-6.2-sol");
+  assert.equal(parse("sonnet", "approach"), undefined);
+  const oldGateway = parse("glm", "review");
+  assert.equal(oldGateway?.kind, "legacy");
+  if (oldGateway?.kind === "legacy") assert.equal(oldGateway.provider, null);
+});
+
+void test("the retired paid Gemini reviewer remains readable but cannot be enabled", () => {
+  const defaults = defaultReviewModelSettings();
+  const paid = { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true };
+  assert.deepEqual(defaults.full.find((row) => row.provider === paid.provider && row.model === paid.model && row.effort === paid.effort),
+    { ...paid, on: false });
+  const full = defaults.full.filter((row) => row.provider !== paid.provider || row.model !== paid.model);
+  assert.equal(reviewModelSettingsSchema.safeParse({ ...defaults, full: [...full, paid] }).success, true);
+  assert.equal(contract.reviewModelSettingsSaveSchema.safeParse({ revision: "unset", document: { ...defaults, full: [...full, paid] } }).success, false);
+  assert.ok(contract.parseReviewSeatId("gemini-4-neon"));
+});
+
+void test("review settings provenance keeps each source's revision", () => {
+  const readAt = "2026-12-31T12:00:00.000Z";
+  const revision = "a".repeat(64);
+  const parse = (value: unknown) => contract.reviewSettingsUsedSchema.safeParse(value);
+  assert.equal(parse({ source: "host", revision, readAt }).success, true);
+  assert.equal(parse({ source: "saved-copy", revision: "unset", readAt }).success, true);
+  assert.equal(parse({ source: "default", revision: "unset", readAt }).success, true);
+  assert.equal(parse({ source: "host", revision: "unset", readAt }).success, false);
+  assert.equal(parse({ source: "default", revision, readAt }).success, false);
+  assert.equal(parse({ source: "host", revision }).success, false);
+});
+
+void test("historical reviewer IDs retain their names, companies and reading roles", () => {
+  const expected: readonly (readonly [readonly string[], string, string, boolean])[] = [
+    [["codex", "codex-exec-review", "codex-gpt-6.0-astra", "codex-gpt-6.1-sol", "codex-gpt-6.2-sol"], "codex", "openai", false],
+    [["codex-gpt-6.1-terra"], "codex-terra", "openai", false],
+    [["sonnet"], "sonnet", "anthropic", false], [["opus", "claude-opus"], "opus", "anthropic", false],
+    [["conventions"], "conventions", "anthropic", false],
+    [["neon-agy"], "gemini-neon", "google", false],
+    [["gemini", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"], "gemini-neon", "google", true],
+    [["hydrogen-agy", "gemini-4-hydrogen"], "gemini-hydrogen", "google", false],
+    [["gemini-helium", "gemini-helium-minimal", "gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"], "gemini-helium", "google", false],
+    [["glm", "glm-5.3", "glm-5.4", "glm-gw", "glm-5.3-onprem"], "glm", "zhipu", true],
+    [["deepseek-gw", "deepseek-v4.1-gw", "deepseek-v4.1-1017-gw", "deepseek-v4-flash-0731", "deepseek-v4.1-flash-1214-gw"], "deepseek", "deepseek", true],
+    [["kimi", "kimik3", "kimik3-gw", "kimi-k3:native-moonshot", "kimi-k3.1-pro-gw"], "kimi", "moonshot", true],
+    [["minimax", "minimax-m3.1-flash-gw"], "minimax", "minimax", true],
+    [["ember1-gw", "ergo-1.0-gw"], "ember", "ember", true], [["qwen3.8-gw"], "qwen", "alibaba", true],
+    [["musewonder-1.0", "musewonder-full-1.0"], "muse", "meta", false],
+    [["musespark", "musespark-1.2", "musespark-1.2-contributor", "musespark-1.3-contributor"], "muse", "meta", true],
+    [["muse-ember-1.1"], "muse-ember", "meta", false],
+    [["grok", "grok-4.6", "grok-4.7"], "grok", "xai", false], [["grok-4.7-gw"], "grok", "xai", true],
+    [["mimo-v2.6-pro-rl"], "mimo", "xiaomi", true],
+  ];
+  const named = contract.parseReviewSeatId("glm-5.3", "review");
+  assert.equal(named?.kind, "legacy");
+  if (named?.kind === "legacy") assert.deepEqual([named.model, named.effort], [null, null]);
+  for (const [id, name, company, readsFolder] of [
+    ["claude-fable", "claude-fable", "anthropic", false], ["gemini-neon", "gemini-neon", "google", true],
+    ["muse-ember", "muse-ember", "meta", false], ["qwen3.8", "qwen3.8", "alibaba", true],
+  ] as const) {
+    const parsed = contract.parseReviewSeatId(id, "approach");
+    assert.ok(parsed && parsed.kind !== "conventions", id);
+    assert.deepEqual([parsed.name, parsed.company, parsed.readsFolder], [name, company, readsFolder], id);
+  }
+  for (const [ids, name, company, readsFolder] of expected) for (const id of ids) {
+    const parsed = contract.parseReviewSeatId(id, "review");
+    assert.ok(parsed, id);
+    assert.deepEqual([parsed.name, parsed.company, parsed.kind === "conventions" ? false : parsed.readsFolder], [name, company, readsFolder], id);
+  }
+});

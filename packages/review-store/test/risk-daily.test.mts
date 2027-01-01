@@ -18,7 +18,7 @@ const quickSeats = ["codex-gpt-6.2-sol", "sonnet", "conventions"];
 
 type Level = StoredRiskAnswer["level"];
 type Found = { by: string; also?: string[]; severity?: "high" | "medium"; text?: string; assessment?: "accepted" | "false_positive" };
-type Round = { pr: number; at?: string; commit?: string; seats?: string[]; silent?: string[]; found?: Found[]; label?: string; repo?: string; replaces?: string; started?: string };
+type Round = { pr: number; at?: string; commit?: string; seats?: string[]; silent?: string[]; found?: Found[]; label?: string; repo?: string; replaces?: string; started?: string; fastSeatIds?: string[] };
 const commitOf = (pr: number) => pr.toString(16).padStart(40, "0");
 
 function store(context: TestContext) {
@@ -31,9 +31,10 @@ function store(context: TestContext) {
     rmSync(directory, { recursive: true, force: true });
   });
   let count = 0;
-  const round = ({ pr, at = noon(), commit = commitOf(pr), seats = [...quickSeats, gateway], silent = [], found = [], label, repo = "owner/repo", replaces, started }: Round) => {
+  const round = ({ pr, at = noon(), commit = commitOf(pr), seats = [...quickSeats, gateway], silent = [], found = [], label, repo = "owner/repo", replaces, started, fastSeatIds }: Round) => {
     const result = writer.recordRound({
       repo, correlationId: label ?? `round-${count += 1}`, targetRef: commit, pr, changedFiles: [], ...(replaces && { supersedesRoundKey: replaces }),
+      ...(fastSeatIds !== undefined && { fastSeatIds }),
       findings: found.map((finding, index) => ({ id: `finding-${count}-${index}`, summary: finding.text ?? "a serious fault",
         severity: finding.severity ?? "high", locations: [], foundBy: finding.by, corroboratedBy: finding.also ?? [], assessment: finding.assessment ?? "accepted" })),
       census: [...seats, ...silent].map((seatId) => ({ seatId, inspected: [], ...(started && { startedAt: started, durationMs: 1, durationSource: "measured" as const, timedOut: false }),
@@ -375,4 +376,19 @@ void test("only the full panel is said to have found it only where every quick s
   round({ pr: 1, seats: ["codex-gpt-6.2-sol", "conventions", gateway], silent: ["sonnet"], found: [{ by: gateway }] });
   assert.deepEqual(looks(), ["right"]);
   assert.match(report().markdown, /Found only by the full panel, this day\n\nNone\./u);
+});
+
+void test("daily risk uses the fast reviewers saved with the round", (context) => {
+  const { round, answer, looks } = store(context);
+  answer(1, "quick");
+  round({ pr: 1, seats: ["sonnet", gateway, "codex-gpt-6.2-sol"], fastSeatIds: ["sonnet", gateway], found: [{ by: gateway }] });
+  assert.deepEqual(looks(), ["right, a quick reader found it"]);
+});
+
+void test("a malformed saved fast list is refused", (context) => {
+  const { writer } = store(context);
+  const result = writer.recordRound({ repo: "owner/repo", correlationId: "bad-fast", targetRef: commitOf(1), changedFiles: [],
+    fastSeatIds: "sonnet" as unknown as string[], findings: [],
+    census: [{ seatId: "sonnet", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }] }, noon());
+  assert.equal(result.ok, false);
 });

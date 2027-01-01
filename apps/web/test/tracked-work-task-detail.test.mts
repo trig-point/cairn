@@ -85,12 +85,32 @@ void test("a ticket opened without a keel task shows Unkeeled, its title and lin
   const request = { kind: "ticket", issueRef: { connectionId: "linear-personal", externalId: "CAI-3931" } } as const;
   const view = taskDetail(detail, request);
   assert.ok(view);
-  assert.equal(taskDetail({ ...detail, keel: null }, request)?.keel, null);
+  assert.equal(taskDetail({ ...detail, keel: null, members: detail.members?.map((member) => ({ ...member, keelDrift: undefined })) ?? null }, request)?.keel, null);
   assert.equal(view.title, "Flake: Windows backup tests hit the 150-second file limit");
   const markup = renderToStaticMarkup(createElement(TaskDetailBody, { view }));
   assert.match(markup, /<dt[^>]*>Keel task<\/dt><dd[^>]*>Unkeeled<\/dd>/u);
   assert.equal(view.ticket?.identifier, "CAI-3931");
   assert.deepEqual(view.parts, []);
+  const finished = { ...detail, readyTickets: [], assignments: [], members: detail.members!.map((entry) =>
+    entry.issueRef.externalId === request.issueRef.externalId ? { ...entry, category: "completed" as const } : entry) };
+  const finishedView = taskDetail(finished, request) ?? assert.fail("no finished ticket");
+  assert.equal(finishedView.lane, null);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(TaskDetailBody, { view: finishedView })), /<dt[^>]*>Lane<\/dt>/u);
+  const mappedRef = detail.taskMapping.find(({ task }) => task === "9.8")?.issueRef ?? assert.fail("no mapped ticket");
+  const finishedTask = { ...detail, readyTickets: [], assignments: [], members: detail.members!.map((entry) =>
+    entry.issueRef.externalId === mappedRef.externalId ? { ...entry, category: "completed" as const } : entry) };
+  const taskView = taskDetail(finishedTask, { kind: "task", task: "9.8" }) ?? assert.fail("no finished task");
+  assert.equal(taskView.lane, null);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(TaskDetailBody, { view: taskView })), /<dt[^>]*>Lane<\/dt>/u);
+});
+
+void test("a ticket panel shows Unkeeled only when the host flags drift", () => {
+  const original = detail.members!.find((member) => member.keelDrift) ?? assert.fail("the sample has drift");
+  const issueRef = { connectionId: "linear", externalId: "IDEA-1" };
+  const ticket = { ...original, issueRef, identifier: "IDEA-1" };
+  const request = { kind: "ticket", issueRef } as const;
+  assert.equal(taskDetail({ ...detail, members: [{ ...ticket, keelDrift: true }] }, request)?.keel, "Unkeeled");
+  assert.equal(taskDetail({ ...detail, members: [{ ...ticket, keelDrift: undefined }] }, request)?.keel, null);
 });
 
 void test("a task's own lanes win over its ticket's lanes and all of them are listed", () => {
@@ -170,13 +190,13 @@ void test("CAI-6069: the panel shows the event a task waits for, and no such fie
 
 void test("CAI-6188: the panel names a ticket outside the project and points at its project instead of a lane, and only a tracked one is a control", () => {
   const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: detail.members![0]!.url } as const;
-  const panel = (ticket: NonNullable<ProjectDetail["keel"]>["tasks"][number]["ticket"], onOpenProjectTicket?: () => void) => {
-    const tasks = detail.keel!.tasks.map((task) => (task.task === "10.13" ? { ...task, ticket } : task));
+  const panel = (ticket: NonNullable<ProjectDetail["keel"]>["tasks"][number]["ticket"], onOpenProjectTicket?: () => void, state?: NonNullable<ProjectDetail["keel"]>["tasks"][number]["state"]) => {
+    const tasks = detail.keel!.tasks.map((task) => (task.task === "10.13" ? { ...task, ticket, state: state ?? task.state } : task));
     const view = taskDetail({ ...detail, keel: { ...detail.keel!, tasks } }, { kind: "task", task: "10.13" }) ?? assert.fail("no task 10.13");
     const markup = renderToStaticMarkup(createElement(TaskDetailBody, { view, onOpenProjectTicket }));
     const field = (name: string) => new RegExp(`<dt[^>]*>${name}</dt><dd[^>]*>(.*?)</dd>`, "u").exec(markup)?.[1] ?? assert.fail(`no ${name}`);
     const ticketField = field("Ticket");
-    return [field("Lane"), ticketField.replace(/<[^>]+>/gu, " ").replace(/\s+/gu, " ").trim(), /<button[^>]*title="([^"]*)"/u.exec(ticketField)?.[1], /href="([^"]*)"/u.exec(ticketField)?.[1]];
+    return [/<dt[^>]*>Lane<\/dt><dd[^>]*>(.*?)<\/dd>/u.exec(markup)?.[1] ?? null, ticketField.replace(/<[^>]+>/gu, " ").replace(/\s+/gu, " ").trim(), /<button[^>]*title="([^"]*)"/u.exec(ticketField)?.[1], /href="([^"]*)"/u.exec(ticketField)?.[1]];
   };
   const open = () => undefined;
   assert.deepEqual(panel(tracked, open), ["See Billing", "ACME-7 Billing In Review Linear", "Open ACME-7 in Billing", tracked.url]);
@@ -184,6 +204,14 @@ void test("CAI-6188: the panel names a ticket outside the project and points at 
   assert.deepEqual(panel({ where: "external", identifier: "EXT-3" }, open), ["Unknown", "EXT-3 External", undefined, undefined]);
   assert.deepEqual(panel({ where: "external", identifier: "EXT-3", url: tracked.url }, open), ["Unknown", "EXT-3 External", undefined, tracked.url], "Linear's address opens an outside ticket");
   assert.deepEqual(panel(undefined, open), ["Unknown", "Unknown", undefined, undefined]);
+  assert.deepEqual([
+    panel(tracked, open, "done"), panel({ where: "external", identifier: "EXT-3" }, open, "done"),
+    panel({ ...tracked, category: "canceled", workflowStateName: "Canceled" }, open, "done"),
+  ], [
+    [null, "ACME-7 Billing In Review Linear", "Open ACME-7 in Billing", tracked.url],
+    [null, "EXT-3 External", undefined, undefined],
+    [null, "ACME-7 Billing Canceled Linear", "Open ACME-7 in Billing", tracked.url],
+  ]);
 });
 
 void test("CAI-6286: the opened task shows its row's state word and checks link while its lane reads Idle", () => {

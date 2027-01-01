@@ -4,6 +4,7 @@ import {
   directorInboxStatusSchema,
   directorInboxEntryBodySchema,
   hostInboxEntrySchema,
+  liveFaultSchema,
 } from "../director-inbox.ts";
 import {
   mergeCheckAnswerSchema,
@@ -2940,6 +2941,7 @@ export const agentMessageRequestSchema = zod.object({
     "kind": zod.enum(["cairn", "session", "pane"]),
     "value": zod.string().min(1),
   }).strip(),
+  "urgent": liveFaultSchema.optional(),
 }).strict();
 export const agentCompactRequestSchema = zod.object({
   "type": zod.literal("agent.compact.request"),
@@ -4477,6 +4479,7 @@ export const agentMessageResultSchema = zod.object({
     "machine": zod.string().min(1),
   }).strip().optional(),
   "unsearched": zod.array(zod.string().min(1)).optional(),
+  "urgentPrompt": zod.enum(["typed", "pending", "unconfirmed"]).optional(),
 }).strip();
 export const agentCompactResultSchema = zod.object({
   "type": zod.literal("agent.compact.result"),

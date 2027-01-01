@@ -638,7 +638,7 @@ void test("CAI-5821: a merge read and a keel read queued behind another settle a
   const ahead = reader.readMerges([cairn(2708)], new AbortController().signal).finally(() => { aheadEnded = true; });
   const removal = new AbortController();
   const queued = reader.readMerges([cairn(2710)], removal.signal);
-  const keel = reader.readKeelFile(KEEL_SOURCE, removal.signal);
+  const keel = reader.readKeelAndWorkflow(KEEL_SOURCE, removal.signal);
   removal.abort();
   const settled = [(await queued).reads.get(refKey(cairn(2710)))?.result, await keel];
   assert.deepEqual([settled, aheadEnded], [[failedKeel("aborted"), { result: failedKeel("aborted"), record: false }], false]);
@@ -683,8 +683,49 @@ void test("a known-window read queued behind another sends nothing once its owne
   assert.deepEqual([calls.length, refused?.sent, refused?.result.outcome === "failed" ? refused.result.failure : null], [2, false, "points-window-unknown"]);
 });
 
-const readKeelFile = (reader: GitHubMergeReader) => reader.readKeelFile(KEEL_SOURCE, new AbortController().signal);
+const readKeelFile = async (reader: GitHubMergeReader) => {
+  const { result, record } = await reader.readKeelAndWorkflow(KEEL_SOURCE, new AbortController().signal);
+  return { result, record };
+};
 const failedKeel = (failure: string) => ({ outcome: "failed", failure, readAt: "2026-12-08T00:00:00.000Z" });
+
+void test("a workflow and plan read independently in the same GitHub request", async () => {
+  const workflow = { version: 1, postMerge: { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done" } };
+  const response = keelReply(blob()) as { data: { repository: Record<string, unknown> } };
+  Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: blob(JSON.stringify(workflow)) });
+  const { reader, calls } = setup({ respond: () => Response.json(response) });
+  const read = await reader.readKeelAndWorkflow(KEEL_SOURCE, new AbortController().signal);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!.query, /HEAD:\.cairn\/workflow\.json/u);
+  assert.equal(read.result.outcome, "read");
+  assert.deepEqual(read.workflow, { outcome: "read", snapshot: workflow, readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null });
+  for (const field of ["object", "workflow"]) {
+    const partial = { data: { ...response.data, repository: { ...response.data.repository, [field]: null } }, errors: [{ type: "SERVICE_UNAVAILABLE", path: ["repository", field], message: "failed" }] };
+    const result = await setup({ respond: () => Response.json(partial) }).reader.readKeelAndWorkflow(KEEL_SOURCE, new AbortController().signal);
+    assert.deepEqual([result.result.outcome, result.workflow?.outcome], field === "object" ? ["failed", "read"] : ["read", "failed"], field);
+  }
+});
+
+void test("a missing or invalid workflow does not change the plan result", async () => {
+  for (const [file, outcome, failure] of [[null, "absent", null], [blob("{"), "failed", "workflow-not-json"], [blob('{"version":2}'), "failed", "workflow-invalid"]] as const) {
+    const response = keelReply(blob()) as { data: { repository: Record<string, unknown> } };
+    Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: file });
+    const { reader } = setup({ respond: () => Response.json(response) });
+    const read = await reader.readKeelAndWorkflow(KEEL_SOURCE, new AbortController().signal);
+    assert.equal(read.result.outcome, "read");
+    assert.equal(read.workflow?.outcome, outcome);
+    assert.equal(read.workflow?.outcome === "failed" ? read.workflow.failure : null, failure);
+  }
+});
+
+void test("a failed plan read does not discard a valid workflow", async () => {
+  const response = keelReply(null) as { data: { repository: Record<string, unknown> } };
+  Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: blob('{"version":1}') });
+  const { reader } = setup({ respond: () => Response.json(response) });
+  const read = await reader.readKeelAndWorkflow(KEEL_SOURCE, new AbortController().signal);
+  assert.equal(read.result.outcome === "failed" ? read.result.failure : null, "keel-not-found");
+  assert.deepEqual(read.workflow, { outcome: "read", snapshot: { version: 1 }, readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null });
+});
 
 void test("CAI-5426: a keel read is one GraphQL blob read of tasks.md at the default branch and keeps the file's facts only", async () => {
   const { reader, calls } = setup({ respond: () => Response.json(keelReply(blob())) });
@@ -707,7 +748,7 @@ void test("CAI-6964: a plan's next list is stored with it, and a snapshot stored
 void test("CAI-5729: a keel source pinned to a branch or commit reads that ref, and one with no ref reads HEAD", async () => {
   const asked = async (source: typeof KEEL_SOURCE) => {
     const { reader, calls } = setup({ respond: () => Response.json(keelReply(blob())) });
-    await reader.readKeelFile(source, new AbortController().signal);
+    await reader.readKeelAndWorkflow(source, new AbortController().signal);
     return calls[0]!.variables.expression;
   };
   const path = `openspec/changes/${KEEL_SOURCE.changeId}/tasks.md`;

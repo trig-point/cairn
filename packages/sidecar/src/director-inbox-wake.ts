@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { fleetParentRefFromWire, fleetParentRefKey, supportedAgentKindFor, type HostInboxBox } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, supportedAgentKindFor, type AgentMessageResultMessage, type HostInboxBox, type HostInboxEntry, type LiveFault, type PromptSender } from "@cairn/contract";
 
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
@@ -25,7 +25,7 @@ const NOT_READ = "prompt written, not read";
 type Target = NonNullable<ReturnType<typeof directorNoticeTarget>>;
 
 type OrchestratorWakeOptions = Readonly<{
-  inbox: Pick<ReturnType<typeof hostInboxStorage>, "openEntriesForWake" | "setWakeProblem">;
+  inbox: Pick<ReturnType<typeof hostInboxStorage>, "openEntriesForWake" | "setWakeProblem" | "urgentAttempt">;
   recipients: () => readonly (HostInboxOwner & Readonly<{ target: () => Target | undefined }>)[];
   onChange: (listener: () => void) => () => void;
   requireIdleComposerFor: (nodeId: string) => boolean;
@@ -56,19 +56,21 @@ export type DirectorInboxWakeOptions = Readonly<{
 type Recipient = HostInboxOwner & Readonly<{ target: () => Target | undefined }> & (
   Readonly<{ kind: "director" }> | (Readonly<{ kind: "orchestrator" }> & Pick<OrchestratorWakeOptions, "inbox" | "requireIdleComposerFor">)
 );
-type Entry = HostInboxAddress & Readonly<{ key: string; due: number; readAt?: string | undefined }>;
+type UrgentMessage = Extract<HostInboxEntry, { kind: "message" }> & { urgent: LiveFault };
+type UrgentPrompt = NonNullable<AgentMessageResultMessage["urgentPrompt"]>;
+type Entry = HostInboxAddress & Readonly<{ key: string; due: number; readAt?: string | undefined; urgent?: UrgentMessage | undefined }>;
 type Schedule = { due: number; readAt?: string | undefined; retryAt: number };
-type Outcome = Readonly<{ kind: "skipped" }> | Readonly<{ kind: "written"; readsAtWrite: number; covered: readonly Entry[] }>
+type Outcome = Readonly<{ kind: "skipped" }> | Readonly<{ kind: "written"; readsAtWrite: number; covered: readonly Entry[]; prompt: "typed" | "unconfirmed" }>
   | Readonly<{ kind: "refused"; reason: string }>;
 type State = {
   recipient: Recipient; active: boolean; reads: number; blockedOn?: string | undefined; sending: boolean;
   cancel: () => void; schedules: Map<string, Schedule>;
-  promptedAt: number; unread: number; marked: boolean; retryAt: number; problem?: string | undefined;
+  promptedAt: number; unread: number; marked: boolean; urgentRetryAt: number; retryAt: number; problem?: string | undefined;
 };
 
 const ownerKey = (ref: HostInboxOwner["ref"]) => fleetParentRefKey(fleetParentRefFromWire(ref));
 
-export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{ close: () => void }> {
+export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{ close: () => void; tryUrgent: (ref: HostInboxOwner["ref"], id: string) => Promise<UrgentPrompt> }> {
   const now = options.now ?? Date.now;
   const timer = options.timer ?? ((callback: () => void, delayMs: number) => {
     const handle = setTimeout(callback, delayMs).unref();
@@ -110,7 +112,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     }
     state ??= {
       recipient, active: true, reads: 0, sending: false, cancel: () => {}, schedules: new Map<string, Schedule>(),
-      promptedAt: -Infinity, unread: 0, marked: false, retryAt: -Infinity,
+      promptedAt: -Infinity, unread: 0, marked: false, urgentRetryAt: -Infinity, retryAt: -Infinity,
     };
     Object.assign(state, { recipient, active: true });
     states.set(key, state);
@@ -129,7 +131,9 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       } else entries = recipient.inbox.openEntriesForWake(recipient).map(({ store, entry, key }) => {
         const box = "box" in entry ? entry.box : "orchestrators";
         const readAt = entry.readAt ?? undefined;
-        return { store, id: entry.id, key, readAt,
+        const urgent: UrgentMessage | undefined = store === "orchestrator" && entry.kind === "message" && entry.urgent?.kind === "live-fault"
+          ? { ...entry, urgent: { ...entry.urgent, kind: "live-fault" } } : undefined;
+        return { store, id: entry.id, key, readAt, urgent,
           due: readAt === undefined ? Date.parse(entry.postedAt) + BOX_GATHER_MS[box] : Date.parse(readAt) + REMIND_MS };
       });
     } catch (error: unknown) {
@@ -141,7 +145,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     if (recipient.kind === "orchestrator") updateSchedules(entries, state);
     if (entries.length === 0) {
       clearUnread(state);
-      if (recipient.kind === "orchestrator") state.retryAt = -Infinity;
+      if (recipient.kind === "orchestrator") state.retryAt = state.urgentRetryAt = -Infinity;
     }
     return entries;
   }
@@ -169,14 +173,17 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
 
   function entryDue(entry: Entry, state: State): number {
     const schedule = state.schedules.get(entry.key);
-    return schedule === undefined ? entry.due : Math.max(schedule.due, schedule.retryAt);
+    const attempt = entry.readAt === undefined ? entry.urgent?.urgentAttempt : undefined;
+    return Math.max(schedule?.due ?? entry.due, schedule?.retryAt ?? -Infinity, attempt ? Date.parse(attempt.at) + WAKE_INTERVAL_MS : -Infinity);
   }
+
+  const needsUrgent = (entry: Entry) => entry.urgent !== undefined && entry.readAt === undefined && entry.urgent.urgentAttempt === undefined;
 
   function sendAt(entries: readonly Entry[], state: State): number {
     const { promptedAt, unread, retryAt } = state;
     // The director's existing throttle also gathers reminders from successive read pages.
     const floor = unread === 0 && state.recipient.kind === "orchestrator" ? -Infinity : promptedAt + (unread >= 2 ? REMIND_MS : WAKE_INTERVAL_MS);
-    return Math.max(Math.min(...entries.map(entry => entryDue(entry, state))), floor, retryAt);
+    return Math.max(Math.min(...entries.filter(entry => !needsUrgent(entry)).map(entry => entryDue(entry, state))), floor, retryAt);
   }
 
   function setProblem(entries: readonly Entry[], problem: string | undefined, state: State): void {
@@ -214,10 +221,11 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       setProblem(entries.filter(entry => state.recipient.kind === "director"
         || Number.isFinite(state.schedules.get(entry.key)?.retryAt)), NOT_READ, state);
     }
-    const due = sendAt(entries, state);
+    const urgent = entries.find(needsUrgent)?.urgent;
+    const due = Math.min(sendAt(entries, state), urgent === undefined ? Infinity : state.urgentRetryAt);
     if (at >= due) {
       if (idleTarget(state) !== undefined) {
-        void send(state);
+        void send(state, at >= state.urgentRetryAt ? urgent : undefined);
         return;
       }
       state.blockedOn = state.recipient.target()?.nodeId ?? state.recipient.ref.node;
@@ -253,7 +261,55 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     });
   }
 
-  async function type(state: State): Promise<Outcome> {
+  async function tryUrgent(ref: HostInboxOwner["ref"], id: string): Promise<UrgentPrompt> {
+    if (closed || orchestrators === undefined) return "pending";
+    const key = ownerKey(ref);
+    const owner = orchestrators.recipients().find(candidate => ownerKey(candidate.ref) === key
+      || (candidate.provenAlias !== undefined && ownerKey(candidate.provenAlias) === key));
+    if (owner === undefined) return "pending";
+    const state = stateOf({ ...orchestrators, ...owner, kind: "orchestrator" });
+    if (state.sending || now() < state.urgentRetryAt || idleTarget(state) === undefined) return "pending";
+    const urgent = waiting(state)?.find(entry => entry.id === id && needsUrgent(entry))?.urgent;
+    return urgent === undefined ? "pending" : await send(state, urgent);
+  }
+
+  function promptFor(strict: boolean, urgent?: UrgentMessage) {
+    const sender: PromptSender = urgent ? { kind: urgent.senderRole ?? (urgent.box === "lanes" ? "lane" : "orchestrator"),
+      name: urgent.senderName, machine: urgent.senderMachine, relation: urgent.senderRelation } : { kind: "automation" };
+    const prompt = urgent
+      ? `Urgent live fault from ${urgent.senderName} on ${urgent.senderMachine}: ${urgent.urgent.reason}\nRead entry ${urgent.id} with cairn agent inbox read --box ${urgent.box}.\nAcknowledge with cairn agent inbox ack ${urgent.id}`
+      : strict ? ORCHESTRATOR_WAKE_TEXT : WAKE_TEXT;
+    return { prompt, sender, question: urgent?.question, flags: urgent && { senderLine: { answerNeeded: urgent.question } } };
+  }
+
+  function dueForWrite(state: State, target: Target, urgent: UrgentMessage | undefined, claimed: boolean): readonly Entry[] {
+    const entries = waiting(state);
+    const idle = idleTarget(state);
+    if (entries === undefined || idle?.occurrenceId !== target.occurrenceId || idle.nodeId !== target.nodeId
+      || idle.sessionId !== target.sessionId) return [];
+    if (urgent !== undefined) {
+      return now() < state.urgentRetryAt ? [] : entries.filter(entry => entry.id === urgent.id && entry.readAt === undefined && (claimed || needsUrgent(entry)));
+    }
+    return now() < sendAt(entries, state) ? []
+      : entries.filter(entry => !needsUrgent(entry) && entryDue(entry, state) <= now());
+  }
+
+  function claimWake(sessionKey: { nodeId: string; sessionId: string }, ownerId: string, requestId: string) {
+    const { nodeId, sessionId } = sessionKey;
+    const holder = options.authority.holderOf(nodeId, sessionId);
+    const operatorView = holder !== undefined && options.holdsOperatorView(holder.ownerId);
+    // One operator, one lease: a web view must not hold back the operator's own agents.
+    return holder !== undefined && !operatorView ? undefined
+      : options.leases.claim(sessionKey, ownerId, requestId, { takeover: operatorView });
+  }
+
+  const attemptMarker = (recipient: Recipient, urgent: UrgentMessage | undefined, requestId: string) =>
+    (action: "attempt" | "typed" | "pending") => {
+      const saved = urgent && recipient.kind === "orchestrator" && recipient.inbox.urgentAttempt(urgent.id, action, requestId);
+      return saved && saved.kind === "updated" && saved.changed;
+    };
+
+  async function type(state: State, urgent: UrgentMessage | undefined): Promise<Outcome> {
     const target = idleTarget(state);
     if (target === undefined) return { kind: "skipped" };
     const { nodeId, sessionId, occurrenceId } = target;
@@ -272,16 +328,14 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     stopping.signal.addEventListener("abort", stop, { once: true });
     const late = (): Outcome => closed ? { kind: "skipped" } : { kind: "refused", reason: "timed out before the prompt was typed" };
     let unneeded = false;
+    let claimed = false;
     let covered: readonly Entry[] = [];
     const stillWanted = () => {
-      if (closed) return false;
-      const entries = waiting(state);
-      const idle = idleTarget(state);
-      const wanted = entries !== undefined && idle?.occurrenceId === occurrenceId && idle.nodeId === nodeId
-        && now() >= sendAt(entries, state);
-      if (wanted) covered = entries.filter(entry => entryDue(entry, state) <= now());
-      if (!wanted) unneeded = true;
-      return wanted && !limit.signal.aborted;
+      if (closed || limit.signal.aborted) return false;
+      const due = dueForWrite(state, target, urgent, claimed);
+      if (due.length === 0) unneeded = true;
+      else covered = due;
+      return due.length > 0;
     };
     try {
       const occupied = await Promise.race([options.input.occupiedLine({ nodeId, sessionId, occurrenceId }, strict ? { atRest: true, strict: true } : undefined), expired]);
@@ -293,30 +347,40 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       const requestId = randomUUID();
       const ownerId = `${state.recipient.kind}.wake.${requestId}`;
       const sessionKey = { nodeId, sessionId };
-      const holder = options.authority.holderOf(nodeId, sessionId);
-      const operatorView = holder !== undefined && options.holdsOperatorView(holder.ownerId);
-      // One operator, one lease: a web view must not hold back the operator's own agents.
-      const lease = holder !== undefined && !operatorView ? undefined
-        : options.leases.claim(sessionKey, ownerId, requestId, { takeover: operatorView });
+      const lease = claimWake(sessionKey, ownerId, requestId);
       if (lease?.type !== "lease.granted") return { kind: "refused", reason: "another sender is typing to this agent" };
       let sent = false;
       let notTyped = false;
       let delivered = false;
+      const mark = attemptMarker(recipient, urgent, requestId);
+      const confirm = () => { delivered = true; if (claimed) mark("typed"); };
+      const refuse = () => { notTyped = true; if (claimed && mark("pending")) request(); };
+      const clearIfUnsent = () => { if (!delivered && !sent) refuse(); };
       // A read before the text went out answers nothing.
       let readsAtWrite = state.reads;
       try {
+        if (urgent !== undefined && !mark("attempt")) return { kind: "refused", reason: "Could not save urgent prompt attempt" };
+        claimed = urgent !== undefined;
+        const { prompt, sender, flags, question } = promptFor(strict, urgent);
         const answer = await Promise.race([options.input.handleClientMessage(
-          { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch: lease.epoch, prompt: strict ? ORCHESTRATOR_WAKE_TEXT : WAKE_TEXT },
-          ownerId, () => { delivered = true; }, () => { delivered = true; }, limit.signal, "automation", undefined,
-          () => { sent = true; readsAtWrite = state.reads; }, () => { notTyped = true; },
-          { receiptOnly: true, observeWireSend: true, sender: { kind: "automation" }, current: stillWanted, canDispatch: stillWanted,
+          { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch: lease.epoch, prompt,
+            expectsReply: question },
+          ownerId, confirm, confirm, limit.signal, "automation", undefined,
+          () => { sent = true; readsAtWrite = state.reads; }, refuse,
+          { receiptOnly: true, observeWireSend: true, sender,
+            ...flags, current: stillWanted, canDispatch: stillWanted,
             ...(strict ? { requireIdleComposer: true, expectedTerminalId: target.terminalId } : target.agentKind === "claude" ? { idleEmpty: { claudeSessionId: sessionId } } : {}) },
         ), expired]);
-        if (delivered || (answer !== "expired" && answer.type !== "error") || (sent && !notTyped)) return { kind: "written", readsAtWrite, covered };
+        if (delivered || (answer !== "expired" && answer.type !== "error")) {
+          confirm();
+          return { kind: "written", readsAtWrite, covered, prompt: "typed" };
+        }
+        if (sent && !notTyped) return { kind: "written", readsAtWrite, covered, prompt: "unconfirmed" };
         if (unneeded) return { kind: "skipped" };
         return answer === "expired" || answer.type !== "error" || closed ? late() : { kind: "refused", reason: answer.message };
       } finally {
         options.leases.release(sessionKey, ownerId, lease.epoch, requestId);
+        clearIfUnsent();
       }
     } finally {
       stopLimit();
@@ -324,34 +388,38 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     }
   }
 
-  async function send(state: State): Promise<void> {
+  function noteWritten(state: State, outcome: Extract<Outcome, { kind: "written" }>): void {
+    state.promptedAt = now();
+    state.unread = state.reads === outcome.readsAtWrite ? state.unread + 1 : 0;
+    state.marked = false;
+    state.retryAt = -Infinity;
+    for (const entry of outcome.covered) {
+      const schedule = state.schedules.get(entry.key);
+      if (schedule !== undefined) schedule.retryAt = state.promptedAt + (state.unread >= 2 ? REMIND_MS : WAKE_INTERVAL_MS);
+    }
+  }
+
+  async function send(state: State, urgent: UrgentMessage | undefined): Promise<UrgentPrompt> {
     state.sending = true;
     const readsBefore = state.reads;
     let outcome: Outcome;
-    try { outcome = await type(state); }
+    try { outcome = await type(state, urgent); }
     catch (error: unknown) {
       options.diagnostics(new Error("Inbox wake failed", { cause: error }));
       outcome = { kind: "refused", reason: "the host failed while sending" };
     }
     state.sending = false;
-    if (closed) return;
-    if (outcome.kind === "written") {
-      state.promptedAt = now();
-      state.unread = state.reads === outcome.readsAtWrite ? state.unread + 1 : 0;
-      state.marked = false;
-      state.retryAt = -Infinity;
-      for (const entry of outcome.covered) {
-        const schedule = state.schedules.get(entry.key);
-        if (schedule !== undefined) schedule.retryAt = state.promptedAt + (state.unread >= 2 ? REMIND_MS : WAKE_INTERVAL_MS);
-      }
-    } else if (outcome.kind === "refused") {
-      state.retryAt = now() + RETRY_MS;
-    }
-    if (!state.active) return;
+    const prompt = outcome.kind === "written" ? outcome.prompt : "pending";
+    if (closed) return prompt;
+    if (outcome.kind === "written" && urgent === undefined) noteWritten(state, outcome);
+    else if (outcome.kind === "refused") state[urgent === undefined ? "retryAt" : "urgentRetryAt"] = now() + RETRY_MS;
+    if (!state.active) return prompt;
     const entries = waiting(state);
-    if (entries !== undefined && outcome.kind === "written") setProblem(entries, undefined, state);
-    else if (entries !== undefined && outcome.kind === "refused" && state.reads === readsBefore) setProblem(entries, outcome.reason, state);
+    const affected = urgent === undefined ? entries : entries?.filter(entry => entry.id === urgent.id);
+    if (affected !== undefined && outcome.kind === "written") setProblem(affected, undefined, state);
+    else if (affected !== undefined && outcome.kind === "refused" && state.reads === readsBefore) setProblem(affected, outcome.reason, state);
     look(state);
+    return prompt;
   }
 
   const onNode = (nodeId: string) => {
@@ -385,6 +453,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
   request();
 
   return {
+    tryUrgent,
     close: () => {
       closed = true;
       cancelDiscovery?.();

@@ -15,12 +15,13 @@ const LOOK_FOR_ANSWER_MILLISECONDS = 1_000;
 
 /** One authenticated turn. A normal close acknowledges a reply only after the peer takes it. */
 export async function exchangeMoveRecord(url: string, protocols: readonly string[], maxPayload: number, signal: AbortSignal,
-  reply: (message: unknown) => Promise<unknown>, onReply?: (message: unknown) => void): Promise<boolean> {
+  reply: (message: unknown, remainingMilliseconds: number) => Promise<unknown>, onReply?: (message: unknown) => void): Promise<boolean> {
   signal.throwIfAborted();
   if (transportDebugEnabled()) throw new Error("Disable NODE_DEBUG for the move record connection.");
   const { default: WebSocket } = await import("ws");
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
+    const deadline = performance.now() + CONNECT_RETRY_BUDGET_MILLISECONDS;
     const lifetime = AbortSignal.any([signal, AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS)]);
     const socket = new WebSocket(url, [...protocols], { followRedirects: false, maxPayload, handshakeTimeout: CONNECT_RETRY_BUDGET_MILLISECONDS });
     let sent = false;
@@ -38,7 +39,7 @@ export async function exchangeMoveRecord(url: string, protocols: readonly string
       else reject(new MachineNotReached("The move record connection closed without confirmation."));
     });
     async function receive(data: Parameters<typeof decodeSocketText>[0]) {
-      const answer = await reply(JSON.parse(decodeSocketText(data)) as unknown);
+      const answer = await reply(JSON.parse(decodeSocketText(data)) as unknown, deadline - performance.now());
       if (answer === undefined || lifetime.aborted || socket.readyState !== WebSocket.OPEN) return;
       sent = true;
       socket.send(JSON.stringify(answer));
@@ -102,10 +103,10 @@ async function askMachine(asked: Omit<MoveQuestion, "question">, environment: Co
  * A ready reply means a grant was offered. Poll for running or done to confirm it reached the participant.
  */
 export async function askGatewayStep(machine: string, call: GatewayStepCall, environment: ConfigEnvironment,
-  clock: RetryClock = systemRetryClock): Promise<GatewayStepResult> {
+  clock: RetryClock = systemRetryClock): Promise<GatewayStepResult & Pick<MoveAnswer, "prepareFacts">> {
   const answer = await askMachine({ machine, save: null, stepCall: gatewayStepCallSchema.parse(call) }, environment, clock);
   if (answer.stepResult === undefined) throw new Error("The participant did not answer the gateway step.");
-  return answer.stepResult;
+  return { ...answer.stepResult, ...(answer.prepareFacts === undefined ? {} : { prepareFacts: answer.prepareFacts }) };
 }
 
 /** Has another machine make a new key pair, which it keeps in memory only, and returns the fingerprint. */

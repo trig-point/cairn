@@ -5,13 +5,13 @@ import { ConfigResolutionError, loadConfig, type ConfigEnvironment } from "@cair
 import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { readHostMove } from "@cairn/contract/host-move";
-import { readRecordEntries, type MoveReference } from "@cairn/contract/host-record";
+import { gatewayMoveSourceMachine, readRecordEntries, type MoveReference } from "@cairn/contract/host-record";
 import { hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { openProgramRun, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import {
   DEFAULT_ROLE_MOVE_STEPS, describeLockRefusal, isRoleMoveServiceDefinition, protectInstallLock,
   recordedProgramArguments, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME, ROLE_MOVE_START_COMMAND,
-  roleMoveId, roleMoveServiceSpec, roleMoveServiceTarget, roleMoveSteps, serviceName, tryTakeRunLock,
+  roleMoveId, roleMoveServiceAction, roleMoveServiceSpec, roleMoveServiceTarget, roleMoveSteps, serviceName, tryTakeRunLock,
   type RoleMoveStepRegistry, type ServiceManager, type ServiceResult, type ServiceTarget,
 } from "@cairn/host-service";
 import type { AdmissionClock } from "./admission-probe.ts";
@@ -99,7 +99,7 @@ async function clearWindowsMoveLeftovers(
     try {
       const text = await readFile(launcherPath, "utf8");
       const args = recordedProgramArguments([{ path: launcherPath, text }], "windows-task");
-      if (args === undefined || args.length < 3 || args[1] !== "role-move" || args[2] !== "run") {
+      if (args === undefined || args.length < 3 || args[1] !== "role-move" || args[2] !== roleMoveServiceAction(serviceName(target))) {
         return { ok: false, message: `a leftover launcher at ${launcherPath} is not Cairn's move program.` };
       }
     } catch (error) {
@@ -126,7 +126,7 @@ export async function removeOwnedMoveJob(
   const inspected = await manager.inspect(target);
   if (inspected.status === "absent") return clearWindowsMoveLeftovers(target, windowsLaunchersDirectory, true);
   if (inspected.status === "unreadable") return { ok: false, message: `can't check the move service: ${inspected.message}` };
-  if (!isRoleMoveServiceDefinition(inspected.definitions, target.kind)) {
+  if (!isRoleMoveServiceDefinition(inspected.definitions, target.kind, serviceName(target))) {
     return { ok: false, message: `a service named ${serviceName(target)} is already registered, and it is not Cairn's move program.` };
   }
   if (ifRegistered !== undefined && inspected.loaded) return { ok: false, message: ifRegistered };
@@ -276,11 +276,17 @@ export async function startRoleMove(request: RoleMoveStartRequest, context: Role
     }
 
     const number = (entries.findLast(({ role }) => role === request.role)?.number ?? 0) + 1;
+    const old = request.role === "gateways" ? await gatewayMoveSourceMachine(entries, environment) : undefined;
+    if (old === request.targetMachine) {
+      warn("The gateway already runs there.");
+      return 1;
+    }
+    const gatewayPair = old === undefined ? undefined : { old, destination: request.targetMachine };
     const id = roleMoveId({ role: request.role, number });
     const parts = await factory({ role: request.role, targetMachine: request.targetMachine, number }, { environment, report: () => undefined });
     const stepNames = roleMoveSteps(parts).map(({ name }) => name);
     await mkdir(paths.logDirectory, { recursive: true, mode: 0o700 });
-    opened = await openProgramRun({ run: ROLE_MOVE_RUN, id, steps: stepNames }, environment, writeOperations);
+    opened = await openProgramRun({ run: ROLE_MOVE_RUN, id, steps: stepNames, ...(gatewayPair === undefined ? {} : { gatewayPair }) }, environment, writeOperations);
 
     const logPath = platform === "win32" ? win32.join(paths.logDirectory, "role-move.log") : join(paths.logDirectory, "role-move.log");
     const spec = withReleaseLink(roleMoveServiceSpec({

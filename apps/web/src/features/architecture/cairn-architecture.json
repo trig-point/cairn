@@ -89,7 +89,7 @@
       "name": "Linear",
       "technology": "GraphQL API, webhooks",
       "description": "Tickets shown on the Tracked Work page, kept fresh by webhooks.",
-      "details": "Cairn reads tickets, their blockers, descriptions and review states from Linear's GraphQL API for the Tracked Work page, team keys and single tickets on request. There is one connection per workspace, each with its own API key in a file or the host's vault. Each read has its own request and cost budget; one Linear user's connections share an hourly ledger. Linear can also post signed webhooks to a route on the sidecar, which accepts only bodies signed with the webhook's signing secret from the configured workspace and records the project reads they ask for.",
+      "details": "Cairn reads tickets, their blockers, descriptions and review states from Linear's GraphQL API for the Tracked Work page, plus team keys, single tickets and batches of plan ticket names on request. There is one connection per workspace, each with its own API key in a file or the host's vault. Each read has its own request and cost budget; one Linear user's connections share an hourly ledger. Linear can also post signed webhooks to a route on the sidecar, which accepts only bodies signed with the webhook's signing secret from the configured workspace and records the project reads they ask for.",
       "parent": null,
       "pointers": [
         {
@@ -245,7 +245,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup defaults to this computer on a fresh install and confirms saved answers on update. After interactive local setup finishes, it uses cairn open to request a one-time sign-in code and open the browser. A fresh interactive local setup can also print a five-minute permit for enrolling the first device key. The CLI manages services, fleet membership, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups.",
+      "details": "Setup defaults to this computer on a fresh install and confirms saved answers on update. After interactive local setup finishes, it uses cairn open to request a one-time sign-in code and open the browser. A fresh interactive local setup can also print a five-minute permit for enrolling the first device key. The CLI manages services, fleet membership, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved local copy.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -271,7 +271,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local reads. Writes get a secret scan and may need approval. Agents read guides and lane model settings, save decisions, find PR owners and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage, role, crew and gateway changes, repo renames and CLI repairs. Directors save lane settings. Agents read review model settings and the named director can save, reset or undo them. director_agent_stop checks the local pane and closes crew agents over /lane.",
+      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local reads. Writes get a secret scan and may need approval. Agents read guides and lane settings, save decisions, find PR owners and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage, role, crew and gateway changes, repo renames and CLI repairs. Directors save lane settings. Agents read review settings from the host or a local copy, and the named director can save, reset or undo them. director_agent_stop checks the local pane and closes crew agents over /lane.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -410,7 +410,7 @@
       "name": "Host update runner",
       "technology": "Node.js, Task Scheduler",
       "description": "Updates the Windows host and rolls back on failure.",
-      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress in the update journal outside the releases and stores. Before stopping services for a restore, it asks the saved target CLI whether the restore can begin. It keeps the minute task enabled while an update or sign-in restore is waiting to retry. Before stopping the host, it makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
+      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress and live time in the update journal outside the releases and stores. It repeats interrupted preparation, task stop, save, install and startup within their remaining time. Before stopping services for a restore, it asks the saved target CLI whether the restore can begin. It keeps the minute task enabled while an update or sign-in restore is waiting to retry. Before stopping the host, it makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
       "parent": "cairn",
       "pointers": [
         {
@@ -422,10 +422,10 @@
     {
       "id": "role-move",
       "kind": "program",
-      "name": "Role move program",
+      "name": "Role move programs",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "Runs every 60 seconds under launchd or Task Scheduler, with a SQLite journal lock. The CLI and web server request rollback. The CLI ends waits. A decision lock serializes requests and record writes. After a host switch, the worker sends heartbeats to the new host, using the fleet address if the connector points at the old listener. It waits for outcome confirmation before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it. The receiver stages items in private state with per-item AES-GCM keys held only in memory. It verifies the final receipt.",
+      "details": "The runner wakes every 60 seconds under launchd or Task Scheduler and holds a SQLite lock. CLI and web rollback use a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. A fixed-name participant job restarts services under install locks, saves its attempt result, and removes itself. Only a replacement connector with an admitted link confirms success. End and uninstall clear abandoned jobs. Role-move end removes Docker check helpers recorded in program-runs/gateway-check-helpers.json.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -439,6 +439,10 @@
         {
           "path": "packages/host-service/src/role-move-service.ts",
           "symbol": "export function roleMoveServiceSpec("
+        },
+        {
+          "path": "packages/cli/src/gateway-restart-job.ts",
+          "symbol": "export async function runGatewayRestart("
         },
         {
           "path": "packages/host-service/src/move-transfer.ts",
@@ -482,7 +486,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
-      "details": "Host identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions, readings, decision notices, PRs, readiness answers, lifts, rulings and receipt checks. The host inbox keeps director entries, two boxes per orchestrator, send receipts and turn notices. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API error retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, and device keys, history, latch and recovery permit.",
+      "details": "Host identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions and notices, readings, PRs, readiness answers, lifts, rulings and receipt checks. Host inboxes keep director entries, two boxes per orchestrator, send receipts, turn notices, live fault reasons and prompt attempts. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, device keys, history, latch and recovery permit.",
       "parent": "cairn",
       "pointers": [
         {
@@ -587,14 +591,18 @@
       "id": "cairn-config",
       "kind": "store",
       "name": "Cairn config",
-      "technology": "JSON file per machine",
-      "description": "Ports, paths, machine credentials and features; every Cairn process loads it.",
-      "details": "Cairn config is one JSON file per machine, at cairn/config.json under the user's config directory, written with owner-only permissions. It sets ports and allowed origins, the tunnel hostnames, the corpus folder, Linear connections, notification settings, model relay settings and the machine's fleet details. Linear keys and webhook secrets stay in files that the config points to. Every Cairn process loads and validates it with the same schema, and install writes it.",
+      "technology": "JSON and SQLite files per machine",
+      "description": "Config and saved model settings on each machine.",
+      "details": "Cairn config is one JSON file per machine, at cairn/config.json under the user's config directory, written with owner-only permissions. It sets ports, origins, hostnames, the corpus folder, Linear connections, notification and model relay settings, and fleet details. Linear keys and webhook secrets stay in files that the config points to. Each machine keeps copies of lane and review model settings in its state folder, with a lock for writes. The shared reader uses them when the host does not answer.",
       "parent": "cairn",
       "pointers": [
         {
           "path": "packages/contract/src/config.ts",
           "symbol": "export async function loadConfig("
+        },
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "async function saveCopy("
         }
       ]
     },
@@ -619,7 +627,7 @@
       "name": "Web server",
       "technology": "node:http, ws, node:https",
       "description": "Serves web, health, settings, repositories, /ws, app routes and /api/reviews/model-settings.",
-      "details": "HTTP and /ws share a port, loopback-only without Access. /healthz shows version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs. The operator authorizes starts. App routes on the main port need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector. Operators list, stop and purge worker conversations. The sidecar replays pending purges and sweeps events after 24 hours.",
+      "details": "HTTP and /ws share a port, loopback-only without Access. /healthz shows version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs. The operator authorizes starts. App routes on the main port need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector. Operators list, stop and purge worker conversations. Replays pending purges. Expires events and idle photo chats after 24h.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -814,7 +822,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies and fenced app-agent events.",
-      "details": "Carries actions and feed. Scoped corpus search, get and list go only to the canonical host when its connector advertises section reads. Heartbeats prompt record confirmations. Connectors poll when control is down. The old sidecar can restart its move route. The new host confirms retries from its record. Authenticated turns grant and poll gateway steps. Live records drive gateway announcements and pause changes during moves. The separate pipe stores no bytes. HPKE Base protects against passive eavesdropping. The host can inject items or swap receiver keys. Sender authentication is deferred.",
+      "details": "Carries actions, feed and scoped corpus reads to the canonical host. Heartbeats prompt record confirmations. Connectors poll when control is down. The old sidecar can restart its move route. The new host confirms retries from its record. Authenticated turns grant, poll and cancel gateway steps. Before yes, only the saved pair checks locally and returns bounded facts. Live records drive announcements. The pipe relays sealed data and approved pre-open Codex images. HPKE Base protects from passive eavesdropping. The host can swap keys or inject items. Sender authentication is deferred.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -886,7 +894,7 @@
       "kind": "part",
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
-      "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
+      "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks. Records pull request verification packets.",
       "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, set orchestrators and adjust board settings. Checks tickets against decisions with local review seats. Batches linked ticket reads and tells the director when every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
       "parent": "sidecar",
       "pointers": [
@@ -957,7 +965,7 @@
       "name": "Review risk",
       "technology": "TypeScript, data host",
       "description": "Calculates how much review a commit needs and records the answer.",
-      "details": "The data host's connector uses GitHub to calculate risk at a pinned head and merge base. It attaches risk and reviews in one snapshot. Readiness polls queue missing or retryable answers for that pull request. Each job gets ten seconds, with two jobs at once. The daily report retries transient errors for legacy answers and pull requests that exhausted poll retries, oldest first and 25 at a time. With automatic panel selection enabled, callers can get a quick panel or skip review for text-only changes.",
+      "details": "The data host's connector uses GitHub to calculate risk at a pinned head and merge base. It attaches risk and reviews in one snapshot. Readiness polls queue missing or retryable answers for that pull request. Each job gets ten seconds, with two jobs at once. The daily report retries transient errors for legacy answers and pull requests that exhausted poll retries, oldest first and 25 at a time. With automatic panel selection enabled, callers can get a quick panel or skip review for text-only changes. The daily report uses each stored round's fast reviewers when available.",
       "pointers": [
         {
           "path": "packages/connector/src/review-risk.ts",
@@ -1182,6 +1190,45 @@
         {
           "path": "apps/web/src/features/person-check/ConfirmPerson.tsx",
           "symbol": "function ConfirmPerson("
+        }
+      ]
+    },
+    {
+      "id": "cli-model-settings-host",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Reads review model settings from the host",
+      "pointers": [
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "type: \"review-model-settings.request\""
+        }
+      ]
+    },
+    {
+      "id": "cli-model-settings-copies",
+      "from": "cli",
+      "to": "cairn-config",
+      "kind": "file",
+      "label": "Saves and reads review model settings",
+      "pointers": [
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "async function saveCopy("
+        }
+      ]
+    },
+    {
+      "id": "mcp-model-settings-copies",
+      "from": "mcp-server",
+      "to": "cairn-config",
+      "kind": "file",
+      "label": "Saves and reads lane and review model settings",
+      "pointers": [
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "async function saveCopy("
         }
       ]
     },
@@ -1805,7 +1852,7 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads open PRs, checks, branch rules and merge bases",
+      "label": "Reads PRs, checks, plans and repository workflows",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",
@@ -1929,6 +1976,19 @@
       ]
     },
     {
+      "id": "web-server-review-settings-file",
+      "from": "sidecar-web-server",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Reads and saves /api/reviews/model-settings",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/review-model-settings-routes.ts",
+          "symbol": "await store.write(body,"
+        }
+      ]
+    },
+    {
       "id": "tracked-webhook-address",
       "from": "sidecar-tracked-work",
       "to": "cloudflare",
@@ -1946,7 +2006,7 @@
       "from": "sidecar-tracked-work",
       "to": "linear",
       "kind": "http",
-      "label": "Reads tickets, creates and deletes webhooks",
+      "label": "Reads tickets and team statuses, manages webhooks",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-linear.ts",
@@ -1972,6 +2032,23 @@
         {
           "path": "packages/sidecar/src/director-role.ts",
           "symbol": "export function createBoardOrchestratorRoleHandler("
+        }
+      ]
+    },
+    {
+      "id": "tracked-verification-packets",
+      "from": "sidecar-tracked-work",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Appends evidence to .verification-packets.sqlite",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/readiness-packet-producers.ts",
+          "symbol": "export function recordPullVerification("
+        },
+        {
+          "path": "packages/sidecar/src/verification-packets-store.ts",
+          "symbol": "export class VerificationPacketsStore {"
         }
       ]
     },
@@ -2061,7 +2138,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Confirm move records and exchange gateway step results",
+      "label": "Confirm move records, prepare facts and gateway steps",
       "pointers": [
         {
           "path": "packages/connector/src/move-record-reporter.ts",
@@ -2070,6 +2147,19 @@
         {
           "path": "packages/sidecar/src/move-record-route.ts",
           "symbol": "export function createMoveRecordRoute("
+        }
+      ]
+    },
+    {
+      "id": "connector-starts-gateway-prepare",
+      "from": "connector-uplink",
+      "to": "cli",
+      "kind": "process",
+      "label": "Check gateway readiness and return bounded facts over IPC",
+      "pointers": [
+        {
+          "path": "packages/connector/src/gateway-prepare-child.ts",
+          "symbol": "export function runGatewayPrepareChild("
         }
       ]
     },
@@ -2618,7 +2708,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Work, PRs, inbox, agent actions and review settings on /lane",
+      "label": "Work, PRs, inbox, urgent sends, actions and review settings",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2641,7 +2731,7 @@
           "symbol": "registrar.registerTool(\"review_model_settings_write\""
         },
         {
-          "path": "packages/connector/src/review-model-settings.ts",
+          "path": "packages/connector/src/model-settings-reader.ts",
           "symbol": "type: \"review-model-settings.request\""
         },
         {
@@ -2804,7 +2894,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn agent send: a message, and whether it arrived",
+      "label": "cairn agent send reports delivery and urgent prompt status",
       "pointers": [
         {
           "path": "packages/cli/src/agent-send.ts",
@@ -2821,7 +2911,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn agent inbox read and ack over /lane",
+      "label": "cairn agent inbox: read urgent reasons and ack entries",
       "pointers": [
         {
           "path": "packages/cli/src/agent-inbox.ts",

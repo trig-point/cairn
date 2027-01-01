@@ -116,6 +116,18 @@ export async function configuredNodeId(environment: ConfigEnvironment): Promise<
   return (await readRecordConfig(environment, z.object({ daemon: z.object({ nodeId: machineSchema }) }))).daemon.nodeId;
 }
 
+export async function gatewayMoveSourceMachine(entries: readonly HostRecordEntry[], environment: ConfigEnvironment): Promise<string> {
+  const gateways = entries.filter(entry => entry.role === "gateways");
+  if (gateways.length > 0) {
+    const machine = recordedGatewayMachine(gateways);
+    if (machine === undefined) throw new Error("The gateway record names no source machine.");
+    return machine;
+  }
+  const config = await readRecordConfig(environment, z.object({ modelRelay: z.object({ gatewayNodeId: machineSchema }).optional() }));
+  if (config.modelRelay === undefined) throw new Error("The host config names no gateway machine.");
+  return config.modelRelay.gatewayNodeId;
+}
+
 async function readRecordConfig<Value>(environment: ConfigEnvironment, schema: z.ZodType<Value>): Promise<Value> {
   const path = resolveConfigFilePath(environment);
   try {
@@ -152,14 +164,17 @@ export type GatewayStanding =
   | Readonly<{ kind: "relay-check" | "closed"; machine: string; number: number }>
   | Readonly<{ kind: "unreadable"; path: string; cause: string }>;
 
+function recordedGatewayMachine(entries: readonly HostRecordEntry[]): string | undefined {
+  return entries.findLast(entry => entry.outcome !== "went-back")?.machine ?? entries.at(-1)?.previousMachine ?? undefined;
+}
+
 function recordedGatewayStanding(entries: readonly HostRecordEntry[], nodeId: string): GatewayStanding {
   const last = entries.at(-1);
   if (last === undefined) return { kind: "no-entry" };
   const { outcome, previousMachine, number } = last;
   // Until a move is done the old machine's copy may stay at "open" or "started", and stopping its containers ends its serving.
   if ((outcome === "open" || outcome === "started") && previousMachine === nodeId) return { kind: "serves" };
-  const deciding = outcome === "went-back" ? entries.findLast((entry) => entry.outcome !== "went-back") : last;
-  const machine = deciding?.machine ?? previousMachine ?? last.machine;
+  const machine = recordedGatewayMachine(entries) ?? last.machine;
   if (machine !== nodeId) return { kind: "closed", machine: outcome === "open" ? previousMachine ?? machine : machine, number };
   return outcome === "open" ? { kind: "relay-check", machine, number } : { kind: "serves" };
 }

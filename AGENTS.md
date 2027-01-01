@@ -36,7 +36,7 @@ Stryker makes no mutants inside a const-asserted object literal. Every `as const
 
 Import launchers by name (`import { spawn } from "node:child_process"`), call them directly or through a named-import `promisify`, and pass `windowsHide: true` in an object literal (or an unchanged `const` that holds one) with no spread or computed key after it. The `cairn/windows-hide-child-process` lint rule reports other shapes. A launch that must differ needs an entry in `scripts/windows-hide-allowances.json` with its count, category and reason. CAI-3059.
 
-New PowerShell starts belong in `packages/host-service/src/windows-powershell.ts` and `packages/host-service/src/native-file.ts`. `scripts/check-powershell-choke-point.mts` counts every other one against `scripts/powershell-choke-point-allowances.json`; `--write` generates that file, except the entries of those two modules, which are written by hand. Any change to the file needs the operator's review, unless `--write` only lowers existing counts and touches no hand-written entry. CAI-3146.
+New PowerShell starts belong in `packages/host-service/src/windows-powershell.ts` and `packages/host-service/src/native-file.ts`. `scripts/check-powershell-choke-point.mts` counts every other one against `scripts/powershell-choke-point-allowances.json`; `--write` generates that file, except the entries of those two modules, which are written by hand. When the proof says `internal`, a guarded entry stays until a person deletes it to accept `internal`. Any change to the file needs the operator's review, unless `--write` only lowers existing counts and touches no hand-written entry. CAI-3146.
 
 ## A child's stdin needs an error listener
 

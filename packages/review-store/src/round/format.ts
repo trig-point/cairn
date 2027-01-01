@@ -1,5 +1,6 @@
 import type { ReviewDurationSource, SeatOutcome } from "@cairn/contract/review-panel";
 import type { ReviewTouch } from "@cairn/contract/tracked-work";
+import type { ReviewSettingsUsed } from "@cairn/contract";
 export { currentEnvelopeVersion, scoreBucket } from "@cairn/contract/review-panel";
 export type { ScoreSemantics, SeatOutcome } from "@cairn/contract/review-panel";
 
@@ -26,6 +27,7 @@ export interface ReviewFinding {
 export interface SeatCensus {
   readonly seatId: string;
   readonly outcome: SeatOutcome;
+  readonly askedModel?: string | undefined;
   readonly askedEffort?: string | null | undefined;
   readonly startedAt?: string | undefined;
   readonly durationMs?: number | undefined;
@@ -46,6 +48,7 @@ export function findingAssessment(finding: ReviewFinding): FindingAssessment {
 }
 export interface ReviewRoundInput {
   readonly version?: number | undefined;
+  readonly modelSettings?: ReviewSettingsUsed | undefined;
   /** The producing service version; explicit null means none was recorded, so none is stamped. */
   readonly reviewServiceVersion?: string | null | undefined;
   readonly correlationId: string;
@@ -54,6 +57,7 @@ export interface ReviewRoundInput {
   readonly pr?: number | undefined;
   readonly changedFiles: readonly string[];
   readonly selectedSeatIds?: readonly string[] | undefined;
+  readonly fastSeatIds?: readonly string[] | undefined;
   readonly expectedSeats?: number | undefined;
   /** Set by the recorder of a run whose Neon seat had a vote. */
   readonly neonVotes?: boolean | undefined;

@@ -67,6 +67,7 @@ import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 import { canonicalCorpus } from "./support/canonical-corpus.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
+import { GATEWAY_PREPARE_CANCEL_LIMIT_MILLISECONDS, runGatewayPrepareChild } from "../src/gateway-prepare-child.ts";
 import { FakeBalancers, SteppedClock } from "./support/gateway-balancers.mts";
 import { ShutdownBudget } from "../src/shutdown.ts";
 import { recordAgentIdentity, resolveAgentIdentitiesPath } from "../src/agent-identities.ts";
@@ -80,6 +81,80 @@ const LOOPBACK_HOST = "127.0.0.1";
 // Written out here rather than taken from the product, so a wrong resolver cannot also fix the expectation.
 const SYSTEM_POWERSHELL = process.platform === "win32" ? join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
 const RESTART_PROCESS_PROBE = fileURLToPath(new URL("./restart-process-probe.mts", import.meta.url));
+
+void test("prepare cancellation waits for CLI cleanup and sends no facts in arguments", async context => {
+  const root = await mkdtemp(join(tmpdir(), "gateway-prepare-child-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, "prepare.cjs");
+  const reached = Promise.withResolvers<void>();
+  const server = createServer((_request, response) => { reached.resolve(); response.end(); });
+  await new Promise<void>(resolve => server.listen(0, LOOPBACK_HOST, resolve));
+  context.after(() => server.close());
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== "string");
+  const cleaned = join(root, "cleaned");
+  await writeFile(cli, `
+    const assert = require("node:assert/strict");
+    process.once("message", request => {
+      process.once("message", action => {
+        assert.equal(action, "cancel");
+        process.once("exit", () => require("node:fs").writeFileSync(${JSON.stringify(cleaned)}, "done"));
+        process.send({ refused: "The prepare was stopped. One helper remains." }, () => process.disconnect());
+      });
+      assert.deepEqual(process.argv.slice(2), ["gateway-move-prepare"]);
+      assert.equal(request.step, "prepare-source");
+      require("node:http").get("http://127.0.0.1:${address.port}", response => response.resume());
+    });
+  `);
+  const stop = new AbortController();
+  context.after(() => stop.abort());
+  const at = "2026-12-31T10:00:00.000Z";
+  const request = { step: "prepare-source", phase: "pre-open", attempt: 1, number: 1,
+    old: "old", destination: "new", runStartedAt: at, recordAt: at } as const;
+  const result = runGatewayPrepareChild(cli, request, stop.signal);
+  const failed = assert.rejects(result, /The prepare was stopped. One helper remains./u);
+  await awaitWithDeadline(Promise.race([reached.promise, result]), "prepare child started");
+  stop.abort();
+  await awaitWithDeadline(failed, "prepare child exited");
+  assert.equal(await readFile(cleaned, "utf8"), "done");
+
+  const replied = Promise.withResolvers<void>();
+  server.once("request", () => replied.resolve());
+  await writeFile(cli, `
+    process.once("message", () => {
+      process.once("message", () => process.disconnect());
+      process.send({ step: "prepare-source", engineId: "engine", engineFreeBytes: 1, containers: [{
+        kind: "codex", name: "codex-lb", volume: "codex-lb-data", id: "a".repeat(64),
+        ports: [], imageBytes: 1, volumeBytes: 1, customImageId: "sha256:" + "a".repeat(64),
+        architecture: "arm64", createdByCairn: true
+      }] }, () => require("node:http").get("http://127.0.0.1:${address.port}", response => response.resume()));
+    });
+  `);
+  const lateStop = new AbortController();
+  context.after(() => lateStop.abort());
+  const stopped = assert.rejects(runGatewayPrepareChild(cli, request, lateStop.signal), /prepare was stopped/u);
+  await awaitWithDeadline(replied.promise, "prepare replied");
+  lateStop.abort();
+  await awaitWithDeadline(stopped, "late prepare cancel finished");
+
+  await writeFile(cli, 'process.once("message", () => process.disconnect());');
+  const earlyStop = new AbortController();
+  const early = assert.rejects(runGatewayPrepareChild(cli, request, earlyStop.signal), /prepare was stopped/u);
+  earlyStop.abort();
+  await awaitWithDeadline(early, "prepare stopped before a reply");
+
+  const hung = new AbortController();
+  const deadline = Promise.withResolvers<void>();
+  const scheduled = Promise.withResolvers<number>();
+  await writeFile(cli, 'process.on("message", () => undefined);');
+  const timedOut = assert.rejects(runGatewayPrepareChild(cli, request, hung.signal, {
+    now: () => 0, wait: milliseconds => { scheduled.resolve(milliseconds); return deadline.promise; },
+  }), /did not stop in time.*helper may remain/u);
+  hung.abort();
+  try { assert.equal(await awaitWithDeadline(scheduled.promise, "cancel limit scheduled"), GATEWAY_PREPARE_CANCEL_LIMIT_MILLISECONDS); }
+  finally { deadline.resolve(); }
+  await awaitWithDeadline(timedOut, "hung prepare child killed");
+});
 
 void test("connector host hold reads the decision without deleting the pointer", async context => {
   const root = await mkdtemp(join(tmpdir(), "connector-host-hold-"));

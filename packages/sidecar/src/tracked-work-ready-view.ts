@@ -17,7 +17,7 @@ export type ReadyWaitsAnswer = Readonly<{
 }>;
 
 type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
-type Member = Pick<Present, "issueRef" | "identifier"> & Partial<Pick<Present, "priorityRank">>;
+type Member = Pick<Present, "issueRef" | "identifier"> & Partial<Pick<Present, "priorityRank" | "category">>;
 
 /** Lanes were never set up when the fleet was read and its only machine, if any, is a host without a connector. */
 export const lanesNeverSetUp = (fleet: FleetReading | undefined): boolean =>
@@ -70,7 +70,7 @@ const KNOWN_STATES: ReadonlySet<PageTask["state"]> = new Set(["done", "in-flight
 export function planReadyOrder({ current, planless, keel, next, answer, readyTickets, memberOf }: OrderInput): readonly Readonly<{ task: string | null; why?: NextWhy; step: Step | null; ticket?: string }>[] | null {
   // Without a plan the order is of ready tickets alone, which only the lanes tell.
   if (!current || (keel === null && (!planless || answer === undefined)) || (answer !== undefined && answer.judged !== "yes")) return null;
-  const unplanned = unplannedOrder(readyTickets, memberOf);
+  const unplanned = unplannedOrder(readyTickets, memberOf, keel !== null);
   if (keel === null) return unplanned;
   const { steps, unjudged } = candidatesOf(keel, answer, readyTickets, memberOf);
   const tasks = keel.tasks.map(({ task, dependsOn, complexity, state }) => ({ task, dependsOn, complexity, finished: state === "done" }));
@@ -80,12 +80,12 @@ export function planReadyOrder({ current, planless, keel, next, answer, readyTic
 }
 
 /** The tickets without a plan task, by priority (none last) and then by key. */
-function unplannedOrder(readyTickets: OrderInput["readyTickets"], memberOf: OrderInput["memberOf"]) {
+function unplannedOrder(readyTickets: OrderInput["readyTickets"], memberOf: OrderInput["memberOf"], hasPlan: boolean) {
   const rank = (identifier: string): number => {
     const priority = memberOf(identifier)?.priorityRank ?? 0;
     return priority === 0 ? Number.MAX_SAFE_INTEGER : priority;
   };
-  return (readyTickets ?? []).filter(({ task }) => task === null)
+  return (readyTickets ?? []).filter(({ task, identifier }) => task === null && (!hasPlan || memberOf(identifier)?.category !== "backlog"))
     .sort((left, right) => rank(left.identifier) - rank(right.identifier) || left.identifier.localeCompare(right.identifier, "en", { numeric: true }))
     // One that cannot be judged keeps its place and its key, so it costs the order nothing but its issue.
     .map((row) => ({ task: null, ticket: row.identifier, step: "since" in row ? { issueRef: row.issueRef, identifier: row.identifier } : null }));

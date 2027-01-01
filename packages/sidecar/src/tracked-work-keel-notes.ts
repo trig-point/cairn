@@ -48,6 +48,26 @@ export type KeelCheckInput = Readonly<{
 type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
 type Unavailable = Extract<KeelNote, { code: "keel-check-unavailable" }>;
 
+export function membersOutsidePlan(tasks: readonly ResolvedTask[], present: readonly Present[], namedElsewhere?: () => ReadonlySet<IssueKey> | undefined, onBlocker?: (member: Present) => void): Present[] {
+  const covered = new Set(tasks.flatMap(({ issue }) => issue === null ? [] : [refKey(issue)]));
+  const byRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
+  const pending = [...covered].filter((key) => { const member = byRef.get(key); return member !== undefined && isOpen(member.category); });
+  for (let index = 0; index < pending.length; index += 1) {
+    const member = byRef.get(pending[index]!);
+    for (const blocker of member?.blockedBy ?? []) {
+      const key = refKey(blocker.issueRef);
+      const own = byRef.get(key);
+      if (own === undefined || !isOpen(own.category) || covered.has(key)) continue;
+      covered.add(key);
+      pending.push(key);
+      if (own.category !== "backlog") onBlocker?.(own);
+    }
+  }
+  const candidates = present.filter(({ category, issueRef }) => isOpen(category) && category !== "backlog" && !covered.has(refKey(issueRef)));
+  const elsewhere = candidates.length === 0 ? undefined : namedElsewhere?.();
+  return elsewhere === undefined ? candidates : candidates.filter(({ issueRef }) => !elsewhere.has(issueKeyOf(issueRef)));
+}
+
 /**
  * Compares a project's keel with its Linear membership. It runs only when both reads are current; otherwise it returns
  * one `keel-check-unavailable` per failing read, never an empty list. Notes describe the keel and never feed the status.
@@ -107,12 +127,10 @@ function unavailableRead(read: Unavailable["read"], observation: Observation<"ke
   return null;
 }
 
-/** Task notes in file order, then open members the keel never names, in membership order. */
 function compare(tasks: readonly ResolvedTask[], present: readonly Present[], input: KeelCheckInput): KeelNote[] {
   const { resolved, namedElsewhere } = input;
   const byRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
   const taskOfIssue = new Map(tasks.flatMap(({ task, issue, doubled }) => issue === null || doubled ? [] : [[refKey(issue), task] as const]));
-  const planned = new Set(tasks.flatMap(({ issue }) => issue === null ? [] : [refKey(issue)]));
   // A plan name nobody has asked Linear for yet may still be the one a blocker carries.
   const unresolved = new Map(tasks.flatMap(({ task, name, issue }) => name === null || issue !== null ? [] : [[name.toUpperCase(), task] as const]));
   const dependsOn = (later: string, earlier: string) => earlierTasks(tasks, later).some(({ task }) => task === earlier);
@@ -146,8 +164,7 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
     const stateNote: KeelNote[] = stateDisagrees(task, member) ? [{ code: "task-state-disagrees", task: task.task, issueRef: member.issueRef, checked: task.checked }] : [];
     return [...stateNote, ...waitNotes(task, member, input.membership), ...dependencyNotes(task.task, member, input.membership)];
   });
-  const unkeeled = present.filter(({ category, issueRef }) => !planned.has(refKey(issueRef))
-    && namedElsewhere?.has(issueKeyOf(issueRef)) !== true && category !== "triage" && category !== "completed" && category !== "canceled");
+  const unkeeled = membersOutsidePlan(tasks, present, () => namedElsewhere).filter(({ category }) => category !== "triage");
   return [...notes, ...unkeeled.map((member): KeelNote => ({ code: "ticket-not-in-keel", issueRef: member.issueRef }))];
 }
 

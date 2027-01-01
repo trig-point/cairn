@@ -2,6 +2,9 @@
 import { createAppAgentRelay } from "./app-agent/relay.ts";
 import { corpusToolsReader } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
+import { runGatewayPrepareChild } from "./gateway-prepare-child.ts";
+import { randomUUID } from "node:crypto";
+import { GATEWAY_STEP_LIMIT_MILLISECONDS, isGatewayPrepare, type GatewayRestartState } from "@cairn/contract/host-move";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
@@ -128,7 +131,7 @@ import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
 import { GatewayLeftoverLook } from "./model-gateway/leftover-look.ts";
 import { finishFleetGatewayChange } from "./fleet-gateway-change.ts";
 import { fleetModeRecordPath } from "./fleet-mode-record.ts";
-import { AGY_PATH_KEY } from "@cairn/host-service";
+import { AGY_PATH_KEY, GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_CANCEL, GATEWAY_RESTART_INSPECT, GATEWAY_RESTART_QUEUED_EXIT, GATEWAY_RESTART_STALE_EXIT, GATEWAY_RESTART_REGISTER } from "@cairn/host-service";
 import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { agyProblem } from "./gemini-launch-env.ts";
 import { EnvironmentProbe, type EnvironmentProbeOptions } from "./environment-probe.ts";
@@ -1347,8 +1350,39 @@ async function runConnector(
     operationStoreClose: () => closeOperationStore(connector),
     relayClose: () => closeLocalListeners(), gatewayStop: () => modelGateway?.stop(), codexStop: () => codexAppServer.stop() });
   let githubRelayRoute: Readonly<{ port: number; access: string }> | undefined;
+  const restartConnector = randomUUID();
+  function restartCommand(action: string, attempt: GatewayRestartState["attempt"], signal: AbortSignal) {
+    const cli = fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url));
+    const payload = Buffer.from(JSON.stringify(attempt)).toString("base64url");
+    return new Promise<number>((resolve, reject) => {
+      execFile(process.execPath, [cli, "role-move", action, payload], { signal, windowsHide: true }, (error, _stdout, stderr) => {
+        if (error === null) resolve(0);
+        else if (action !== GATEWAY_RESTART_REGISTER && (error.code === GATEWAY_RESTART_BUSY_EXIT || error.code === GATEWAY_RESTART_QUEUED_EXIT || error.code === GATEWAY_RESTART_STALE_EXIT)) resolve(error.code);
+        else reject(new Error(stderr.trim() || error.message, { cause: error }));
+      });
+    });
+  }
   const moveRecords = followMoveRecords({ environment: process.env, uplinkUrl: listenerConfig.uplink.url, credential,
-    signal: localStarting.signal, log: writeDiagnostic, controlConnected: () => connector.controlConnected() });
+    signal: localStarting.signal, log: writeDiagnostic, controlConnected: () => connector.controlConnected(), restartConnector,
+    async reconcileRestart(attempt, action) {
+      const signal = AbortSignal.any([localStarting.signal, AbortSignal.timeout(GATEWAY_STEP_LIMIT_MILLISECONDS)]);
+      const exit = await restartCommand(action === "cancel" ? GATEWAY_RESTART_CANCEL : GATEWAY_RESTART_INSPECT, attempt, signal);
+      if (exit === GATEWAY_RESTART_STALE_EXIT) {
+        void restartCommand(GATEWAY_RESTART_CANCEL, attempt, signal).catch((error: unknown) => writeDiagnostic(String(error)));
+        return "busy";
+      }
+      return exit === GATEWAY_RESTART_BUSY_EXIT ? "busy" : exit === GATEWAY_RESTART_QUEUED_EXIT ? "queued" : "settled";
+    },
+    async runGatewayStep(request, signal) {
+      if (isGatewayPrepare(request.step)) {
+        return runGatewayPrepareChild(fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url)), request, signal);
+      }
+      if (request.step !== "restart") throw new Error("This gateway move step is unavailable.");
+      const attempt = { request, connector: restartConnector, expiresAt: Date.now() + GATEWAY_STEP_LIMIT_MILLISECONDS };
+      await restartCommand(GATEWAY_RESTART_REGISTER, attempt, signal);
+      return "detached";
+    },
+  });
   const connector = await buildConnector(config, (error) => {
     shutdown.arm(true);
     budget.attempt(() => writeLine(process.stderr, `${error.name}: ${error.message}`));

@@ -36,7 +36,7 @@ const facts = (candidate = target): GateFacts => ({
   target: candidate, track: "herdr", checkConclusions: ["success"], compareStatus: "ahead", processes: ["/bin/zsh -l"], agents: [idle], skewMs: 1200,
   runnerSha256: "d".repeat(64), repoRunnerSha256: "d".repeat(64), runnerState: "Ready", runnerLimit: `PT${String(Math.floor(RUN_TASK_MINUTES / 60))}H${String(RUN_TASK_MINUTES % 60)}M`, resumeState: "Ready", served: live, watchdog, launcher: direct,
   runnerAction: { execute: "C:\\Windows\\System32\\conhost.exe", arguments: '--headless "D:\\op\\.local\\node-v22\\node.exe" "D:\\op\\.local\\cairn-deploy-runner\\host-deploy-runner.mts"' },
-  windows: successfulWindows, archiveSha256: digest,
+  windows: successfulWindows, archiveSha256: digest, accessVerification: "on",
   spawnEvidence: { kind: "receipt", path: join("spawn-evidence", candidate + ".json"), receipt: { ...spawnReceipt, sha: candidate, installedBuildSha: candidate } },
 });
 
@@ -77,6 +77,41 @@ void test("spawn evidence must identify the deployed archive and a completed nat
   assert.deepEqual(rows.map(([, change]) => gateProblems({
     ...clean, spawnEvidence: { kind: "receipt", path: "receipt.json", receipt: { ...spawnReceipt, ...change } },
   })), rows.map(([problem]) => [`no Windows spawn evidence on ${target}: ${problem}`]));
+});
+
+void test("sender gates refuse a changed sign-in mode in explicit and older live records", () => {
+  const issuedAt = Date.parse("2026-12-09T05:00:00.000Z");
+  for (const accessVerification of ["on", undefined] as const) {
+    const earlier = { ...watchdog, deploy: { ...watchdog.deploy!, accessVerification } };
+    const problems = gateProblems({ ...facts(), watchdog: earlier, accessVerification: "local" });
+    assert.match(problems.join("\n"), /recorded on, read local/u);
+    for (const mode of ["dry", "run"] as const) {
+      const go = buildGo({ mode, track: "cairn", nodeId: "host-a", now: issuedAt, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest,
+        watchdog: earlier, rollbackArchiveSha256: "4".repeat(64), agents: [], tasks: { "cairn.herdr": "Running" }, runnerSha256: "d".repeat(64), accessVerification: "local" });
+      assert.equal(preflight(mode, problems, go, issuedAt).refuse, true);
+    }
+  }
+});
+
+void test("restoring a watchdog record preserves its explicit or default web sign-in mode", (context) => {
+  const folder = mkdtempSync(join(tmpdir(), "host-deploy-sign-in-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const statePath = join(folder, "watchdog.json");
+  for (const accessVerification of ["on", undefined] as const) {
+    const originalState = Buffer.from(JSON.stringify({ ...watchdog, deploy: { ...watchdog.deploy!, accessVerification } }));
+    hostDeploy.applyWatchdogPlan({ watchdog: "restore", exitCode: 2 },
+      { statePath, originalState, outcome: "REFUSED", target, digest, folder, accessVerification: "local" }, () => assert.fail("restore wrote a live record"));
+    assert.equal(readFileSync(statePath, "utf8"), originalState.toString("utf8"), accessVerification ?? "default on");
+  }
+});
+
+void test("sender permits a repair when the old release is unhealthy and its sign-in mode still matches", () => {
+  for (const accessVerification of ["on", "local"] as const) {
+    const earlier = { ...watchdog, deploy: { ...watchdog.deploy!, accessVerification } };
+    const unhealthy = { ...facts(), watchdog: earlier, health: "unavailable", accessVerification };
+    assert.deepEqual(gateProblems(unhealthy), []);
+    assert.match(gateProblems({ ...unhealthy, accessVerification: "off" }).join("\n"), new RegExp(`recorded ${accessVerification}, read off`, "u"));
+  }
 });
 
 void test("the spawn evidence reader reports absent and malformed receipts at the candidate path", () => {
@@ -398,6 +433,12 @@ void test("the host facts script reads the launcher as a plain string on both tr
   }
 });
 
+void test("the host facts script reads an error body only when the host returned one", () => {
+  const script = factsScript("cairn", "stage", target, watchdog.deploy!);
+  assert.match(script, /catch\s*\{\$health=if\(\$detail=\$_\.ErrorDetails\.Message\)\{\$detail\|ConvertFrom-Json\}\}/u);
+  assert.deepEqual(gateProblems({ ...facts(), accessVerification: undefined }), ["Sign-in mode could not be read"]);
+});
+
 void test("a symlinked path to the script counts as the script, and an unrelated path does not", () => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "host-deploy-go-main-")));
   try {
@@ -419,11 +460,13 @@ void test("the go file the M5 writes for each track is one the runner's own pars
   const now = Date.parse("2026-12-09T05:00:00.000Z");
   for (const track of ["cairn", "herdr"] as const) {
     const go = buildGo({
-      mode: "dry", track, nodeId: "host-a", now, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest, watchdog, rollbackArchiveSha256: "4".repeat(64),
+      mode: "dry", track, accessVerification: "local", nodeId: "host-a", now, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest, watchdog, rollbackArchiveSha256: "4".repeat(64),
       agents: [idle, { ...idle, name: "fresh", pane: "w02:p1", sessionId: undefined },
         { ...idle, name: null, pane: "w03:p1" }, { ...idle, name: null, pane: "w04:p1", sessionId: undefined }], tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running", "cairn.old": "Disabled" }, runnerSha256: "d".repeat(64),
     });
-    assert.deepEqual(parseGo(Buffer.from(JSON.stringify(go)), now + 1000), go, track);
+    const decoded = parseGo(Buffer.from(JSON.stringify(go)), now + 1000);
+    assert.equal(decoded.accessVerification, "local", track);
+    assert.deepEqual(decoded, go, track);
     assert.deepEqual({ track: go.track, rollback: [go.rollback.sha, go.rollback.stage], tasks: go.expectedTasks, herdr: Object.hasOwn(go, "herdr") }, { track, rollback: [live, "cairn-stage-1642a099-20261208"], tasks: ["cairn.herdr", "cairn.sidecar"], herdr: false }, track);
     assert.deepEqual(go.allow.map((entry) => [entry.name, entry.pane]), track === "herdr" ? [["darkroom", "w01:p1"], [null, "w03:p1"]] : [], track);
   }
@@ -654,7 +697,7 @@ void test("adopt-held requires the pinned receipt and served build and leaves pu
   const held = readFileSync(statePath);
   const receipt = { digest: goDigest, mode: "run", outcome, target: { sha: target, stage: targetStage },
     rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
-  const reading = { served: target, health: "ok", unfinishedRestores: 0, claimed: true, taskState: "Ready", receipt };
+  const reading = { served: target, health: "ok", accessVerification: "on", unfinishedRestores: 0, claimed: true, taskState: "Ready", receipt };
   assert.throws(() => adoptHeld(statePath, held, goDigest, () => ({ ...reading, journal: makeJournal({ id: goDigest, direction: "back" }) })), /close-journal [a-f0-9]{64} stayed/u);
   assert.throws(() => hostDeploy.adoptHeld(statePath, held, digest, () => assert.fail("unexpected host read")), /held deployment/u);
   const back = { ...reading, served: live, receipt: { ...receipt, outcome: "ROLLED-BACK", earlier: { outcome } } };
@@ -937,6 +980,22 @@ void test("sender distinguishes interrupted from dead by the host clock, reports
   assert.deepEqual(deadWithStoppedList, { kind: "dead", direction: "forward", step: "preflight", beforeStop: false });
 });
 
+void test("the sender requires the original sign-in mode before adopting a stayed release", () => {
+  const deploy = { release: target, previous: live, stage: "target-stage", previousStage: "live-stage", mode: "installing", goDigest: digest };
+  for (const [before, after, expected] of [
+    ["local", "local", "live"], ["local", "on", "untouched"], ["on", "local", "untouched"],
+    ["local", "off", "untouched"], ["on", "off", "untouched"], [undefined, "on", "live"],
+  ] as const) {
+    const decision = settleUpdate({
+      phase: "takeover", mode: "run", deploy: { ...deploy, accessVerification: before },
+      sender: { ok: false, reason: "missing sender folder" }, nowMs: 0,
+      host: { unread: false, reading: { served: target, health: "ok", accessVerification: after, taskState: "Ready",
+        journal: makeJournal({ id: digest, end: "stayed" }) } },
+    });
+    assert.equal(decision.record, expected, `${before} to ${after}`);
+  }
+});
+
 void test("settleUpdate and applySettlement cover every prior-update and unwind row, retire go.json first, enforce command length, and agree with gateProblems", (context) => {
   const root = mkdtempSync(join(tmpdir(), "host-deploy-settle-"));
   context.after(() => { rmSync(root, { recursive: true, force: true }); });
@@ -1017,8 +1076,8 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     { name: "receipt ROLLBACK-UNSAFE", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLBACK-UNSAFE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "alert-only", retireGo: false, sentence: /held \(ROLLBACK-UNSAFE\); run --adopt-held/u, nextUpdateAllowed: false },
     // Receipt FAILED + manual close-journal override.
     { name: "FAILED + closed went-back", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", journal: makeJournal({ id: runDigest, end: "went-back" }) } } }, record: "restore", retireGo: true, sentence: /closed as went-back; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "FAILED + closed stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /closed as stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
-    { name: "FAILED + closed stayed on previous", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /closed as stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "FAILED + closed stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", accessVerification: "on", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /closed as stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "FAILED + closed stayed on previous", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", accessVerification: "on", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /closed as stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
     { name: "FAILED + closed stayed unhealthy", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "not ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "untouched", retireGo: false, sentence: /not healthy on either release; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
     { name: "FAILED without close", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /ended FAILED; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
     // No receipt + dead journal (before vs after stop).
@@ -1032,8 +1091,8 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     { name: "journal ended completed without sender folder", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "completed" }) } } }, record: "live", retireGo: true, sentence: /completed by its journal; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
     { name: "journal ended went-back", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "went-back" }) } } }, record: "restore", retireGo: true, sentence: /ended went-back by its journal; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
     { name: "journal ended refused", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "refused" }) } } }, record: "restore", retireGo: true, sentence: /ended refused by its journal; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "journal ended stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /ended stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
-    { name: "journal ended stayed on previous", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /ended stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "journal ended stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", accessVerification: "on", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /ended stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "journal ended stayed on previous", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", accessVerification: "on", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /ended stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
     { name: "journal ended stayed unhealthy", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "not ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "untouched", retireGo: false, sentence: /ended stayed, but host is not healthy.*go-back\.md/u, nextUpdateAllowed: false },
     { name: "journal ended failed", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "failed" }) } } }, record: "untouched", retireGo: false, sentence: /ended failed by its journal; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
     { name: "unreadable journal (tasks stopped)", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "corrupt" } } } }, record: "untouched", retireGo: false, sentence: /unreadable journal \(corrupt\); follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
@@ -1116,7 +1175,7 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     assert.equal(heldResult.applied, true);
     const heldBytes = readFileSync(statePath);
     const adoptReading: HostSettlementReading = {
-      served: target, health: "ok", claimed: true, taskState: "Ready", resumeTaskState: "Ready", unfinishedRestores: 0,
+      served: target, health: "ok", accessVerification: "on", claimed: true, taskState: "Ready", resumeTaskState: "Ready", unfinishedRestores: 0,
       journal: makeJournal({ id: runDigest, end: "stayed" }),
       receipt: { digest: runDigest, mode: "run", outcome, target: goObj.target, rollback: goObj.rollback },
     };
@@ -1146,12 +1205,14 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
   // All encoded host commands stay under cmd.exe's 8,191-character limit and name -TaskPath and -TaskName explicitly.
   const encodedLen = (script: string): number =>
     `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(hostScriptWithHeader(script), "utf16le").toString("base64")}`.length;
+  const longestStage = (sha: string) => `cairn-stage-${sha.slice(0, 8)}-${"a".repeat(32)}`;
   for (const [label, script] of [
     ["adoptionScript", adoptionScript(runDigest)],
     ["retireScript", retireScript(runDigest)],
     ["pollScript", pollScript(runDigest)],
     ["factsScript(cairn)", factsScript("cairn", goObj.target.stage, target, beforeState.deploy!)],
     ["factsScript(herdr)", factsScript("herdr", goObj.target.stage, target, beforeState.deploy!)],
+    ["factsScript(herdr) with the longest stages", factsScript("herdr", longestStage(target), target, { ...beforeState.deploy!, stage: longestStage(live) })],
   ] as const) {
     assert.ok(encodedLen(script) < CMD_LIMIT, `${label} is ${String(encodedLen(script))} chars, must stay under ${String(CMD_LIMIT)}`);
     assert.ok(script.includes("-TaskPath '\\' -TaskName 'Cairn-deploy-runner'"), `${label} must name -TaskPath and -TaskName for runner task`);

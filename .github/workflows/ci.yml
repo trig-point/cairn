@@ -1250,7 +1250,8 @@ jobs:
     needs: [route, build-test-cli, build-test-sidecar, build-test-rest, web-tests, checks, quick-tests, windows, macos, ci-result]
     permissions:
       contents: read
-      checks: write
+      checks: read
+      statuses: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1272,7 +1273,7 @@ jobs:
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
         run: node ../.queue-main/scripts/ci-result.mts --queue
-      - name: Publish checks on tested PR heads
+      - name: Publish statuses on tested PR heads
         working-directory: bundle
         env:
           CI_QUEUE_BASE: ${{ needs.route.outputs.base }}

@@ -32,7 +32,7 @@ function row<Role extends EvidenceRole>(scope: ScopeFor<Role>, snapshot: StoredS
 }
 
 type Member = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
-const STATES: ReadonlyMap<string, WorkflowCategory> = new Map([["todo", "unstarted"], ["doing", "started"], ["review", "started"], ["done", "completed"], ["dropped", "canceled"], ["new", "triage"]]);
+const STATES: ReadonlyMap<string, WorkflowCategory> = new Map([["backlog", "backlog"], ["todo", "unstarted"], ["doing", "started"], ["review", "started"], ["done", "completed"], ["dropped", "canceled"], ["new", "triage"]]);
 function member(id: string, state: string, blockedBy: Member["blockedBy"] = []): Member {
   const category = STATES.get(state)!;
   const completedAt = category === "completed" ? iso(-10) : null;
@@ -69,6 +69,76 @@ const item = (itemId: string, tier = "now", registeredMinute = 0, abandoned = fa
 const page = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[], request: TrackedWorkPageRequest = ALL): TrackedWorkPage =>
   buildTrackedWorkPage({ request, evaluatedAt: T0, items, policyFor: () => policy, neglectWindowMs: new Map(), claims: [] });
 const detail = (built: TrackedWorkPage) => (built.selection.kind === "project" ? built.selection.detail : assert.fail(`selection ${built.selection.kind}`));
+
+void test("project workflow preserves status order and checks every project team", () => {
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy", "Awaiting proof"], onMerge: "Awaiting deploy", onDeploy: "Awaiting proof", onVerify: "Done" } };
+  const reads = { ...evidence([]), workflow: [row({ role: "workflow", repository: "example/project" }, workflow)],
+    workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy"] },
+      { id: "team-two", name: "Two", states: ["Awaiting proof", "Done"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: workflow.postMerge.statuses, problems: [] });
+  const manyTeams = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: [] }, { id: "team-two", name: "Two", states: [] }] })] };
+  assert.ok(detail(page([{ item: item("one"), evidence: manyTeams }])).workflow?.problems.every((problem) => problem.text.includes("in any team")));
+  const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy", "Done"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow,
+    { statuses: workflow.postMerge.statuses, problems: [{ kind: "status", text: '.cairn/workflow.json: no status "Awaiting proof" in the team' }] });
+});
+
+void test("workflow checks each transition status across all project teams", () => {
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Waiting"], onMerge: "Merged", onDeploy: "Deployed", onVerify: "Done" } };
+  const reads = { ...evidence([]), workflow: [row({ role: "workflow", repository: "example/project" }, workflow)],
+    workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "one", name: "One", states: ["Waiting", "Merged"] },
+      { id: "two", name: "Two", states: ["Deployed", "Done"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow?.problems, []);
+  const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "one", name: "One", states: ["Waiting"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow?.problems,
+    ["Merged", "Deployed", "Done"].map((name) => ({ kind: "status", text: `.cairn/workflow.json: no status "${name}" in the team` })));
+  const statuses = [...Array(12).keys()].map((index) => `Waiting ${index} ${"x".repeat(100)}`);
+  const many = { ...missing, workflow: [row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge: { statuses, onMerge: "Merged" } })] };
+  assert.equal(detail(page([{ item: item("one"), evidence: many }])).workflow?.problems.length, statuses.length + 1);
+});
+
+void test("a failed workflow read reports its problem while retaining the confirmed file", () => {
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done" } };
+  const prior = row({ role: "workflow", repository: "example/project" }, workflow);
+  const failed = { ...prior, latest: { ...prior.latest, outcome: "failed" as const, failure: "workflow-invalid" } };
+  const reads = { ...evidence([]), workflow: [failed], workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy", "Done"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy"], problems: [{ kind: "read", text: ".cairn/workflow.json not read: invalid settings or version" }] });
+  assert.equal(detail(page([{ item: item("one"), evidence: { ...reads, workflow: [row({ role: "workflow", repository: "example/project" }, "absent")] } }])).workflow, undefined);
+});
+
+void test("multiple repositories preserve a confirmed workflow without inventing one", () => {
+  const ambiguity = failed(row({ role: "workflow", repository: null }, "absent"), "workflow-multiple-repositories");
+  const prior = row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge: { statuses: ["Waiting"], onMerge: "Done" } });
+  const workflowOf = (workflow: ItemEvidence["workflow"]) => detail(page([{ item: item("one"), evidence: { ...evidence([]), workflow } }])).workflow;
+  assert.equal(workflowOf([ambiguity]), undefined);
+  assert.deepEqual(workflowOf([ambiguity, prior])?.statuses, ["Waiting"]);
+  assert.ok(workflowOf([ambiguity, prior])?.problems.some((problem) => problem.kind === "read" && problem.text.includes("several repositories")));
+});
+
+void test("a workflow failure stays on its project", () => {
+  const failed = row({ role: "workflow", repository: "example/first" }, "absent");
+  const first = { item: item("first"), evidence: { ...evidence([]), workflow: [{ ...failed, latest: { ...failed.latest, outcome: "failed" as const, failure: "workflow-invalid" } }] } };
+  const second = { item: item("second"), evidence: evidence([]) };
+  const request = { ...ALL, project: "second" };
+  assert.deepEqual(detail(page([first, second])).workflow?.problems, [{ kind: "read", text: ".cairn/workflow.json not read: invalid settings or version" }]);
+  assert.equal(detail(page([first, second], request)).workflow, undefined);
+});
+
+void test("workflow read problems use plain words", () => {
+  const prior = row({ role: "workflow", repository: "example/project" }, { version: 1 });
+  const failures = [["workflow-not-json", ".cairn/workflow.json not read: not valid JSON"],
+    ["workflow-invalid", ".cairn/workflow.json not read: invalid settings or version"],
+    ["workflow-multiple-repositories", ".cairn/workflow.json: pull requests in several repositories"],
+    ["forbidden", ".cairn/workflow.json not read: no access on GitHub"],
+    ["no-access", ".cairn/workflow.json not read: no access on GitHub"],
+    ["repository-unreadable", ".cairn/workflow.json not read: repository is unreadable"],
+    ["rate-limited", ".cairn/workflow.json not read: GitHub rate limit"],
+    ["other-error", ".cairn/workflow.json not read"]] as const;
+  for (const [failure, expected] of failures) {
+    const read = { ...prior, latest: { ...prior.latest, outcome: "failed" as const, failure } };
+    assert.deepEqual(detail(page([{ item: item("one"), evidence: { ...evidence([]), workflow: [read] } }])).workflow?.problems.map((problem) => problem.text), [expected]);
+  }
+});
 /** The page as the host builds it for the first project: with the judge's own causes of doubt. */
 const judgedPage = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[], outside: OutsideEntries = new Map()): TrackedWorkPage => {
   const [own] = items;
@@ -547,6 +617,33 @@ void test("CAI-6069: the page and the summary show a wait on a waiting or in-fli
 const laneOn = (ticketKey: string): AssignmentClaim => ({
   lane: { agentId: "lane-1", name: "lane-1", node: "m1" }, orchestrator: null, connectionId: "linear", ticketKey, live: true, startedAt: iso(0), rowState: "working",
 });
+
+void test("the page keeps open assignments and asks when a lane's other tickets finish", () => {
+  const active = { agentId: "active", name: "active", node: "box" };
+  const finished = { agentId: "finished", name: "finished", node: "box" };
+  const claims = [{ ...laneOn("A-1"), orchestrator: active }, { ...laneOn("A-2"), orchestrator: active },
+    { ...laneOn("A-3"), lane: finished, orchestrator: finished }, { ...laneOn("B-1"), orchestrator: active },
+    { ...laneOn("C-1"), lane: finished, orchestrator: finished }];
+  const read = (state: string, projectId: string) => buildTrackedWorkPage({ request: { ...ALL, project: projectId }, evaluatedAt: T0,
+    items: [{ item: item("first"), evidence: evidence([member("A-1", "todo"), member("A-2", "done"), member("A-3", state)]) },
+      { item: item("second"), evidence: evidence([member("B-1", "doing")]) },
+      { item: item("third"), evidence: evidence([member("C-1", "done")]) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims, fleetReporting: true,
+    asks: [{ askId: "ask-1", title: "Question", issueRef: ref("A-2"), createdAt: iso(0) }] });
+  const cases = [
+    ["dropped", "first", ["A-1"], 1, active, ["A-2"]],
+    ["todo", "first", ["A-1", "A-3"], 2, finished, ["A-2"]],
+    ["dropped", "second", ["B-1"], 1, active, []],
+    ["dropped", "third", [], 0, finished, []],
+  ] as const;
+  for (const [state, projectId, assignments, count, orchestrator, asks] of cases) {
+    const built = read(state, projectId);
+    const selected = built.rail.find(({ itemId }) => itemId === projectId)!;
+    assert.deepEqual(detail(built).assignments.map(({ issueRef }) => issueRef?.externalId), assignments, projectId);
+    assert.deepEqual([selected.lanes.inUse, selected.orchestrator], [count, orchestrator], projectId);
+    assert.deepEqual(detail(built).asks.map(({ issueRef }) => issueRef.externalId), asks, projectId);
+  }
+});
 const keelTasks = (members: readonly Member[], claims: readonly AssignmentClaim[], lanesKnown = true) => {
   const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel(members) }], policyFor: () => policy, neglectWindowMs: new Map(), claims, ...(lanesKnown ? { fleetReporting: true } : {}) });
   assert.equal(encodeTrackedWorkPage(built).ok, true);
@@ -567,6 +664,94 @@ void test("CAI-6173: a started task with no live lane and no open PR warns", () 
   // 1.1 is done with no lane and the other two name tickets nobody holds; none is in flight, so none warns.
   assert.deepEqual(keelTasks([member("CAI-1", "done"), member("CAI-2", "doing")], []).filter(({ task }) => task !== "1.2").map(({ task, state, warning }) => [task, state, warning]),
     [["1.1", "done", undefined], ["1.3", "not-read", undefined], ["1.4", "not-read", undefined]]);
+});
+
+const warningPrStatus = (state: "unread" | "other" | "failed" | "merged" | "closed" | "open") => {
+  const confirmed = state === "unread" ? { outcome: "unread" as const }
+    : row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("example/project", "github"), state: state === "other" || state === "failed" ? "merged" : state,
+      draft: false, checks: "none", headOid: "a".repeat(40) });
+  return state === "failed" && "latest" in confirmed ? { ...confirmed, latest: { ...confirmed.latest, outcome: "failed" as const, failure: "unavailable" } } : confirmed;
+};
+
+void test("a declared post-merge status needs a confirmed merged pull request to avoid the warning", () => {
+  const cases = [
+    ["declared and merged", "Waiting", "merged", true, false],
+    ["declared and merged through reader", "Waiting", "merged", true, false],
+    ["confirmed merge followed by failure", "Waiting", "failed", true, false],
+    ["merge-only status and merged", "Waiting", "merged", true, false],
+    ["merge-only status without merge", "Waiting", "closed", true, true],
+    ["list-only status and merged", "Waiting", "merged", true, false],
+    ["real review state without PR", "Reviewing", "unread", true, true],
+    ["coding and merged", "Working", "merged", true, true],
+    ["review and merged", "Reviewing", "merged", true, true],
+    ["declared and closed", "Waiting", "closed", true, true],
+    ["declared and open", "Waiting", "open", true, false],
+    ["declared and unread", "Waiting", "unread", true, true],
+    ["no workflow file", "Waiting", "merged", false, true],
+    ["merged on another ticket", "Waiting", "other", true, true],
+  ] as const;
+  for (const [name, statusName, state, configured, warns] of cases) {
+    const own = { ...member("TEST-2", name.startsWith("real review") ? "review" : "doing"), workflowStateName: statusName };
+    const task = { ...KEEL_SNAPSHOT.tasks[1]!, ticket: "TEST-2", dependsOn: [], noPr: null };
+    const keel = [row(keelScope, { ...KEEL_SNAPSHOT, tasks: [task] })];
+    const workflow = configured ? [row({ role: "workflow", repository: KEEL_SOURCE.repository },
+      { version: 1, postMerge: { ...name.startsWith("merge-only") ? {} : { statuses: ["Waiting"] }, onMerge: name.startsWith("list-only") ? "Done" : "Waiting" } })] : [];
+    const prRef = ref("example/project#1", "github");
+    const prStatus = warningPrStatus(state);
+    const issueRef = state === "other" ? ref("TEST-3") : own.issueRef;
+    const reads = [{ prRef, row: prStatus }];
+    const startedPrReads = new Map(name === "declared and merged through reader" ? [] : [[refKey(issueRef), reads]]);
+    const pullRequestsOf = name === "declared and merged through reader" ? (asked: ExternalRef) => refKey(asked) === refKey(issueRef) ? reads : [] : undefined;
+    const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: { ...withKeel([own], keel), workflow } }],
+      policyFor: () => policy, neglectWindowMs: new Map(), claims: [], fleetReporting: true, startedPrReads, pullRequestsOf });
+    const shown = detail(built).keel?.tasks.find((entry) => entry.task === "1.2");
+    assert.deepEqual([shown?.state, shown?.warning], ["in-flight", warns ? { reason: "no-lane-or-pr" } : undefined], name);
+  }
+});
+
+void test("a started task counts work on its open blockers", async (context) => {
+  const subject = (blockers: string[] = []) => member("TEST-2", "doing", blockers.map(blockedByLink));
+  const blocker = (state: string, blockers: string[] = []) => member("TEST-3", state, blockers.map(blockedByLink));
+  const cases: readonly [string, Member[], string[], boolean, "OPS" | "SPIKE" | null, boolean, Member[]?, { oldPr?: boolean; newerBlockerRead?: boolean }?][] = [
+    ["own lane", [subject()], ["TEST-2"], false, null, false],
+    ["blocking ticket with a lane", [subject(["TEST-3"]), blocker("doing")], ["TEST-3"], false, null, false],
+    ["blocking ticket with an open pull request", [subject(["TEST-3"]), blocker("doing")], [], true, null, false],
+    ["blocker two steps away", [subject(["TEST-3"]), blocker("todo", ["TEST-4"]), member("TEST-4", "doing")], ["TEST-4"], false, null, false],
+    ["circle of blockers without work", [subject(["TEST-3"]), blocker("todo", ["TEST-2"])], [], false, null, true],
+    ["blocker without work", [subject(["TEST-3"]), blocker("todo")], [], false, null, true],
+    ["finished blocker with a lane", [subject(["TEST-3"]), blocker("done")], ["TEST-3"], false, null, true],
+    ["canceled blocker with a lane", [subject(["TEST-3"]), blocker("dropped")], ["TEST-3"], false, null, true],
+    ["lane beyond a blocker in another project", [subject(["TEST-3"])], ["TEST-4"], false, null, false, [blocker("todo", ["TEST-4"]), member("TEST-4", "doing")]],
+    ["open pull request on a blocker in another project", [subject(["TEST-3"])], [], true, null, false, [blocker("doing")]],
+    ["open pull request on an unstarted blocker", [subject(["TEST-3"]), blocker("todo")], [], true, null, false],
+    ["old pull request on an unstarted blocker", [subject(["TEST-3"]), blocker("todo")], [], true, null, true, undefined, { oldPr: true }],
+    ["old pull request after a blocker returns to unstarted", [subject(["TEST-3"]), blocker("doing")], [], true, null, true,
+      [member("TEST-8", "todo", [blockedByLink("TEST-3")])], { oldPr: true, newerBlockerRead: true }],
+    ["lane behind a finished blocker", [subject(["TEST-3"]), blocker("done", ["TEST-4"]), member("TEST-4", "doing")], ["TEST-4"], false, null, true],
+    ["newer read closes a blocker before a lane", [subject(["TEST-3"]), blocker("todo", ["TEST-4"]), member("TEST-4", "doing")], ["TEST-4"], false, null, true,
+      [member("TEST-8", "todo", [{ ...blockedByLink("TEST-3"), category: "completed" }])], { newerBlockerRead: true }],
+    ["OPS task", [subject()], [], false, "OPS", false],
+    ["SPIKE task", [subject()], [], false, "SPIKE", false],
+    ["ordinary task without work", [subject()], [], false, null, true],
+  ];
+  for (const [name, members, laneTickets, hasPr, noPr, warns, otherMembers, options] of cases) {
+    await context.test(name, () => {
+      const task = { ...KEEL_SNAPSHOT.tasks[1]!, ticket: "TEST-2", dependsOn: [], noPr };
+      const keel = [row(keelScope, { ...KEEL_SNAPSHOT, tasks: [task] })];
+      const prRef = ref("example/project#1", "github");
+      const read = row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("example/project", "github"), state: "open", draft: false, checks: "none", headOid: "a".repeat(40) });
+      const status = options?.oldPr ? { ...read, confirmed: { ...read.confirmed!, readAt: new Date(T0 - PR_STATUS_MAX_AGE_MS - 1).toISOString() } } : read;
+      const pullRequestsOf = (issueRef: ExternalRef) => hasPr && refKey(issueRef) === refKey(ref("TEST-3")) ? [{ prRef, row: status }] : [];
+      const startedPrReads = new Map(members.filter(({ category }) => category === "started").map(({ issueRef }) => [refKey(issueRef), pullRequestsOf(issueRef)]));
+      const own = withKeel(members, keel);
+      const membership = options?.newerBlockerRead ? own.membership.map((entry) => ({ ...entry, confirmed: { ...entry.confirmed!, readAt: iso(-1) } })) : own.membership;
+      const items = [{ item: keeled, evidence: { ...own, membership } }, ...otherMembers === undefined ? [] : [projectHolding("other", otherMembers)]];
+      const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items,
+        policyFor: () => policy, neglectWindowMs: new Map(), claims: laneTickets.map(laneOn), fleetReporting: true, startedPrReads, pullRequestsOf });
+      const shown = detail(built).keel?.tasks.find((entry) => entry.task === "1.2");
+      assert.deepEqual([shown?.state, shown?.warning], ["in-flight", warns ? { reason: "no-lane-or-pr" } : undefined]);
+    });
+  }
 });
 
 void test("open PRs rank ahead of closed PRs at the started member's row cap", () => {
@@ -808,6 +993,36 @@ void test("CAI-6116: the page lists open and triage members outside the keel, le
   assert.deepEqual(mapped(detail(buildTrackedWorkPage(outsideKeelInput))).outside, ["CAI-7", "CAI-11"]);
 });
 
+const driftCases: readonly (readonly [string, readonly Member[], readonly string[], (readonly Member[])?])[] = [
+  ["an unplanned backlog ticket", [member("IDEA-1", "todo"), member("IDEA-2", "backlog")], []],
+  ["a planned backlog ticket", [member("IDEA-1", "backlog")], []],
+  ["a direct blocker", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo")], []],
+  ["a blocker through another ticket", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo", [blockedByLink("IDEA-3")]), member("IDEA-3", "doing")], []],
+  ["a blocker through a backlog ticket", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "backlog", [blockedByLink("IDEA-3")]), member("IDEA-3", "todo")], []],
+  ["a cycle of blockers", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo", [blockedByLink("IDEA-3")]), member("IDEA-3", "doing", [blockedByLink("IDEA-2")])], []],
+  ["a cycle unrelated to the plan", [member("IDEA-1", "todo"), member("IDEA-2", "todo", [blockedByLink("IDEA-3")]), member("IDEA-3", "doing", [blockedByLink("IDEA-2")])], ["IDEA-2", "IDEA-3"]],
+  ["a closed ticket in the blocker chain", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "done", [blockedByLink("IDEA-3")]), member("IDEA-3", "todo")], ["IDEA-3"]],
+  ["a blocker of a finished planned ticket", [member("IDEA-1", "done", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo")], ["IDEA-2"]],
+  ["a blocker of a canceled planned ticket", [member("IDEA-1", "dropped", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo")], ["IDEA-2"]],
+  ["a blocker chain through another project", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-3", "todo")], ["IDEA-3"], [member("IDEA-2", "todo", [blockedByLink("IDEA-3")])]],
+  ["an unrelated todo ticket", [member("IDEA-1", "todo"), member("IDEA-2", "todo")], ["IDEA-2"]],
+];
+for (const [description, members, expected, otherMembers] of driftCases) {
+  void test(`drift notes and the page agree for ${description}`, () => {
+    const input = crossInput([{ item: keeled, evidence: { ...evidence(members), keel: planOf(["1.1", "IDEA-1"]) } },
+      ...(otherMembers === undefined ? [] : [projectHolding("other", otherMembers)])]);
+    const full = detail(buildTrackedWorkPage(input));
+    const summary = pickedSummary(input);
+    assert.deepEqual(full.members?.map(({ identifier }) => identifier), members.map(({ identifier }) => identifier));
+    assert.deepEqual(full.members?.filter(({ keelDrift }) => keelDrift).map(({ identifier }) => identifier), expected);
+    assert.deepEqual(summary.members?.filter(({ keelDrift }) => keelDrift).map(({ identifier }) => identifier), expected);
+    assert.deepEqual(full.keelNotes.notInKeel.map(({ externalId }) => externalId), expected);
+    assert.deepEqual(full.notes.flatMap((note) => note.code === "ticket-not-in-keel" ? [note.subject.externalId] : []), expected);
+    assert.deepEqual(summary.notes.flatMap((note) => note.code === "ticket-not-in-keel" ? [note.subject.externalId] : []), expected);
+    assert.equal(summary.keelNotes.notInKeel, expected.length);
+  });
+}
+
 void test("CAI-6116: the summary counts open and triage members outside the keel, leaving out completed and canceled ones", () => {
   assert.equal(outsideKeelSummary().keelNotes.notInKeel, 2);
   const referring = { item: { ...keeled, itemId: "referring", projectRef: ref("other") }, evidence: crossKeel(["CAI-7"]) };
@@ -1010,6 +1225,16 @@ const claim = (ticketKey: string, rowState: AssignmentClaim["rowState"]): Assign
 const openPr = [{ prRef: ref("pr-1", "github"), row: row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("cairn", "github"), state: "open", draft: false, checks: "none", headOid: "a".repeat(40) }) }];
 const waiting = member("CAI-1", "todo", [blockedBy("CAI-50")]);
 
+void test("a finished ticket's open pull request keeps the project in progress without its lane", () => {
+  const members = [member("A-1", "todo", [blockedBy("A-9")]), member("A-2", "done")];
+  const status = (state: "open" | "merged") => buildTrackedWorkPage({ request: ALL, evaluatedAt: T0,
+    items: [{ item: item("first"), evidence: evidence(members, [["A-2", ["pr-2"]]],
+      [["pr-2", { repositoryRef: ref("repo", "github"), state, ...(state === "merged" ? { deliveredRevision: "revision" } : {}) }]]) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [laneOn("A-2")], fleet: ON }).rail[0]?.status.word;
+  assert.equal(status("merged"), "blocked");
+  assert.equal(status("open"), "in-progress");
+});
+
 void test("a project whose open tickets all wait reads Blocked, and one ticket that can move leaves it unblocked", () => {
   const event = planFor("CAI-3", "a vendor reply");
   // Shaped like the project on the operator's screenshot: three open tickets, no lane, and each waits.
@@ -1208,6 +1433,21 @@ const oldPlan = (plan: ReturnType<typeof planOf>): StatusSetup => ({
   policyFor: () => ({ ...policy, staleAfterMs: 5 * 60_000 }), plan: plan.map((read) => ({ ...read, confirmed: { ...read.confirmed!, readAt: iso(-10) } })),
 });
 
+void test("drift flags match the count after a failed or old plan read", () => {
+  const members = [member("IDEA-1", "todo"), member("IDEA-2", "todo")];
+  const plan = planOf(["1.1", "IDEA-1"]);
+  const failed = [{ ...plan[0]!, latest: { ...plan[0]!.latest, outcome: "failed" as const, failure: "offline" } }];
+  const old = oldPlan(plan);
+  for (const [keel, policyFor] of [[failed, () => policy], [old.plan!, old.policyFor!]] as const) {
+    const input = { ...crossInput([{ item: keeled, evidence: { ...evidence(members), keel } }]), policyFor };
+    const full = detail(buildTrackedWorkPage(input));
+    const summary = pickedSummary(input);
+    assert.deepEqual(full.keelNotes.notInKeel.map(({ externalId }) => externalId), ["IDEA-2"]);
+    assert.equal(summary.keelNotes.notInKeel, 1);
+    for (const view of [full, summary]) assert.deepEqual(view.members?.filter(({ keelDrift }) => keelDrift).map(({ identifier }) => identifier), ["IDEA-2"]);
+  }
+});
+
 void test("a ticket that waits only for an earlier task of the plan is held, unless it is started, the plan is old or something can move", () => {
   const [first, second, free] = [member("CAI-1", "todo"), member("CAI-2", "todo"), member("CAI-3", "todo")];
   const rows: readonly PlanRow[] = [["1.1", "CAI-1", [], EVENT], ["1.2", "CAI-2", ["1.1"]]];
@@ -1364,6 +1604,17 @@ const nextOf = (members: readonly Member[], { ready, next, plan = planOf(["1.1",
   return noNextStep ?? (nextStep === null ? null : `${nextStep.identifier} ${nextStep.why}`);
 };
 const step = (id: string, priorityRank: number): Member => ({ ...member(id, "todo"), priorityRank });
+
+void test("unplanned backlog tickets do not become the next step of a planned project", () => {
+  const backlog = member("IDEA-1", "backlog");
+  assert.equal(nextOf([backlog], { plan: planOf(), ready: answer(["IDEA-1"]) }), null);
+  assert.equal(nextOf([backlog], { plan: [], tracked: item("a"), ready: answer(["IDEA-1"]) }), "IDEA-1 undefined");
+});
+
+void test("a planned backlog ticket remains the next step", () => {
+  const backlog = member("IDEA-1", "backlog");
+  assert.equal(nextOf([backlog], { plan: planOf(["1.1", "IDEA-1"]), ready: answer(["IDEA-1"]) }), "IDEA-1 0");
+});
 
 void test("a ticket that waits for an earlier task is never next, and ready tickets go by the plan's order rule", () => {
   const members = [step("CAI-1", 4), step("CAI-2", 1), step("CAI-3", 3)];

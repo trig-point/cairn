@@ -37,6 +37,7 @@ export function canonicalizeReviewRoundSeatIds(round: ReviewRoundInput): {
       ...(round.selectedSeatIds === undefined
         ? {}
         : { selectedSeatIds: round.selectedSeatIds.map(canonicalReviewSeatId) }),
+      ...(round.fastSeatIds === undefined ? {} : { fastSeatIds: round.fastSeatIds.map(canonicalReviewSeatId) }),
       ...(verdictsBySeat === undefined ? {} : { verdictsBySeat }),
     },
   };
@@ -48,6 +49,7 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
   const sortedStrings = (values: readonly string[]): string[] => [...values].sort((left, right) => left.localeCompare(right));
   return JSON.stringify({
     ...(round.version === undefined ? {} : { version: round.version }),
+    ...(round.modelSettings === undefined ? {} : { modelSettings: round.modelSettings }),
     correlationId: round.correlationId,
     repo: round.repo,
     targetRef: round.targetRef,
@@ -61,6 +63,7 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
       .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))) } : {}),
     changedFiles: sortedStrings(round.changedFiles),
     ...(round.selectedSeatIds === undefined ? {} : { selectedSeatIds: sortedStrings(round.selectedSeatIds) }),
+    ...(round.fastSeatIds === undefined ? {} : { fastSeatIds: sortedStrings(round.fastSeatIds) }),
     ...(round.expectedSeats === undefined ? {} : { expectedSeats: round.expectedSeats }),
     ...(round.neonVotes === undefined ? {} : { neonVotes: round.neonVotes }),
     ...(round.verdictsBySeat === undefined
@@ -73,6 +76,7 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
       return {
         seatId: entry.seatId,
         outcome: entry.outcome,
+        ...(entry.askedModel === undefined ? {} : { askedModel: entry.askedModel }),
         ...(askedEffort === null ? {} : { askedEffort }),
         ...(entry.startedAt === undefined ? {} : { startedAt: entry.startedAt }),
         ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),

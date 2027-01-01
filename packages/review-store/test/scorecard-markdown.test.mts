@@ -175,3 +175,44 @@ void test("Muse Ember keeps its own scorecard row and Muse pool apart from Wonde
   }] });
   assert.match(costSection, /\*\*Agentic repo-reading \u2014 muse-cap\*\*/u);
 });
+
+void test("scorecard identifies a reviewer added in Settings", () => {
+  assert.equal(scorecardSeatPool("review.gateway.high.grok-4.8", true), "gateway-budget");
+  assert.equal(scorecardSeatPool("review.muse.max.muse-wonder-2.0", true), "muse-cap");
+});
+
+void test("only Settings IDs use parsed scorecard pools", () => {
+  assert.equal(scorecardSeatPool("claude-fable", true), null);
+  assert.equal(scorecardSeatPool("qwen3.8", true), null);
+  assert.equal(scorecardSeatPool("approach.claude.max.claude-opus-5-6", true), "claude-cap");
+});
+
+void test("running totals add a reviewer from Settings", () => {
+  const seat = "review.gateway.high.grok-4.8";
+  const result = reconcileRunningTotalsRows({
+    targetPath: rowOracle.targetPath, retired: [],
+    previousDocument: "## Running totals\n| **Sonnet** | 1 | 1 | 0 | 0 | 0 | 0 | |",
+    scorecard: { rounds: [], seats: [{ ...rowOracle.baseSeat, seat, reviewedRounds: 2, hits: 2 }] },
+  });
+  assert.equal(result.problems.some(problem => problem.code === "UNMAPPED_LEDGER_SEAT"), false);
+  assert.deepEqual(result.diff.find(row => row.row === seat)?.change, "added");
+  assert.equal(result.totals[seat]?.hits, 2);
+  const approach = "approach.gateway.high.grok-4.8";
+  const approachTotals = reconcileRunningTotalsRows({ targetPath: rowOracle.targetPath, retired: [],
+    previousDocument: "## Running totals\n| **Sonnet** | 1 | 1 | 0 | 0 | 0 | 0 | |",
+    scorecard: { rounds: [], seats: [{ ...rowOracle.baseSeat, seat: approach, reviewedRounds: 2, hits: 2 }] } });
+  assert.equal(approachTotals.diff.find(row => row.row === approach)?.change, "added");
+});
+
+void test("Settings reviewers keep their own totals beside older model rows", () => {
+  const seats = ["review.codex.max.gpt-6.2-sol", "review.gateway.max.glm-5.4"];
+  const oldRows = ["Codex (gpt-5.6-sol, since 2026-07-11)", "GLM-5.3 (gateway)"];
+  const previousDocument = ["## Running totals", ...oldRows.map(label => `| **${label}** | 9 | 9 | 0 | 0 | 0 | 0 | |`)].join("\n");
+  const scorecard = { rounds: [], seats: seats.map(seat => ({ ...rowOracle.baseSeat, seat, reviewedRounds: 2, hits: 2 })) };
+  const first = reconcileRunningTotalsRows({ targetPath: rowOracle.targetPath, retired: [], previousDocument, scorecard });
+  for (const seat of seats) assert.equal(first.diff.find(row => row.row === seat)?.change, "added", seat);
+  for (const label of oldRows) assert.equal(first.totals[label]?.hits, 9, label);
+  const nextDocument = ["## Running totals", ...first.diff.map(row => row.after)].join("\n");
+  const second = reconcileRunningTotalsRows({ targetPath: rowOracle.targetPath, retired: [], previousDocument: nextDocument, scorecard });
+  for (const seat of seats) assert.equal(second.diff.find(row => row.row === seat)?.change, "unchanged", seat);
+});

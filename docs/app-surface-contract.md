@@ -2,6 +2,7 @@
 
 Use `/api/app/v1/` from an app server to connect an app to Harborwall.
 The standalone schemas and MIT-licensed examples are in `app-surface-v1/`.
+Photo examples are in [photo-fixtures.json](app-surface-v1/photo-fixtures.json).
 The `@cairn/contract/app-surface` export provides the same schemas for TypeScript.
 The path carries the version as `/api/app/v<N>/`. The optional
 `X-Harborwall-Contract-Version` header must match the path, so use `1` for v1.
@@ -32,10 +33,69 @@ Definitions, capabilities and conversations may carry an opaque `sourceHash`
 for apps to compare with their own definition. Harborwall does not interpret it.
 The hash has 1 to 128 Unicode code points. Conversation `metadata` is app JSON.
 Capabilities report the definition version, available operations and limits.
-Version 1 does not accept images. `limits.maxContextNoteBytes` in a definition
+`limits.maxContextNoteBytes` in a definition
 and capabilities is a per-app cap of up to 32,768 UTF-8 bytes for `contextNote`.
 The schema's `x-max-utf8-bytes` extension gives the exact byte limit. Consumers
 must enforce it in addition to standard JSON Schema `maxLength` validation.
+
+## Photo attachments
+
+To accept photos, import a new `definitionVersion` with `appDefinition.images`
+in Settings > External Apps. Check `GET /api/app/v1/capabilities` before
+sending photos. Only apps that opt in and have conversation support report
+`capabilities.images: true`. Otherwise the response omits `limits.images`.
+External Apps shows the imported limits. To change them, import a new version.
+
+Set `maxCount` to at most four, `maxBytes` to at most 1 MiB decoded per image,
+and `mediaTypes` to a nonempty list of distinct `image/jpeg` and `image/png` values.
+`maxImagesPerConversation` defaults to 20 and can be set lower. When
+`capabilities.images` is true, `limits.images` reports these four resolved
+settings, `maxTurnBodyBytes` and `maxEncodedImageBytesPerConversation`.
+The conversation budget counts base64 characters and equals the resolved
+image count times the maximum encoded length per image.
+
+An opted-in turn uses its pinned definition's `maxTurnBodyBytes` as the HTTP
+request body cap. The combined UTF-8 byte length of `text`, `contextNote`, and
+`clientMessageId` stays within the app's `maxBodyBytes` or 256 KiB, whichever
+is smaller. Exceeding either body limit or the decoded per-image byte limit
+returns `413 payload_too_large`. Invalid base64, an incorrect signature,
+an unlisted media type, excess images, and a full conversation image budget
+return `400 validation_failed`. When upload slots are busy, a turn with a body
+above the ordinary limit or without a `Content-Length` returns `429 rate_limited`.
+Small turns with a `Content-Length` can proceed.
+
+Retry an accepted turn with the same `clientMessageId` and payload to
+recover its turn ID without counting photos twice. If delivery is uncertain
+or the worker refuses a turn after dispatch, its photos still count.
+Resubmitting that turn counts the photos again.
+
+The worker keeps photos in owner-only Claude session files. Deleting or
+purging a conversation queues removal of its files. The host also purges
+inactive conversations pinned to photo-enabled definitions, even if no
+photos were sent. After 24 idle hours, the next sweep checks for conversations
+with no active turn. Sweeps run about every 15 minutes. An offline worker
+removes queued files when it reconnects. Conversations pinned to text-only
+definitions never expire automatically.
+
+To opt out, import a new version without `images`. Existing conversations
+keep their original limits. In Settings > External Apps, enter the app ID
+under **Purge conversations** and leave the user ID blank to purge all
+users' conversations for that app.
+
+Before rolling back the host to a version without photo support, delete
+every app that ever imported a definition with `images`, including apps
+that later opted out. Settings shows only the newest version. Deleting
+an app revokes its keys and purges its chats. Let workers finish pending
+purges before rolling back.
+
+Send `createTurnRequest.images` as a nonempty array of objects with `mediaType`
+and `data`. Omit the field for a text-only turn. Use canonical, unwrapped
+standard base64 with required padding. The JSON Schema checks the base64
+pattern and signature prefixes. JPEG starts with `/9j/` and PNG typically
+starts with `iVBORw0KGgo`. Runtime validation checks decoded byte length
+and reads the signature bytes to verify the declared media type.
+Consumers must enforce the `x-max-decoded-bytes` limit in addition to standard
+JSON Schema validation.
 
 ## Requests
 
@@ -46,7 +106,7 @@ must enforce it in addition to standard JSON Schema `maxLength` validation.
 | `GET /api/app/v1/conversations` | List the user's conversations. |
 | `GET /api/app/v1/conversations/:id` | Read a conversation. |
 | `DELETE /api/app/v1/conversations/:id` | Delete a conversation. |
-| `POST /api/app/v1/conversations/:id/turns` | Submit `clientMessageId`, `text` and optional context. |
+| `POST /api/app/v1/conversations/:id/turns` | Submit `clientMessageId`, `text`, optional context, and photos when enabled. |
 | `GET /api/app/v1/conversations/:id/events?afterEventId=N` | Poll events or subscribe with SSE. |
 | `POST /api/app/v1/conversations/:id/tool-results/:callId` | Return a tool result. |
 | `POST /api/app/v1/conversations/:id/questions/:questionId/answer` | Answer a question. |

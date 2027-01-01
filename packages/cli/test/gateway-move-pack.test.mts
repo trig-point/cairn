@@ -11,7 +11,7 @@ import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { planContainers, stageGatewayContainers } from "../src/gateway-move-plan.ts";
 import { gatewayMoveFiles } from "../src/gateway-move-items.ts";
 import { packGateway, sha256, type PackGatewayInputs } from "../src/gateway-move-pack.ts";
-import { PrivateEnvironment, type GatewayMoveContainer, type GatewayMoveSource } from "../src/gateway-move-source.ts";
+import { PrivateEnvironment, type GatewayMoveContainer, type GatewayMoveSource } from "../src/gateway-move-source-types.ts";
 import { receiveGatewayMove, sendGatewayMove } from "../src/gateway-move-stream.ts";
 import { removeUnpacked, unpackGateway, type UnpackGatewayInputs, type UnpackedGateway } from "../src/gateway-move-unpack.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";

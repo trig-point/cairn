@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { mergeReviewsInput, mergeReviewsReply, repairStartInput } from "@cairn/contract/review-history-tools";
+import { mergeReviewsInput, mergeReviewsReply, repairStartInput, roundInput } from "@cairn/contract/review-history-tools";
 import type { ReviewHistoryOperation, ReviewHistoryServeOperation } from "@cairn/contract/fleet";
 import { judgeClaimReply, type JudgeOwner, type JudgeWriteRequest } from "@cairn/contract/judge-history";
 import { test } from "node:test";
@@ -2247,17 +2247,25 @@ void test("a commit's result is counted from its stored verdicts by companies, m
   assert.ok(cases.find(([name]) => name === "nobody said what is set up")?.[1].fullMissing?.includes("a report of what is set up from the 30 days before"));
   const unknown = { ...reported("2026-12-28T11:00:00.000Z"), reviewers: [{ seatId: sol, state: "unknown" as const }] };
   assert.equal(asked([reported("2026-12-28T00:00:00.000Z", sol), unknown]), "no-result", "an unknown answer wipes nothing");
+  assert.equal(asked([reported("2026-12-28T00:00:00.000Z", "sonnet"),
+    { ...reported("2026-12-28T00:00:00.000Z", sol), machine: "two" }, { ...unknown, machine: "two" }]), "no-result", "an unknown answer wipes nothing");
+  assert.equal(asked([reported("2026-12-28T00:00:00.000Z", "sonnet"), { ...unknown, machine: "two" }]), "passed", "an old unknown report adds no answer");
+  assert.equal(asked([reported("2026-12-28T00:00:00.000Z", "sonnet"), { ...unknown, machine: "two", enabledOnly: true }]), "no-result", "a new unknown computer cannot lower the quorum");
+  assert.equal(asked([reported("2026-12-28T00:00:00.000Z", "sonnet"),
+    { ...reported("2026-12-28T00:00:00.000Z", sol), machine: "two" },
+    { ...unknown, machine: "two", reviewers: [...unknown.reviewers, { seatId: "conventions", state: "set-up" }] }]),
+  "no-result", "a conventions answer says nothing about voting reviewers");
 });
 
 void test("countReview counts Muse Ember as a Meta reviewer distinct from Wonder", () => {
   const emberOnly = counted([countRun("r1", [["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(emberOnly.version, 5);
+  assert.equal(emberOnly.version, 6);
   assert.equal(emberOnly.result, "passed", emberOnly.missing.join("; "));
   assert.deepEqual(emberOnly.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
     ["muse-ember", "meta"], ["sonnet", "anthropic"],
   ]);
   const bothMuse = counted([countRun("r1", [["musewonder-1.0", "SHIP"], ["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(bothMuse.version, 5);
+  assert.equal(bothMuse.version, 6);
   assert.equal(bothMuse.result, "passed", bothMuse.missing.join("; "));
   assert.deepEqual([bothMuse.own, bothMuse.counted], [{ ship: 3, hold: 0 }, { ship: 3, hold: 0 }]);
   assert.deepEqual(bothMuse.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
@@ -2283,7 +2291,7 @@ void test("opt-in Muse setup reports do not raise the two-company bar for later 
 
 void test("historical minimax-m3.1-flash-gw verdicts still count while its setup reports stay opt-in", () => {
   const historical = counted([countRun("r1", [["minimax-m3.1-flash-gw", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(historical.version, 5);
+  assert.equal(historical.version, 6);
   assert.equal(historical.result, "passed", historical.missing.join("; "));
   assert.deepEqual([historical.own, historical.counted], [{ ship: 2, hold: 0 }, { ship: 2, hold: 0 }]);
   assert.deepEqual(historical.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
@@ -2304,11 +2312,11 @@ void test("historical minimax-m3.1-flash-gw verdicts still count while its setup
 
 /** A store with receipts, and one call of its tools by a computer. */
 function storeCalls(context: TestContext) {
-  const { options, open, sql } = fixture(context);
+  const { options, open, read, sql } = fixture(context);
   provisionReviewReceipts(options);
   const writer = open();
   let operation = 0;
-  const call = (name: "review_record" | "review_run_record" | "review_run_read" | "review_findings_record" | "host_reviews" | "host_merge_reviews", sent: object, node = "one",
+  const call = (name: "review_record" | "review_run_record" | "review_run_read" | "review_findings_record" | "review_set_up_record" | "host_reviews" | "host_merge_reviews", sent: object, node = "one",
     operationId = `op-${operation += 1}`) => {
     const reader = openReviewHistory(options);
     try {
@@ -2320,7 +2328,7 @@ function storeCalls(context: TestContext) {
       reader.close();
     }
   };
-  return { sql, writer, call };
+  return { sql, writer, call, read };
 }
 
 void test("read-only readiness replay keeps the round that was active at merge time", (context) => {
@@ -2948,6 +2956,7 @@ void test("a computer that could tell about no reviewer leaves the state unknown
   const silent = { ...reported(at), machine: "two", reviewers: [{ seatId: "sonnet", state: "unknown" as const }] };
   assert.deepEqual(companiesNowOf([reported(at, sol), silent]), { state: "unknown" });
   assert.deepEqual(companiesNowOf([reported(at, sol), reported(at, "sonnet"), silent]), { state: "several" });
+  assert.deepEqual(companiesNowOf([reported(at, sol, "sonnet"), silent]), { state: "several" });
   assert.equal(companiesNowOf([reported(at, sol), { ...silent, reviewers: [{ seatId: sol, state: "set-up" as const }] }]).state, "one");
 });
 
@@ -4021,4 +4030,306 @@ void test("AIDB receipts survive a revision-two database reopen and can be repla
   const rows = read().queryRounds({ roundKey }, timestamp);
   assert.ok(!("status" in rows));
   assert.deepEqual(rows[0]?.aidbReview, published);
+});
+
+void test("an effort change keeps one vote and its open HOLD", () => {
+  const runs = [countRun("earlier", [["sonnet", "HOLD"]]),
+    countRun("later", [["review.claude.max.claude-sonnet-5-6", "SHIP"], [sol, "SHIP"]])];
+  const result = counted(runs);
+  assert.equal(result.reviewers.filter((reviewer) => reviewer.reviewer === "sonnet").length, 1);
+  assert.equal(result.reviewers.find((reviewer) => reviewer.reviewer === "sonnet")?.effective, "HOLD");
+  assert.deepEqual(result.reviewers.find((reviewer) => reviewer.reviewer === "sonnet")?.runs.map(({ runId }) => runId), ["earlier", "later"]);
+  assert.deepEqual(result.openHolds, [{ machine: "one", runId: "earlier", reviewer: "sonnet" }]);
+  const old = counted([countRun("old", [["codex-exec-review", "HOLD"], ["codex-gpt-6.1-sol", "SHIP"]])]);
+  assert.equal(old.reviewers.filter((reviewer) => reviewer.reviewer === "codex").length, 1);
+  assert.deepEqual(old.own, { ship: 0, hold: 1 });
+  for (const [first, second] of [["grok-4.6", "grok-4.7"], ["glm-5.3", "glm-5.4"]] as const)
+    assert.equal(sameReviewer(first, second), true);
+  assert.equal(sameReviewer("grok-4.7", "review.gateway.high.grok-4.7"), false);
+});
+
+void test("a Muse reviewer added in Settings can record a typed refusal", (context) => {
+  const { open } = fixture(context);
+  const seatId = "review.muse.max.muse-wonder-2.0";
+  const seat = { seatId, inspected: [], outcome: { status: "signed_out" as const, reason: "Muse could not review" },
+    startedAt: timestamp, durationMs: 1, durationSource: "measured" as const, timedOut: false };
+  const round = { version: 11, repo: "test", correlationId: "added-muse", targetRef: "head", changedFiles: [], findings: [],
+    selectedSeatIds: [seatId], census: [seat] };
+  assert.equal(open().recordRound(round, timestamp).ok, true);
+});
+
+void test("setup counts an enabled Muse reviewer", () => {
+  const at = "2026-12-28T00:00:00.000Z";
+  const setup = [{ ...reported(at, sol, "musewonder-1.0"), enabledOnly: true as const }];
+  assert.equal(companiesNowOf(setup).state, "several");
+  const result = counted([countRun("r1", [[sol, "SHIP"], ["musewonder-1.0", "SHIP"]])], { setUp: setup });
+  assert.equal(result.size, "full");
+  assert.deepEqual(companiesNowOf([{ ...reported(at, sol), enabledOnly: true as const, reviewers: [
+    { seatId: sol, state: "set-up" }, { seatId: "musewonder-1.0", state: "not-set-up" },
+  ] }]),
+    { state: "one", line: "Reduced: only Codex reviews." });
+});
+
+void test("setup does not require an off reviewer when two companies are set up", () => {
+  const at = "2026-12-28T00:00:00.000Z";
+  const setup = [reported(at, sol, "sonnet", glm),
+    { ...reported("2026-12-28T01:00:00.000Z", sol, "sonnet"), enabledOnly: true as const }];
+  const result = counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]])], { setUp: setup });
+  assert.equal(result.size, "full");
+  assert.ok(!result.fullMissing?.some((reason) => reason.includes("glm")));
+});
+
+void test("a stored setup preserves the enabled full list for counting", (context) => {
+  const { call } = storeCalls(context);
+  const run = panelRun({
+    seats: [panelSeat(sol, "VERDICT: SHIP", { askedModel: "gpt-6.2-sol" }),
+      panelSeat("musewonder-1.0", "VERDICT: SHIP", { askedModel: "muse-wonder-1.0" })],
+    setUp: [sol, "musewonder-1.0"].map((seatId) => ({ seatId, state: "set-up" })), enabledOnly: true,
+  });
+  assert.equal(call("review_run_record", run).status, "recorded");
+  const result = call("review_run_read", { repository: "owner/repo", commit: "a".repeat(40) });
+  assert.equal((result.count as unknown as ReturnType<typeof countReview>).size, "full");
+  const setup = call("review_set_up_record", { runId: "setup-full", at: new Date().toISOString(),
+    setUp: [sol, "musewonder-1.0"].map((seatId) => ({ seatId, state: "set-up" })), enabledOnly: true }) as unknown as { companies: { state: string } };
+  assert.equal(setup.companies.state, "several");
+});
+
+void test("an approach check retains the settings and model that answered", (context) => {
+  const { record, stored } = approachStore(context);
+  const modelSettings = { source: "host", revision: "a".repeat(64), readAt: timestamp };
+  const seats = [{ ...word("codex"), askedModel: "gpt-6.2-sol", askedEffort: "max", observedModel: "gpt-6.2-sol" }];
+  assert.equal(record({ modelSettings, seats }).status, "recorded");
+  const check = stored("CAI-1")[0] as unknown as { modelSettings: unknown; reviewers: unknown };
+  assert.deepEqual(check.modelSettings, modelSettings);
+  assert.deepEqual(check.reviewers, [{ seatId: "codex", askedModel: "gpt-6.2-sol", askedEffort: "max", observedModel: "gpt-6.2-sol" }]);
+});
+
+void test("a stored run returns its settings and reviewer model evidence", (context) => {
+  const { call } = storeCalls(context);
+  const modelSettings = { source: "saved-copy", revision: "b".repeat(64), readAt: timestamp };
+  const seats = [panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "claude-sonnet-5-6", askedEffort: "high", observedModel: "claude-sonnet-5-6" })];
+  assert.equal(call("review_run_record", panelRun({ modelSettings, seats })).status, "recorded");
+  const result = call("review_run_read", { machine: "one", runId: "panel-run-1" }).run as unknown as {
+    modelSettings: unknown; seats: { askedModel: string; askedEffort: string; observedModel: string }[] };
+  assert.deepEqual(result.modelSettings, modelSettings);
+  assert.deepEqual([result.seats[0]?.askedModel, result.seats[0]?.askedEffort, result.seats[0]?.observedModel],
+    ["claude-sonnet-5-6", "high", "claude-sonnet-5-6"]);
+});
+
+void test("an added reviewer keeps one vote across efforts and its HOLD can be declined", () => {
+  const first = "review.gateway.high.grok-4.8";
+  const second = "review.gateway.max.grok-4.8";
+  const runs = [countRun("earlier", [[first, "HOLD"]]), countRun("later", [[second, "SHIP"], ["sonnet", "SHIP"]])];
+  const result = counted(runs);
+  assert.equal(result.reviewers.filter((reviewer) => reviewer.company === "xai").length, 1);
+  assert.equal(result.reviewers.find((reviewer) => reviewer.company === "xai")?.effective, "HOLD");
+  assert.equal(result.reviewers.find((reviewer) => reviewer.company === "xai")?.runs.length, 2);
+  const name = result.reviewers.find((reviewer) => reviewer.company === "xai")?.reviewer;
+  assert.equal(name, "reviewer.gateway.grok-4.8");
+  assert.ok(name && sameReviewer(name, second));
+  assert.deepEqual(counted(runs, { rounds: [judged(runs, { declinedHolds: [
+    { machine: "one", runId: "earlier", reviewer: name, reason: "declined" },
+  ] })] }).openHolds, []);
+});
+
+void test("a stored run counts and shows a reviewer added in Settings", (context) => {
+  const { call } = storeCalls(context);
+  const added = "review.gateway.high.grok-4.8";
+  const run = panelRun({ seats: [panelSeat(added, "VERDICT: SHIP", { askedModel: "grok-4.8", askedEffort: "high" }),
+    panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "claude-sonnet-5-6", askedEffort: "high" })],
+  setUp: [added, "sonnet"].map((seatId) => ({ seatId, state: "set-up" })), enabledOnly: true });
+  assert.equal(call("review_run_record", run).status, "recorded");
+  const read = call("review_run_read", { repository: "owner/repo", commit: "a".repeat(40) });
+  const count = read.count as unknown as ReturnType<typeof countReview>;
+  assert.equal(count.reviewers.find((reviewer) => reviewer.reviewer === "reviewer.gateway.grok-4.8")?.company, "xai");
+  assert.equal(count.size, "full");
+  assert.equal((read.runs as unknown as { seats: { seatId: string }[] }[])[0]?.seats[0]?.seatId, added);
+});
+
+void test("a stored review round returns settings and requested model evidence", (context) => {
+  const { open, read } = fixture(context);
+  const modelSettings = { source: "host" as const, revision: "a".repeat(64), readAt: timestamp };
+  const result = open().recordRound({ repo: "test", correlationId: "settings-round", targetRef: "head", changedFiles: [], findings: [],
+    modelSettings, fastSeatIds: ["sonnet"], census: [{ seatId: "sonnet", askedModel: "claude-sonnet-5-6", askedEffort: "high", inspected: [],
+      outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null, observedModel: "claude-sonnet-5-6" } }] }, timestamp);
+  assert.equal(result.ok, true);
+  const rows = read().queryRounds({ repo: "test" }, timestamp);
+  assert.ok(Array.isArray(rows));
+  const seat = rows.find((row) => row.seat === "sonnet") as unknown as Record<string, unknown>;
+  assert.deepEqual([seat.modelSettings, seat.fastSeatIds, seat.askedModel, seat.askedEffort, seat.observedModel],
+    [modelSettings, ["sonnet"], "claude-sonnet-5-6", "high", "claude-sonnet-5-6"]);
+});
+
+void test("the parser keeps a second reviewer optional when its effort changes", () => {
+  const at = "2026-12-28T00:00:00.000Z";
+  const opus = "review.claude.max.claude-opus-5-6";
+  const setup = [{ ...reported(at, sol, "sonnet", opus), enabledOnly: true as const }];
+  const result = counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]])], { setUp: setup });
+  assert.equal(result.size, "full");
+  assert.ok(!result.fullMissing?.some((reason) => reason.includes("opus")));
+});
+
+void test("an added reviewer with an unknown company still casts its vote", (context) => {
+  const added = "review.gateway.high.unlisted-model-4";
+  const at = "2026-12-28T00:00:00.000Z";
+  const setup = [{ ...reported(at, sol, "sonnet", added), enabledOnly: true as const }];
+  const result = counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"], [added, "HOLD"]])], { setUp: setup });
+  assert.equal(result.result, "passed");
+  assert.deepEqual(result.own, { ship: 2, hold: 1 });
+  assert.equal(result.reviewers.find((reviewer) => reviewer.reviewer === "reviewer.gateway.unlisted-model-4")?.company, null);
+  const uncertain = [{ ...reported(at, sol, added), enabledOnly: true as const }];
+  assert.equal(companiesNowOf(uncertain).state, "unknown");
+  assert.equal(counted([countRun("r2", [[sol, "SHIP"], [added, "SHIP"]])], { setUp: uncertain }).result, "no-result");
+  const { call, read } = storeCalls(context);
+  const timed = { durationSource: "measured", timedOut: false };
+  assert.equal(call("review_run_record", panelRun({ seats: [
+    panelSeat(sol, "VERDICT: SHIP", { ...timed, askedModel: "gpt-6.2-sol" }),
+    panelSeat("sonnet", "VERDICT: SHIP", { ...timed, askedModel: "claude-sonnet-5-6" }),
+    panelSeat(added, "VERDICT: HOLD", { ...timed, askedModel: "unlisted-model-4" }),
+  ], setUp: setup[0]!.reviewers, enabledOnly: true })).status, "recorded");
+  const round = call("review_findings_record", { runId: "panel-run-1", findings: [] }) as Recorded;
+  assert.equal(round.status, "recorded");
+  const document = read().readAidbReviewDocument(round.roundKey!);
+  assert.ok(document);
+  assert.match(document.markdown, /## Counted reviewers[\s\S]*\| reviewer\.gateway\.unlisted-model-4 \| Unknown \|/u);
+});
+
+void test("hydrogen keeps its recorded name when Helium answers", () => {
+  const helium = [countRun("helium", [["hydrogen-agy", "HOLD", { observedModel: "gemini-helium-medium" }]])];
+  const result = counted(helium);
+  assert.equal(result.reviewers[0]?.reviewer, "gemini-helium");
+  assert.equal(result.openHolds[0]?.reviewer, "gemini-hydrogen");
+  assert.deepEqual(counted(helium, { rounds: [judged(helium, { declinedHolds: [
+    { machine: "one", runId: "helium", reviewer: "gemini-hydrogen", reason: "declined" },
+  ] })] }).openHolds, []);
+  const setup = [reported("2026-12-28T00:00:00.000Z", "neon-agy", "hydrogen-agy")];
+  const google = [countRun("google", [["neon-agy", "SHIP", { askedModel: "gemini-4-neon" }],
+    ["hydrogen-agy", "SHIP", { observedModel: "gemini-helium-medium" }]])];
+  assert.equal(counted(google, { setUp: setup }).size, "full");
+});
+
+void test("Helium HOLDs can be declined through findings by seat or recorded name", (context) => {
+  const { call } = storeCalls(context);
+  for (const runId of ["helium-seat", "helium-name"]) {
+    assert.equal(call("review_run_record", panelRun({ runId, seats: [panelSeat("hydrogen-agy", "VERDICT: HOLD", {
+      askedModel: "gemini-helium", observedModel: "gemini-helium-medium", durationSource: "measured", timedOut: false,
+    })] })).status, "recorded");
+    const read = call("review_run_read", { repository: "owner/repo", commit: "a".repeat(40) });
+    const count = read.count as unknown as ReturnType<typeof countReview>;
+    const printed = count.openHolds.find((hold) => hold.runId === runId)?.reviewer;
+    assert.equal(printed, "gemini-hydrogen");
+    const reviewer = runId === "helium-seat" ? "hydrogen-agy" : printed;
+    const recorded = call("review_findings_record", { runId, findings: [], declinedHolds: [{ reviewer, reason: "declined" }] }) as Recorded;
+    assert.equal(recorded.status, "recorded", JSON.stringify(recorded));
+    assert.deepEqual(recorded.count?.openHolds, []);
+  }
+});
+
+void test("old setup reports retain answers while enabled reports replace them", () => {
+  const old = reported("2026-12-28T00:00:00.000Z", sol);
+  const later = reported("2026-12-28T01:00:00.000Z", "sonnet");
+  assert.equal(companiesNowOf([old, later]).state, "several");
+  assert.equal(companiesNowOf([old, { ...later, enabledOnly: true }]).state, "one");
+  const uncertain = { ...later, enabledOnly: true as const, reviewers: [{ seatId: "sonnet", state: "unknown" as const }] };
+  assert.equal(companiesNowOf([old, uncertain]).state, "one");
+  assert.equal(companiesNowOf([old, { ...reported("2026-12-28T02:00:00.000Z"), enabledOnly: true }]).state, "none");
+});
+
+void test("a derived approach ID is unknown to review counting", () => {
+  const id = "approach.claude.max.claude-opus-5-6";
+  const result = counted([countRun("approach", [[id, "HOLD"]])]);
+  assert.deepEqual(result.reviewers, []);
+  assert.equal(sameReviewer(id, id), false);
+});
+
+void test("a pinned approach ID is unknown to review counting", () => {
+  const id = "claude-fable";
+  const result = counted([countRun("approach", [[id, "HOLD"]])]);
+  assert.deepEqual(result.reviewers, []);
+  assert.equal(sameReviewer(id, id), false);
+});
+
+void test("an empty enabled setup clears earlier uncertainty", () => {
+  const unknown = { ...reported("2026-12-28T00:00:00.000Z"), machine: "two", enabledOnly: true as const,
+    reviewers: [{ seatId: sol, state: "unknown" as const }] };
+  const empty = { ...reported("2026-12-28T01:00:00.000Z"), machine: "two", enabledOnly: true as const };
+  assert.equal(companiesNowOf([reported("2026-12-28T00:00:00.000Z", "sonnet"), unknown, empty]).state, "one");
+});
+
+void test("an unknown enabled setup preserves an earlier empty setup", () => {
+  const empty = { ...reported("2026-12-28T00:00:00.000Z"), machine: "two", enabledOnly: true as const };
+  const unknown = { ...reported("2026-12-28T01:00:00.000Z"), machine: "two", enabledOnly: true as const,
+    reviewers: [{ seatId: sol, state: "unknown" as const }] };
+  assert.equal(companiesNowOf([reported("2026-12-28T00:00:00.000Z", "sonnet"), empty, unknown]).state, "one");
+});
+
+void test("a conventions answer cannot clear an unknown enabled setup", () => {
+  const earlier = { ...reported("2026-12-28T00:00:00.000Z", sol), machine: "two", enabledOnly: true as const };
+  const later = { ...reported("2026-12-28T01:00:00.000Z"), machine: "two", enabledOnly: true as const,
+    reviewers: [{ seatId: sol, state: "unknown" as const }, { seatId: "conventions", state: "set-up" as const }] };
+  const setup = [reported("2026-12-28T00:00:00.000Z", "sonnet"), earlier, later];
+  const result = counted([countRun("r1", [["sonnet", "SHIP"], ["claude-opus", "SHIP"]])], { setUp: setup });
+  assert.equal(result.result, "no-result");
+});
+
+void test("an enabled Hydrogen seat makes a Helium vote eligible", () => {
+  const setup = [{ ...reported("2026-12-28T00:00:00.000Z"), enabledOnly: true as const,
+    reviewers: ["hydrogen-agy", "sonnet", sol].map((seatId) => ({ seatId, state: "not-set-up" as const })) }];
+  const run = countRun("helium-enabled", [["hydrogen-agy", "SHIP", { observedModel: "gemini-helium-medium" }],
+    ["sonnet", "SHIP"], [sol, "SHIP"]]);
+  assert.equal(counted([run], { setUp: setup }).size, "full");
+});
+
+void test("conventions does not offer a company in an enabled setup", () => {
+  const setup = [{ ...reported("2026-12-28T00:00:00.000Z", sol, "conventions"), enabledOnly: true as const }];
+  assert.deepEqual(companiesNowOf(setup), { state: "one", line: "Reduced: only Codex reviews." });
+});
+
+void test("findings and round corrections retain review model evidence", (context) => {
+  const { store, decide, active } = decisionStore(context);
+  const modelSettings = { source: "host", revision: "a".repeat(64), readAt: timestamp };
+  store({ modelSettings, fastSeatIds: [sol] });
+  assert.equal(decide({}).status, "recorded");
+  let payload = active()[0]!.payload;
+  assert.deepEqual([payload.modelSettings, payload.fastSeatIds, payload.census.find(entry => entry.seatId === "sonnet")?.askedModel],
+    [modelSettings, [sol], "sonnet"]);
+  assert.equal(decide({ findings: [accepted] }).status, "recorded");
+  payload = active()[0]!.payload;
+  assert.deepEqual([payload.modelSettings, payload.fastSeatIds, payload.census.find(entry => entry.seatId === "sonnet")?.askedModel],
+    [modelSettings, [sol], "sonnet"]);
+  const { open, sql } = fixture(context);
+  const writer = open();
+  const original = { ...input, correlationId: "evidence-original", modelSettings, fastSeatIds: ["sonnet"],
+    census: input.census.map(entry => ({ ...entry, askedModel: "requested-model" })) } as ReviewRoundInput;
+  const first = writer.recordRound(original, timestamp);
+  assert.ok(first.ok);
+  const corrected = writer.recordRound({ ...input, correlationId: "evidence-corrected", supersedesRoundKey: first.roundKey }, timestamp);
+  assert.ok(corrected.ok);
+  const row = sql.prepare("SELECT payload_json FROM review_round WHERE round_key = ?").get(corrected.roundKey) as { payload_json: string };
+  const saved = JSON.parse(row.payload_json) as ReviewRoundInput;
+  assert.deepEqual([saved.modelSettings, saved.fastSeatIds, saved.census[0]?.askedModel], [modelSettings, ["sonnet"], "requested-model"]);
+  const prior = { repo: "test", targetRef: "head", correlationId: "effort-before", changedFiles: [], findings: [],
+    census: [{ seatId: "sonnet", askedModel: "claude-sonnet-5-6", inspected: [], outcome: { status: "unavailable", reason: "signed out" } }] } as ReviewRoundInput;
+  const before = writer.recordRound(prior, timestamp);
+  assert.ok(before.ok);
+  const after = writer.recordRound({ ...prior, correlationId: "effort-after", supersedesRoundKey: before.roundKey,
+    census: [{ ...prior.census[0]!, seatId: "review.claude.max.claude-sonnet-5-6", askedModel: undefined }] }, timestamp);
+  assert.ok(after.ok);
+  const revised = sql.prepare("SELECT payload_json FROM review_round WHERE round_key = ?").get(after.roundKey) as { payload_json: string };
+  assert.equal((JSON.parse(revised.payload_json) as ReviewRoundInput).census[0]?.askedModel, "claude-sonnet-5-6");
+});
+
+void test("fast reviewer lists reject empty and canonicalize aliases", (context) => {
+  const { open, sql } = fixture(context);
+  const writer = open();
+  const sent = { repo: "owner/repo", correlationId: "fast-list", targetRef: "head", changedFiles: [], findings: [],
+    census: [{ seatId: "sonnet", outcome: { status: "unavailable", reason: "signed out" }, inspected: [] }] };
+  assert.equal(roundInput.safeParse({ ...sent, fastSeatIds: ["sonnet"] }).success, true);
+  assert.equal(roundInput.safeParse({ ...sent, fastSeatIds: [] }).success, false);
+  assert.equal(writer.recordRound({ ...input, fastSeatIds: [] }, timestamp).ok, false);
+  assert.equal(writer.recordRound({ ...input, fastSeatIds: [""] }, timestamp).ok, false);
+  const result = writer.recordRound({ ...input, fastSeatIds: ["muse-wonder-1.0"] }, timestamp);
+  assert.ok(result.ok);
+  const row = sql.prepare("SELECT payload_json FROM review_round WHERE round_key = ?").get(result.roundKey) as { payload_json: string };
+  assert.deepEqual((JSON.parse(row.payload_json) as ReviewRoundInput).fastSeatIds, ["musewonder-1.0"]);
 });
