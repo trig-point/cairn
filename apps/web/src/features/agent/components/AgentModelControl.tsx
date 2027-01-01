@@ -53,12 +53,12 @@ export function AgentModelControl({ offer, reason, model, modelSource, agent, no
       if (feed === "live" && assignment === "working" && background !== true) {
         return current.worked ? current : { ...current, worked: true };
       }
-      if (current.worked && feed === "live" && assignment === "waiting" && liveness === "idle" && questionId === null && background !== true) {
+      if (current.worked && modelSource === "live" && feed === "live" && assignment === "waiting" && liveness === "idle" && questionId === null && background !== true) {
         return modelResult(agentKind, current.picked, model);
       }
       return current;
     });
-  }, [assignment, liveness, background, feed, questionId, agentKind, model]);
+  }, [assignment, liveness, background, feed, questionId, agentKind, model, modelSource]);
 
   const pick = (model: string): void => {
     if (offer === undefined) return;

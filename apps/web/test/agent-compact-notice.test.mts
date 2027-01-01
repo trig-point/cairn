@@ -268,6 +268,23 @@ void test("Model returns to the reported value after work when no unconfirmed re
   });
 });
 
+void test("Model stays changing when work ends before the live model reading", async () => {
+  await withCommands(async ({ page, story }) => {
+    const model = page.getByRole("combobox", { name: "Model" });
+    await model.selectOption("opus");
+    await story.evaluate((mounted) => mounted.deliver());
+    await model.and(page.locator(":enabled")).waitFor();
+    await story.evaluate((mounted) => { mounted.reportModel("sonnet", "unconfirmed"); mounted.work(); mounted.rest(); });
+    assert.equal(await model.inputValue(), "opus");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
+    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 0);
+    await story.evaluate((mounted) => mounted.reportModel("opus", "live"));
+    assert.equal(await model.inputValue(), "opus");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
+    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 0);
+  });
+});
+
 void test("Model waits for a live feed after work already underway at delivery", async () => {
   await withCommands(async ({ page, story }) => {
     const model = page.getByRole("combobox", { name: "Model" });
