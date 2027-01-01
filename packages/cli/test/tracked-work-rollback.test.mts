@@ -57,8 +57,24 @@ async function fixture(context: TestContext) {
 
 void test("the restore exclusion list contains only the approved refresh entries", () => {
   assert.deepEqual(Object.keys(TRACKED_WORK_REFRESH_EXCLUSIONS).sort(), [
-    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "mirrors", "notice_hours", "observations", "outside_tickets", "ready_waits", "refresh_counter", "required_checks", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
+    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "mirrors", "notice_hours", "observations", "outside_tickets", "ready_waits", "refresh_counter", "required_checks", "ticket_move_workflows", "ticket_moves", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
   ]);
+});
+
+void test("a ticket move recorded after backup does not block an unchanged-only restore", async (context) => {
+  const { run, storePath, folder } = await fixture(context);
+  const migrated = TrackedWorkStore.open(storePath);
+  assert.equal(migrated.kind, "opened");
+  migrated.store.close();
+  assert.equal((await run("backup", folder)).code, 0);
+  withDatabase(storePath, (database) => database.prepare("INSERT INTO ticket_move_workflows VALUES (?, ?, ?)").run("tracker", "project", "2026-12-05T11:00:00.000Z"));
+  withDatabase(storePath, (database) => database.prepare(`INSERT INTO ticket_moves
+    (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, outcome)
+    VALUES (?, ?, 'merge', ?, ?, ?, ?, ?, 'settled', 'left')`).run("tracker", "issue", '["github","example/project#1"]', "project", "EXAMPLE-1", "2026-12-05T12:00:00.000Z", "1234567"));
+  const restored = await run("restore", folder, "--if-unchanged");
+  assert.equal(restored.code, 0, restored.lines.join("\n"));
+  assert.equal(withDatabase(storePath, (database) => database.prepare("SELECT count(*) AS moves FROM ticket_moves").get()?.moves), 0);
+  assert.equal(withDatabase(storePath, (database) => database.prepare("SELECT count(*) AS workflows FROM ticket_move_workflows").get()?.workflows), 0);
 });
 
 void test("CAI-5651: a rollback puts the version 1 store and the asks back so the previous release opens them", async (context) => {
@@ -71,9 +87,9 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
   // The previous release accepts only a version 1 store.
   const previousReleaseOpens = () => withDatabase(storePath, (database) => assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 1));
-  assert.throws(previousReleaseOpens, /21 !== 1/u);
+  assert.throws(previousReleaseOpens, /22 !== 1/u);
   assert.deepEqual(await run("restore", folder), { code: 0, lines: [
-    `Restored tracked-work: version 21 replaced by version 1, sha256 ${hashes[0]}`,
+    `Restored tracked-work: version 22 replaced by version 1, sha256 ${hashes[0]}`,
     `Restored operator-asks: version 0 replaced by version 0, sha256 ${hashes[1]}`,
   ] });
   previousReleaseOpens();
