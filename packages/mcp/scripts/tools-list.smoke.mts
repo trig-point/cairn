@@ -43,6 +43,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["director_crew_set", ["crew", "action"]],
 	["director_pane_size", ["agent", "action"]],
 	["director_role_set", ["agent", "action"]],
+	["fleet_agents_read", []],
 	["gateway_endpoint_change", ["name", "revision", "op"]],
 	["gateway_endpoints_read", []],
 	["gateway_keys_read", []],
