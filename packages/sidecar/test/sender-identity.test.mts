@@ -55,7 +55,13 @@ void test("crew removal and both sides of a director start follow harness succes
   assert.equal(store.startedByDirector(currentCrew.node, currentCrew.value, firstDirector), false);
   assert.equal(store.startedByDirector(firstCrew.node, firstCrew.value), false);
   assert.equal(asks.crewTakenOff([{ name: "Current crew", refs: [currentCrew] }]), true);
-  assert.deepEqual(countingCrews(database, [], () => [[firstDirector], [currentDirector]], harnessSuccessors(asks.openDatabase).successor), ["Counting crew"]);
+  const { successor } = harnessSuccessors(asks.openDatabase);
+  assert.deepEqual(countingCrews(database, [], () => [[firstDirector], [currentDirector]], successor), ["Counting crew"]);
+  assert.equal(asks.crewTakenOff([{ name: "Still listed", refs: [firstCrew] }]), true);
+  assert.equal(addCrewByDirector(database, [], "Still listed", "Director", [firstCrew], successor).outcome, "refused");
+  setCrewByOperator(database, [], "First crew", false, () => [[currentCrew]], successor);
+  const mark = database.prepare("SELECT json_extract(record, '$.refs') AS refs FROM directed_crew_marks WHERE name = ?").get("First crew");
+  assert.deepEqual(JSON.parse(String(mark?.refs)), [firstCrew, currentCrew]);
 });
 
 void test("operator-only agent_roles persists across reopen and refuses non-operator callers", { timeout: ceiling }, async (context) => {

@@ -94,7 +94,12 @@ for (const condition of ["an abandoned attempt", "a middle session reference", "
     const db = openAsks(join(folder, "asks.sqlite"));
     context.after(async () => { db.close(); await rm(folder, { recursive: true, force: true }); });
     const reports: Error[] = [];
-    const { successor } = harnessSuccessors(() => db, error => reports.push(error));
+    let openBad = false;
+    const reader = harnessSuccessors(() => {
+      if (openBad) throw new Error("Asks database unavailable");
+      return db;
+    }, error => reports.push(error));
+    const { successor } = reader;
     const identity = (ref: typeof firstParent) => ({ ref, sessionRef: { kind: "session" as const, node: ref.node,
       value: JSON.stringify(["codex", ref.value]) } });
     const middle = identity(secondParent);
@@ -119,10 +124,20 @@ for (const condition of ["an abandoned attempt", "a middle session reference", "
       db.exec("ALTER TABLE hidden_switches RENAME TO harness_switches");
       assert.deepEqual(successor(firstParent)?.ref, lastParent);
     }
+    openBad = true;
+    assert.deepEqual(reader.predecessors(lastParent), []);
+    assert.deepEqual(reader.inboxPredecessors([fleetParentRefKey(fleetParentRefFromWire(lastParent))]), []);
+    assert.equal(reader.pending(firstParent), false);
+    assert.equal(reports.length, 3);
+    openBad = false;
+    assert.deepEqual(successor(firstParent)?.ref, lastParent);
+    openBad = true;
+    assert.equal(successor(firstParent), undefined);
+    assert.equal(reports.length, 4);
   });
 }
 
-for (const condition of ["cycle", "damaged row", "same name on one chain", "unrelated database write"] as const) {
+for (const condition of ["cycle", "link into a cycle", "damaged row", "same name on one chain", "unrelated database write"] as const) {
   void test(`the successor reader isolates ${condition} from other links`, async context => {
     const folder = await mkdtemp(join(tmpdir(), "switch-rows-"));
     const path = join(folder, "asks.sqlite");
@@ -134,14 +149,18 @@ for (const condition of ["cycle", "damaged row", "same name on one chain", "unre
     const save = (from: typeof firstParent, to: unknown) => database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)")
       .run(from.value, from.value, JSON.stringify({ predecessor: identity(from), children: [childRef] }), JSON.stringify(to));
     save(other, identity(next));
-    if (condition === "cycle") { save(firstParent, identity(secondParent)); save(secondParent, identity(firstParent)); }
+    if (condition === "cycle" || condition === "link into a cycle") {
+      save(firstParent, identity(secondParent)); save(secondParent, identity(firstParent));
+      if (condition === "link into a cycle") save(lastParent, identity(firstParent));
+    }
     else if (condition === "same name on one chain") { save(firstParent, identity(secondParent)); save(secondParent, identity(lastParent)); }
     else save(firstParent, { ...identity(secondParent), sessionRef: { kind: "session", node: secondParent.node, value: "broken" } });
     const skipped: string[] = [];
     const { successor } = harnessSuccessors(() => database, error => skipped.push(error.message));
     assert.deepEqual(successor(other)?.ref, next);
     assert.deepEqual(successor(nameRef, childRef)?.ref, condition === "same name on one chain" ? lastParent : undefined);
-    assert.equal(skipped.length, condition === "cycle" ? 2 : condition === "same name on one chain" ? 0 : 1);
+    if (condition === "link into a cycle") assert.equal(successor(lastParent), undefined);
+    assert.equal(skipped.length, condition === "link into a cycle" ? 3 : condition === "cycle" ? 2 : condition === "same name on one chain" ? 0 : 1);
     if (condition !== "unrelated database write") return;
     database.prepare("INSERT INTO rail_group_imports VALUES (?)").run("import");
     assert.deepEqual(successor(other)?.ref, next);

@@ -683,7 +683,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     assert.equal(await delivered(ask.id), "delivered");
   });
 
-  for (const timing of ["before planning", "before dispatch", "before a safe retry", "for a legacy ask", "after the former pane is gone"] as const) {
+  for (const timing of ["before planning", "before dispatch", "during a refused send", "before a safe retry", "for a legacy ask", "after the former pane is gone"] as const) {
     await context.test(`an answer follows the successor once when the switch happens ${timing}`, async () => {
       const first = { kind: "cairn", node: "member", value: randomUUID() } as const;
       const originalSession = { kind: "session", node: first.node, value: JSON.stringify(["claude", "session-poster"]) };
@@ -698,7 +698,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       directorSource.emit(agentList([designated]));
       await setDirector();
       const safeRetry = timing === "before a safe retry" || timing === "after the former pane is gone";
-      const { ask } = await detail(member, { ...post, crew: safeRetry ? "solo" : "build", id: randomUUID(), pane: "pane-poster", options: [] });
+      const { ask } = await detail(member, { ...post, crew: safeRetry || timing === "during a refused send" ? "solo" : "build", id: randomUUID(), pane: "pane-poster", options: [] });
       const before = writes.length;
       const pending = sends.length;
       if (timing === "for a legacy ask") {
@@ -712,6 +712,15 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       }
       if (timing === "before planning") saveSwitch();
       if (timing === "before dispatch") beforeSend = () => { beforeSend = () => {}; saveSwitch(); };
+      if (timing === "during a refused send") submitPrompt = (_machine, paneId, _prompt, admission) => {
+        assert.equal(paneId, "pane-poster");
+        assert.equal(admission.admit().kind, "ok");
+        admission.beforeDispatch?.();
+        admission.onWriteSent?.();
+        submitPrompt = recordWrite;
+        saveSwitch();
+        return Promise.reject(Object.assign(new Error("Pane gone before typing"), { nothingTyped: true }));
+      };
       if (timing === "before a safe retry") source.close("unavailable");
       try {
         await detail(operator, { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Proceed" });
@@ -728,6 +737,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
           [{ machine: directorRef.node, paneId: "pane-other" }]);
         assert.equal(await delivered(ask.id), "delivered");
       } finally {
+        submitPrompt = recordWrite;
         beforeSend = () => {};
         const database = asks.openDatabase()!;
         database.prepare("DELETE FROM harness_switches WHERE id = ?").run(first.value);

@@ -28,6 +28,7 @@ const director = { kind: "session", node, value: JSON.stringify(["claude", "sess
 const successor = { kind: "session", node, value: JSON.stringify(["claude", "session-other"]) } as const;
 const poster = { kind: "session", node, value: JSON.stringify(["claude", "session-orch"]) } as const;
 const cairnPoster = { kind: "cairn", node, value: "orch-cairn-id" } as const;
+const cairnSuccessor = { kind: "cairn", node, value: "successor-cairn-id" } as const;
 const start = Date.parse("2026-12-17T14:00:00.000Z");
 type Operation = DirectorInboxRequestMessage["operation"];
 type Result = DirectorInboxResultMessage["result"];
@@ -43,8 +44,10 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   const source = new ScriptedFeedSource(node);
   const feed = new FeedConsumer([source], { heartbeatSilenceMs: timeout });
   source.open(1);
+  let boundSuccessor = false;
   const status = (agentStatus: "idle" | "working" | "blocked", other: "idle" | "working" = "idle", orch: "idle" | "working" = "idle") => {
-    source.emit(agentList([rawAgent("orch", { agent_status: orch }), rawAgent("director", { agent_status: agentStatus }), rawAgent("other", { agent_status: other })]));
+    source.emit(agentList([rawAgent("orch", { agent_status: orch }), rawAgent("director", { agent_status: agentStatus }),
+      rawAgent("other", { agent_status: other, ...(boundSuccessor ? { cairn_agent_id: cairnSuccessor.value, cairn_agent_id_status: "bound" } : {}) })]));
   };
   status("idle");
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
@@ -220,10 +223,11 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
     orchestrator.changed();
   };
   const readBox = (box: HostInboxBox) => { assert.equal(host().read(owner, box).kind, "page"); orchestrator.changed(); };
-  const switchOrchestrator = () => {
+  const switchOrchestrator = (bindSuccessor = false) => {
     asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("test-switch", cairnPoster.value,
       JSON.stringify({ predecessor: { ref: cairnPoster, sessionRef: poster }, children: [] }),
       JSON.stringify({ ref: successor, sessionRef: successor }));
+    if (bindSuccessor) { boundSuccessor = true; status("idle"); }
     orchestrator.changed();
   };
   return { tryUrgent: (id: string) => instance.wake.tryUrgent(poster, id), advance, status, port, typed, post, read, request, stored, failures, inboxPath, orchestrator, mail, notice, readBox, host,
@@ -679,7 +683,7 @@ void test("acknowledging the last item after a refused wake frees the next Lanes
 
 const fault = { kind: "live-fault", reason: "Service stopped" } as const;
 
-for (const state of ["waiting", "acknowledged", "urgent already attempted", "ordinary wake already sent"] as const) {
+for (const state of ["waiting", "acknowledged", "urgent already attempted", "ordinary wake already sent", "sent before binding the successor"] as const) {
   void test(`a successor inbox keeps one entry and its wake state when it is ${state}`, { timeout }, async context => {
     const fake = await fixture(context, true);
     fake.orchestrator.realDiscovery = true;
@@ -690,12 +694,14 @@ for (const state of ["waiting", "acknowledged", "urgent already attempted", "ord
     const id = fake.mail(urgent ? "orchestrators" : "lanes", false, urgent ? fault : undefined);
     if (state === "acknowledged") assert.equal(fake.host().ack({ ref: poster }, [{ store: "orchestrator", id }]).kind, "acks");
     if (urgent) assert.deepEqual(fake.host().urgentAttempt(id, "attempt", "one-attempt"), { kind: "updated", changed: true });
-    if (state === "ordinary wake already sent") {
+    const bindSuccessor = state === "sent before binding the successor";
+    const alreadySent = state === "ordinary wake already sent" || bindSuccessor;
+    if (alreadySent) {
       await fake.advance(15_000);
       assert.equal(fake.typed.length, 1);
     }
-    fake.switchOrchestrator();
-    assert.deepEqual(fake.discover().map(owner => owner.ref), [successor]);
+    fake.switchOrchestrator(bindSuccessor);
+    assert.deepEqual(fake.discover().map(owner => owner.ref), [bindSuccessor ? cairnSuccessor : successor]);
     assert.equal(previous.target(), undefined);
     const open = fake.host().openEntries({ ref: successor }, urgent ? "orchestrators" : "lanes");
     assert.equal(open.kind, "open");
@@ -704,7 +710,7 @@ for (const state of ["waiting", "acknowledged", "urgent already attempted", "ord
       { kind: "acks", results: [{ kind: "acked", target: { store: "orchestrator", id } }] });
     if (urgent) assert.partialDeepStrictEqual(open.entries[0]?.entry, { urgentAttempt: { status: "unconfirmed" } });
     await fake.advance(15_000);
-    assert.equal(fake.typed.length, state === "waiting" || state === "ordinary wake already sent" ? 1 : 0);
+    assert.equal(fake.typed.length, state === "waiting" || alreadySent ? 1 : 0);
   });
 }
 

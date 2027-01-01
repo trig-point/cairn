@@ -37,7 +37,7 @@ export class AgentParentHandler {
       const agent = roster.find((candidate) => candidate.nodeId === pending.nodeId && candidate.agentId === pending.agentId);
       const observed = agent?.parentRef === undefined ? null : fleetParentRefToWire(agent.parentRef);
       // An old matching snapshot cannot confirm a write that might never have committed.
-      const expected = this.pendingRef(pending);
+      const expected = this.effectiveRef(pending.parent?.ref ?? null);
       const confirmsWrite = !pending.uncertain || JSON.stringify(expected) !== JSON.stringify(this.effectiveRef(pending.before));
       if (current?.occurrenceId !== pending.occurrenceId || current.sessionId !== pending.sessionId
         || (agent !== undefined && confirmsWrite && JSON.stringify(observed) === JSON.stringify(expected))) this.pending.delete(key);
@@ -46,7 +46,7 @@ export class AgentParentHandler {
       const pending = this.pending.get(agentKey(agent.nodeId, agent.agentId));
       if (pending === undefined) return agent;
       const updated = { ...agent };
-      const ref = this.pendingRef(pending);
+      const ref = this.effectiveRef(pending.parent?.ref ?? null);
       if (ref === null) delete updated.parentRef;
       else updated.parentRef = fleetParentRefFromWire(ref);
       return updated;
@@ -56,8 +56,6 @@ export class AgentParentHandler {
   private effectiveRef(ref: Pending["before"]): Pending["before"] {
     return ref === null ? null : this.options.successor?.(ref)?.ref ?? ref;
   }
-
-  private pendingRef(pending: Pending): Pending["before"] { return this.effectiveRef(pending.parent?.ref ?? null); }
 
   private selection(message: AgentParentSetMessage, roster: readonly ParentAgentRecord[]): Selection {
     const child = roster.find((agent) => agent.nodeId === message.nodeId && agent.agentId === message.agentId);

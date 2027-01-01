@@ -112,7 +112,12 @@ void test("a projected successor confirms a pending parent assignment before the
   target.harness.admitNode(parent.nodeId);
   const next = await target.handler.handle({ ...message, nodeId: parent.nodeId, parentNodeId: child.nodeId }, "owner");
   assert.partialDeepStrictEqual(next, { type: "agent.parent.set.result", outcome: "cycle" });
-  assert.equal(target.harness.dispatcher.actions.length, 1);
+  const second = { ...child, agentId: "second-child", sessionId: "second-session" };
+  target.state.roster = [...target.state.roster, second];
+  target.harness.dispatcher.queue("agent.parent.set", { outcome: "ok", result: {} });
+  const assigned = await target.handler.handle({ ...message, requestId: "set-second", agentId: second.agentId }, "owner");
+  assert.partialDeepStrictEqual(assigned, { type: "agent.parent.set.result", outcome: "updated" });
+  assert.equal(target.harness.dispatcher.actions.length, 2);
 });
 
 void test("a parent choice takes over an agent another browser holds and is dispatched once", async () => {

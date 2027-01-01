@@ -19,13 +19,10 @@ type Predecessor = Identity & Readonly<{
   operatorOnly: boolean;
 }>;
 
-type SuccessorLink = Readonly<{
+type SwitchRecord = Readonly<{
   predecessor: Predecessor;
-  successor: Identity;
   children: readonly StableRef[];
 }>;
-
-type SwitchRecord = Pick<SuccessorLink, "predecessor" | "children">;
 
 export const HARNESS_SWITCH_SCHEMA = `CREATE TABLE IF NOT EXISTS harness_switches (
   id TEXT PRIMARY KEY NOT NULL,
@@ -36,12 +33,8 @@ export const HARNESS_SWITCH_SCHEMA = `CREATE TABLE IF NOT EXISTS harness_switche
 CREATE UNIQUE INDEX IF NOT EXISTS harness_switch_link ON harness_switches (predecessor_key) WHERE successor_link IS NOT NULL;`;
 
 const refKey = (ref: FleetParentRefWire) => fleetParentRefKey(fleetParentRefFromWire(ref));
-const legacyRefs = ({ ref, name, agentId }: Identity): FleetParentRefWire[] => ([
-  { kind: "name", node: ref.node, value: name }, { kind: "id", node: ref.node, value: agentId },
-] as const).filter(candidate => typeof candidate.value === "string");
 
-type SessionRef = { kind: "legacy-session"; node: string; value: string };
-type LookupRef = FleetParentRefWire | SessionRef;
+type LookupRef = FleetParentRefWire | { kind: "legacy-session"; node: string; value: string };
 type SavedLink = SwitchRecord & { id: string; successor: Identity | null };
 
 function validRef(ref: StableRef | undefined): boolean {
@@ -64,15 +57,16 @@ const owns = (identity: Identity, key: string) => refKey(identity.ref) === key |
 const sameIdentity = (left: Identity, right: Identity) => refKey(left.ref) === refKey(right.ref)
   || ((left.ref.kind === "session" || right.ref.kind === "session") && refKey(left.sessionRef) === refKey(right.sessionRef));
 
-function chain(rows: readonly SavedLink[], start: SavedLink): SavedLink[] {
+function chain(rows: readonly SavedLink[], start: SavedLink): SavedLink[] | undefined {
   const steps: SavedLink[] = [];
   let next: SavedLink | undefined = start;
-  while (next !== undefined && next.successor !== null && !steps.includes(next)) {
+  while (next?.successor) {
+    if (steps.includes(next)) return undefined;
     steps.push(next);
     const successor = next.successor;
     next = rows.find(row => row.successor !== null && sameIdentity(row.predecessor, successor));
   }
-  return next === undefined || next.successor === null ? steps : [...steps, next];
+  return steps;
 }
 
 function load(records: ReturnType<StatementSync["all"]>, report: (error: Error) => void): SavedLink[] {
@@ -87,8 +81,7 @@ function load(records: ReturnType<StatementSync["all"]>, report: (error: Error) 
     } catch (cause) { report(new Error(`Skipped harness switch ${String(row.id)}`, { cause })); return []; }
   });
   return rows.filter(row => {
-    const path = chain(rows, row);
-    if (path.indexOf(row, 1) < 0) return true;
+    if (chain(rows, row) !== undefined) return true;
     report(new Error(`Skipped cyclic harness switch ${row.id}`));
     return false;
   });
@@ -127,14 +120,14 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     if (ref.kind === "legacy-session") return rows.filter(({ predecessor }) => predecessor.ref.node === ref.node && sessionOf(predecessor) === ref.value);
     const key = refKey(ref);
     return rows.filter(({ predecessor, children }) => owns(predecessor, key)
-      || (child !== undefined && children.some(candidate => refKey(candidate) === refKey(child)) && legacyRefs(predecessor).some(candidate => refKey(candidate) === key)));
+      || (child !== undefined && ref.node === predecessor.ref.node && children.some(candidate => refKey(candidate) === refKey(child))
+        && ((ref.kind === "name" && ref.value === predecessor.name) || (ref.kind === "id" && ref.value === predecessor.agentId))));
   }
 
   function follow(rows: readonly SavedLink[], ref: LookupRef, child?: StableRef): Identity | undefined {
     if (rows.length === 0) return undefined;
     const candidates = matches(rows, ref, child).filter(row => row.successor !== null);
-    const paths = candidates.map(row => chain(rows, row));
-    return paths.find(path => candidates.every(candidate => path.includes(candidate)))?.at(-1)?.successor ?? undefined;
+    return candidates.map(row => chain(rows, row)).find(path => path && candidates.every(candidate => path.includes(candidate)))?.at(-1)?.successor ?? undefined;
   }
 
   function predecessors(keys: readonly string[]): StableRef[] {

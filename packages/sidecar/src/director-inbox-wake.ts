@@ -122,7 +122,8 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
   }
 
   function inheritWakeHistory(recipient: Recipient, state: State | undefined): State | undefined {
-    for (const ref of options.predecessors?.(recipient.ref) ?? []) {
+    for (const ref of [...options.predecessors?.(recipient.ref) ?? [],
+      ...recipient.provenAlias === undefined ? [] : options.predecessors?.(recipient.provenAlias) ?? []]) {
       const predecessorKey = ownerKey(ref);
       const previous = states.get(predecessorKey);
       if (previous?.recipient.kind !== recipient.kind) continue;
