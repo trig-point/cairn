@@ -252,7 +252,7 @@ try {
   & icacls.exe $root /grant "$($user):(OI)(CI)F" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE" }
   Copy-Item -LiteralPath __BUNDLE__ -Destination (Join-Path $root 'bundle') -Recurse
-  Copy-Item -LiteralPath __NODE__ -Destination (Join-Path $root 'node.exe')
+  Copy-Item -LiteralPath __NODEDIR__ -Destination (Join-Path $root 'node') -Recurse
   [IO.File]::WriteAllText((Join-Path $root 'answers.json'), __ANSWERS__)
   Mark 1 'user created, bundle and Node copied'
   $worker = @'
@@ -262,13 +262,18 @@ $root = Join-Path $env:PUBLIC 'cairn-hosted-probe'
 $log = Join-Path $root 'user.log'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 function Mark($step, $message) { Add-Content -LiteralPath $log -Value ("STEP $step elapsed=$($clock.Elapsed.TotalSeconds.ToString('F1'))s $message") }
-Mark 2 'scheduled task started as user'
+Mark 2 'user process started'
 Add-Content -LiteralPath $log -Value ("Identity: " + (whoami.exe))
 whoami.exe /groups /fo csv | ConvertFrom-Csv | ForEach-Object { Add-Content -LiteralPath $log -Value ("Group: " + $_.'Group Name') }
+$env:PATH = "$root\node;$root\codex;$env:PATH"
+Mark 1 'installing Codex CLI prerequisite without signing in'
+& (Join-Path $root 'node\npm.cmd') install --global --ignore-scripts --prefix (Join-Path $root 'codex') __CODEX__ *>> $log
+$code = $LASTEXITCODE
+Mark 1 "Codex CLI install exit=$code"
+if ($code -ne 0) { [IO.File]::WriteAllText((Join-Path $root 'exit.txt'), [string]$code); exit $code }
 Mark 2 'running install.cmd'
 Mark 3 'installer includes setup using local host answers, no model or GitHub sign-in'
 Set-Location (Join-Path $root 'bundle')
-$env:PATH = "$root;$env:PATH"
 & cmd.exe /d /c install.cmd --ref __BUILD__ --downloads __DOWNLOADS__ --answers (Join-Path $root 'answers.json') *>> $log
 $code = $LASTEXITCODE
 Mark 2 "installer exit=$code"
@@ -316,9 +321,9 @@ exit $code
   Mark 5 "failed: $message"
   exit 1
 }
-`.replace("__BUNDLE__", quote(bundle(context))).replace("__NODE__", quote(process.execPath))
+`.replace("__BUNDLE__", quote(bundle(context))).replace("__NODEDIR__", quote(dirname(process.execPath)))
     .replace("__ANSWERS__", quote(JSON.stringify(answers))).replace("__BUILD__", context.selected.build)
-    .replace("__DOWNLOADS__", quote(context.selected.downloads)).replace("__HEALTH__", SIDECAR_HEALTHZ_PATH);
+    .replace("__CODEX__", quote(managedCodexInstall().at(-1)!)).replace("__DOWNLOADS__", quote(context.selected.downloads)).replace("__HEALTH__", SIDECAR_HEALTHZ_PATH);
   const result = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { signal: context.signal });
   console.log(result.output);
   if (result.code !== 0) throw new Error(`User probe exited ${result.code}`);
