@@ -28,6 +28,7 @@ with it, the architecture map wins.
 
 ## Pages
 
+- [Commands](commands.md): Cairn commands and who can use each one.
 - [Features](features.md): the app bar menu, chat view, typing to an agent from a phone or
   desktop, operator asks and answers, the model gateway, the keel wave map, managed lanes, spawning
   and reopening lanes, the corpus and its inbox, settings, releases and versions, Usage and Fleet

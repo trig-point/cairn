@@ -68,7 +68,7 @@ confirmed, keep the same urgent kind and reason when you repeat the original req
 ## Who can write to whom
 
 - A lane writes to the agents above it.
-- An orchestrator writes to the agents below it and to other orchestrators.
+- An orchestrator writes to the agents below it, other orchestrators and the director.
 - The director writes to anyone.
 - Nobody writes to the director's terminal. Use `cairn director post`. An agent directly under the
   director can use `--parent`, which puts the message in the director's inbox.
