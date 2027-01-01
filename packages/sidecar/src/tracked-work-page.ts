@@ -793,7 +793,11 @@ function workflowFailureText(failure: string): string {
 function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repository, workflow, declared, failure }: ReturnType<typeof resolvePostMerge>): ProjectDetail["workflow"] {
   const own = item.workflowOverride?.kind === "statuses";
   const chosen = item.workflowOverride?.kind === "repository";
-  if (!own && !chosen && (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read"))) return undefined;
+  if (!own && !chosen && (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read"))) {
+    const absent = workflow?.latest.outcome === "absent"
+      || (workflow === undefined && repository === undefined && (evidence.workflow ?? []).some((row) => row.scope.repository === null && row.latest.outcome === "absent"));
+    return absent ? { statuses: [], problems: [] } : undefined;
+  }
   const teams = evidence.workflowTeams?.[0];
   const missing = teams?.confirmed?.snapshot === undefined ? [] : declared.filter((name) => !teams.confirmed!.snapshot!.teams.some((team) => team.states.includes(name)));
   const owner = workflow?.scope.repository?.split("/")[0]?.toLowerCase();
