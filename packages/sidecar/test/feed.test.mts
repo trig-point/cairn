@@ -801,6 +801,43 @@ void test("marks a live source unavailable after bounded heartbeat silence", asy
   }
 });
 
+void test("one delayed local feed poll withdraws readiness without announcing an outage after recovery", (context) => {
+  const interval = 2_000;
+  const silence = 3_000;
+  const nodeId = "machine-delayed";
+  const source = new ScriptedFeedSource(nodeId, interval);
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: silence });
+  const messages: AgentFeedMessage[] = [];
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    consumer.subscribe(message => messages.push(message), { browserDisplay: true });
+    const list = { event: "agent.list", agents: [rawAgent("delayed", { agent_status: "working" })] } as const;
+    source.open(1);
+    source.emit(list);
+    assert.equal(consumer.rosterGenerationFor(nodeId), 1);
+    context.mock.timers.tick(silence);
+    assert.equal(consumer.rosterGenerationFor(nodeId), undefined);
+    source.open(2);
+    source.emit(list);
+    assert.equal(consumer.rosterGenerationFor(nodeId), 2);
+    assert.equal(statusMessages(messages).filter(message => unavailableState(message) === "offline").length, 0,
+      "a delayed local poll that recovers must not publish an offline frame");
+    context.mock.timers.tick(silence);
+    const outageWindow = interval + 2 * (silence - interval);
+    context.mock.timers.tick(outageWindow - 1);
+    assert.equal(unavailableState(statusMessages(messages).at(-1)), undefined);
+    context.mock.timers.tick(1);
+    assert.equal(unavailableState(statusMessages(messages).at(-1)), "offline");
+    source.open(3);
+    assert.equal(unavailableState(statusMessages(messages).at(-1)), "offline");
+    source.emit(list);
+    assert.equal(statusMessages(messages).at(-1)?.message.status, "feed-available");
+  } finally {
+    consumer.close();
+    context.mock.timers.reset();
+  }
+});
+
 void test("keeps a live machine visible while another machine is unavailable", () => {
   const sourceA = new ScriptedFeedSource("machine-a");
   const sourceB = new ScriptedFeedSource("machine-b");
