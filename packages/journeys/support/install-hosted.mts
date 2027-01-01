@@ -233,6 +233,7 @@ async function hostedUserProbe(context: Context): Promise<void> {
   const answers = { confirmed: true, answers: { version: 1, role: "host", hostMode: "local", nodeId: "hosted", agents: ["codex"], gatewayKinds: [], destination: { hostNodeId: "hosted", reviewResearchHost: "hosted", modelGatewayMachine: null } } };
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
+$env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:PSModulePath"
 $started = [Diagnostics.Stopwatch]::StartNew()
 function Mark($step, $message) { Write-Output ("STEP $step elapsed=$($started.Elapsed.TotalSeconds.ToString('F1'))s $message") }
 $root = Join-Path $env:PUBLIC 'cairn-hosted-probe'
