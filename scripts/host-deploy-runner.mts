@@ -1826,6 +1826,10 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
   }
 }
 
+function clearPendingSave(folder: string): void {
+  const problem = removeUnpacked(folder);
+  if (problem !== undefined) throw new Error(problem);
+}
 async function finishStoreSave(run: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo): Promise<string> {
   const { go, paths, digest, receipt, left, step } = run;
   const folder = join(paths.owned, `${digest}.stores`);
@@ -1837,7 +1841,7 @@ async function finishStoreSave(run: Run, checked: Checked, bin: string, releaseD
   const marker = join(pending, "update-save");
   if (!run.recoverable || !existsSync(marker)) {
     if (run.recoverable && published) throw new Error("The saved set does not belong to this update");
-    if (run.recoverable) rmSync(pending, { recursive: true, force: true });
+    if (run.recoverable) clearPendingSave(pending);
     const lines = await hostState(io, paths, bin, releaseDir, ["save", pending, ...run.recoverable ? ["--for-update"] : []], left(HOST_STATE_MS), run.recoverable ? digest : undefined);
     receipt.storeBackup = { path: folder, lines };
   }
@@ -3772,6 +3776,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   const prior = statSync(file, { throwIfNoEntry: false })?.isFile() ? readJson(file) : undefined;
   const held = isHeldRun(paths, digest, fileIo);
   if (held && prior?.outcome === "ROLLBACK-UNSAFE") return 0;
+  const word = readDecision(paths, digest) ?? recordPreSwitchFailure(paths, digest, failure);
   const reading = await readRunJournal(runJournalPath(paths, digest));
   const journal = reading.kind === "run" ? reading.run : undefined;
   const receipt: Record<string, unknown> = { digest, startedAt: journal?.startedAt, mode: "run",
@@ -3780,7 +3785,6 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   let resumed: Awaited<ReturnType<typeof openResumeJournal>>;
   const writer = receiptWriter(paths, digest, "run", receipt, undefined, fileIo);
   const step = (name: string) => { writer.step(name); resumed?.step(name); };
-  const word = readDecision(paths, digest);
   const resultPath = runResultPath(paths, digest);
   const finish = async (outcome: ReceiptOutcome, reason: string) => {
     await resumed?.stop();
@@ -3806,7 +3810,6 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   if (journal === undefined) throw new Error("The update journal cannot be verified");
   const replayOptions = { enabled: continueReplay !== undefined, held, failure, releases: fileIo.releasePaths?.releases, native: io === WINDOWS_IO };
   const forwardEligible = canReplayForward(word, failure, continueReplay);
-  const recoveryWord = word ?? recordPreSwitchFailure(paths, digest, failure);
   const recover = async (): Promise<{ outcome: ReceiptOutcome; reason: string } | UpdateReplay | undefined> => {
     const facts = readOptionalJson(runFactsPath(paths, digest));
     const go = readRecoveryGo(facts, digest, journal.startedAt);
@@ -3816,7 +3819,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     const switched = existsSync(intent) || journal.steps.some((entry) => entry.name === "install" && entry.state !== "waiting");
     const validIntent = existsSync(intent) && readJson(intent).digest === digest;
     const childAlive = await waitForUpdateChild(paths, digest, io);
-    const action = interruptedUpdateAction({ ended: false, word: recoveryWord?.word, childAlive, usable: validIntent, switched, stopped, restartOld: recoveryWord?.word === "go back" && recoveryWord.restartOld === true });
+    const action = interruptedUpdateAction({ ended: false, word: word?.word, childAlive, usable: validIntent, switched, stopped, restartOld: word?.word === "go back" && word.restartOld === true });
     if (action === "wait") return undefined;
     if (action === "fail") throw new Error("The update journal or switch intent cannot be verified");
     if (action === "refuse") return recoverPreparation(paths, digest, journal, facts, receipt, replayOptions);
