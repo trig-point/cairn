@@ -101,6 +101,7 @@ export interface FleetTransport {
   state: FleetTransportState;
   since: string | null;
   reason: string | null;
+  noticeDelay?: "waiting" | "finished";
   /** Set from the host's notice of an update until it answers again. */
   update?: Readonly<{ usualSeconds?: number; late: boolean }>;
 }

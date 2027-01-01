@@ -1,5 +1,6 @@
 /* The app bar: the menu, Cairn, and the page's counts. */
 .cairn-app-bar {
+  position: relative;
   display: flex;
   min-width: 0;
   min-height: 60px;
@@ -7,6 +8,16 @@
   gap: var(--spacing-3);
   border-bottom: 1px solid var(--color-border);
   padding: var(--spacing-2) var(--spacing-4) var(--spacing-2) var(--spacing-2);
+}
+
+.cairn-transport-notice {
+  position: absolute;
+  z-index: 20;
+  top: 3.75rem;
+  right: var(--spacing-2);
+  max-width: calc(100vw - var(--spacing-2) - var(--spacing-2));
+  padding: var(--spacing-1) var(--spacing-2);
+  background: var(--color-bg);
 }
 
 .cairn-app-bar__home {

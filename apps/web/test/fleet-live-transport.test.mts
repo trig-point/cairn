@@ -45,6 +45,7 @@ import {
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import { FixtureFleetSource } from "../src/shared/fleet/fixtureSource.ts";
 import { formatTransportNotice, type FleetTransport } from "../src/shared/fleet/transport.ts";
+import { visibleTransportNotice } from "../src/shared/fleet/transport.ts";
 import { LeaseStateStore } from "../src/features/lease/state.ts";
 import { DirectoryListingStore } from "../src/features/spawn/directory.ts";
 
@@ -1443,6 +1444,7 @@ void test("clears a prior hello reason after success and reconnects after an aut
     state: "down",
     since: "2026-09-10T12:00:00.000Z",
     reason: "authenticated socket dropped",
+    noticeDelay: "waiting",
   });
 });
 
@@ -2803,4 +2805,65 @@ void test("CAI-6971: a board read outlives a change of selection, and ends with 
   const left = tracked.reader.readBoard();
   tracked.leave();
   assert.equal(await left, null);
+});
+void test("a browser drop waits five seconds before showing its notice and each recovery resets the wait", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const source = new LiveFleetSource();
+  source.setTransportState("live");
+  const generation = source.connectionGeneration();
+  source.setTransportState("down");
+  assert.equal(source.connectionGeneration(), generation + 1);
+  assert.equal(visibleTransportNotice(source.snapshot().transport), null);
+  context.mock.timers.tick(4_999);
+  assert.equal(visibleTransportNotice(source.snapshot().transport), null);
+  source.setTransportState("live");
+  assert.equal(source.wasQuickRecovery(), true);
+  source.setTransportState("down");
+  context.mock.timers.tick(4_999);
+  assert.equal(visibleTransportNotice(source.snapshot().transport), null);
+  context.mock.timers.tick(1);
+  assert.match(visibleTransportNotice(source.snapshot().transport) ?? "", /^transport down/u);
+  source.setTransportState("live");
+  assert.equal(visibleTransportNotice(source.snapshot().transport), null);
+  assert.equal(source.wasQuickRecovery(), false);
+});
+
+void test("a planned host update is visible immediately during a browser drop", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const source = new LiveFleetSource();
+  source.setTransportState("live");
+  source.receive({ type: "update.notice", state: "begins" });
+  source.setTransportState("down");
+  assert.equal(visibleTransportNotice(source.snapshot().transport), "Updating");
+});
+
+void test("a browser drop withdraws actions and refuses a prompt before the notice appears", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const harness = createFleetHelloHarness();
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  harness.bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify({
+    type: "agent.feed.status", nodeId: "node-a", status: "feed-available", actionCapabilities: ["transcript.read"],
+  }) }));
+  harness.bridge.callbacks.onClose({} as CloseEvent);
+  const sentBefore = harness.sentPayloads.length;
+  assert.deepEqual(harness.source.snapshot().feeds[0]?.actionCapabilities, []);
+  assert.equal(harness.bridge.sendPrompt({ nodeId: "node-a", sessionId: "session-a" }, 1, "hello"), false);
+  assert.equal(harness.sentPayloads.length, sentBefore);
+  assert.equal(visibleTransportNotice(harness.source.snapshot().transport), null);
+});
+
+void test("the first fleet update after a browser drop withdraws its connection readings", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const source = new LiveFleetSource({ initialSnapshot: new FixtureFleetSource("allLive").snapshot(), requireInputInference: true });
+  source.setNegotiatedVersion(PROTOCOL_VERSION_MAX);
+  source.receive({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available", actionCapabilities: ["transcript.read"] });
+  const bridge = createLiveFleetSocketBridge(source, { sendRef: { current: () => false }, closeForReconnectRef: { current: () => undefined } });
+  const published: ReturnType<LiveFleetSource["snapshot"]>[] = [];
+  source.subscribe((snapshot) => published.push(snapshot));
+  bridge.callbacks.onClose({} as CloseEvent);
+  assert.notEqual(published.length, 0);
+  assert.notEqual(published[0]?.transport.state, "live");
+  assert.deepEqual(published[0]?.feeds.find((feed) => feed.machine === "orbit")?.actionCapabilities, []);
+  assert.equal(published[0]?.agents[0]?.inputUnknownReason, "inference-unavailable");
 });

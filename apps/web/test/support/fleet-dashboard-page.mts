@@ -64,6 +64,7 @@ export interface StoryRestart {
 
 /** The page's lease and restart traffic, for tests that drive a switch by hand. */
 export interface StoryWire {
+  readonly disconnect: () => Promise<void>;
   /** Session ids the page asked a lease for, in order. */
   readonly claims: string[];
   /** Agent ids the page sent a restart for, in order. */
@@ -238,6 +239,7 @@ export async function openDashboardPage(
     let receive: StoryWire["replyToKey"] | undefined;
     const claimRequests = new Map<string, { nodeId: string; requestId: string }>();
     window.storyWire = {
+      disconnect: () => harness.act(() => { leaseStore.markConnectionLost(); }),
       claims,
       restarts: sentRestarts,
       kills: sentKills,

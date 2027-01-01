@@ -27,7 +27,7 @@ import {
 import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { MachineUpdateLines } from "../../shared/components/UpdateCairn.tsx";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
-import { formatHostUpdateNotice, formatTransportNotice } from "../../shared/fleet/transport.js";
+import { formatHostUpdateNotice, visibleTransportNotice } from "../../shared/fleet/transport.js";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { agentRouteSearch, type AgentSelection } from "../../shared/fleet/selection.js";
@@ -98,17 +98,15 @@ export function HomePage(): React.JSX.Element {
   }
   const attentionItems = needsYouItems(fleetQuery.data);
   const transportNotice = formatHostUpdateNotice(snapshot.transport) === null
-    ? formatTransportNotice(snapshot.transport)
+    ? visibleTransportNotice(snapshot.transport)
     : null;
+  const floatingNotice = transportNotice === null ? null : (
+    <span className="cairn-transport-notice text-step--1 text-caution" role="status">{transportNotice}</span>
+  );
   const headerContent = (
     <>
       <FleetCount rows={snapshot.agents} machineFeeds={snapshot.feeds} />
       <StatusCounts rows={snapshot.agents} />
-      {transportNotice === null ? null : (
-        <span className="text-step--1 text-caution" role="status">
-          {transportNotice}
-        </span>
-      )}
     </>
   );
   // One fragment in every range, so crossing 640 px keeps the strip mounted and its focus in place.
@@ -118,6 +116,8 @@ export function HomePage(): React.JSX.Element {
       {layoutRange === "desktop" ? null : <FleetPageHeading rows={snapshot.agents} machineFeeds={snapshot.feeds} railGroups={railGroups} />}
       <NeedsYouStrip
         feeds={snapshot.feeds}
+        transport={snapshot.transport}
+        replaying={snapshot.agents.some((agent) => agent.rosterPending === true)}
         items={attentionItems}
         onSelect={navigateToAgent}
       />
@@ -127,7 +127,7 @@ export function HomePage(): React.JSX.Element {
   const onPreSessionSelect = preSessionNavigator((target) => void navigate(target));
   const notices = (
     <>
-      <OperatorAskIndicator connecting={snapshot.transport.state === "connecting"} />
+      <OperatorAskIndicator connecting={snapshot.transport.state === "connecting"} transport={snapshot.transport} />
       <RestartNotices rows={snapshot.agents} />
     </>
   );
@@ -142,6 +142,7 @@ export function HomePage(): React.JSX.Element {
     return (
       <Shell
         headerContent={headerContent}
+        floatingNotice={floatingNotice}
         menuItems={[newGroupMenuItem(railGroups.snapshot, "board")]}
         topStrip={topStrip}
         center={
@@ -167,6 +168,7 @@ export function HomePage(): React.JSX.Element {
   return (
     <Shell
       railless
+      floatingNotice={floatingNotice}
       backToAgents={hasAgentsViewTarget}
       headerContent={headerContent}
       topStrip={topStrip}

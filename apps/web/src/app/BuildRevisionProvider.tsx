@@ -6,11 +6,13 @@ import {
   applyBuildRevisionResult,
   checkServedBuildRevision,
   createBuildRevisionRunner,
+  createConnectionBoundBuildCheck,
   createReconnectBuildCheck,
   dismissBuildRevisionNotice,
   type BuildRevisionNoticeState,
 } from "./buildRevision.ts";
 import { keepComposerDrafts } from "../features/agent/index.ts";
+import type { LiveFleetSource } from "../shared/fleet/liveSource.ts";
 import { noteChangedField, noteFieldFocus, reloadForBuild, reloadWithDrafts } from "./updateReload.ts";
 
 declare const __CAIRN_BUILD_REVISION__: string;
@@ -24,6 +26,7 @@ interface BuildRevisionContextValue {
 interface BuildRevisionProviderProps {
   readonly children: ReactNode;
   readonly connectionStatus: AgentSocketStatus;
+  readonly source: LiveFleetSource;
   readonly isOpen?: () => boolean;
 }
 
@@ -35,6 +38,7 @@ const currentBuildRevision = typeof __CAIRN_BUILD_REVISION__ === "undefined"
 export function BuildRevisionProvider({
   children,
   connectionStatus,
+  source,
   isOpen = () => false,
 }: BuildRevisionProviderProps): React.JSX.Element {
   const [notice, setNotice] = useState<BuildRevisionNoticeState>(null);
@@ -44,7 +48,10 @@ export function BuildRevisionProvider({
   }, [isOpen]);
   const runner = useRef<((reconnected?: boolean) => Promise<void>) | null>(null);
   runner.current ??= createBuildRevisionRunner({
-    check: () => checkServedBuildRevision(currentBuildRevision, webConfig.buildRevisionUrlPath),
+    check: createConnectionBoundBuildCheck(
+      () => checkServedBuildRevision(currentBuildRevision, webConfig.buildRevisionUrlPath),
+      () => ({ generation: source.connectionGeneration(), quiet: source.snapshot().transport.noticeDelay === "waiting" }),
+    ),
     // An old page may not be able to read a newer host, so after a reconnect it loads the new one.
     onReconnectUpdate: (revision) => reloadForBuild(revision, {
       storage: window.sessionStorage,
@@ -65,7 +72,7 @@ export function BuildRevisionProvider({
   const reconnectCheck = useRef<((status: AgentSocketStatus) => void) | null>(null);
   reconnectCheck.current ??= createReconnectBuildCheck(() => {
     checkForNewerBuild(true);
-  });
+  }, () => !source.wasQuickRecovery());
 
   useEffect(() => {
     const focus = (event: Event): void => noteFieldFocus(event.target);

@@ -99,6 +99,7 @@ export interface AgentChatProps {
   readonly vendor: TranscriptReadMessage["vendor"];
   /** True while the Chat side is shown: only then does the chat poll. */
   readonly active: boolean;
+  readonly quietConnection?: boolean | undefined;
   readonly onShowTerminal?: (() => void) | undefined;
   /** The switcher's Tool calls toggle, on unless the switcher says otherwise. */
   readonly toolCalls?: boolean | undefined;
@@ -180,6 +181,7 @@ export function AgentChat({
   sessionId,
   vendor,
   active,
+  quietConnection = false,
   onShowTerminal,
   toolCalls = true,
   onShowToolCalls,
@@ -267,6 +269,16 @@ export function AgentChat({
     sessionId: segment.sessionId,
     state: segment.controller.getState(),
   })), sameSegmentView);
+  const connectionNotes = useRef(new Map<string, string | null>());
+  useLayoutEffect(() => {
+    if (!quietConnection) {
+      connectionNotes.current = new Map(segmentStates.map((segment) => [segment.segmentKey, segment.state.connectionNote]));
+    }
+  }, [quietConnection, segmentStates]);
+  const visibleSegments = quietConnection ? segmentStates.map((segment) => ({
+    ...segment,
+    state: { ...segment.state, connectionNote: connectionNotes.current.get(segment.segmentKey) ?? null },
+  })) : segmentStates;
   const items = segmentStates.flatMap((segment) => segment.state.items);
   const threadRead = sessionId === null || segmentStates.at(-1)?.state.status === "ready";
   const footer = footerFor(inputState, baselineRef, threadRead, items, toolCalls);
@@ -328,7 +340,7 @@ export function AgentChat({
           onRetry={retry}
           onShowTerminal={showTerminal}
           onShowToolCalls={showToolCalls}
-          segments={segmentStates}
+          segments={visibleSegments}
           sessionChanging={sessionChanging}
           sessionId={sessionId}
           teamKeys={teamKeys}

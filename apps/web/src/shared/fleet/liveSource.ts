@@ -19,6 +19,7 @@ import { inputInferenceAvailable, withoutScreenInference } from "./inputReading.
 
 /** Cap for "Updating" when past update duration is unknown, so a stuck notice falls back to lost connection. */
 const UNKNOWN_UPDATE_NOTICE_MAX_MS = 10 * 60 * 1_000;
+const TRANSPORT_NOTICE_DELAY_MS = 5_000;
 
 export interface LiveFleetSourceOptions {
   initialSnapshot?: FleetSnapshot;
@@ -49,6 +50,9 @@ export class LiveFleetSource implements FleetSource {
   private hostNodeId: string | undefined;
   private readonly after: (milliseconds: number, run: () => void) => () => void;
   private cancelLate: (() => void) | undefined;
+  private cancelTransportNotice: (() => void) | undefined;
+  private quickRecovery = false;
+  private transportGeneration = 0;
   private joinRequests: FleetJoinRequestsState = joinRequestsForConnection(undefined, []);
   private joinAnswerAvailable = false;
   private readonly joinAnswers = new Map<string, {
@@ -80,7 +84,7 @@ export class LiveFleetSource implements FleetSource {
   }
 
   /** The version the hello settled, or undefined while disconnected; republishes when it changes. */
-  public setNegotiatedVersion(version: number | undefined, capabilities: readonly string[] = []): void {
+  public setNegotiatedVersion(version: number | undefined, capabilities: readonly string[] = [], publication: "publish" | "defer" = "publish"): boolean {
     const trustedBefore = inputInferenceAvailable(this.negotiatedVersion);
     this.negotiatedVersion = version;
     this.joinAnswerAvailable = version !== undefined
@@ -91,9 +95,11 @@ export class LiveFleetSource implements FleetSource {
     const nextJoins = joinRequestsForConnection(version, capabilities);
     const joinsChanged = nextJoins.state !== this.joinRequests.state || this.joinRequests.requests.length > 0;
     this.joinRequests = nextJoins;
-    if (joinsChanged || (trustedBefore !== inputInferenceAvailable(version) && this.currentSnapshot.agents.length > 0)) {
+    const changed = joinsChanged || (trustedBefore !== inputInferenceAvailable(version) && this.currentSnapshot.agents.length > 0);
+    if (changed && publication === "publish") {
       this.publish();
     }
+    return changed;
   }
 
   public snapshot(): FleetSnapshot {
@@ -167,6 +173,10 @@ export class LiveFleetSource implements FleetSource {
 
   public reset(): void {
     this.cancelLate?.();
+    this.cancelTransportNotice?.();
+    this.cancelTransportNotice = undefined;
+    this.quickRecovery = false;
+    this.transportGeneration += 1;
     this.hostNodeId = undefined;
     this.joinAnswers.clear();
     this.joinAnswerAvailable = false;
@@ -297,6 +307,10 @@ export class LiveFleetSource implements FleetSource {
     const currentTransport = this.currentSnapshot.transport;
     if (state === "live") {
       if (currentTransport.state === "live" && currentTransport.since === null && currentTransport.reason === null) return;
+      this.quickRecovery = currentTransport.noticeDelay === "waiting" && currentTransport.update === undefined
+        && currentTransport.since !== null && Date.parse(this.now()) - Date.parse(currentTransport.since) < TRANSPORT_NOTICE_DELAY_MS;
+      this.cancelTransportNotice?.();
+      this.cancelTransportNotice = undefined;
       // Coming back from a lost connection is the host answering again.
       const update = currentTransport.state === "live" ? currentTransport.update : undefined;
       if (update === undefined) { this.cancelLate?.(); this.cancelLate = undefined; }
@@ -310,6 +324,20 @@ export class LiveFleetSource implements FleetSource {
     if (dropUpdate) { this.cancelLate?.(); this.cancelLate = undefined; }
     const nextUpdate = dropUpdate ? undefined : currentTransport.update;
     if (currentTransport.state === state && currentTransport.since === since && currentTransport.reason === nextReason && currentTransport.update === nextUpdate) return;
+    let noticeDelay = currentTransport.noticeDelay;
+    if (state === "unauthenticated") {
+      this.cancelTransportNotice?.();
+      this.cancelTransportNotice = undefined;
+      noticeDelay = undefined;
+    } else if (currentTransport.state === "live") {
+      this.transportGeneration += 1;
+      noticeDelay = "waiting";
+      this.cancelTransportNotice = this.after(TRANSPORT_NOTICE_DELAY_MS, () => {
+        this.cancelTransportNotice = undefined;
+        this.currentSnapshot = { ...this.currentSnapshot, transport: { ...this.currentSnapshot.transport, noticeDelay: "finished" } };
+        this.publish();
+      });
+    }
     this.currentSnapshot = {
       ...this.currentSnapshot,
       // A lost browser connection cannot establish that its last machine sample is still current.
@@ -321,9 +349,17 @@ export class LiveFleetSource implements FleetSource {
           ...(withdrawn.harness === undefined ? {} : { harness: { ...withdrawn.harness, freshness: "stale" } }),
         };
       }),
-      transport: { state, since, reason: nextReason, ...(nextUpdate === undefined ? {} : { update: nextUpdate }) },
+      transport: { state, since, reason: nextReason, ...(nextUpdate === undefined ? {} : { update: nextUpdate }), ...(noticeDelay === undefined ? {} : { noticeDelay }) },
     };
     this.publish();
+  }
+
+  public wasQuickRecovery(): boolean {
+    return this.quickRecovery;
+  }
+
+  public connectionGeneration(): number {
+    return this.transportGeneration;
   }
 
   private receiveJoinResult(message: FleetJoinResultMessage): void {
@@ -411,7 +447,10 @@ export class LiveFleetSource implements FleetSource {
   public markTransportUnavailable(): void {
     this.pendingReplayAgents.clear();
     this.carriedLaunches.clear();
+    const currentTransport = this.currentSnapshot.transport;
+    const changed = this.setNegotiatedVersion(undefined, [], "defer");
     this.setTransportState("down");
+    if (changed && this.currentSnapshot.transport === currentTransport) this.publish();
   }
 
   public reportProtocolError(error: unknown): void {
