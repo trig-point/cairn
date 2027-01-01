@@ -8,7 +8,7 @@ import { entriesByIssue, type OutsideEntries } from "./tracked-work-outside-tick
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { confirmedPrStatus, type StartedPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
 import type { ResolvedPlan, ResolvedTask } from "./tracked-work-plan-reading.ts";
-import { isClosedByArchive, isOpen, isReviewState, newestConfirmed, issueKeyOf, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { confirmedPostMerge, isClosedByArchive, isOpen, isReviewState, newestConfirmed, issueKeyOf, refKey, resolvePostMerge, waitsAfterMerge, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { outsideBlockerSnapshots, type BlockerSnapshot, type BlockerState } from "./tracked-work-readiness.ts";
 import type { LostAttempt } from "./tracked-work-store.ts";
 
@@ -67,6 +67,7 @@ export type StatusInput = Readonly<{
   pullRequestsOf: ((issueRef: ExternalRef) => ReturnType<StartedPrReads["get"]>) | undefined;
   /** Each ticket's pull request reads with their latest outcome; absent when the caller cannot judge them. */
   pullRequestReadOf?: ((issueRef: ExternalRef) => TicketPrReads) | undefined;
+  hasCompletedDelivery: (member: Member) => boolean;
   blockerState: BlockerState;
   plan: PlanHolds;
 }>;
@@ -102,7 +103,12 @@ function startedStatus(input: StatusInput, needs: Readonly<{ needYou?: number }>
   const nodes = new Map(input.plan.tasks);
   const members = new Map((confirmedMembers(input.evidence) ?? []).map((member) => [refKey(member.issueRef), member]));
   const readAt = Date.parse(newestConfirmed(input.evidence.membership)!.readAt);
-  for (const [key, member] of members) if (isOpen(member.category)) nodes.set(key, memberNode(input, member, key, mergedByMember.has(key), members, readAt));
+  const workflow = resolvePostMerge(input.item, input.evidence);
+  for (const [key, member] of members) {
+    if (isOpen(member.category)) nodes.set(key, memberNode(input, member, key, mergedByMember.has(key), members, readAt));
+    else if (waitsAfterMerge(member, workflow.waiting)) nodes.set(key, confirmedPostMerge(member, workflow, input.hasCompletedDelivery(member))
+      ? memberNode(input, member, key, true, members, readAt, true) : { kind: "pr-uncertain" });
+  }
   const work = [...nodes.values()];
   if (work.some(({ kind }) => kind === "active" || kind === "pr-uncertain")) return inProgress;
 
@@ -127,7 +133,7 @@ const prReadUncertain = (reads: TicketPrReads | undefined): boolean =>
   reads !== undefined && (reads.latest === "failed" || reads.latest === "refused" || reads.confirmed === null
     || reads.confirmed.pullRequests.some(({ row }) => !("latest" in row) || row.latest.outcome === "failed"));
 
-function memberNode(input: StatusInput, member: Member, key: string, mergedRead: boolean, members: ReadonlyMap<string, Member>, readAt: number): WorkNode {
+function memberNode(input: StatusInput, member: Member, key: string, mergedRead: boolean, members: ReadonlyMap<string, Member>, readAt: number, waiting = false): WorkNode {
   const { policy, plan, asked, blockerState } = input;
   const inReview = isReviewState(policy, member.teamId, member.workflowStateId, member.workflowStateName);
   const reads = input.pullRequestsOf?.(member.issueRef);
@@ -135,8 +141,8 @@ function memberNode(input: StatusInput, member: Member, key: string, mergedRead:
   if ((member.category === "started" || inReview) && prReadUncertain(input.pullRequestReadOf?.(member.issueRef))) return { kind: "pr-uncertain" };
   const ask = asked.has(key);
   const blockers = openWaits(plan.tickets.get(key) ?? [], member.blockedBy, blockerState, members, readAt);
-  if (inReview && !ask && blockers.length === 0 && (mergedRead || reads?.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "merged"))) return { kind: "deploy" };
-  const event = member.category === "started" ? undefined : plan.events.get(key) ?? member.descriptionWait ?? undefined;
+  if ((inReview || waiting) && !ask && blockers.length === 0 && (mergedRead || (!waiting && reads?.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "merged")))) return { kind: "deploy" };
+  const event = member.category === "started" || waiting ? undefined : plan.events.get(key) ?? member.descriptionWait ?? undefined;
   return heldOrMovable(ask, blockers, event, inReview);
 }
 
