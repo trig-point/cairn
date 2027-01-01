@@ -2944,18 +2944,21 @@ void test("the operator's status of an out-of-date machine carries its update co
 void test("CAI-7075: a click updates an out-of-date machine, a failed one is offered again, and the command goes with the new build", async (context) => {
   const [build, oldBuild] = ["a".repeat(40), "b".repeat(40)];
   const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
-  const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
+  const diagnostics: string[] = [];
+  const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl }, diagnostics });
   world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
   const operator = await openBrowser(world);
   const status = () => operator.messages.filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === OTHER_NODE_ID).at(-1);
   const run = () => operator.messages.filter((message) => message.type === "machine.update.list").at(-1)?.runs[0];
   const sent: ConnectorActionRequestFrame[] = [];
+  const heartbeats = new Set<string>();
   let exitCode: number | undefined;
   let heldAcknowledgements: (() => void)[] | undefined = [];
   const dial = async (release: string, generation: number, reports: Readonly<{ os?: string; updateNeedsPassword?: true }> = {}) => {
     const member = await openUplinkSocket(world.register, world.uplinkPort, machineSubprotocols(OTHER_SECRET));
     member.on("message", (data: RawData) => {
       const frame = frameOf(data);
+      if (frame.type === "connector.heartbeat.ack") heartbeats.add(frame.nonce);
       if (frame.type === "connector.fence") {
         const acknowledge = () => member.send(serializeFrame({ type: "connector.fence.ack", fence: Number(frame.fence), legId: release, daemonGeneration: 1 }));
         if (heldAcknowledgements === undefined) acknowledge();
@@ -2994,6 +2997,8 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   // Changing actions are listed only once the machine has acknowledged the fence.
   await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true && status()?.actionCapabilities?.includes("terminal.run") === true,
     "the command of a machine behind that runs commands, which the page needs to offer Update");
+  old.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [] } }));
+  await waitFor(() => status()?.rosterComplete === true, "the old connection's agent list");
   const { updateCommand } = status()!;
   assert.deepEqual([status()?.build, status()?.corpusTools], [oldBuild, { claude: "registered", codex: "missing" }]);
   // Setup registers the tools while the machine stays connected; an unreadable file leaves its kind out.
@@ -3026,12 +3031,30 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   await click(randomUUID(), failedRun);
   exitCode = 0;
   await waitFor(() => run()?.state === "exited", "the update's exit code");
-  assert.equal(machineUpdateOutcome(run()!), "waiting");
+  assert.equal(machineUpdateOutcome(run()!), "checking");
   assert.equal(status()?.updateCommand, updateCommand, "the old connector is still the one connected");
+  old.send(serializeFrame({ type: "connector.feed.status", status: "feed-unavailable", reason: "herdr event socket closed" }));
+  old.send(serializeFrame({ type: "connector.heartbeat", nonce: "feed-lost", sentAtMilliseconds: 3 }));
+  await waitFor(() => heartbeats.has("feed-lost"), "the unavailable feed to be read");
   old.terminate();
+  await waitFor(() => diagnostics.some(line => line.includes('"action":"control-close"') && line.includes(OTHER_NODE_ID)), "the control connection to close");
+  operator.socket.send(JSON.stringify({ type: "machine.update.output", requestId: "close-barrier", nodeId: OTHER_NODE_ID }));
+  await waitFor(() => operator.messages.some(message => "requestId" in message && message.requestId === "close-barrier"), "the close barrier");
+  assert.equal(run()?.check?.reason, "Not connected");
+  const preceding = await dial(oldBuild, 8);
+  preceding.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [] } }));
+  await waitFor(() => status()?.status === "feed-available" && status()?.rosterComplete === true, "the preceding connection's agent list");
   const updated = await dial(build, 9);
   await waitFor(() => run()?.reportedBuild !== undefined && status()?.status === "feed-available" && status()?.updateCommand === undefined, "the updated machine without a command");
   assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "checking"]);
+  updated.send(moveList([moveSnapshot("replacement", "claude", "working")]));
+  await waitFor(() => operator.messages.some(message => message.type === "agent.state" && message.agentId === "replacement-terminal"), "the replacement list");
+  operator.socket.send(JSON.stringify({ type: "machine.update.output", requestId: "list-barrier", nodeId: OTHER_NODE_ID }));
+  await waitFor(() => operator.messages.some(message => "requestId" in message && message.requestId === "list-barrier"), "the list barrier");
+  assert.equal(machineUpdateOutcome(run()!), "updated", "the update list arrived without a request");
+  operator.socket.send(JSON.stringify({ type: "machine.update.check", requestId: "list-received", nodeId: OTHER_NODE_ID, runId: run()!.id }));
+  await waitFor(() => operator.messages.some(message => message.type === "machine.update.result" && message.requestId === "list-received"), "the old page's reply");
+  assert.equal(machineUpdateOutcome(run()!), "updated");
   // The composed host has to pass the word to stop an update on to the run.
   updated.terminate();
   const behind = await dial(oldBuild, 8);

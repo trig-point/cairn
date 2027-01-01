@@ -49,7 +49,7 @@ type RunKind<Run extends CommandRun> = Readonly<{
 }>;
 
 const WATCH_MS = 1_000;
-export const SLOW_MS = 5_000;
+const SLOW_MS = 5_000;
 const SLOW_AFTER_MS = 60_000;
 /** A run goes on without its page, so it acts under no page's owner ID. */
 const RUNNER = "ask-run";

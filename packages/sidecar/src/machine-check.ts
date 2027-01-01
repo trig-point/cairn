@@ -19,7 +19,7 @@ const MAX_OUTPUT = 8 * 1024 * 1024;
 const READY_POLL_MS = 1_000;
 const READY_POLLS = 120;
 
-export const uncertain = (code: string, reason: string): MachineUpdateCheck => ({ state: "failed", fault: "uncertain", code, reason });
+const uncertain = (code: string, reason: string): MachineUpdateCheck => ({ state: "failed", fault: "uncertain", code, reason });
 const NO_RESULT = uncertain("check-unreadable", "The check gave no result");
 
 type Report = Readonly<{
