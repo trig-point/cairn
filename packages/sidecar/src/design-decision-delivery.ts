@@ -89,56 +89,70 @@ function parseHunk(lines: readonly string[], startIndex: number, endIndex: numbe
     ? { hunk: { oldStart, oldCount, newStart, newCount, lines: body }, nextIndex: cursor } : undefined;
 }
 
-function setOnce(fields: HeaderFields, key: "oldMode" | "newMode" | "renameFrom" | "renameTo" | "copyFrom" | "copyTo" | "minusPath" | "plusPath", value: string): boolean {
+type HeaderFieldKey = "oldMode" | "newMode" | "renameFrom" | "renameTo" | "copyFrom" | "copyTo" | "minusPath" | "plusPath";
+
+const HEADER_VALUE_PATTERNS: readonly (readonly [RegExp, HeaderFieldKey, ((raw: string) => string)?])[] = [
+  [/^old mode (\d{6})$/u, "oldMode"],
+  [/^new mode (\d{6})$/u, "newMode"],
+  [/^rename from (.+)$/u, "renameFrom"],
+  [/^rename to (.+)$/u, "renameTo"],
+  [/^copy from (.+)$/u, "copyFrom"],
+  [/^copy to (.+)$/u, "copyTo"],
+  [/^--- (\/dev\/null|a\/.+)$/u, "minusPath", raw => raw === "/dev/null" ? raw : raw.slice(2)],
+  [/^\+\+\+ (\/dev\/null|b\/.+)$/u, "plusPath", raw => raw === "/dev/null" ? raw : raw.slice(2)],
+];
+
+function setOnce(fields: HeaderFields, key: HeaderFieldKey, value: string): boolean {
   if (fields[key] !== undefined) return false;
   fields[key] = value;
   return true;
 }
 
 function applyHeaderLine(fields: HeaderFields, line: string): boolean {
-  let match: RegExpExecArray | null;
-  if ((match = /^old mode (\d{6})$/u.exec(line)) !== null) return setOnce(fields, "oldMode", match[1]!);
-  if ((match = /^new mode (\d{6})$/u.exec(line)) !== null) return setOnce(fields, "newMode", match[1]!);
-  if ((match = /^new file mode (\d{6})$/u.exec(line)) !== null) { if (fields.isNew) return false; fields.isNew = true; return setOnce(fields, "newMode", match[1]!); }
-  if ((match = /^deleted file mode (\d{6})$/u.exec(line)) !== null) { if (fields.isDeleted) return false; fields.isDeleted = true; return setOnce(fields, "oldMode", match[1]!); }
-  if ((match = /^index [\da-f]+\.\.[\da-f]+(?: (\d{6}))?$/u.exec(line)) !== null) {
+  for (const [pattern, key, transform] of HEADER_VALUE_PATTERNS) {
+    const match = pattern.exec(line);
+    if (match !== null) return setOnce(fields, key, transform ? transform(match[1]!) : match[1]!);
+  }
+  const added = /^new file mode (\d{6})$/u.exec(line);
+  if (added !== null) { if (fields.isNew) return false; fields.isNew = true; return setOnce(fields, "newMode", added[1]!); }
+  const deleted = /^deleted file mode (\d{6})$/u.exec(line);
+  if (deleted !== null) { if (fields.isDeleted) return false; fields.isDeleted = true; return setOnce(fields, "oldMode", deleted[1]!); }
+  const indexed = /^index [\da-f]+\.\.[\da-f]+(?: (\d{6}))?$/u.exec(line);
+  if (indexed !== null) {
     if (fields.sawIndex) return false;
     fields.sawIndex = true;
-    if (match[1] !== undefined) fields.indexMode = match[1];
+    fields.indexMode = indexed[1];
     return true;
   }
   if (/^(?:similarity|dissimilarity) index \d+%$/u.test(line)) return true;
-  if ((match = /^rename from (.+)$/u.exec(line)) !== null) return setOnce(fields, "renameFrom", match[1]!);
-  if ((match = /^rename to (.+)$/u.exec(line)) !== null) return setOnce(fields, "renameTo", match[1]!);
-  if ((match = /^copy from (.+)$/u.exec(line)) !== null) return setOnce(fields, "copyFrom", match[1]!);
-  if ((match = /^copy to (.+)$/u.exec(line)) !== null) return setOnce(fields, "copyTo", match[1]!);
   if (/^(?:Binary files .+ differ|GIT binary patch)$/u.test(line)) { fields.binary = true; return true; }
-  if ((match = /^--- (\/dev\/null|a\/.+)$/u.exec(line)) !== null) return setOnce(fields, "minusPath", match[1] === "/dev/null" ? "/dev/null" : match[1]!.slice(2));
-  if ((match = /^\+\+\+ (\/dev\/null|b\/.+)$/u.exec(line)) !== null) return setOnce(fields, "plusPath", match[1] === "/dev/null" ? "/dev/null" : match[1]!.slice(2));
   return false;
 }
 
 function resolveSectionPaths(rest: string, fields: HeaderFields): readonly [string, string] | undefined {
   if (fields.renameFrom !== undefined && fields.renameTo !== undefined) return [fields.renameFrom, fields.renameTo];
   if (fields.copyFrom !== undefined && fields.copyTo !== undefined) return [fields.copyFrom, fields.copyTo];
-  if (fields.minusPath !== undefined && fields.plusPath !== undefined) {
-    if (fields.isNew) return fields.minusPath === "/dev/null" && fields.plusPath !== "/dev/null" ? [fields.plusPath, fields.plusPath] : undefined;
-    if (fields.isDeleted) return fields.plusPath === "/dev/null" && fields.minusPath !== "/dev/null" ? [fields.minusPath, fields.minusPath] : undefined;
-    return fields.minusPath !== "/dev/null" && fields.minusPath === fields.plusPath ? [fields.minusPath, fields.plusPath] : undefined;
-  }
-  return symmetricPaths(rest);
+  const { minusPath, plusPath } = fields;
+  if (minusPath === undefined || plusPath === undefined) return symmetricPaths(rest);
+  if (fields.isNew) return minusPath === "/dev/null" && plusPath !== "/dev/null" ? [plusPath, plusPath] : undefined;
+  if (fields.isDeleted) return plusPath === "/dev/null" && minusPath !== "/dev/null" ? [minusPath, minusPath] : undefined;
+  return minusPath !== "/dev/null" && minusPath === plusPath ? [minusPath, plusPath] : undefined;
+}
+
+function hasValidHeaderPaths(fields: HeaderFields, oldPath: string, newPath: string): boolean {
+  const validMinus = fields.minusPath === undefined || fields.minusPath === (fields.isNew ? "/dev/null" : oldPath);
+  const validPlus = fields.plusPath === undefined || fields.plusPath === (fields.isDeleted ? "/dev/null" : newPath);
+  return validMinus && validPlus;
 }
 
 function validateHeaderFields(fields: HeaderFields, oldPath: string, newPath: string): Readonly<{ kind: FileChangeKind; oldMode: string | undefined; newMode: string | undefined }> | undefined {
   const hasRename = fields.renameFrom !== undefined || fields.renameTo !== undefined;
   const hasCopy = fields.copyFrom !== undefined || fields.copyTo !== undefined;
-  if ((fields.isNew && fields.isDeleted) || (hasRename && hasCopy)) return undefined;
-  if ((fields.renameFrom !== undefined) !== (fields.renameTo !== undefined) || (fields.copyFrom !== undefined) !== (fields.copyTo !== undefined)) return undefined;
+  const pairedTransfers = (fields.renameFrom !== undefined) === (fields.renameTo !== undefined) && (fields.copyFrom !== undefined) === (fields.copyTo !== undefined);
+  if (!pairedTransfers || (fields.isNew && fields.isDeleted) || (hasRename && hasCopy)) return undefined;
   if ((fields.isNew || fields.isDeleted) && (hasRename || hasCopy)) return undefined;
-  if (fields.isNew && (fields.oldMode !== undefined || (fields.minusPath !== undefined && fields.minusPath !== "/dev/null"))) return undefined;
-  if (fields.isDeleted && (fields.newMode !== undefined || (fields.plusPath !== undefined && fields.plusPath !== "/dev/null"))) return undefined;
-  if (!fields.isNew && fields.minusPath !== undefined && fields.minusPath !== oldPath) return undefined;
-  if (!fields.isDeleted && fields.plusPath !== undefined && fields.plusPath !== newPath) return undefined;
+  if (!hasValidHeaderPaths(fields, oldPath, newPath)) return undefined;
+  if ((fields.isNew && fields.oldMode !== undefined) || (fields.isDeleted && fields.newMode !== undefined)) return undefined;
   if (!fields.isNew && !fields.isDeleted && (fields.oldMode !== undefined) !== (fields.newMode !== undefined)) return undefined;
   if (fields.indexMode !== undefined && (fields.oldMode !== undefined || fields.newMode !== undefined)) return undefined;
   const oldMode = fields.isNew ? undefined : (fields.oldMode ?? fields.indexMode);
@@ -313,6 +327,39 @@ async function readCommitMeta(commit: Response, pull: { head: string; merge: str
   return body.files.length === files ? { status: "ok", parent: firstParent.data } : { status: "mismatch" };
 }
 
+async function fetchDiffs(
+  get: (path: string, accept: string) => Promise<Response>,
+  base: string,
+  parent: string,
+  pull: { head: string; merge: string },
+  files: number,
+): Promise<Readonly<{ reviewed: readonly DiffSection[]; between: readonly DiffSection[]; delivered: readonly DiffSection[] }> | undefined> {
+  const responses = await Promise.all([
+    get(`compare/${base}...${pull.head}`, MEDIA.diff),
+    get(`compare/${parent}...${pull.merge}`, MEDIA.diff),
+    base === parent ? Promise.resolve(undefined) : get(`compare/${base}...${parent}`, MEDIA.diff),
+  ]);
+  if (responses.some(reply => reply !== undefined && (!reply.ok || reply.headers.has("link")))) {
+    await Promise.all(responses.map(reply => reply?.body?.cancel()));
+    return undefined;
+  }
+  const [reviewedText, deliveredText, betweenText] = await Promise.all(
+    responses.map(reply => reply === undefined ? Promise.resolve(undefined) : readBoundedText(reply, DIFF_BYTE_LIMIT)),
+  );
+  if (reviewedText === undefined || deliveredText === undefined || (base !== parent && betweenText === undefined)) return undefined;
+  const reviewed = parseDiff(reviewedText, false), delivered = parseDiff(deliveredText, false);
+  const between = betweenText === undefined ? [] : parseDiff(betweenText, true);
+  if (reviewed === undefined || delivered === undefined || between === undefined || reviewed.length !== files || delivered.length !== files) return undefined;
+  return { reviewed, between, delivered };
+}
+
+function validDeliveryInputs(repository: string, pull: { head: string; merge: string }, base: string, files: number): string | undefined {
+  const repo = normalizeRepositoryKey(repository);
+  if (repo === undefined || !Number.isSafeInteger(files) || files <= 0 || files >= GITHUB_COMPARE_FILE_LIMIT) return undefined;
+  const validShas = [pull.head, pull.merge, base].every(sha => githubMergeShaSchema.safeParse(sha).success);
+  return validShas ? repo : undefined;
+}
+
 /**
  * Verifies that a merged commit delivered the reviewed PR changes at the exact mapped hunk locations,
  * content, and file modes, using a host GitHub App token scoped to `DELIVERY_APP_PERMISSIONS` (`contents: read`).
@@ -329,9 +376,8 @@ export function readDeliveredDecision(
   diagnostics: (error: unknown) => void = () => undefined,
 ) {
   return async (repository: string, pull: { head: string; merge: string }, base: string, files: number, signal: AbortSignal): Promise<boolean | undefined> => {
-    const repo = normalizeRepositoryKey(repository);
-    if (signal.aborted || repo === undefined || !Number.isSafeInteger(files) || files <= 0 || files >= GITHUB_COMPARE_FILE_LIMIT) return undefined;
-    if (!githubMergeShaSchema.safeParse(pull.head).success || !githubMergeShaSchema.safeParse(pull.merge).success || !githubMergeShaSchema.safeParse(base).success) return undefined;
+    const repo = signal.aborted ? undefined : validDeliveryInputs(repository, pull, base, files);
+    if (repo === undefined) return undefined;
     try {
       const token = await tokenFor(repository);
       if (signal.aborted || token.kind !== "token") return undefined;
@@ -339,23 +385,8 @@ export function readDeliveredDecision(
         { headers: { accept, authorization: `Bearer ${token.token}` }, signal, redirect: "error" });
       const meta = await readCommitMeta(await get(`commits/${pull.merge}?per_page=100`, MEDIA.json), pull, files);
       if (meta.status !== "ok") return meta.status === "mismatch" ? false : undefined;
-      const responses = await Promise.all([
-        get(`compare/${base}...${pull.head}`, MEDIA.diff),
-        get(`compare/${meta.parent}...${pull.merge}`, MEDIA.diff),
-        base === meta.parent ? Promise.resolve(undefined) : get(`compare/${base}...${meta.parent}`, MEDIA.diff),
-      ]);
-      if (responses.some(reply => reply !== undefined && (!reply.ok || reply.headers.has("link")))) {
-        await Promise.all(responses.map(reply => reply?.body?.cancel()));
-        return undefined;
-      }
-      const [reviewedText, deliveredText, betweenText] = await Promise.all(
-        responses.map(reply => reply === undefined ? Promise.resolve(undefined) : readBoundedText(reply, DIFF_BYTE_LIMIT)),
-      );
-      if (reviewedText === undefined || deliveredText === undefined || (base !== meta.parent && betweenText === undefined)) return undefined;
-      const reviewed = parseDiff(reviewedText, false), delivered = parseDiff(deliveredText, false);
-      const between = betweenText === undefined ? [] : parseDiff(betweenText, true);
-      if (reviewed === undefined || delivered === undefined || between === undefined || reviewed.length !== files || delivered.length !== files) return undefined;
-      return compareSections(reviewed, between, delivered);
+      const diffs = await fetchDiffs(get, base, meta.parent, pull, files);
+      return diffs === undefined ? undefined : compareSections(diffs.reviewed, diffs.between, diffs.delivered);
     } catch (error: unknown) {
       diagnostics(error);
       return undefined;

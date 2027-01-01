@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { DELIVERY_APP_PERMISSIONS, readDeliveredDecision } from "../src/design-decision-delivery.ts";
 import type { RepositoryToken } from "../src/github-app.ts";
 
@@ -163,7 +164,7 @@ void test("returns undefined for overlapping base edits, binary diffs, oversized
   const oversized = `${repeatedContextDiff(1)}+${"x".repeat(512 * 1024)}\n`;
   assert.equal(await createReader({ reviewed: oversized, delivered: oversized }).read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), undefined);
 
-  const link = { link: '<https://api.github.com/next>; rel="next"' };
+  const link = { link: `<${GITHUB_API_ORIGIN}/next>; rel="next"` };
   assert.equal(await createReader({ commitHeaders: link, reviewed: repeatedContextDiff(1), delivered: repeatedContextDiff(1) }).read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), undefined);
   assert.equal(await createReader({ compareHeaders: link, reviewed: repeatedContextDiff(1), delivered: repeatedContextDiff(1) }).read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), undefined);
 
