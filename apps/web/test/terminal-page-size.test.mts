@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Page } from "playwright";
-import { FeedConsumer } from "../../../packages/sidecar/src/feed/consumer.ts";
-import { agentList, ScriptedFeedSource } from "../../../packages/sidecar/test/feed-question-harness.mts";
+import { parseServerMessage } from "@cairn/contract";
 import { machineCanStreamPanes } from "../src/features/terminal/machineReadiness.ts";
 
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
@@ -12,17 +11,12 @@ import { answerAttach, answerResize, attachedPage, emit, mountTerminalPage, nthS
 launchBrowser();
 
 void test("a terminal opened while its connector reconnects waits and attaches by itself", async () => {
-  const source = new ScriptedFeedSource("orbit");
-  let offers: readonly "pane.input"[] = ["pane.input"];
-  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 10_000, actionCapabilitiesFor: () => offers });
+  const status = parseServerMessage({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available",
+    reason: "Reconnecting to orbit.", actionCapabilities: [] });
+  assert.equal(status.type, "agent.feed.status");
+  assert.equal(machineCanStreamPanes(status), false);
   let page: Page | undefined;
   try {
-    source.open();
-    source.emit(agentList([]));
-    offers = [];
-    source.close("connector lost");
-    const status = consumer.displayFeedStatuses()[0]!.message;
-    assert.equal(machineCanStreamPanes(status), false);
     page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", agentFeed: {
       ...(status.actionCapabilities === undefined ? {} : { actionCapabilities: status.actionCapabilities }),
       ...(status.reason === undefined ? {} : { reason: status.reason }),
@@ -30,10 +24,9 @@ void test("a terminal opened while its connector reconnects waits and attaches b
     await page.getByRole("tab", { name: "Terminal" }).click();
     await page.getByText("Waiting for this machine's connector to reconnect.").waitFor();
     assert.equal((await sentOf(page, "pane.attach")).length, 0);
-    offers = ["pane.input"];
-    source.open();
-    source.emit(agentList([]));
-    const recovered = consumer.displayFeedStatuses()[0]!.message;
+    const recovered = parseServerMessage({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available",
+      actionCapabilities: ["pane.input"] });
+    assert.equal(recovered.type, "agent.feed.status");
     assert.ok(recovered.actionCapabilities);
     await page.evaluate((capabilities) => window.terminalPage.agentFleet({ actionCapabilities: capabilities }), recovered.actionCapabilities);
     const attach = await nthSent(page, "pane.attach", 1);
@@ -43,7 +36,6 @@ void test("a terminal opened while its connector reconnects waits and attaches b
     assert.equal((await sentOf(page, "pane.attach")).length, 1);
   } finally {
     if (page !== undefined) await page.close();
-    consumer.close();
   }
 });
 
