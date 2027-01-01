@@ -17,7 +17,7 @@ import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { spawnHarness, steppedTimers, withheldFenceOnStart } from "./fleet-spawn-harness.mts";
 import { SpawnRelay } from "../src/spawn-relay.ts";
 import { fleetMachines } from "../src/spawn-relay-fleet.ts";
-import type { ReadSpawnProfile } from "../src/connector-uplink/agent-profile.ts";
+import { createSpawnProfileReader, type ReadSpawnProfile } from "../src/connector-uplink/agent-profile.ts";
 import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSpawnRelayReply, type ConnectorAgentSpawnFrame } from "@cairn/contract/fleet";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
@@ -306,10 +306,21 @@ void test("managed relay refuses a stale malformed or unavailable approval befor
   }
   assert.deepEqual(await unavailable.relay("source", { ...frame, profile: { identity } }, source),
     { relay: 1, outcome: "refused", code: "profile-unverified", message: "(not dispatched)" });
-  const stalled = new SpawnRelay({ ...options, readSpawnProfile: () => new Promise(() => undefined), timeoutSignal: () => expiry.signal });
+  const diagnostics: string[] = [];
+  const read = createSpawnProfileReader({ approved: () => new Promise(() => undefined) }, error => diagnostics.push(String(error)));
+  const stalled = new SpawnRelay({ ...options, readSpawnProfile: read, timeoutSignal: () => expiry.signal });
   const reply = stalled.relay("source", { ...frame, profile: { identity } }, source);
-  expiry.abort();
+  expiry.abort(new DOMException("The operation timed out", "TimeoutError"));
   assert.deepEqual(await reply, { relay: 1, outcome: "refused", code: "profile-busy", message: "(not dispatched)" });
+  assert.deepEqual(diagnostics, ["Error: Spawn profile read timed out."]);
+  const cancelledDiagnostics: string[] = [];
+  const cancelledRead = createSpawnProfileReader({ approved: () => new Promise(() => undefined) }, error => cancelledDiagnostics.push(String(error)));
+  const cancelledRelay = new SpawnRelay({ ...options, readSpawnProfile: cancelledRead });
+  const cancelled = new AbortController();
+  const cancelledReply = cancelledRelay.relay("source", { ...frame, profile: { identity } }, cancelled.signal);
+  cancelled.abort();
+  await cancelledReply;
+  assert.deepEqual(cancelledDiagnostics, []);
   assert.deepEqual(calls, []);
 });
 

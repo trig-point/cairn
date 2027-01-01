@@ -10,7 +10,7 @@ import { LANE_CANARY_FOLDER, LANE_CANARY_NAME, startOnlyFailure } from "@cairn/c
 import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS,
   type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
   SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, START_REFUSAL_DISPLAY, isMayBeOpenCause, isGeminiModelUnlistedCause, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
-import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
+import { checkSpawnProfile, reportSpawnProfileTimeout, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
   type SpawnHandler, type SpawnRequester, type StartSource } from "./spawn/index.ts";
@@ -341,6 +341,8 @@ export class SpawnRelay {
         this.#options.readSpawnProfile(signal),
         once(signal, "abort", { signal: done.signal }).then(() => "busy" as const),
       ]);
+      const reason: unknown = signal.reason;
+      if (approved === "busy" && reason instanceof DOMException && reason.name === "TimeoutError") reportSpawnProfileTimeout(signal);
       return checkSpawnProfile(identity, approved) ?? identity;
     } finally { done.abort(); }
   }
@@ -582,7 +584,7 @@ export class SpawnRelay {
       admissionPayload, kickoffBytes: kickoffBytes(firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory), roleGuideBytes(frame, fleet)),
       ...(frame.kind === "muse" || frame.kind === "gemini" || resumeSessionId !== undefined ? { profile: null, ...relayProfileException(frame) } : {
         readApprovedProfile: async (readSignal?: AbortSignal) => {
-          const combined = readSignal === undefined ? signal : AbortSignal.any([signal, readSignal]);
+          const combined = readSignal ?? signal;
           if (host !== undefined) return await this.#options.readSpawnProfile?.(combined) ?? null;
           const approved = await this.approveProfile(frame.profile, combined);
           return approved === "profile-busy" ? "busy" : typeof approved === "string" ? "unavailable" : approved;

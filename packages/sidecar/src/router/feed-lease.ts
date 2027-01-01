@@ -1581,7 +1581,7 @@ export class FeedLeaseRouterController {
       ...(profileException === undefined ? {} : { profileException }),
       ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
       ...(!setup && !isAutomationConnection(context) && isLiveOperator(context) ? { operator: true as const } : {}),
-      ...(read === undefined ? { profile: null } : { readApprovedProfile: (signal?: AbortSignal) => read(signal === undefined ? this.connectionSignal(context) : AbortSignal.any([signal, this.connectionSignal(context)])) }),
+      ...(read === undefined ? { profile: null } : { readApprovedProfile: (signal?: AbortSignal) => read(signal ?? this.connectionSignal(context)) }),
       isCurrent: () => setup
         ? this.isLiveConnection(context) && context.setupHostCurrent?.() === true
         : this.isLiveConnection(context) && this.hasMutationCredential(context),

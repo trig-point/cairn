@@ -6,6 +6,7 @@ import { AGENT_SWITCH_REFUSALS, CAIRN_AGENT_ID_PATTERN, SIGN_IN_START_REFUSALS, 
 import { isDeepStrictEqual } from "node:util";
 import { Deadline } from "@cairn/herdr-client";
 import { waitUntilBeforeDeadline } from "../connector-uplink/fence-readiness.ts";
+import { reportSpawnProfileTimeout } from "../connector-uplink/agent-profile.ts";
 import { startRefusalDisplay, GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
 import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
@@ -2194,6 +2195,7 @@ export class SpawnHandler {
     const stop = new AbortController();
     const signal = requester.signal === undefined ? stop.signal : AbortSignal.any([requester.signal, stop.signal]);
     const outcome = await waitUntilBeforeDeadline(read(signal), Deadline.after(canaryStartBudget(requester, this.#startTimeoutMs), this.#clock), this.#timer, signal);
+    if (outcome.kind === "timed-out" && requester.signal?.aborted !== true) reportSpawnProfileTimeout(signal);
     stop.abort();
     if (outcome.kind === "rejected") throw outcome.error;
     if (outcome.kind === "timed-out" || outcome.value === "busy") return "profile-busy";

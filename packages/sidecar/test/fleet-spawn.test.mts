@@ -1062,6 +1062,7 @@ type ManualSpawnTime = Readonly<{
   clock: () => number;
   timer: (callback: () => void, delayMs: number) => () => void;
   advanceTo(nowMs: number): void;
+  setTime(nowMs: number): void;
 }>;
 
 function manualSpawnTime(): ManualSpawnTime {
@@ -1069,6 +1070,7 @@ function manualSpawnTime(): ManualSpawnTime {
   const pending = new Set<Readonly<{ dueMs: number; callback: () => void }>>();
   return {
     clock: () => nowMs,
+    setTime: (targetMs) => { nowMs = targetMs; },
     timer: (callback, delayMs) => {
       const entry = { dueMs: nowMs + delayMs, callback };
       pending.add(entry);
@@ -1088,33 +1090,47 @@ function manualSpawnTime(): ManualSpawnTime {
 
 void test("a full profile reader reports busy and cancellation ends a wait", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const reading = Promise.withResolvers<Awaited<ReturnType<import("@cairn/corpus-core/agent-profile").AgentProfileStore["approved"]>>>();
-  const read = createSpawnProfileReader({ approved: () => reading.promise }, () => undefined);
+  const diagnostics: string[] = [];
+  const read = createSpawnProfileReader({ approved: () => reading.promise }, error => diagnostics.push(String(error)));
   const cancel = new AbortController();
   const pending = Array.from({ length: 4 }, () => read(cancel.signal));
   assert.equal(await read(), "busy");
+  assert.deepEqual(diagnostics, ["Error: Spawn profile reader is full."]);
+  const cancelledAtCapacity = read(cancel.signal);
   cancel.abort();
+  assert.equal(await cancelledAtCapacity, "busy");
   assert.deepEqual(await Promise.all(pending), ["busy", "busy", "busy", "busy"]);
+  assert.deepEqual(diagnostics, ["Error: Spawn profile reader is full."]);
   assert.equal(await read(), "busy");
+  assert.deepEqual(diagnostics, ["Error: Spawn profile reader is full.", "Error: Spawn profile reader is full."]);
   reading.resolve({ head: { hostId: "host", epoch: null, revision: null }, revision: null });
 });
 
 void test("a second profile read waits for the readiness deadline and releases its slot", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
-  const time = manualSpawnTime();
-  const started = Promise.withResolvers<void>();
-  let calls = 0;
-  const harness = spawnHarness(SPAWN_NODE_ID, { ...time, readSpawnProfile: () => {
-    calls += 1;
-    if (calls > 1) return Promise.resolve(null);
-    started.resolve();
-    return new Promise(() => undefined);
-  } });
-  const request = { ...SPAWN_REQUESTER, profile: null };
-  const pending = harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, request);
-  await started.promise;
-  time.advanceTo(REMOTE_DAEMON_CALL_TIMEOUT_MS);
-  await assert.rejects(pending, /profile-busy/u);
-  assert.deepEqual(harness.dispatcher.actions, []);
-  assert.equal((await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, request)).paneId, "pane-1");
+  for (const completion of ["timer", "late read"] as const) {
+    const time = manualSpawnTime();
+    const started = Promise.withResolvers<void>();
+    const reading = Promise.withResolvers<Awaited<ReturnType<import("@cairn/corpus-core/agent-profile").AgentProfileStore["approved"]>>>();
+    const empty = { head: { hostId: "host", epoch: null, revision: null }, revision: null };
+    const diagnostics: string[] = [];
+    let calls = 0;
+    const read = createSpawnProfileReader({ approved: () => {
+      calls += 1;
+      if (calls > 1) return Promise.resolve(empty);
+      started.resolve();
+      return reading.promise;
+    } }, error => diagnostics.push(String(error)));
+    const harness = spawnHarness(SPAWN_NODE_ID, { ...time, readSpawnProfile: read });
+    const request = { ...SPAWN_REQUESTER, profile: null };
+    const pending = harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, request);
+    await started.promise;
+    if (completion === "timer") time.advanceTo(REMOTE_DAEMON_CALL_TIMEOUT_MS);
+    else { time.setTime(REMOTE_DAEMON_CALL_TIMEOUT_MS); reading.resolve(empty); }
+    await assert.rejects(pending, /profile-busy/u);
+    assert.deepEqual(diagnostics, ["Error: Spawn profile read timed out."], completion);
+    assert.deepEqual(harness.dispatcher.actions, [], completion);
+    assert.equal((await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, request)).paneId, "pane-1");
+  }
 });
 
 for (const stage of ["first", "second"] as const) {
@@ -1128,7 +1144,8 @@ for (const stage of ["first", "second"] as const) {
       });
       const entered = Promise.withResolvers<void>();
       const reading = Promise.withResolvers<Awaited<ReturnType<import("@cairn/corpus-core/agent-profile").AgentProfileStore["approved"]>>>();
-      const read = createSpawnProfileReader({ approved: () => { entered.resolve(); return reading.promise; } }, () => undefined);
+      const diagnostics: string[] = [];
+      const read = createSpawnProfileReader({ approved: () => { entered.resolve(); return reading.promise; } }, error => diagnostics.push(String(error)));
       const harness = spawnHarness(SPAWN_NODE_ID, { ...time, ...(stage === "second" ? { readSpawnProfile: read } : {}) });
       harness.dispatcher.onDispatch = action => { if (action === "agent.start") harness.records.emit(harness.observation()); };
       const cancel = new AbortController();
@@ -1141,6 +1158,7 @@ for (const stage of ["first", "second"] as const) {
       else if (outcome === "unreadable") reading.reject(new Error("read failed"));
       else cancel.abort();
       const result = await pending;
+      assert.deepEqual(diagnostics, outcome === "unreadable" ? ["Error: read failed"] : []);
       if (outcome === "slow") {
         assert.equal(result.type, "agent.spawned");
         assert.ok(harness.dispatcher.actions.includes("agent.start"));
@@ -1153,15 +1171,24 @@ for (const stage of ["first", "second"] as const) {
 }
 
 void test("a first profile read that reaches its deadline creates nothing", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
-  const time = manualSpawnTime();
-  const entered = Promise.withResolvers<void>();
-  const harness = spawnHarness(SPAWN_NODE_ID, time);
-  const pending = remoteStartHandler(harness, time).handleClientMessage(spawnMessage(), { ...SPAWN_REQUESTER,
-    readApprovedProfile: () => { entered.resolve(); return new Promise(() => undefined); } });
-  await entered.promise;
-  time.advanceTo(REMOTE_START_TIMEOUT_MS);
-  assert.partialDeepStrictEqual(await pending, { type: "error", message: "profile-busy", dispatch: "not dispatched" });
-  assert.deepEqual(harness.dispatcher.actions, []);
+  for (const completion of ["timer", "late read"] as const) {
+    const time = manualSpawnTime();
+    const entered = Promise.withResolvers<void>();
+    const reading = Promise.withResolvers<Awaited<ReturnType<import("@cairn/corpus-core/agent-profile").AgentProfileStore["approved"]>>>();
+    const diagnostics: string[] = [];
+    const harness = spawnHarness(SPAWN_NODE_ID, time);
+    const read = createSpawnProfileReader({ approved: () => { entered.resolve(); return reading.promise; } }, error => diagnostics.push(String(error)));
+    const pending = remoteStartHandler(harness, time).handleClientMessage(spawnMessage(), { ...SPAWN_REQUESTER, readApprovedProfile: read });
+    await entered.promise;
+    if (completion === "timer") time.advanceTo(REMOTE_START_TIMEOUT_MS);
+    else {
+      time.setTime(REMOTE_START_TIMEOUT_MS);
+      reading.resolve({ head: { hostId: "host", epoch: null, revision: null }, revision: null });
+    }
+    assert.partialDeepStrictEqual(await pending, { type: "error", message: "profile-busy", dispatch: "not dispatched" }, completion);
+    assert.deepEqual(diagnostics, ["Error: Spawn profile read timed out."], completion);
+    assert.deepEqual(harness.dispatcher.actions, [], completion);
+  }
 });
 
 function remoteStartHandler(
