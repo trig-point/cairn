@@ -14,7 +14,6 @@ const REPORT_SKEW = 10 * MINUTE_MS;
 const DROP_GROUP_WINDOW = HOUR + REPORT_SKEW;
 const DROP_EXPIRY = 48 * HOUR;
 const MAX_BYTES = 128 * 1024;
-const POST_HISTORY = 48 * HOUR;
 const POST_LOOKBACK = 2 * HOUR;
 const POST_KEY_RECHECK = 5 * MINUTE_MS;
 const POST_PAGE_LIMIT = 5;
@@ -29,7 +28,7 @@ type PostsStatus = NonNullable<ResetNewsStatus["posts"]>;
 type PostsReading = { upTo: number | null; status: PostsStatus; events: Event[] };
 type PostsPage = { kind: "data"; cursor?: string; rows: NonNullable<ReturnType<typeof readPost>>[] }
   | { kind: "unpaid" | "refused" };
-type PostsKey = { kind: "ready"; key: string } | { kind: "refused"; cause?: unknown };
+type PostsKey = { kind: "ready"; key: string } | { kind: "refused"; reason: string };
 
 type SourceId = keyof typeof RESET_NEWS_SOURCES;
 type Event = {
@@ -88,9 +87,14 @@ function postKey(link: string | undefined, fallback: string): string {
 const cleanQuote = (value: string) => value.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().slice(0, 240);
 const postNumber = (key: string) => /^(?:post:)?(\d+)$/u.exec(key)?.[1];
 
-function postsPageEnd(next: string | undefined, last: string | undefined, hasNew: boolean): "read" | "incomplete" | undefined {
-  if (!next || !hasNew) return "read";
+function postsPageEnd(next: string | undefined, last: string | undefined, hasRows: boolean): "read" | "incomplete" | undefined {
+  if (!next || !hasRows) return "read";
   return next === last ? "incomplete" : undefined;
+}
+
+function privateKeyProblem(path: string, reason: string, cause: unknown): string {
+  const code = object(cause)?.code;
+  return typeof code === "string" && /^E[A-Z0-9]{1,19}$/u.test(code) ? `${code}: ${path}` : reason;
 }
 
 function readPost(value: unknown): { id: string; event?: Event } | undefined {
@@ -304,6 +308,7 @@ export class ResetNews {
   private providers: ResetProvider[] = [];
   private posts: PostsReading | undefined;
   private postsKeyRetry = 0;
+  private postsKeyRefusal?: string;
   private readonly readings = new Map<SourceId, { data: Parsed; readable: boolean; readAt?: number }>();
 
   constructor(options: Options) {
@@ -466,48 +471,58 @@ export class ResetNews {
     this.posts = reading;
   }
 
+  private get postsEnabled(): boolean {
+    return this.options.resetPosts !== undefined && (this.providers.includes("codex") || this.providers.includes("gemini"));
+  }
+
   private async readPostsKey(): Promise<PostsKey> {
     const settings = object(this.options.resetPosts);
     const path = settings?.keyPath;
-    if (typeof path !== "string" || !isAbsolute(path) || Object.keys(settings ?? {}).length !== 1) return { kind: "refused" };
+    if (typeof path !== "string" || !isAbsolute(path) || Object.keys(settings ?? {}).length !== 1) return { kind: "refused", reason: "invalid settings" };
     try {
       const key = await (this.options.readSecret ?? readPrivateSecret)(path);
-      return typeof key === "string" && /^[!-~]+$/u.test(key) ? { kind: "ready", key } : { kind: "refused" };
+      if (typeof key !== "string") return { kind: "refused", reason: privateKeyProblem(path, key.refused, key.cause) };
+      return /^[!-~]+$/u.test(key) ? { kind: "ready", key } : { kind: "refused", reason: `invalid key text in ${path}` };
     } catch (error) {
-      return { kind: "refused", cause: error };
+      return { kind: "refused", reason: privateKeyProblem(path, "could not read private file", error) };
     }
   }
 
   private async pollPosts(database: Database, now: number): Promise<void> {
-    if (this.options.resetPosts === undefined) return;
-    const oldest = now - POST_HISTORY;
+    if (!this.postsEnabled) return;
     this.posts = this.loadPosts(database);
-    if (this.posts !== undefined) this.posts.events = this.posts.events.filter(event => (event.observed ?? 0) >= oldest);
-    if (now < this.postsKeyRetry) return;
+    if (this.posts !== undefined) this.posts.events = this.posts.events.filter(event => (event.observed ?? 0) >= now - DROP_EXPIRY);
+    if (now < this.nextPostsDue(database)) return;
     const key = await this.readPostsKey();
     if (this.stop.signal.aborted) return;
+    now = (this.options.now ?? Date.now)();
     if (key.kind === "refused") {
-      if (this.posts?.status !== "refused") this.options.onError(new Error("SocialData key refused"));
+      if (this.postsKeyRefusal !== key.reason) this.options.onError(new Error(`SocialData key refused: ${key.reason}`));
+      this.postsKeyRefusal = key.reason;
       this.postsKeyRetry = now + POST_KEY_RECHECK;
       inTransaction(database, () => this.savePosts(database, {
         ...(this.posts ?? { upTo: null, events: [] }), status: "refused",
       }));
       return;
     }
+    const repaired = this.postsKeyRetry !== 0;
     this.postsKeyRetry = 0;
+    delete this.postsKeyRefusal;
     const previous = inTransaction(database, () => {
       const claimed = database.prepare(`
         INSERT INTO sources VALUES ('posts', ?)
         ON CONFLICT(id) DO UPDATE SET due = excluded.due WHERE due <= ?
       `).run(now + HOUR, now);
-      if (claimed.changes === 0) return undefined;
       const saved = this.loadPosts(database);
+      if (repaired && saved?.status === "refused") this.savePosts(database, { ...saved, status: "unread" });
+      if (claimed.changes === 0) return undefined;
       if (saved?.upTo != null) return { ...saved, upTo: saved.upTo };
       const first = { upTo: now, events: saved?.events ?? [], status: "unread" as const };
       this.savePosts(database, first);
       return first;
     });
     if (previous === undefined) return;
+    const oldest = now - DROP_EXPIRY;
     const since = (BigInt(Math.max(previous.upTo - POST_LOOKBACK, oldest)) - POST_EPOCH) << 22n;
     const result = await this.fetchPosts(key.key, since);
     if (this.stop.signal.aborted) return;
@@ -528,14 +543,13 @@ export class ResetNews {
       try {
         const result = await this.fetchPostsPage(key, since, cursor);
         if (result.kind !== "data") return { events, advance: false, status: result.kind };
-        const before = seen.size;
         for (const { id, event } of result.rows) {
           if (seen.has(id)) continue;
           seen.add(id);
           if (event !== undefined && BigInt(id) > since) events.push(event);
         }
         const next = result.cursor;
-        const end = postsPageEnd(next, cursor, seen.size > before);
+        const end = postsPageEnd(next, cursor, result.rows.length > 0);
         if (end !== undefined) return { events, advance: true, status: end };
         cursor = next;
       } catch (error) {
@@ -641,8 +655,9 @@ export class ResetNews {
 
   private admitReport(incidents: Incident[], provider: ResetProvider, report: Report, start: number, now: number): void {
     const event = report.event;
-    const matching = incidents.find(incident => hasSameReset(incident, report) || samePost(incident, event)) ??
-      (event.kind === "landed" ? incidents.find(incident => incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now))) : undefined);
+    const matching = incidents.find(incident => hasSameReset(incident, report))
+      ?? (event.kind === "landed" ? incidents.find(incident => incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now))) : undefined)
+      ?? incidents.find(incident => samePost(incident, event));
     if (matching !== undefined) {
       this.attachReport(matching, report);
       return;
@@ -711,10 +726,10 @@ export class ResetNews {
       ?? incident.reports.find(({ event }) => incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now)));
     const provider = incident.provider as ComparedProvider;
     if (report === undefined && incident.delivered === undefined && !this.canReportUnlisted(provider, incident.received, now)) return;
-    const link = report?.event.link ?? incident.reports.find(({ event }) => event.link)?.event.link;
+    const link = report?.event.link ?? incident.reports.find(({ event }) => event.kind !== "posted" && event.link)?.event.link;
     const heading = report === undefined ? `${RESET_PROVIDER_NAMES[provider]} looks like a reset, no site reports it.`
       : this.notice({ ...report.event, ...(link === undefined ? {} : { link }) },
-        new Set(incident.reports.flatMap(({ sources }) => sources)), [], true);
+        new Set(incident.reports.flatMap(({ sources }) => sources.filter(source => source !== "posts"))), [], true);
     const lines = [...incident.drops].sort((left, right) => left.id.localeCompare(right.id)).map((drop, index) =>
       `Account ${index + 1}: ${Math.round(drop.before)}% to ${Math.round(drop.after)}%`);
     this.postOnce(database, incident, { text: `${heading}\n${boundedWeeklyUsage(lines)}`, confirmation: true,
@@ -764,12 +779,14 @@ export class ResetNews {
     return lower !== undefined && lower <= now && lower <= measured && upper >= since;
   }
 
+  private nextPostsDue(database: Database): number {
+    return this.postsKeyRetry || Number(database.prepare("SELECT due FROM sources WHERE id = 'posts'").get()?.due ?? 0);
+  }
+
   nextPollDelay(): number {
     if (this.providers.length === 0 || this.database === undefined || this.stop.signal.aborted) return HOUR;
     const freeDue = this.database.prepare("SELECT min(due) AS due FROM sources WHERE id IN ('si', 'when')").get()?.due;
-    const postsDue = this.options.resetPosts === undefined ? undefined : this.postsKeyRetry !== 0 ? this.postsKeyRetry
-      : this.database.prepare("SELECT due FROM sources WHERE id = 'posts'").get()?.due;
-    const due = Math.min(Number(freeDue ?? Infinity), Number(postsDue ?? Infinity));
+    const due = Math.min(Number(freeDue ?? Infinity), this.postsEnabled ? this.nextPostsDue(this.database) : Infinity);
     if (!Number.isFinite(due)) return HOUR;
     return Math.max(1000, Math.min(HOUR, due - (this.options.now ?? Date.now)()));
   }

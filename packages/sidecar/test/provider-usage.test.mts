@@ -975,7 +975,7 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const repair = () => { writeFileSync(keyPath, key, { mode: 0o600 }); chmodSync(keyPath, 0o600); };
   repair();
   const state = { now: start, posts: () => postPage([]), allow: true, used: 70,
-    watch: null as string | null, landed: null as string | null };
+    watch: null as string | null, landed: null as string | null, keys: 0, keyDelay: 0, codex: true, gemini: true };
   const requests: URL[] = [];
   const errors: string[] = [];
   const notices = new Map<string, string>();
@@ -983,8 +983,12 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const openNews = (...settings: [unknown?, string?]) => {
     const news = new ResetNews({
       path: settings[1] ?? path, resetPosts: settings.length === 0 ? { keyPath } : settings[0], now: () => state.now, enabled: () => true,
-      ...(realKey ? {} : { readSecret: (file: string) => Promise.resolve(existsSync(file) ? key : { refused: "missing fixture file" }) }),
-      accounts: () => ({ presence: { codex: true, gemini: true }, codexWeeks: [], samples: {
+      ...(realKey ? {} : { readSecret: (file: string) => {
+        state.keys++;
+        state.now += state.keyDelay;
+        return Promise.resolve(existsSync(file) ? key : { refused: `missing ${file}`, cause: { code: "ENOENT", value: key } });
+      } }),
+      accounts: () => ({ presence: { codex: state.codex, gemini: state.gemini, claude: true }, codexWeeks: [], samples: {
         codex: [{ id: "account", used: state.used, measuredAt: state.now, refreshAt: state.now + 8 * postsHour }],
       } }),
       fetch: (url, init) => {
@@ -1039,6 +1043,35 @@ void test("SocialData claims the hour once and waits an hour after a short 429",
   await first.poll();
   assert.equal(requests.length, 2);
   assert.equal(requests[0]!.searchParams.get("query"), requests[1]!.searchParams.get("query"));
+  state.now += postsHour;
+  state.keyDelay = 2 * postsHour;
+  state.posts = () => postPage([]);
+  await first.poll();
+  assert.equal(first.nextPollDelay(), 1_000);
+  state.keyDelay = 0;
+  const keyReads = state.keys;
+  await first.poll();
+  assert.equal(state.keys, keyReads);
+  assert.equal(requests.length, 3);
+  const query = () => requests.at(-1)?.searchParams.get("query")?.split("since_id:")[1];
+  state.now += postsHour;
+  const successfulAt = state.now - postsHour;
+  state.posts = () => new Response(null, { status: 503 });
+  await first.poll();
+  assert.equal(query(), idAt(successfulAt - 2 * postsHour));
+  state.now += postsHour;
+  await first.poll();
+  assert.equal(query(), idAt(successfulAt - 2 * postsHour));
+  state.now += 48 * postsHour;
+  state.posts = () => postPage([]);
+  await first.poll();
+  assert.equal(query(), idAt(state.now - 48 * postsHour));
+  assert.equal(first.read()?.posts, "incomplete");
+  state.codex = state.gemini = false;
+  state.now += postsHour;
+  const count = requests.length;
+  await first.poll();
+  assert.equal(requests.length, count);
 });
 
 void test("SocialData omits absent settings and rechecks a refused key with an old due row", async context => {
@@ -1057,6 +1090,7 @@ void test("SocialData omits absent settings and rechecks a refused key with an o
   await refused.poll();
   assert.equal(refused.read()?.posts, "refused");
   assert.equal(refused.nextPollDelay(), 300_000);
+  assert.equal(errors.at(-1), `Error: SocialData key refused: ENOENT: ${join(directory, "posts-key")}`);
   await refused.poll();
   assert.equal(errors.filter(error => error.includes("key refused")).length, 2);
   assert.equal(requests.length, 1);
@@ -1097,7 +1131,7 @@ void test("SocialData saves partial reads and retries delivery across restart", 
 
 void test("SocialData bounds pages and validates rows before filtering reset text", async context => {
   for (const [mode, expected, count] of [
-    ["limit", "incomplete", 5], ["repeat", "incomplete", 2], ["duplicates", "read", 2],
+    ["limit", "incomplete", 5], ["repeat", "incomplete", 2], ["duplicates", "read", 3],
     ["bad", "unread", 1], ["empty", "read", 2], ["filtered", "read", 1],
   ] as const) {
     const { state, requests, notices, openNews } = await resetPostsFixture(context);
@@ -1106,6 +1140,7 @@ void test("SocialData bounds pages and validates rows before filtering reset tex
       const page = requests.length;
       if (mode === "bad") return postPage([{ id_str: id }], "next");
       if (mode === "empty" && page === 2) return postPage([]);
+      if (mode === "duplicates" && page === 3) return postPage([postRow(idAt(state.now - 101))]);
       if (mode === "filtered") return postPage([
         {}, { ...postRow(id), retweeted_status: {} }, { ...postRow(id, "New policy"), id_str: idAt(state.now - 101),
           quoted_status: postRow(id, "reset") },
@@ -1117,7 +1152,7 @@ void test("SocialData bounds pages and validates rows before filtering reset tex
     await news.poll();
     assert.equal(news.read()?.posts, expected, mode);
     assert.equal(requests.length, count, mode);
-    assert.equal(notices.size, 0, mode);
+    assert.equal(notices.size, mode === "duplicates" ? 1 : 0, mode);
   }
 });
 
@@ -1158,12 +1193,59 @@ void test("SocialData joins stored SI numeric aliases and lets landed text updat
     const incident = [...notices.keys()][0]!;
     first.close();
     state.now += postsHour;
+    const second = openNews();
     if (firstSource === "si") state.posts = () => postPage([postRow(id)]);
     else state.landed = id;
-    await openNews().poll();
+    await second.poll();
     assert.deepEqual([...notices.keys()], [incident]);
     assert.match(notices.get(incident)!, firstSource === "si" ? /reset announced/u : /reset reported/u);
   }
+});
+
+void test("SocialData does not take a landed report from its account drop", async context => {
+  for (const mentionFirst of [true, false]) {
+    const { state, notices, openNews } = await resetPostsFixture(context);
+    const news = openNews();
+    const id = idAt(state.now + 1);
+    if (mentionFirst) state.posts = () => postPage([postRow(id)]);
+    await news.poll();
+    state.used = 0;
+    state.now += postsHour;
+    await news.poll();
+    state.landed = id;
+    state.now += postsHour;
+    await news.poll();
+    assert.equal(notices.size, mentionFirst ? 2 : 1);
+    assert.ok([...notices.values()].some(text => text.startsWith("Codex reset landed.")));
+    if (!mentionFirst) {
+      const before = [...notices];
+      state.posts = () => postPage([postRow(id)]);
+      state.now += postsHour;
+      await news.poll();
+      assert.deepEqual([...notices], before);
+    }
+  }
+});
+
+void test("SocialData leaves independently reported announcements and landings in place", async context => {
+  const { state, notices, openNews } = await resetPostsFixture(context);
+  const news = openNews();
+  const id = idAt(state.now);
+  state.watch = id;
+  await news.poll();
+  const announcement = [...notices.keys()][0]!;
+  state.now += postsHour + 1;
+  state.landed = id;
+  await news.poll();
+  state.now += postsHour;
+  state.posts = () => postPage([postRow(id)]);
+  await news.poll();
+  const before = [...notices];
+  assert.equal(before.length, 2);
+  assert.match(notices.get(announcement)!, /reset announced/u);
+  state.now += postsHour;
+  await news.poll();
+  assert.deepEqual([...notices], before);
 });
 
 void test("SocialData restores status before polling and discards broken stored readings", async context => {
