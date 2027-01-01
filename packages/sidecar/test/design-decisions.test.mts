@@ -163,19 +163,33 @@ void test("completed tickets follow their project's post-merge setting", { timeo
     { key: "TEST-2", project: "configured", status: "Released", expected: "done" },
     { key: "TEST-3", project: "no-file", status: "Awaiting launch", expected: "done" },
     { key: "TEST-4", project: "untracked", status: "Awaiting launch", expected: "done" },
-    { key: "TEST-5", project: "unreadable", status: "Awaiting launch", expected: "unread" },
+    { key: "TEST-5", project: "unreadable", status: "Awaiting launch", expected: "done" },
+    { key: "TEST-6", project: "no-repository", status: "Awaiting launch", expected: "done" },
+    { key: "TEST-7", project: "failed-after-read", status: "Awaiting launch", expected: "open" },
+    { key: "TEST-8", project: "failed-after-read", status: "Released", expected: "done" },
+    { key: "TEST-9", project: "known-unread", status: "Awaiting launch", expected: "done" },
   ] as const;
-  for (const project of ["configured", "no-file", "unreadable"]) {
+  for (const project of ["configured", "no-file", "unreadable", "no-repository", "failed-after-read", "known-unread"]) {
     const projectRef = { connectionId: "linear-test", externalId: project };
     const registered = tracked.register({ projectRef, words: project, tier: "tier-1", doneCheck: { kind: "merged-prs" } });
     if (registered.kind !== "registered") assert.fail(`register: ${registered.kind}`);
+    if (project === "no-repository") continue;
+    if (project === "known-unread") {
+      assert.equal(tracked.setWorkflowOverride(registered.itemId, { kind: "repository", repository: "example/project" }).kind, "saved");
+      continue;
+    }
     const refresh = tracked.beginRefresh(projectRef, { role: "workflow", repository: "example/project" }, at, registered.itemId);
     if (refresh.kind !== "begun") assert.fail(`refresh: ${refresh.kind}`);
-    const result = project === "configured"
+    const result = project === "configured" || project === "failed-after-read"
       ? { outcome: "read" as const, readAt: at, sourceChangedAt: null, snapshot: { version: 1 as const, postMerge: { onMerge: "Awaiting launch", onDeploy: "Released" } } }
       : project === "no-file" ? { outcome: "absent" as const, readAt: at, sourceChangedAt: null }
         : { outcome: "failed" as const, readAt: at, failure: "workflow-unreadable" };
     assert.equal(tracked.commitRefresh(refresh.ticket, result).kind, "accepted");
+    if (project === "failed-after-read") {
+      const retry = tracked.beginRefresh(projectRef, { role: "workflow", repository: "example/project" }, at, registered.itemId);
+      if (retry.kind !== "begun") assert.fail(`retry: ${retry.kind}`);
+      assert.equal(tracked.commitRefresh(retry.ticket, { outcome: "failed", readAt: at, failure: "workflow-unreadable" }).kind, "accepted");
+    }
   }
   for (const entry of cases) {
     world.projects.set(entry.key, entry.project);

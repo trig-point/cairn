@@ -138,10 +138,8 @@ export function designDecisionDisposition(options: Options): Handler {
         const matchedProject = project as TicketProject;
         const items = store.listItems().filter((item) => item.projectRef.connectionId === connectionId
           && (matchesTrackedProject(store, item, matchedProject.id) || matchesTrackedProject(store, item, matchedProject.slugId)));
-        const workflows = items.map((item) => ({ item, setting: resolvePostMerge(item, loadItemEvidence(store, item)) }));
-        if (workflows.some(({ item, setting }) => setting.failure !== null
-          || (item.workflowOverride?.kind !== "statuses" && setting.workflow === undefined))) return { state: "unread" };
-        return { state: workflows.some(({ setting }) => waitsAfterMerge({ category, workflowStateName }, setting.waiting)) ? "open" : "done" };
+        const workflows = items.map((item) => resolvePostMerge(item, loadItemEvidence(store, item)));
+        return { state: workflows.some((setting) => waitsAfterMerge({ category, workflowStateName }, setting.waiting)) ? "open" : "done" };
       }
       if (answer.reason === "not-found") return { state: "not-found", refusal: `Linear has no ticket ${key}` };
       if (answer.reason !== "not-connected") return { state: "unread" };
