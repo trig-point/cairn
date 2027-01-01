@@ -4823,10 +4823,6 @@ export const transcriptPageSchema = zod.object({
   }).strict()])),
   "cursor": zod.string().min(1),
   "reachedEnd": zod.boolean(),
-  "providerError": zod.object({
-    "status": zod.number().int().min(400).max(599),
-    "code": zod.string().regex(new RegExp("^[A-Za-z][A-Za-z0-9_]{0,63}$", "u")),
-  }).strip().optional(),
   "waiting": zod.array(zod.string()).max(32).optional(),
 }).strip();
 export const transcriptItemChunkSchema = zod.object({

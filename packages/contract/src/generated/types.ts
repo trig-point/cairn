@@ -4298,10 +4298,6 @@ export type TranscriptPageMessage = {
   })>;
   cursor: string;
   reachedEnd: boolean;
-  providerError?: {
-    status: number;
-    code: string;
-  } | undefined;
   waiting?: Array<string> | undefined;
 };
 

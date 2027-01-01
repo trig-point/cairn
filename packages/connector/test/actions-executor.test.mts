@@ -353,7 +353,6 @@ function actionWorld(
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
     accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving" | "gatewaysClosed">;
     platform?: NodeJS.Platform;
-    setupCheckStateRoot?: string;
     attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
     geminiHome?: ActionExecutorOptions["geminiHome"];
     terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals" | "commandShell" | "onEffortKey">;
@@ -373,7 +372,6 @@ function actionWorld(
   let currentLink: ActionControlLink | undefined = link;
   const executor = new ActionExecutor({
     nodeId: NODE_ID,
-    setupCheckStateRoot: options.setupCheckStateRoot,
     client,
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
@@ -6724,7 +6722,7 @@ void test("a Gemini start passes its trusted folder in the launch's own settings
   const start = async (flags: readonly string[], requestId: string, name = "lane") => {
     const client = new FakeDaemonClient();
     client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
-    const world = actionWorld(client, { setupCheckStateRoot: root, agentCliPresence: () => ({ gemini: "present" }),
+    const world = actionWorld(client, { agentCliPresence: () => ({ gemini: "present" }),
       launchRoute: () => ({ accepted: true, flags }), workspaceTrust: { seedTrust: () => Promise.resolve("seeded") } });
     world.executor.receive(actionRequest("agent.start",
       { paneId: "pane-a", name, kind: "gemini", args: [], workingDirectory: root }, requestId), world.link);
@@ -6745,70 +6743,6 @@ void test("a Gemini start passes its trusted folder in the launch's own settings
 
   assert.deepEqual(await start([], "nowhere"), { args: [], trust: "failed" });
   assert.deepEqual(await start([], "nowhere-checked", check), { args: undefined, trust: undefined });
-});
-
-void test("a setup Gemini gets a private log and a refused start removes it", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-agy-check-log-")));
-  context.after(() => rmSync(root, { recursive: true, force: true }));
-  const settings = join(root, "agy.json");
-  writeFileSync(settings, JSON.stringify({ modelProvider: "gemini" }));
-  for (const outcome of ["started", "refused"] as const) {
-    const name = `setup-check-${outcome === "started" ? "0".repeat(20) : "1".repeat(20)}`;
-    const client = new FakeDaemonClient();
-    if (outcome === "started") client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
-    else client.enqueue("agent.start", { error: new HerdrDaemonResponseError("agent_name_taken", "name taken") });
-    const world = actionWorld(client, { setupCheckStateRoot: root, agentCliPresence: () => ({ gemini: "present" }),
-      launchRoute: () => ({ accepted: true, flags: ["--settings", settings] }), workspaceTrust: { seedTrust: () => Promise.resolve("seeded") } });
-    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name, kind: "gemini", args: [], workingDirectory: root }, outcome), world.link);
-    await until(() => replies(world.link).length > 0, context.signal);
-    const args = client.calls.find(call => call.method === "agent.start")?.params.args as string[];
-    const path = join(root, "setup-check-logs", `${name}.log`);
-    assert.equal(args[args.indexOf("--log-file") + 1], path);
-    assert.equal(existsSync(path), outcome === "started");
-    if (outcome === "started") assert.equal(statSync(path).mode & 0o077, 0);
-  }
-});
-
-void test("closing a setup Gemini after a lost connection removes its log", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-agy-check-close-")));
-  context.after(() => rmSync(root, { recursive: true, force: true }));
-  const name = `setup-check-${"2".repeat(20)}`;
-  const settings = join(root, "agy.json");
-  writeFileSync(settings, JSON.stringify({ modelProvider: "gemini" }));
-  const client = new FakeDaemonClient();
-  client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
-  const world = actionWorld(client, { setupCheckStateRoot: root, agentCliPresence: () => ({ gemini: "present" }),
-    launchRoute: () => ({ accepted: true, flags: ["--settings", settings] }), workspaceTrust: { seedTrust: () => Promise.resolve("seeded") } });
-  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name, kind: "gemini", args: [], workingDirectory: root }, "start"), world.link);
-  await until(() => replies(world.link).length === 1, context.signal);
-  const path = join(root, "setup-check-logs", `${name}.log`);
-  assert.equal(existsSync(path), true);
-  world.setCurrentLink(undefined);
-  world.setCurrentLink(world.link);
-  client.enqueue("pane.close", { result: { type: "ok" } });
-  world.executor.receive(actionRequest("pane.close", { paneId: "pane-a" }, "close"), world.link);
-  await until(() => replies(world.link).length === 2, context.signal);
-  assert.equal(existsSync(path), false);
-});
-
-void test("a fresh agent list removes the log after a setup Gemini exits", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-agy-check-exit-")));
-  context.after(() => rmSync(root, { recursive: true, force: true }));
-  const name = `setup-check-${"3".repeat(20)}`;
-  const settings = join(root, "agy.json");
-  writeFileSync(settings, JSON.stringify({ modelProvider: "gemini" }));
-  const client = new FakeDaemonClient();
-  client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
-  const world = actionWorld(client, { setupCheckStateRoot: root, agentCliPresence: () => ({ gemini: "present" }),
-    launchRoute: () => ({ accepted: true, flags: ["--settings", settings] }), workspaceTrust: { seedTrust: () => Promise.resolve("seeded") } });
-  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name, kind: "gemini", args: [], workingDirectory: root }, "start"), world.link);
-  await until(() => replies(world.link).length === 1, context.signal);
-  const path = join(root, "setup-check-logs", `${name}.log`);
-  assert.equal(existsSync(path), true);
-  assert.equal(typeof world.executor.observeGeminiCheckAgents, "function");
-  await world.executor.observeGeminiCheckAgents([{ pane_id: "pane-a", terminal_id: "term-a", agent_status: "idle", agent: "agy", name }]);
-  await world.executor.observeGeminiCheckAgents([]);
-  assert.equal(existsSync(path), false);
 });
 
 for (const kind of ["gemini", "claude", "codex"] as const) {

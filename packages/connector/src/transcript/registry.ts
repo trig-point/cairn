@@ -63,7 +63,6 @@ export type TranscriptReaderPage = Readonly<{
   entries: readonly TranscriptReaderEntry[];
   cursor: string;
   reachedEnd: boolean;
-  providerError?: Readonly<{ status: number; code: string }>;
   /** The send ID of each message waiting at the agent, undefined for one that is not the operator's own. */
   waiting?: readonly (string | undefined)[];
 }>;
@@ -300,10 +299,9 @@ function isNonEmptyString(value: unknown): value is string {
 /** The result carrying the page's first `count` entries, as `shown` after any clipping. */
 function pageResult(page: TranscriptReaderPage, shown: readonly TranscriptItem[], count: number): TranscriptReadResult {
   const lastKept = page.entries[count - 1];
-  const providerError = page.providerError === undefined ? {} : { providerError: page.providerError };
   return count === page.entries.length || lastKept === undefined
-    ? { items: shown, cursor: page.cursor, reachedEnd: page.reachedEnd, ...providerError }
-    : { items: shown, cursor: lastKept.resumeCursor, reachedEnd: false, ...providerError };
+    ? { items: shown, cursor: page.cursor, reachedEnd: page.reachedEnd }
+    : { items: shown, cursor: lastKept.resumeCursor, reachedEnd: false };
 }
 
 /**

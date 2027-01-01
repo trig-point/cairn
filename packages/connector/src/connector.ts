@@ -21,8 +21,7 @@ import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { readHeldConversations, readLockHeld } from "./gemini-lock.ts";
 import { readPaneRunsMuse } from "./muse-proof.ts";
 import { readGeminiGatewayMark } from "./gemini-launch-env.ts";
-import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations, setupCheckNameForConversation, windowsGeminiRoute } from "./gemini-session-sync.ts";
-import { geminiCheckLogPath } from "./actions/launch-flags.ts";
+import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations, windowsGeminiRoute } from "./gemini-session-sync.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
 import { readProcessTable } from "./process-table.ts";
 import { herdrHookSequence } from "./actions/executor.ts";
@@ -890,7 +889,6 @@ export class FleetConnector {
           panesWithImageDrafts: this.panesWithImageDrafts,
           nodeId: options.credential.nodeId,
           agentProfileStateRoot: options.agentProfileStateRoot,
-          setupCheckStateRoot: options.agentProfileStateRoot,
           ...starts,
           windowsPrivacy: options.windowsPrivacy,
           resolveWindowsAgy: options.resolveWindowsAgy,
@@ -1297,15 +1295,6 @@ export class FleetConnector {
   /** When the agy holding that conversation started; undefined where it was not seen. */
   public geminiStartedAt(conversation: string): number | undefined {
     return this.geminiSessions?.startedAt(conversation);
-  }
-
-  public geminiCheckLog(conversation: string): string | undefined {
-    const stateRoot = this.options.agentProfileStateRoot;
-    const agents = this.latestAgentList?.agents;
-    if (stateRoot === undefined || agents === undefined) return undefined;
-    const name = setupCheckNameForConversation(agents, conversation,
-      (terminalId, sessionId) => this.geminiSessions?.proven(terminalId, sessionId) === true);
-    return name === undefined ? undefined : geminiCheckLogPath(stateRoot, name);
   }
 
   private geminiHome(): string {
@@ -2967,8 +2956,6 @@ export class FleetConnector {
           if (event.event === "agent.list") {
             this.latestAgentList = event;
             this.observeStarts?.(this.daemonGeneration, event.agents);
-            void this.actionExecutor?.observeGeminiCheckAgents(event.agents)
-              .catch((error: unknown) => this.onDiagnostic("The Gemini check log could not be removed.", error));
           }
           else if (this.latestAgentList !== undefined && (event.event === "pane.closed" || event.event === "pane.exited")) {
             this.latestAgentList = { ...this.latestAgentList, agents: this.latestAgentList.agents.filter((agent) => agent.pane_id !== event.data.pane_id) };

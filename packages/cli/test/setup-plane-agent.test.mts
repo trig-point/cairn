@@ -238,27 +238,6 @@ void test("Gemini accepts whitespace around its initial READY answer", SOCKET_TE
   });
 });
 
-for (const scenario of [
-  { status: 429, code: "model_cooldown", fault: "outside", reason: "Gemini refused: usage limit reached" },
-  { status: 503, code: "new_refusal", fault: "uncertain", reason: "Gemini refused: unknown error" },
-] as const) {
-  void test(`Gemini reports ${scenario.code} as ${scenario.fault} without transcript text`, SOCKET_TEST, async () => {
-    const briefTranscript = { items: [reply({ kind: "you", text: "private prompt" })],
-      providerError: { status: scenario.status, code: scenario.code } };
-    await withPlane({ briefTranscript }, async ({ plane, runtime }) => {
-      const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
-      assert.equal(result.ok, false);
-      assert.equal(result.reason, `${INPUT.machine} gemini brief: ${scenario.reason}`);
-      assert.equal(result.fault, scenario.fault);
-      assert.equal(result.code, scenario.code);
-      assert.deepEqual(result.providerError, briefTranscript.providerError);
-      assert.equal(JSON.stringify(result).includes("private prompt"), false);
-      assert.equal(markers(plane).length, 0);
-      assert.equal(result.cleanup, "gone");
-    });
-  });
-}
-
 for (const kind of ["claude", "codex", "gemini"] as const) {
   void test(`${kind} ends its own unanswered check at its limit`, SOCKET_TEST, async () => {
     const polling = Promise.withResolvers<void>();
@@ -269,8 +248,8 @@ for (const kind of ["claude", "codex", "gemini"] as const) {
     } }, async ({ runtime }) => {
       const pending = checkPlaneAgent({ ...INPUT, kind }, {}, { ...runtime, signal: controller.signal, agentClock: clock,
         pause: signal => new Promise((_, reject) => {
-          if (signal.aborted) reject(signal.reason);
-          else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          if (signal.aborted) reject(new Error("Agent check aborted.", { cause: signal.reason }));
+          else signal.addEventListener("abort", () => reject(new Error("Agent check aborted.", { cause: signal.reason })), { once: true });
         }) });
       try {
         await Promise.race([polling.promise, pending.then(result => assert.fail(`Check ended early: ${result.reason}`))]);
@@ -299,8 +278,8 @@ void test("an unanswered Gemini check records the screen kind without its text",
     onRequest: message => { if (message.type === "transcript.read") { readingBrief = true; polling.resolve(); } } }, async ({ runtime }) => {
     const pending = checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, { ...runtime, signal: controller.signal, agentClock: clock,
       pause: signal => new Promise((_, reject) => {
-        if (signal.aborted) reject(signal.reason);
-        else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        if (signal.aborted) reject(new Error("Agent check aborted.", { cause: signal.reason }));
+        else signal.addEventListener("abort", () => reject(new Error("Agent check aborted.", { cause: signal.reason })), { once: true });
       }) });
     try {
       await Promise.race([polling.promise, pending.then(result => assert.fail(`Check ended early: ${result.reason}`))]);

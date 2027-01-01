@@ -23,15 +23,6 @@ class KillRefusedError extends SetupCheckFailure {
     this.feedLostBeforeWrite = feedLostBeforeWrite;
   }
 }
-class ProviderRefusal extends SetupCheckFailure {
-  readonly providerError: NonNullable<TranscriptPageMessage["providerError"]>;
-  constructor(providerError: NonNullable<TranscriptPageMessage["providerError"]>) {
-    const limited = providerError.status === 429 && (providerError.code === "model_cooldown" || providerError.code === "RESOURCE_EXHAUSTED");
-    super(limited ? "outside" : "uncertain", providerError.code,
-      limited ? "Gemini refused: usage limit reached" : "Gemini refused: unknown error");
-    this.providerError = providerError;
-  }
-}
 
 type Stage = "start" | "brief" | "prompt" | "reply" | "kill" | "gone";
 type Target = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
@@ -49,7 +40,6 @@ export type PlaneAgentCheckResult = PlaneAgentCheckInput & Readonly<{
   reason?: string;
   screenReadReason?: string;
   screenKind?: (typeof startupClassifiers)[number]["code"] | "unrecognized" | "unreadable";
-  providerError?: TranscriptPageMessage["providerError"];
   cleanupReason?: string;
   fault?: SetupCheckFault;
   code?: string;
@@ -374,12 +364,6 @@ function readRefusal(page: Extract<ServerMessage, { type: "error" }>): Error {
   return new Error(reason);
 }
 
-function providerRefusal(page: ServerMessage, target: Target, kind: SetupFinalAgent, marker: string): ProviderRefusal | undefined {
-  if (kind !== "gemini" || marker !== "READY" || page.type !== "transcript.page" || page.nodeId !== target.nodeId
-    || page.sessionId !== target.sessionId || page.providerError === undefined) return undefined;
-  return new ProviderRefusal(page.providerError);
-}
-
 const PROMPT_SEARCH_PAGES = 10;
 
 /** Every row after the check's own prompt, read back as far as its oldest copy. */
@@ -439,8 +423,6 @@ async function readReply(plane: PlaneConnection, target: Target, kind: SetupFina
       requireAgentPresent(plane, target);
       const page = await readPage(plane, { ...target, sessionId: target.sessionId }, kind, undefined, signal);
       if (page.type === "error") evidence.push(page);
-      const refusal = providerRefusal(page, target, kind, marker);
-      if (refusal !== undefined) throw refusal;
       const matched = page.type !== "error" && recordReplyPage(page, target, marker, evidence);
       signal.throwIfAborted();
       requireAgentPresent(plane, target);
@@ -623,10 +605,6 @@ function agentDeadlineFailure(error: unknown, expired: boolean, parentAborted: b
   return new SetupCheckFailure("uncertain", "agent-time-limit", reason);
 }
 
-function providerErrorOf(error: unknown): Pick<PlaneAgentCheckResult, "providerError"> {
-  return error instanceof ProviderRefusal ? { providerError: error.providerError } : {};
-}
-
 function screenKindOf(screenKind: PlaneAgentCheckResult["screenKind"]): Pick<PlaneAgentCheckResult, "screenKind"> {
   return screenKind === undefined ? {} : { screenKind };
 }
@@ -754,7 +732,6 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
     plane?.close();
   }
   return { ...input, name, ok: reason === undefined && cleanup === "gone", stage, cleanup, evidence, ...fault,
-    ...providerErrorOf(thrown),
     ...(reason === undefined ? {} : { reason: `${input.machine} ${input.kind} ${stage}: ${reason}` }),
     ...screenKindOf(screenKind),
     ...(screenReadReason === undefined ? {} : { screenReadReason }),

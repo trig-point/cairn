@@ -34,8 +34,7 @@ export type FakePlaneOptions = Readonly<{
   /** Answers agent.spawn with this error in place of a start. */
   spawnError?: Omit<Extract<ServerMessage, { type: "error" }>, "type" | "requestId">;
   prompt?: PromptOutcome;
-  transcript?: Readonly<{ items: readonly TranscriptPageMessage["items"][number][]; sessionId?: string;
-    providerError?: TranscriptPageMessage["providerError"] }> | "error" | "offline" | "gone" | "absent";
+  transcript?: Readonly<{ items: readonly TranscriptPageMessage["items"][number][]; sessionId?: string }> | "error" | "offline" | "gone" | "absent";
   briefTranscript?: FakePlaneOptions["transcript"];
   kill?: "refused" | "unknown" | "stalled" | "absent";
   goneIdentity?: Partial<Pick<AgentGoneMessage, "nodeId" | "agentId" | "occurrenceId" | "sessionId" | "paneId">>;
@@ -301,7 +300,6 @@ function answerTranscript(message: Extract<ClientMessage, { type: "transcript.re
   if (transcript === "gone") reply({ ...laneState("waiting", LANE_SESSION), type: "agent.gone", reason: "pane-closed" });
   reply({ type: "transcript.page", requestId: message.requestId, nodeId: message.nodeId,
     sessionId: typeof transcript === "object" ? transcript.sessionId ?? message.sessionId : message.sessionId,
-    ...(typeof transcript === "object" && transcript.providerError !== undefined ? { providerError: transcript.providerError } : {}),
     ...pagedTranscript(typeof transcript === "object" ? transcript.items : [], message.limit, message.cursor) });
   if (brief && options.readingAfterBrief === undefined) reply({ ...laneState("waiting", message.sessionId), name: world.spawnedName });
 }

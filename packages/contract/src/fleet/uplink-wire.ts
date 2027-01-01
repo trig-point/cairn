@@ -2012,7 +2012,6 @@ type TranscriptReadActionResult = Readonly<{
   items: readonly TranscriptItem[];
   cursor: string;
   reachedEnd: boolean;
-  providerError?: Readonly<{ status: number; code: string }>;
   /** Set only when every message waiting at the agent is an operator's send; their delivery IDs. */
   waiting?: readonly string[];
 }>;
@@ -4340,18 +4339,10 @@ function parseTranscriptItem(value: unknown): TranscriptItem {
 function parseTranscriptReadResult(value: unknown): TranscriptReadActionResult {
   const context = "Uplink transcript.read result";
   const result = asRecord(value, context);
-  const providerError = result.providerError === undefined ? undefined : asRecord(result.providerError, context);
-  const status = providerError === undefined ? undefined : requiredNonNegativeInteger(providerError, "status");
-  const code = providerError === undefined ? undefined : requiredString(providerError, "code");
-  if (providerError !== undefined && (status === undefined || status < 400 || status > 599
-    || code === undefined || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(code))) {
-    throw new UplinkWireError(`${context} has an invalid provider error`);
-  }
   return {
     items: arrayOf(result, "items", context, MAX_TRANSCRIPT_READ_LIMIT).map(parseTranscriptItem),
     cursor: requiredString(result, "cursor"),
     reachedEnd: requiredBoolean(result, "reachedEnd"),
-    ...(status === undefined || code === undefined ? {} : { providerError: { status, code } }),
     ...(result.waiting === undefined ? {} : { waiting: requiredStringArray(result, "waiting") }),
   };
 }

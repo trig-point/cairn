@@ -10,7 +10,7 @@
  * A call to a tool server is named `call_mcp_tool`, with the server and the tool in its arguments.
  */
 import { createHash } from "node:crypto";
-import { open, readFile, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
@@ -24,7 +24,6 @@ import {
 } from "../jsonl-transcript-reader.ts";
 import type { ReadJsonlBackwardsResult } from "../jsonl-file-reader.ts";
 import type { WaitingQueue } from "../waiting.ts";
-import type { TranscriptReadRequest, TranscriptReaderPage } from "../registry.ts";
 import { geminiWaiting } from "./waiting.ts";
 import {
   GEMINI_VENDOR_LABEL, readGeminiSessionAfter, readGeminiSessionBackwards,
@@ -36,39 +35,6 @@ const INPUT_SUMMARY_FIELDS = ["CommandLine", "Path", "query", "Prompt", "ToolNam
 const RESULT_HEADER_PATTERN = /^Created At: [^\n]*(?:\n|$)(?:Completed At: [^\n]*(?:\n|$))?/u;
 
 const FAILED_STATUSES: ReadonlySet<unknown> = new Set(["ERROR", "INVALID", "CANCELED"]);
-const CHECK_LOG_TAIL_BYTES = 65_536;
-
-async function readSetupCheckError(path: string, onDiagnostic: (message: string) => void): Promise<Readonly<{ status: number; code: string }> | undefined> {
-  try {
-    const file = await open(path, "r");
-    try {
-      const size = (await file.stat()).size;
-      const start = Math.max(0, size - CHECK_LOG_TAIL_BYTES);
-      const bytes = Buffer.alloc(size - start);
-      const { bytesRead } = await file.read(bytes, 0, bytes.length, start);
-      const lines = bytes.subarray(0, bytesRead).toString("utf8").split("\n");
-      if (start > 0) lines.shift();
-      lines.pop();
-      for (const line of lines.reverse()) {
-        const match = /\bError (\d{3}), [^\n]*?(\{.*\}), Status: (\d{3})\b/u.exec(line);
-        if (match === null || match[1] !== match[3]) continue;
-        let body: unknown;
-        try { body = JSON.parse(match[2]!); } catch (error) {
-          if (!(error instanceof SyntaxError)) throw error;
-          onDiagnostic(`The Gemini check log contains malformed JSON: ${error.name}.`);
-          continue;
-        }
-        const failure = isRecord(body) && isRecord(body.error) ? body.error : undefined;
-        const code = failure === undefined ? undefined : stringField(failure, "code") ?? stringField(failure, "status");
-        const status = Number(match[1]);
-        if (status >= 400 && status <= 599 && code !== undefined && /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/u.test(code)) return { status, code };
-      }
-    } finally { await file.close(); }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") onDiagnostic(`The Gemini check log could not be read: ${(error as NodeJS.ErrnoException).code}.`);
-  }
-  return undefined;
-}
 
 type ToolCall = Readonly<{ callNumber: number; toolName: MaskedText; inputSummary: MaskedText }>;
 type ParsedBody =
@@ -111,7 +77,6 @@ class GeminiSessionIndex extends JsonlSessionIndex<ParsedRecord> {
 
 type GeminiTranscriptReaderOptions = JsonlTranscriptReaderOptions & Readonly<{
   geminiHome: string; fileSystem?: GeminiFileSystem;
-  setupCheckLog?: (sessionId: string) => string | undefined;
   /** When this reader began to remember take-backs; now where not given. */
   keptSince?: number;
   /** When the conversation's agy started; absent or unknown, nothing is said to wait. */
@@ -130,14 +95,6 @@ export class GeminiTranscriptReader extends JsonlTranscriptReader<ParsedRecord, 
     super(options, { label: GEMINI_VENDOR_LABEL, cursorPrefix: "g1" });
     this.options = options;
     this.keptSince = options.keptSince ?? Date.now();
-  }
-
-  public override async read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {
-    const page = await super.read(request);
-    if (request.direction !== "before" || request.cursor !== undefined) return page;
-    const logPath = this.options.setupCheckLog?.(request.sessionId);
-    const providerError = logPath === undefined ? undefined : await readSetupCheckError(logPath, this.options.onDiagnostic);
-    return providerError === undefined ? page : { ...page, providerError };
   }
 
   protected override async newestPart(sessionId: string, state: SessionState): Promise<Readonly<{ waiting?: readonly (string | undefined)[] }>> {
@@ -224,7 +181,6 @@ export function geminiTranscriptReaderFromConfig(
   onDiagnostic: (message: string) => void,
   openMask: OpenMask,
   processStartedAt?: (sessionId: string) => number | undefined | Promise<number | undefined>,
-  setupCheckLog?: (sessionId: string) => string | undefined,
 ): GeminiTranscriptReader {
   return new GeminiTranscriptReader({
     geminiHome: transcript.geminiHome ?? join(homeDirectory, DEFAULT_GEMINI_HOME_RELATIVE_PATH),
@@ -233,7 +189,6 @@ export function geminiTranscriptReaderFromConfig(
     onDiagnostic,
     openMask,
     ...(processStartedAt === undefined ? {} : { processStartedAt }),
-    ...(setupCheckLog === undefined ? {} : { setupCheckLog }),
   });
 }
 

@@ -4519,10 +4519,6 @@ export const wireMessageTable = {
       items: { kind: "array", items: transcriptItemField },
       cursor: nonEmptyStringField,
       reachedEnd: { kind: "boolean" },
-      providerError: { kind: "object", optional: true, fields: {
-        status: { kind: "integer", min: 400, max: 599 },
-        code: { kind: "string", pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
-      } },
       // Only for a live operator, and only when everything waiting at the agent is their own sends.
       waiting: { ...waitingSendIdsField, optional: true },
     },
