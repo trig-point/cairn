@@ -64,7 +64,7 @@ function withFeedOutages(run: (fixture: {
   offline: () => AgentFeedMessage[];
   browserStatuses: () => AttributedAgentFeedStatusMessage[];
   corpusStatuses: () => AttributedAgentFeedStatusMessage[];
-}) => void | Promise<void>): Promise<void> {
+}) => void | Promise<void>, machineName?: string): Promise<void> {
   const { source: observer } = scriptedFeedSource("corpus-observer");
   return withUplinkFixture(async (register) => {
     const wire = memoryUplink(secret => secret === CREDENTIAL.secret ? CREDENTIAL.nodeId : undefined);
@@ -74,6 +74,7 @@ function withFeedOutages(run: (fixture: {
     });
     const consumer = new FeedConsumer([observer, server.feedSourceFor(CREDENTIAL.nodeId)], {
       heartbeatSilenceMs: FEED_SILENCE_MS,
+      machineNameFor: () => machineName,
       actionCapabilitiesFor: nodeId => server.actionCapabilitiesFor(nodeId),
       canonicalCorpusNodeId: CREDENTIAL.nodeId,
       corpusHostFor: (nodeId, browserDisplay) => server.corpusHostFor(nodeId, browserDisplay),
@@ -150,6 +151,15 @@ void test("a single control close takes the write route away without showing off
       context.mock.timers.reset();
     }
   });
+});
+
+void test("the held reason uses the machine name when it was renamed", async () => {
+  await withFeedOutages(({ redial, browserStatuses }) => {
+    const socket = redial();
+    sendFreshRoster(socket);
+    socket.terminate();
+    assert.equal(browserStatuses().at(-1)?.message.reason, "Reconnecting to Studio Mac.");
+  }, "Studio Mac");
 });
 
 void test("one daemon feed failure invalidates the roster without showing an outage after recovery", async () => {

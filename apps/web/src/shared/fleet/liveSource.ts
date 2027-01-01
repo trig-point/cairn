@@ -580,11 +580,12 @@ function asError(error: unknown): Error {
 /** Connection-owned offers and reader health need a fresh machine status after transport loss. */
 function withdrawnConnectionReadings(machineFeed: MachineFeed): MachineFeed {
   const listsActions = machineFeed.actionCapabilities !== undefined && machineFeed.actionCapabilities.length > 0;
-  if (!listsActions && machineFeed.guardedStop === undefined && machineFeed.clearLine === undefined && machineFeed.museSwitch === undefined && machineFeed.promptAttachments === undefined && machineFeed.terminals === undefined && machineFeed.corpusHelper === undefined && machineFeed.corpusHost === undefined) {
+  if (!listsActions && machineFeed.reason === undefined && machineFeed.guardedStop === undefined && machineFeed.clearLine === undefined && machineFeed.museSwitch === undefined && machineFeed.promptAttachments === undefined && machineFeed.terminals === undefined && machineFeed.corpusHelper === undefined && machineFeed.corpusHost === undefined) {
     return machineFeed;
   }
   const withdrawn = { ...machineFeed };
   if (withdrawn.promptAttachments === true) withdrawn.promptAttachmentsAwaited = true;
+  delete withdrawn.reason;
   delete withdrawn.promptAttachments;
   delete withdrawn.guardedStop;
   delete withdrawn.clearLine;

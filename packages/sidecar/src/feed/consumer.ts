@@ -3095,13 +3095,14 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const launchRoutes = this.options.launchRoutesFor?.(machine.source.nodeId);
     const launchEnvironment = this.options.launchEnvironmentFor?.(machine.source.nodeId);
     const fleetFields = this.fleetStatusFields(machine, harnessFor);
+    const machineName = this.options.machineNameFor?.(machine.source.nodeId);
     const message: ContractAgentFeedStatusMessage = available
       ? {
           type: "agent.feed.status",
           status: "feed-available",
           rosterComplete: machine.rosterComplete || loss?.kind === "holding",
           ...this.offerFields(machine.source.nodeId),
-          ...(loss?.kind === "holding" ? { reason: `Reconnecting to ${machine.source.nodeId}.` } : {}),
+          ...(loss?.kind === "holding" ? { reason: `Reconnecting to ${machineName ?? machine.source.nodeId}.` } : {}),
           ...(this.options.sessionCommandsFor?.(machine.source.nodeId) === true ? { sessionCommands: true } : {}),
           ...(this.options.promptAttachmentsFor?.(machine.source.nodeId) === true ? { promptAttachments: true } : {}),
           ...bypassField(this.options.bypassFor?.(machine.source.nodeId)),
@@ -3113,7 +3114,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         }
       : { ...this.unavailableStatus(machine, loss), ...fleetFields };
     const corpusHost = available ? this.options.corpusHostFor?.(machine.source.nodeId, browserDisplay) : undefined;
-    const machineName = this.options.machineNameFor?.(machine.source.nodeId);
     const os = this.options.osFor?.(machine.source.nodeId);
     const parsedMessage = parseServerMessage({ ...message, ...this.corpusHelperStatus(machine), ...(machineName === undefined ? {} : { machineName }), ...(os === undefined ? {} : { os }), ...(corpusHost === undefined ? {} : { corpusHost }) });
     if (parsedMessage.type !== "agent.feed.status") {
