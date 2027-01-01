@@ -1171,6 +1171,16 @@ function agentInbox(options: SessionToolOptions, operation: AgentInboxRequestMes
 
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
+	registrar.registerTool("fleet_agents_read", {
+		roles: EVERY_AGENT, title: "List fleet agents", description: "Lists agents visible to your role.", annotations: {readOnlyHint: true},
+	}, () => {
+		if (isSharedToolServer(options.environment)) return {...line("[pane-proof-needed] Run cairn agent list --json from your pane."), isError: true as const};
+		return askAsSession(paneId => ({type: "fleet.agents.request", requestId: randomUUID(), paneId}), reply => {
+			if (reply.type === "error") return reply.code === "unknown-message-type" ? failure("host-too-old") : {...line(`[${reply.code}] ${reply.message}`), isError: true as const};
+			if (reply.type !== "fleet.agents.result") return failure("invalid-reply");
+			return reply.result.kind === "error" ? {...line(reply.result.detail), isError: true as const} : line(JSON.stringify(reply.result));
+		}, "no-answer", {undoable: false}, options, REPLY_MILLISECONDS, reply => reply.type === "error" || reply.type === "fleet.agents.result");
+	});
 	registrar.registerTool("agent_inbox_read", {
 		roles: EVERY_AGENT,
 		title: "Read your inbox",

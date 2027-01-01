@@ -71,7 +71,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["agent_inbox_ack", "agent_inbox_read", "agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read", "review_model_settings_read"];
+const EVERY_AGENT_TOOLS = ["agent_inbox_ack", "agent_inbox_read", "agent_send", "fleet_agents_read", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read", "review_model_settings_read"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -1213,7 +1213,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		const listed = tools.map(tool => tool.name);
 		const directorOnlyVisible = kind === "director" || kind === "" || kind === undefined;
 		const director = kind === "lane" ? [] : DIRECTOR_TOOLS.filter(name => directorOnlyVisible || !["director_agent_stop", "review_model_settings_write"].includes(name));
-		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
+		assert.deepEqual(listed.sort(), ["lane_probe", "fleet_agents_read", ...EVERY_AGENT_TOOLS.filter(name => name !== "fleet_agents_read"), ...director].sort(), String(kind));
 		assert.equal(tools.find(tool => tool.name === "director_agent_stop")?.annotations?.destructiveHint, directorOnlyVisible ? true : undefined);
 		assert.equal(registrar.describe().split(". Hidden: ")[1]?.includes("director_agent_stop"), !directorOnlyVisible, String(kind));
 		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /Omit number to read the repository's kept openPullRequests/u);
@@ -1916,6 +1916,17 @@ void test("canceling director_agent_stop after sending closes the connection wit
 	await closed;
 	assert.equal(sidecar.connections.length, 1);
 	assert.equal(sidecar.connections[0].frames.filter(frame => frame.type === "agent.kill").length, 1);
+});
+
+void test("fleet agents tool returns the host's answer", async context => {
+	const result = {kind: "fleet", agents: [], disconnected: ["node-a"], unknownMachines: [], unplaced: 1};
+	const sidecar = await host(context, frame => frame.type === "fleet.agents.request"
+		? {type: "fleet.agents.result", requestId: frame.requestId, result} : undefined);
+	const {call} = await machine(context, sidecar.port);
+	const answer = await call({name: "fleet_agents_read", arguments: {}});
+	assert.equal(answer.isError, false, answer.text);
+	assert.deepEqual(JSON.parse(answer.text), result);
+	assert.equal(sidecar.connections[0].frames.filter(frame => frame.type === "fleet.agents.request").length, 1);
 });
 
 void test("agent inbox tools use the caller pane over /lane and return page and per-ID results", async context => {

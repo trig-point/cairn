@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 
-import { agentInboxRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage } from "@cairn/contract";
+import { agentInboxRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage, type ErrorMessage, type FleetAgentsResultMessage } from "@cairn/contract";
 import { describeConnectCause } from "@cairn/contract/connect-retry";
 import { shellCommandLine } from "@cairn/host-service";
 import {
@@ -18,6 +18,7 @@ export const AGENT_INBOX_USAGE = [
 ].join("\n");
 
 type Operation = AgentInboxRequestMessage["operation"];
+type Request = Operation | Readonly<{ action: "list" }>;
 type Result = AgentInboxResultMessage["result"];
 type Io = Readonly<{
   environment: NodeJS.ProcessEnv;
@@ -48,8 +49,8 @@ const HOST_ERROR: Record<Extract<Result, { kind: "error" }>["code"], string> = {
   unavailable: "The inbox is unavailable on the host",
 };
 
-function fail(io: Io, code: string, words: string, exit = 5): number {
-  io.warn(`cairn agent inbox: [${code}] ${words}`);
+function fail(io: Io, code: string, words: string, exit = 5, list = false): number {
+  io.warn(`cairn agent ${list ? "list" : "inbox"}: [${code}] ${words}`);
   return exit;
 }
 
@@ -82,9 +83,51 @@ function transportDetail(error: unknown, signal: AbortSignal): string {
   return "";
 }
 
-async function exchange(io: Io, paneId: string, operation: Operation, json: boolean, signal: AbortSignal): Promise<number> {
+function formatFleet(result: Extract<FleetAgentsResultMessage["result"], { kind: "fleet" }>): string {
+  const known = (value: string | number | null) => value === null ? "not known" : String(value);
+  const lines = result.agents.map(agent => agent.detail === "summary"
+    ? `${agent.machine} | ${agent.name} | orchestrator | ${agent.state} | lanes: ${known(agent.laneCount)} | machines: ${agent.laneMachines?.join(", ") ?? "not known"}`
+    : `${agent.machine} | ${agent.name} | ${agent.role} | parent: ${formatParent(agent.parent)} | ${agent.state} | seconds: ${known(agent.stateSeconds)} | ticket: ${known(agent.ticket)} | unread: ${known(agent.unread)} | model: ${known(agent.model)} | provider: ${known(agent.provider)}`);
+  for (const machine of result.disconnected ?? []) lines.push(`${machine} | not connected`);
+  for (const machine of result.unknownMachines ?? []) lines.push(`${machine} | not known`);
+  if (result.unplaced === null && result.disconnected !== null) lines.push("Agents not placed: not known");
+  if (result.unplaced !== null && result.unplaced > 0) lines.push(`Agents not placed: ${String(result.unplaced)}`);
+  return lines.join("\n");
+}
+
+function formatParent(parent: Extract<Extract<FleetAgentsResultMessage["result"], { kind: "fleet" }>["agents"][number], { detail: "full" }>["parent"]): string {
+  switch (parent.kind) {
+    case "named": return parent.name;
+    case "none": return "none";
+    case "unknown": return "not known";
+  }
+}
+
+async function printReply(io: Io, reply: ErrorMessage | AgentInboxResultMessage | FleetAgentsResultMessage, operation: Request, json: boolean): Promise<number> {
+  const list = operation.action === "list";
+  if (reply.type === "error") {
+    return reply.code === "unknown-message-type"
+      ? fail(io, "host-too-old", list ? "Agent list requires an updated peer" : "Agent inbox requires an updated peer", 5, list)
+      : fail(io, reply.code, reply.message, 5, list);
+  }
+  if (operation.action === "list") {
+    if (reply.type !== "fleet.agents.result") return fail(io, "invalid-reply", "Unexpected result from the host", 5, true);
+    if (reply.result.kind === "error") return fail(io, "refused", reply.result.detail, 5, true);
+    await io.print(`${json ? JSON.stringify(reply.result) : formatFleet(reply.result)}\n`);
+    return 0;
+  }
+  if (reply.type !== "agent.inbox.result") return fail(io, "invalid-reply", "Unexpected inbox result from the host");
+  const { result } = reply;
+  if (result.kind === "error") return fail(io, result.code, result.detail ?? HOST_ERROR[result.code], result.code === "not-found" ? 6 : 5);
+  if (result.kind !== (operation.action === "read" ? "entries" : "acked")) return fail(io, "invalid-reply", "Unexpected inbox result from the host");
+  await io.print(`${json ? JSON.stringify(result) : format(result, operation)}\n`);
+  return 0;
+}
+
+async function exchange(io: Io, paneId: string, operation: Request, json: boolean, signal: AbortSignal): Promise<number> {
+  const list = operation.action === "list";
   const endpoint = await loadLanePlaneEndpoint(io.environment, signal, 256 * 1024).catch((error: unknown) => {
-    io.warn(`cairn agent inbox: [not-configured] Could not load the Cairn connection (${error instanceof Error ? error.name : typeof error})`);
+    io.warn(`cairn agent ${list ? "list" : "inbox"}: [not-configured] Could not load the Cairn connection (${error instanceof Error ? error.name : typeof error})`);
     return undefined;
   });
   if (endpoint === undefined) return 3;
@@ -93,56 +136,56 @@ async function exchange(io: Io, paneId: string, operation: Operation, json: bool
     const refused = await createPaneCheck(io.environment)(paneId);
     signal.throwIfAborted();
     if (refused !== undefined) {
-      if ("cause" in refused) io.warn(`cairn agent inbox: pane not checked: ${refused.cause}`);
-      return fail(io, refused.refusal, CALLER_PANE_REFUSALS[refused.refusal], 2);
+      if ("cause" in refused) io.warn(`cairn agent ${list ? "list" : "inbox"}: pane not checked: ${refused.cause}`);
+      return fail(io, refused.refusal, CALLER_PANE_REFUSALS[refused.refusal], 2, list);
     }
     const requestId = randomUUID();
     const from = plane.history().length;
-    plane.send({ type: "agent.inbox.request", requestId, paneId, operation });
-    const reply = await plane.waitFor(message => (message.type === "error" || message.type === "agent.inbox.result")
+    plane.send(list ? { type: "fleet.agents.request", requestId, paneId } : { type: "agent.inbox.request", requestId, paneId, operation });
+    const reply = await plane.waitFor(message => (message.type === "error" || message.type === "agent.inbox.result" || message.type === "fleet.agents.result")
       && message.requestId === requestId ? message : undefined, signal, from).catch((error: unknown) => {
-      if (operation.action === "read") throw error;
+      if (operation.action !== "ack") throw error;
       fail(io, "unconfirmed", `The host did not confirm the acknowledgement. Safe to retry${transportDetail(error, signal)}.`, 4);
       return undefined;
     });
     if (reply === undefined) return 4;
-    if (reply.type === "error") {
-      return reply.code === "unknown-message-type"
-        ? fail(io, "host-too-old", "Agent inbox requires an updated peer")
-        : fail(io, reply.code, reply.message);
-    }
-    const { result } = reply;
-    if (result.kind === "error") return fail(io, result.code, result.detail ?? HOST_ERROR[result.code], result.code === "not-found" ? 6 : 5);
-    if (result.kind !== (operation.action === "read" ? "entries" : "acked")) {
-      return fail(io, "invalid-reply", "Unexpected inbox result from the host");
-    }
-    await io.print(`${json ? JSON.stringify(result) : format(result, operation)}\n`);
-    return 0;
+    return await printReply(io, reply, operation, json);
   } finally { plane.close("terminate"); }
 }
 
-async function runInbox(args: readonly string[], io: Io): Promise<number> {
-  if (args.length === 0 || (args.length === 1 && args[0] === "--help")) {
-    await io.print(`${AGENT_INBOX_USAGE}\n`);
+async function runInbox(args: readonly string[], io: Io, list = false): Promise<number> {
+  if ((!list && args.length === 0) || (args.length === 1 && args[0] === "--help")) {
+    await io.print(`${list ? "  cairn agent list [--json]" : AGENT_INBOX_USAGE}\n`);
     return 0;
   }
-  let parsed: ReturnType<typeof parseInbox>;
-  try { parsed = parseInbox(args); }
-  catch (error) { return fail(io, "invalid", `${error instanceof Error ? error.message : String(error)}\n${AGENT_INBOX_USAGE}`, 2); }
+  let parsed: { operation: Request; json: boolean };
+  try {
+    if (list) {
+      const { values } = parseArgs({ args, strict: true, options: { json: { type: "boolean" } } });
+      parsed = { operation: { action: "list" }, json: values.json === true };
+    } else parsed = parseInbox(args);
+  } catch (error) { return fail(io, "invalid", `${error instanceof Error ? error.message : String(error)}\n${list ? "  cairn agent list [--json]" : AGENT_INBOX_USAGE}`, 2, list); }
   const caller = callerPane(io.environment);
-  if ("refusal" in caller) return fail(io, caller.refusal, CALLER_PANE_REFUSALS[caller.refusal], 2);
+  if ("refusal" in caller) return fail(io, caller.refusal, CALLER_PANE_REFUSALS[caller.refusal], 2, list);
   const started = admissionClock.now();
   const cancel = admissionClock.schedule(() => {
-    io.warn(`cairn agent inbox: Contacting the host (${Math.floor((admissionClock.now() - started) / 1_000)}s)`);
+    io.warn(`cairn agent ${list ? "list" : "inbox"}: Contacting the host (${Math.floor((admissionClock.now() - started) / 1_000)}s)`);
   }, 2_000);
   const signal = AbortSignal.timeout(3_000 + PANE_CHECK_MILLISECONDS);
   try { return await exchange(io, caller.paneId, parsed.operation, parsed.json, signal); }
   catch (error) {
     const code = planeConnectFailure(error);
     const detail = transportDetail(error, signal);
-    return code === "refused" ? fail(io, code, `The host refused the connection${detail}`)
-      : fail(io, code, `Could not complete the request with the host${detail}`, 4);
+    return code === "refused" ? fail(io, code, `The host refused the connection${detail}`, 5, list)
+      : fail(io, code, `Could not complete the request with the host${detail}`, 4, list);
   } finally { cancel(); }
+}
+
+export async function runAgentListCommand(args: readonly string[], io: Io): Promise<number> {
+  const started = process.hrtime.bigint();
+  let exit = 1;
+  try { exit = await runInbox(args, io, true); return exit; }
+  finally { await emitCommandRun("agent-list", started, exit, io.environment); }
 }
 
 export async function runAgentInboxCommand(args: readonly string[], io: Io): Promise<number> {

@@ -4,14 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import { AGENT_MESSAGE_ID_CONFLICT, roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
+import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage, type FleetAgentsResultMessage } from "@cairn/contract";
 
-import { agentMessageDisposition, hiddenPanes, mayStillType } from "../src/agent-message.ts";
+import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType } from "../src/agent-message.ts";
 import { AgentMessageStore, type NewAgentMessage, type SavedAgentMessage } from "../src/agent-message-store.ts";
 import { hostInboxStorage, openInbox, type DirectorInboxMessage } from "../src/director-inbox.ts";
 import { TerminalRecord } from "../src/terminal-record.ts";
 
-type Agent = { name: string; node: string; parent?: string | undefined; session?: string | null; role?: "lane" | "orchestrator"; unreadable?: boolean;
+type Agent = { name: string; node: string; parent?: string | undefined; session?: string | null; role?: "lane" | "orchestrator" | "director"; unreadable?: boolean;
+  ticket?: string; model?: string; changedAt?: string; sidecarNow?: string; state?: "waiting" | "running" | "unknown" | "starting";
   /** The parent link names the parent's conversation, not its Cairn ID. */
   sessionLink?: boolean; unsettled?: boolean; identityAbsent?: boolean; handStarted?: boolean; lost?: boolean; unnamed?: boolean };
 
@@ -40,7 +41,9 @@ function host(context: TestContext) {
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
   const roster = () => world.agents.filter((agent) => !world.away.has(agent.node)).map((agent) => ({ nodeId: agent.node, message: {
     agentId: agent.name, name: agent.name, ...(agent.lost ? { restoredName: agent.name } : agent.unnamed ? {} : { agentName: agent.name }), paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
-    agentKind: "claude", sessionId: agent.session === undefined ? `s-${agent.name}` : agent.session, state: "idle",
+    agentKind: "claude", sessionId: agent.session === undefined ? `s-${agent.name}` : agent.session, state: agent.state ?? "waiting",
+    ...(agent.ticket === undefined ? {} : { ticket: { status: "known", key: agent.ticket } }), ...(agent.model === undefined ? {} : { model: agent.model }),
+    ...(agent.changedAt === undefined ? {} : { changedAt: agent.changedAt }), ...(agent.sidecarNow === undefined ? {} : { sidecarNow: agent.sidecarNow }),
     ...(agent.identityAbsent ? {} : agent.handStarted
       ? { cairnAgentIdStatus: "none" }
       : { cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: agent.unsettled ? "unproven" : "bound" }), ...(agent.lost || agent.unnamed ? {} : { role: agent.role ?? roleForAgentName(agent.name) }),
@@ -110,18 +113,132 @@ function host(context: TestContext) {
     return mayStillType(fleet, message as unknown as SavedAgentMessage,
       target === undefined ? undefined : { nodeId: target.node, occurrenceId: `o-${target.name}` });
   };
-  return { world, listed, send, recheck, store, hostInbox, audit, prompt };
+  return { world, listed, send, recheck, store, hostInbox, audit, prompt, fleet, roster, database };
 }
 
 const LANE = "a lane writes only up its chain";
 const UNTOLD = "the host can't tell now who is under whom; try again";
 const ORCHESTRATOR = "an orchestrator writes only down its chain and to other orchestrators";
 
+void test("fleet agent visibility follows the caller and reports unknown facts", context => {
+  const { world, fleet, hostInbox, database } = host(context);
+  world.agents = [
+    { name: "director", node: "node-a" }, { name: "first-orch", node: "node-a", parent: "director", role: "orchestrator" },
+    { name: "first-lane", node: "node-b", parent: "first-orch", role: "lane", changedAt: "2026-12-01T00:00:00.000Z", sidecarNow: "2026-12-01T00:01:00.000Z" },
+    { name: "child-lane", node: "node-b", parent: "first-lane", role: "lane" },
+    { name: "second-orch", node: "node-c", parent: "director", role: "orchestrator" },
+    { name: "secret-lane", node: "node-c", parent: "second-orch", role: "lane", ticket: "TEST-123", model: "secret-model" },
+  ];
+  const ref = (name: string) => ({ kind: "cairn" as const, node: world.agents.find(agent => agent.name === name)!.node, value: `c-${name}` });
+  const received = hostInbox.send({ ref: ref("first-lane") }, { id: "message", senderRef: ref("first-orch"), written: "message", text: "hello", question: false },
+    { box: "lanes", priority: "normal", senderName: "first-orch", senderMachine: "node-a" });
+  assert.equal(received.kind, "committed");
+  const aliasesBefore = database.prepare("SELECT count(*) AS count FROM aliases").get()?.count;
+  assert.deepEqual(hostInbox.unreadCount({ ref: ref("first-lane"), provenAlias: { kind: "session", node: "node-b", value: "unlinked" } }),
+    { kind: "count", count: 1 });
+  assert.equal(database.prepare("SELECT count(*) AS count FROM aliases").get()?.count, aliasesBefore);
+  const errors: unknown[] = [];
+  const options = { ...fleet, machines: () => ["node-a", "node-b", "node-c"], director: () => ({ ref: ref("director"), label: "director" }),
+    feed: { ...fleet.feed, getFeedStatuses: () => ["node-a", "node-b", "node-c"].map(nodeId => ({ nodeId, message: {
+      status: world.away.has(nodeId) ? "feed-unavailable" : "feed-available", rosterComplete: true,
+    } })) as never },
+    identities: { resolvePaneIdentity: (node: string, pane: string) => {
+      const agent = world.agents.find(item => item.node === node && `pane-${item.name}` === pane && !world.away.has(node));
+      return agent === undefined ? undefined : { ref: ref(agent.name), matches: (candidate: { value: string }) => candidate.value === `c-${agent.name}` };
+    }, alternateRef: () => undefined }, inbox: hostInbox, diagnostics: (error: unknown) => { errors.push(error); } };
+  const list = (name: string, pane = `pane-${name}`) => {
+    const handler = fleetAgentsDisposition(options);
+    if (handler.kind !== "handler") throw new Error("missing handler");
+    let result: FleetAgentsResultMessage["result"] | undefined;
+    void handler.handle({ type: "fleet.agents.request", requestId: "request", paneId: pane }, {
+      laneNodeId: world.agents.find(agent => agent.name === name)!.node, laneAskOwner: "credential",
+      revoked: new AbortController().signal, laneCredentialCurrent: () => true,
+      send: (reply: FleetAgentsResultMessage) => { result = reply.result; },
+    } as never);
+    if (result === undefined) throw new Error("no result");
+    return result;
+  };
+  for (const [name, expected] of [["director", ["director", "first-orch", "first-lane", "child-lane", "second-orch", "secret-lane"]],
+    ["first-orch", ["director", "first-orch", "first-lane", "child-lane", "second-orch"]], ["first-lane", ["first-lane"]]] as const) {
+    const answer = list(name);
+    assert.equal(answer.kind, "fleet");
+    assert.deepEqual(answer.agents.map((agent: { name: string }) => agent.name), expected);
+    if (name === "director") assert.deepEqual(answer.agents[0]!.parent, { kind: "none" });
+    if (name === "first-orch") {
+      assert.doesNotMatch(JSON.stringify(answer), /secret-lane|TEST-123|secret-model/u);
+      assert.deepEqual(answer.agents.find((agent: { name: string }) => agent.name === "second-orch"),
+        { detail: "summary", machine: "node-c", name: "second-orch", state: "idle", laneCount: 1, laneMachines: ["node-c"] });
+      assert.equal(answer.agents.find((agent: { name: string }) => agent.name === "first-lane").unread, 1);
+      assert.equal(answer.agents.find((agent: { name: string }) => agent.name === "first-lane").stateSeconds, 60);
+    }
+    if (name === "first-lane") {
+      assert.deepEqual(answer.agents[0]!.parent, { kind: "named", name: "first-orch" });
+      assert.equal(answer.unplaced, null);
+      assert.equal(answer.agents[0]!.provider, null);
+    }
+  }
+  const lane = world.agents.find(agent => agent.name === "first-lane")!;
+  for (const [wire, word] of [["running", "working"], ["waiting", "idle"], ["unknown", "input unknown"], ["starting", "starting"]] as const) {
+    lane.state = wire;
+    const reading = list("first-lane");
+    assert.equal(reading.kind, "fleet");
+    assert.equal(reading.agents[0]!.state, word);
+  }
+  lane.state = "waiting";
+  assert.equal(hostInbox.ack({ ref: ref("first-lane") }, [{ store: "orchestrator", id: received.receipt.entryId }]).kind, "acks");
+  const acknowledged = list("first-lane");
+  assert.equal(acknowledged.kind, "fleet");
+  assert.equal(acknowledged.agents[0]!.unread, 0);
+  assert.equal(list("first-lane", "unknown-pane").kind, "error");
+  world.roleUnread.add("c-first-lane");
+  assert.equal(list("first-lane").kind, "error");
+  assert.ok(errors.length > 0);
+  world.roleUnread.clear();
+  world.roleUnread.add("c-secret-lane");
+  const unreadRole = list("director");
+  assert.equal(unreadRole.kind, "fleet");
+  assert.equal(unreadRole.agents.find((agent: { name: string }) => agent.name === "secret-lane")?.role, "unknown");
+  const hiddenRole = list("first-orch");
+  assert.equal(hiddenRole.kind, "fleet");
+  assert.equal(hiddenRole.unplaced, 1);
+  assert.doesNotMatch(JSON.stringify(hiddenRole), /secret-lane|TEST-123|secret-model/u);
+  world.roleUnread.clear();
+  world.agents.push({ name: "other-director", node: "node-a", role: "director" });
+  assert.equal(list("other-director").kind, "error");
+  world.agents.pop();
+  world.inboxUnreadable = true;
+  const withoutInbox = list("first-lane");
+  assert.equal(withoutInbox.kind, "fleet");
+  assert.equal(withoutInbox.agents[0]!.unread, null);
+  world.inboxUnreadable = false;
+  world.agents.push({ name: "unplaced", node: "node-a", parent: "missing", role: "lane" });
+  const uncertain = list("first-orch");
+  assert.equal(uncertain.kind, "fleet");
+  assert.equal(uncertain.unplaced, 1);
+  assert.doesNotMatch(JSON.stringify(uncertain), /"name":"unplaced"/u);
+  assert.equal(uncertain.agents.find((agent: { name: string }) => agent.name === "second-orch")?.laneCount, null);
+  const directorView = list("director");
+  assert.equal(directorView.kind, "fleet");
+  assert.equal(directorView.agents.find((agent: { name: string }) => agent.name === "unplaced")?.role, "unknown");
+  world.away.add("node-c");
+  const disconnected = list("director");
+  assert.equal(disconnected.kind, "fleet");
+  assert.deepEqual(disconnected.disconnected, ["node-c"]);
+  assert.equal(disconnected.unplaced, null);
+  assert.equal(disconnected.agents.some((agent: { name: string }) => agent.name === "secret-lane"), false);
+  world.away.clear();
+  world.agents.push({ name: "x".repeat(FLEET_AGENTS_MAX_BYTES), node: "node-a", parent: "director", role: "lane" });
+  const oversized = list("director");
+  assert.equal(oversized.kind, "error");
+  assert.match(oversized.detail, /too large/u);
+});
+
 void test("who may write to whom follows the place in the fleet", async (context) => {
   const table: [from: string, to: string, refusal: string | undefined][] = [
     ["lane-a", "a-orch", undefined],
     ["lane-a", "b-orch", LANE],
     ["lane-a", "lane-b", LANE],
+    ["lane-a", "lane-sibling", LANE],
     ["lane-a", "lane-a", "you can't send to yourself"],
     ["a-orch", "lane-a", undefined],
     ["a-orch", "b-orch", undefined],
@@ -139,7 +256,8 @@ void test("who may write to whom follows the place in the fleet", async (context
   ];
   for (const [from, to, refusal] of table) {
     await context.test(`${from} to ${to}`, async (cut) => {
-      const { world, send } = host(cut);
+      const { world, listed, send } = host(cut);
+      if (to === "lane-sibling") world.agents.push({ name: "lane-sibling", node: listed("lane-a").node, parent: "a-orch" });
       const answer = await send(from, { agent: to });
       const typed = refusal === undefined && !["a-orch", "b-orch", "lead", "boss"].includes(to);
       assert.equal(answer.outcome, refusal !== undefined ? "refused" : typed ? "pending" : "delivered");

@@ -16,7 +16,7 @@ import {
   AGENT_MESSAGE_MAX_BYTES, DIRECTOR_MESSAGE_MAX_BYTES, DIRECTOR_RESET_NOTICE_SENDER, HOST_INBOX_LIMITS, MESSAGE_KEPT_MS,
 } from "@cairn/contract";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
-import { reportInbox, routeHeldMessage } from "../src/agent-message.ts";
+import { fleetAgentsDisposition, reportInbox, routeHeldMessage } from "../src/agent-message.ts";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { directorGatewayDisposition } from "../src/director-gateway.ts";
@@ -88,6 +88,9 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
       { kind: "handler", handle: (message, caller) => inbox.handle(message, caller) },
       { kind: "handler", handle: (message, caller) => inbox.agentInbox.handle(message, caller) },
     ),
+    "fleet.agents.request": fleetAgentsDisposition({ feed, director: asks.readDirectorDesignation,
+      savedRole: ref => roles.roleForRef(ref, { explicitOnly: true }), machines: () => [host, member],
+      hidden: () => false, identities: roles, inbox: inbox.hostInbox, diagnostics: error => { failures.push(error); } }),
     "operator.ask.request": asks,
     "director.startup-asks.request": directorStartupAsksDisposition({
       checkDirector: (caller, paneId) => checkNamedDirector(caller, paneId, { feed, identities: roles, asks }),
@@ -192,6 +195,17 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
     findMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string, question = false, identity?: DirectorInboxMessage["identity"]) => inbox.findMessage(id, sender, text, question, identity),
     openEntries: () => inbox.openEntries(director) };
 }
+
+void test("agent list crosses the authenticated lane socket", { timeout }, async context => {
+  const { laneRequest } = await fixture(context);
+  const reply = await laneRequest(member, { type: "fleet.agents.request", paneId: "pane-director" });
+  assert.equal(reply.type, "fleet.agents.result");
+  assert.equal(reply.result.kind, "fleet");
+  assert.ok(reply.result.agents.some(agent => agent.detail === "full" && agent.name === "agent-director" && agent.role === "director" && agent.model === null), JSON.stringify(reply.result));
+  const refused = await laneRequest(member, { type: "fleet.agents.request", paneId: "pane-missing" });
+  assert.equal(refused.type, "fleet.agents.result");
+  assert.equal(refused.result.kind, "error");
+});
 
 void test("host notice delivery honors receipts and director-first routing", { timeout }, async context => {
   const rig = await fixture(context);

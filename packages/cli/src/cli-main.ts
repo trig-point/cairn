@@ -91,6 +91,7 @@ export const USAGE = [
   LANE_CANARY_USAGE,
   LANE_COPIES_USAGE,
   "  cairn agent report",
+  "  cairn agent list [--json]",
   AGENT_COMMAND_USAGE,
   AGENT_SEND_USAGE,
   AGENT_INBOX_USAGE,
