@@ -415,6 +415,28 @@ void test("CAI-8300: a missing CLI is retried at a bounded interval and reported
   assert.equal(lookups, 2);
 });
 
+void test("CAI-8300: missing optional CLIs outside the installed list are looked up once", async () => {
+  let now = 0;
+  const lookups: string[] = [];
+  const probe = new AgentCliPresenceProbe({
+    platform: "darwin", installedAgentKinds: ["codex"], now: () => now,
+    resolveCli: fixtureAgentResolution,
+    run: command => {
+      const name = basename(command);
+      lookups.push(name);
+      return Promise.resolve(name === "codex" ? { kind: "exited", code: 0, stdout: "1.2.3" }
+        : { kind: "spawn-error", code: "ENOENT", message: "missing" });
+    },
+  });
+  await probe.refresh();
+  now = 60_000;
+  await probe.refresh();
+  now = 120_000;
+  await probe.refresh();
+  assert.deepEqual(lookups.sort(), ["agy", "codex", "muse"]);
+  assert.deepEqual(probe.reading(), { codex: "present" });
+});
+
 void test("a missing agy is reported by name when it is the only installed agent", async () => {
   const read = (installedAgentKinds: NonNullable<AgentCliPresenceOptions["installedAgentKinds"]>) => probeAgentCliPresence({
     platform: "darwin", installedAgentKinds, resolveCli: fixtureAgentResolution,

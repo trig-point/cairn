@@ -627,18 +627,18 @@ export class AgentCliPresenceProbe {
   }
 
   async #probe(kind: SupportedAgentKind, options: CodexCatalogRunnerOptions): Promise<"present" | "missing" | undefined> {
-    if (this.#readings[kind] === "missing") this.#missingAt[kind] = (this.#options.now ?? Date.now)();
+    if (this.#readings[kind] === "missing") this.#missingAt[kind] = (this.#options.now ?? (() => performance.now()))();
     const reading = await probeAgentCliKindPresence(kind, options);
     if (reading !== undefined) this.#readings[kind] = reading;
-    if (reading === "missing") this.#missingAt[kind] = (this.#options.now ?? Date.now)();
+    if (reading === "missing") this.#missingAt[kind] = (this.#options.now ?? (() => performance.now()))();
     return reading;
   }
 
   public async refresh(): Promise<void> {
     const optional = ["muse", "gemini"] as const;
     this.#inFlight ??= Promise.all([...new Set([...this.#installed, ...optional])]
-      .filter((kind) => this.#readings[kind] === undefined || (this.#readings[kind] === "missing"
-        && (this.#options.now ?? Date.now)() - (this.#missingAt[kind] ?? 0) >= MISSING_CLI_RETRY_MS))
+      .filter((kind) => this.#readings[kind] === undefined || (this.#installed.includes(kind) && this.#readings[kind] === "missing"
+        && (this.#options.now ?? (() => performance.now()))() - (this.#missingAt[kind] ?? 0) >= MISSING_CLI_RETRY_MS))
       .map((kind) => this.#probe(kind, { ...this.#options, shareLookup: true })))
       .then(() => undefined).finally(() => { this.#inFlight = undefined; });
     await this.#inFlight;
