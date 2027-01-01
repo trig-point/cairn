@@ -103,6 +103,10 @@
     "./cliproxy-google": {
       "types": "./dist/cliproxy-google.d.ts",
       "import": "./dist/cliproxy-google.js"
+    },
+    "./cliproxy-grok": {
+      "types": "./dist/cliproxy-grok.d.ts",
+      "import": "./dist/cliproxy-grok.js"
     }
   },
   "files": [

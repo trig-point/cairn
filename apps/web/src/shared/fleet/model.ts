@@ -157,6 +157,7 @@ export interface AgentRow {
   nativeColumns?: number;
   /** Whether the host keeps this pane at one size; absent from an older host or an agent with no Cairn ID. */
   paneSize?: AgentStateMessage["paneSize"];
+  compactPress?: AgentStateMessage["compactPress"];
   questionId: string | null;
   questionAcceptsText?: boolean;
   questionNeedsOpen?: boolean;

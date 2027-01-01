@@ -128,6 +128,7 @@ A command can refuse for other reasons and will say why.
 | `cairn model-gateway endpoint off` | Turns an endpoint off without removing it. | anyone on this machine | gateway machine |
 | `cairn model-gateway endpoint remove` | Removes an endpoint and its saved API key from the gateway. | anyone on this machine | gateway machine |
 | `cairn model-gateway endpoint list` | Lists the gateway's endpoints with their state, address and models. | anyone on this machine | gateway machine |
+| `cairn model-gateway grok claim` | Claims an existing Grok sign-in under paid-grok. | anyone on this machine | gateway machine |
 | `cairn review-request` | Sends one review-history request, read from standard input as JSON, and prints the answer. | anyone on this machine | any |
 | `cairn review-report` | Prints one day's review report as Markdown, yesterday's by default. | anyone on this machine | any |
 | `cairn review-panel` | Has a panel of AI reviewers review a local checkout and prints their results. | anyone on this machine | machine with review admission |

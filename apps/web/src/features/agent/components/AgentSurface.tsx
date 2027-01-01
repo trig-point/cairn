@@ -96,7 +96,7 @@ import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentCommandControls } from "./AgentCommandControls.tsx";
 import { AgentModelControl } from "./AgentModelControl.tsx";
 import { restartSubjectOf, useAgentRestart } from "../../restart/index.ts";
-import { agentIsIdle, type CommandActions } from "../commandRun.ts";
+import { agentIsIdle, type CommandActions, type CompactControl } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { InputLineNotice } from "./InputLineNotice.tsx";
@@ -507,6 +507,7 @@ interface AgentSurfaceBaseProps {
   onSendEffortKey?: SendEffortKey | undefined;
   /** Absent where the agent takes no session command. */
   onCommand?: CommandActions | undefined;
+  compact?: CompactControl | undefined;
   /** Absent for a kind with no verified model switch. */
   modelSwitch?: Readonly<{ send: CommandActions["send"]; models: readonly string[] }> | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
@@ -1649,6 +1650,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     onStop,
     onSendEffortKey,
     onCommand,
+    compact,
     modelSwitch,
     onBack,
     backCount,
@@ -1804,6 +1806,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
               <HeaderCommands
                 agent={agent}
                 actions={onCommand}
+                compact={compact}
                 modelSwitch={modelSwitch}
                 asking={question !== null}
                 // The message box's own reading: sending takes control, so nobody need hold the agent first.
@@ -1907,9 +1910,10 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, noticeTarget, stop }: {
+export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, asking, noticeTarget, stop }: {
   agent: AgentSurfaceProps["agent"];
   actions: CommandActions | undefined;
+  compact?: CompactControl | undefined;
   modelSwitch?: AgentSurfaceProps["modelSwitch"];
   canSend: boolean;
   asking: boolean;
@@ -1937,8 +1941,9 @@ export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, n
         <AgentCommandControls
           key={session}
           actions={actions}
+          compact={compact}
+          press={agent.compactPress}
           disabled={!canSend || !idle}
-          idle={idle}
           asking={asking || agent.questionId !== null}
           noticeTarget={noticeTarget}
         />

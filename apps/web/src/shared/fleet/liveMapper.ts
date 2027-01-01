@@ -174,6 +174,10 @@ function apiErrorRetryField(apiErrorRetry: AgentStateMessage["apiErrorRetry"]): 
   return apiErrorRetry === undefined ? {} : { apiErrorRetry };
 }
 
+function compactPressField(compactPress: AgentStateMessage["compactPress"]): Pick<AgentRow, "compactPress"> {
+  return compactPress === undefined ? {} : { compactPress };
+}
+
 export function mapAgentStateMessage(
   message: AgentStateMessage,
   feed: FeedState,
@@ -213,6 +217,7 @@ export function mapAgentStateMessage(
     ...(message.nativeRows === undefined ? {} : { nativeRows: message.nativeRows }),
     ...(message.nativeColumns === undefined ? {} : { nativeColumns: message.nativeColumns }),
     ...(message.paneSize === undefined ? {} : { paneSize: message.paneSize }),
+    ...compactPressField(message.compactPress),
     ...inputReadyField(message.inputReady),
     ...hasWorkedField(message.hasWorked),
     ...reviewPullRequestField(message.reviewPullRequest),

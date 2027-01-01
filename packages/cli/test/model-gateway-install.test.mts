@@ -18,6 +18,7 @@ import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-
 import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import { resolveGatewayMoveStatePath, saveGatewayMoveState } from "../src/gateway-move-state.ts";
 import { runModelGatewayStopCommand, stopRun, type GatewayStopContext } from "../src/model-gateway-stop.ts";
+import { runGrokClaimCommand } from "../src/cliproxy-endpoint-command.ts";
 import { releaseGateways, removeHeldGateways, stopGatewaysForMove, type HeldGateway } from "../src/model-gateway-move-stop.ts";
 import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
 import { validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
@@ -3465,6 +3466,17 @@ void test("setup's check reads the Gemini container itself", async () => withTem
   assert.deepEqual(await inspect(), { state: "absent" });
 }));
 
+void test("Grok claim names a stopped balancer without exposing the install record", async () => withTemporaryDirectory(async directory => {
+  const environment = { HOME: directory, XDG_STATE_HOME: directory };
+  const { adapter, docker, saved } = await geminiGateway(directory);
+  const { recordPath } = resolveHostInstallPaths(environment, "");
+  await writeInstallRecord(recordPath, await saved());
+  docker.containers.get("cliproxyapi")!.running = false;
+  const lines: string[] = [];
+  assert.equal(await runGrokClaimCommand(["claim"], { environment, adapter, print: line => lines.push(line) }), 1);
+  assert.deepEqual(lines, ["The Gemini balancer is stopped."]);
+}));
+
 /** What the install's own admission probe reads from a composed host whose fleet names these kinds. */
 async function composedHostReply(balancers: readonly ("claude" | "gemini")[]) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-host-reply-"));
@@ -3534,7 +3546,7 @@ void test("a gateway machine's member install adds Gemini when admitted with it 
   } finally { await fixture.close(); }
 });
 
-const GEMINI_WARNING = "Removing Gemini deletes its Google keys, Google account, paid OpenAI keys and endpoints, and every machine's access to Gemini.";
+const GEMINI_WARNING = "Removing Gemini deletes its Google keys, Google account, Grok account, paid OpenAI keys and endpoints, and every machine's access to Gemini.";
 const GEMINI_REMOVED = "Removed the Gemini gateway and its keys.";
 
 void test("taking Gemini out removes its container, volume and record entries and says so", async () => withTemporaryDirectory(async (directory) => {
@@ -3553,8 +3565,8 @@ void test("taking Gemini out removes its container, volume and record entries an
 }));
 
 void test("taking Gemini out names the endpoints it deletes, also with the container stopped", async () => {
-  for (const [names, line] of [[["local", "lab"], "Endpoints and their keys are deleted too: local, lab. Paid OpenAI keys are deleted too: work."],
-    [["not a name"], "Any endpoints and their keys are deleted too. Paid OpenAI keys are deleted too: work."]] as const) {
+  for (const [names, line] of [[["local", "lab"], "Any Grok account is deleted too. Endpoints and their keys are deleted too: local, lab. Paid OpenAI keys are deleted too: work."],
+    [["not a name"], "Any Grok account is deleted too. Any endpoints and their keys are deleted too. Paid OpenAI keys are deleted too: work."]] as const) {
     await withTemporaryDirectory(async (directory) => {
       const { docker, state, output, run } = await geminiGateway(directory);
       const config = JSON.parse(state.config) as { "api-keys": Record<string, unknown> };

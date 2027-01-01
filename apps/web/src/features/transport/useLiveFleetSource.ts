@@ -8,6 +8,7 @@ import { TRANSPORT_DROP_CAPABILITY } from "@cairn/contract/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type {
+  AgentCompactRequestMessage,
   AgentFeedSubscribeMessage,
   FleetJoinAnswerMessage,
   FleetMachineNameSetMessage,
@@ -44,6 +45,7 @@ import type {
   TranscriptReadMessage,
 } from "@cairn/contract";
 import {
+  AGENT_COMPACT_CAPABILITY,
   CANCEL_CALL_DEADLINE_MILLISECONDS,
   PROMPT_ATTACHMENTS_CAPABILITY,
   JOIN_ANSWER_ROLE_CAPABILITY,
@@ -170,6 +172,9 @@ const UNCONFIRMED_CANCEL: CancelReply = { failed: "Cancel unconfirmed" };
 
 type SessionCommandReply = Readonly<{ outcome: "delivered" }> |
   Readonly<{ outcome: "refused" | "unknown" | "menu-open"; reason: string; inputLine?: InputLineRows }>;
+type CompactTransport = NonNullable<SendTransportContextValue["compact"]>;
+type CompactReply = Awaited<ReturnType<CompactTransport["request"]>>;
+const UNKNOWN_COMPACT: CompactReply = { outcome: "unknown" };
 const SESSION_COMMAND_REPLY_WAIT_MS = 30_000;
 /** Longer than the host's own limit, so its answer is not given up on first. */
 const CANCEL_REPLY_WAIT_MS = CANCEL_CALL_DEADLINE_MILLISECONDS + 5_000;
@@ -217,6 +222,7 @@ export interface UseLiveFleetSourceResult {
   sendTerminalReply: (key: SendKey, epoch: number, data: string) => boolean;
   takeoverAvailable: () => boolean;
   effortKeysAvailable: () => boolean;
+  compact: CompactTransport;
   sessionCommandsAvailable: (nodeId: string) => boolean;
   sendSessionCommand: (key: SendKey, epoch: number, text: string) => Promise<SessionCommandReply>;
   clearInputLine: NonNullable<SendTransportContextValue["clearInputLine"]>;
@@ -327,6 +333,7 @@ export interface LiveFleetSocketBridge {
   sendTerminalReply: (key: SendKey, epoch: number, data: string) => boolean;
   takeoverAvailable: () => boolean;
   effortKeysAvailable: () => boolean;
+  compact: CompactTransport;
   sessionCommandsAvailable: (nodeId: string) => boolean;
   sendSessionCommand: (key: SendKey, epoch: number, text: string) => Promise<SessionCommandReply>;
   clearInputLine: NonNullable<SendTransportContextValue["clearInputLine"]>;
@@ -451,6 +458,8 @@ export function createLiveFleetSocketBridge(
   let approvalNodeId: string | undefined;
   let negotiatedProtocolVersion: number | undefined;
   let sidecarOffersAttachments = false;
+  let sidecarOffersCompact = false;
+  const pendingCompacts = new Map<string, (reply: CompactReply) => void>();
   let sidecarOffersSessionCommands = false;
   const sessionCommandMachines = new Set<string>();
   const pendingSessionCommands = new Map<string, (reply: SessionCommandReply) => void>();
@@ -602,6 +611,7 @@ export function createLiveFleetSocketBridge(
     authenticatedSocket = false;
     negotiatedProtocolVersion = undefined;
     sidecarOffersAttachments = false;
+    sidecarOffersCompact = false;
     sidecarOffersSessionCommands = false;
     sessionCommandMachines.clear();
     leaseControlsNegotiated = false;
@@ -639,6 +649,7 @@ export function createLiveFleetSocketBridge(
         leaseStore.setConnectionIdentity(acknowledgement.ownerId);
         negotiatedProtocolVersion = acknowledgement.protocolVersion;
         sidecarOffersAttachments = acknowledgement.capabilities.includes(PROMPT_ATTACHMENTS_CAPABILITY);
+        sidecarOffersCompact = acknowledgement.capabilities.includes(AGENT_COMPACT_CAPABILITY);
         sidecarOffersSessionCommands = acknowledgement.capabilities.includes(SESSION_COMMAND_CAPABILITY);
         leaseControlsNegotiated = acknowledgement.capabilities.includes(LEASE_RENEW_CAPABILITY);
         joinRoleNegotiated = acknowledgement.capabilities.includes(JOIN_ANSWER_ROLE_CAPABILITY);
@@ -842,7 +853,7 @@ export function createLiveFleetSocketBridge(
     try {
       const message = readUnconsumedMessage(event.data, hostAnswered);
       if (message === undefined) return;
-      if (helloExchange?.handleMessage(message) === true || receiveMachineNameReply(message) || receiveApprovalMessage(message) || receiveSessionCommand(message) || receiveLineClear(message)) return;
+      if (helloExchange?.handleMessage(message) === true || receiveMachineNameReply(message) || receiveApprovalMessage(message) || receiveCompact(message) || receiveSessionCommand(message) || receiveLineClear(message)) return;
       const listingTransportSettled = listingTransport.receive(message, true);
       let corpusMessageReceived = false;
       try {
@@ -923,6 +934,7 @@ export function createLiveFleetSocketBridge(
       markTerminalInputNotSent(requestId);
     }
     pendingOccurrenceKeys.clear();
+    for (const settle of pendingCompacts.values()) settle(UNKNOWN_COMPACT);
     for (const settle of pendingSessionCommands.values()) settle(UNKNOWN_SESSION_COMMAND);
     for (const settle of pendingLineClears.values()) settle(UNCONFIRMED_CLEAR);
     for (const settle of pendingCancels.values()) settle(UNCONFIRMED_CANCEL);
@@ -942,6 +954,7 @@ export function createLiveFleetSocketBridge(
     authenticatedSocket = false;
     negotiatedProtocolVersion = undefined;
     sidecarOffersAttachments = false;
+    sidecarOffersCompact = false;
     sidecarOffersSessionCommands = false;
     leaseControlsNegotiated = false;
     joinRoleNegotiated = false;
@@ -1045,6 +1058,40 @@ export function createLiveFleetSocketBridge(
     if (message.status === "feed-available" && message.sessionCommands === true) sessionCommandMachines.add(nodeId);
     else sessionCommandMachines.delete(nodeId);
   }
+
+  function receiveCompact(message: ServerMessage): boolean {
+    if (message.type !== "agent.compact.result" && message.type !== "error") return false;
+    const settle = message.requestId === undefined ? undefined : pendingCompacts.get(message.requestId);
+    if (settle === undefined) return false;
+    if (message.type === "error") settle({ outcome: "refused", reason: message.message });
+    else if (message.outcome === "accepted") settle({ outcome: "accepted" });
+    else settle({ outcome: "refused", reason: message.reason ?? "Compact refused" });
+    return true;
+  }
+
+  const compact: CompactTransport = {
+    available: () => authenticatedSocket && sidecarOffersCompact,
+    request(target, step) {
+      if (!compact.available()) return Promise.resolve({ outcome: "refused", reason: "Compact unavailable" });
+      const requestId = createClientRequestId("compact");
+      const message: AgentCompactRequestMessage = { type: "agent.compact.request", requestId, ...target, step };
+      return new Promise((resolve) => {
+        const settle = (reply: CompactReply) => {
+          clearTimeout(timer);
+          pendingCompacts.delete(requestId);
+          resolve(reply);
+        };
+        const timer = setTimeout(() => settle(UNKNOWN_COMPACT), SESSION_COMMAND_REPLY_WAIT_MS);
+        pendingCompacts.set(requestId, settle);
+        try {
+          if (refs.sendRef.current(JSON.stringify(message))) return;
+        } catch (error: unknown) {
+          source.reportProtocolError(redactError(error));
+        }
+        settle(UNKNOWN_COMPACT);
+      });
+    },
+  };
 
   function receiveSessionCommand(message: ServerMessage): boolean {
     if (message.type !== "error" && message.type !== "prompt.delivered") return false;
@@ -1952,6 +1999,7 @@ export function createLiveFleetSocketBridge(
     sendTerminalReply,
     takeoverAvailable,
     effortKeysAvailable,
+    compact,
     sessionCommandsAvailable,
     sendSessionCommand,
     clearInputLine,
@@ -2169,6 +2217,7 @@ export function useLiveFleetSource(
     sendTerminalReply: bridge.sendTerminalReply,
     takeoverAvailable: bridge.takeoverAvailable,
     effortKeysAvailable: bridge.effortKeysAvailable,
+    compact: bridge.compact,
     sessionCommandsAvailable: bridge.sessionCommandsAvailable,
     sendSessionCommand: bridge.sendSessionCommand,
     clearInputLine: bridge.clearInputLine,

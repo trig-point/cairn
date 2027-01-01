@@ -89,9 +89,11 @@ If you updated by hand after the last update by the update tool, this page does 
 as it is.
 
 If Windows restarted, sign in and let automatic recovery finish. The runner can repeat interrupted
-preparation, stop, save, installation or startup when the full step fits. If it cannot repeat, it
-starts the old tasks before installation, or restores the saved state and checks the old release
-after installation begins. Its receipt says what happened.
+preparation. After stopping tasks, it can repeat a step within the same Windows boot when the
+remaining steps fit. If it cannot repeat, it starts the old tasks before installation, or restores
+the saved state and checks the old release after installation begins. Its receipt says what happened.
+
+If the receipt names a canary pane, verify it belongs to the update before closing it in Herdr.
 
 No update task may be `Running`. An update can wait up to 62 minutes for a review judge. Let the
 update finish before stopping the tunnel or starting the restore:

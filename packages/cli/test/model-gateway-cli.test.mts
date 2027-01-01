@@ -61,6 +61,7 @@ void test("an open or started gateway move refuses every changing model-gateway 
   const { environment, run } = await machine(context);
   await recordOpenMove(MOVE, environment);
   await assertRefused(run, MOVING);
+  assert.deepEqual(await run(["grok", "claim"]), { code: 1, adapters: 0, warnings: ["The model gateway is moving."] });
   await assertPassed(run, GOING);
   await recordMoveOutcome(MOVE, "started", environment);
   await assertRefused(run, MOVING);

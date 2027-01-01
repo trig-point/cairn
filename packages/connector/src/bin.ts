@@ -250,7 +250,8 @@ export function gatewayOptions(modelGateway: ModelGateway | undefined, { provide
   environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void) {
   const providerKeys = { ...modelGateway?.providerKeys, ...(providerAccounts?.claude?.keys === undefined ? {} : { claude: providerAccounts.claude.keys }) };
   const google = modelGateway?.googleAccounts;
-  const accounts = google === undefined ? providerAccounts : { ...providerAccounts, gemini: google };
+  const grok = modelGateway?.grokAccounts;
+  const accounts = google === undefined ? providerAccounts : { ...providerAccounts, gemini: google, ...(grok === undefined ? {} : { grok }) };
   return {
     // This machine's own record refuses a change that arrives after the host stopped sending them.
     gatewaysMoving: () => readGatewayWritesPaused(environment, (error) => onDiagnostic("The host record can't be read.", error)),
