@@ -88,7 +88,7 @@ function createArguments(container: GatewayStagingSource["containers"][number], 
     ...(container.stopTimeout === undefined ? [] : ["--stop-timeout", String(container.stopTimeout)]));
   const positions: number[] = [];
   const imageIndex = args.length - (container.command?.length ?? 0) - 1;
-  for (let index = 1; index < imageIndex; index += 2) {
+  for (let index = 1; index + 1 < imageIndex; index++) {
     if (["--env", "--entrypoint", "--publish", "--stop-timeout"].includes(args[index]!)) positions.push(index + 1);
   }
   for (let index = imageIndex + 1; index < args.length; index++) positions.push(index);
