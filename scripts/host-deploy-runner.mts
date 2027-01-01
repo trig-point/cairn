@@ -1491,17 +1491,29 @@ async function installTarget({ go, paths, digest, receipt, left, step, updateFac
     return coded === null ? [] : [{ status: coded[1], paneId: coded[2], name: coded[3], reason: coded[4] }];
   });
   if (resumeIssues.length > 0 || install.code === 5) receipt.herdrResumeIssues = resumeIssues;
-  if (go.track === "herdr") receipt.herdrAfter = await readSnapshot(checked.readHerdr, left);
-  updateFacts?.({ ...(go.track === "herdr" ? { herdrAfter: receipt.herdrAfter } : {}), ...(resumeIssues.length > 0 ? { resumeIssues } : {}) });
-  if (install.timedOut) {
-    const residual = await io.powershell(String.raw`[pscustomobject]@{count=@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:CAIRN_RUNNER_BIN) }).Count} | ConvertTo-Json -Compress`, { CAIRN_RUNNER_BIN: bin }, left(RESIDUAL_CHECK_MS));
-    throw new Error(`install timed out; ${String(residual.count)} installer processes left after taskkill`);
+  try {
+    await requireCompletedInstall(install, { paths, digest, receipt, left, recoverable }, bin, releaseDir, go.rollback.sha, io);
+  } finally {
+    if (go.track === "herdr") receipt.herdrAfter = await readSnapshot(checked.readHerdr, left);
+    updateFacts?.({ ...(go.track === "herdr" ? { herdrAfter: receipt.herdrAfter } : {}), ...(resumeIssues.length > 0 ? { resumeIssues } : {}) });
   }
-  requireInstallResult(install, receipt, () => releaseRefusedTarget(io, releaseDir, receipt, left, () => releaseInUse(releaseDir, { ...releasePaths(io, paths), rollbackSha: go.rollback.sha })));
   const warning = install.code !== 5 ? null : resumeIssues.length > 0 ? "Installer reported unconfirmed resumes" : "Installer reported exit 5 without resume details";
   const installed = { warning };
   updateFacts?.({ installed, installResumeIssues: resumeIssues });
   return installed;
+}
+
+async function requireCompletedInstall(install: ChildResult, { paths, digest, receipt, left, recoverable }: Pick<Run, "paths" | "digest" | "receipt" | "left" | "recoverable">,
+  bin: string, releaseDir: string, rollbackSha: string, io: DeployIo): Promise<void> {
+  try {
+    if (install.timedOut) throw new Error("install timed out");
+    requireInstallResult(install, receipt, () => releaseRefusedTarget(io, releaseDir, receipt, left, () => releaseInUse(releaseDir, { ...releasePaths(io, paths), rollbackSha })));
+  } catch (error) {
+    if (recoverable) recordUpdateFailure(paths, digest, error);
+    if (!install.timedOut) throw error;
+    const residual = await io.powershell(String.raw`[pscustomobject]@{count=@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:CAIRN_RUNNER_BIN) }).Count} | ConvertTo-Json -Compress`, { CAIRN_RUNNER_BIN: bin }, left(RESIDUAL_CHECK_MS));
+    throw new Error(`install timed out; ${String(residual.count)} installer processes left after taskkill`, { cause: error });
+  }
 }
 
 function requireInstallResult(install: ChildResult, receipt: Record<string, unknown>, freeTarget: () => Promise<void>): void {
@@ -1733,18 +1745,11 @@ function clearUpdateNotice(receipt: Record<string, unknown>, keepPath = false): 
   try { rmSync(notice, { force: true }); } catch (error) { receipt.updateNoticeProblem = message(error); }
 }
 
-/**
- * Stops the Cairn tasks and saves the host's state with the target's command into a new private folder. On a failure it starts
- * the tasks again: a host back on the rollback release is Refused; anything else is FAILED.
- * Returns undefined, with nothing stopped, when a review judge has started in the meantime.
- */
-export async function saveStores(run: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<StoreBackup | undefined> {
-  const { go, paths, digest, receipt, left, step } = run;
-  const tasksIo = updateTaskIo(run, io);
-  const fingerprint = async () => {
+const hostFingerprintReader = ({ go, paths, left }: Pick<Run, "go" | "paths" | "left">, configPath: string, io: DeployIo) =>
+  async () => {
     try {
       const { releases, recordPath } = releasePaths(io, paths);
-      const config = sha256(readFileSync(checked.configPath));
+      const config = sha256(readFileSync(configPath));
       const record = readFileSync(recordPath);
       const fields: unknown = JSON.parse(record.toString("utf8"));
       if (!isRecord(fields)) throw new Error("install record is not an object");
@@ -1764,8 +1769,19 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
       return { config, record: sha256(record), intended: intended == null ? null : sha256(Buffer.from(intended)), current, tasks: taskDigests };
     } catch (error) { return { error: message(error) }; }
   };
+
+/**
+ * Stops the Cairn tasks and saves the host's state with the target's command into a new private folder. On a failure it starts
+ * the tasks again: a host back on the rollback release is Refused; anything else is FAILED.
+ * Returns undefined, with nothing stopped, when a review judge has started in the meantime.
+ */
+export async function saveStores(run: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<StoreBackup | undefined> {
+  const { go, paths, digest, receipt, left, step } = run;
+  const tasksIo = updateTaskIo(run, io);
+  const fingerprint = hostFingerprintReader(run, checked.configPath, io);
   const before = await fingerprint();
   receipt.hostBeforeInstall = before;
+  run.updateFacts?.({ hostBeforeInstall: before });
   const restart = async (name: string, partialStop = false) => {
     step(name);
     try {
@@ -1773,7 +1789,10 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
       receipt.tasks = started.tasks;
       receipt.served = started.served;
       return started.problem;
-    } catch (error) { return message(error); }
+    } catch (error) {
+      if (run.recoverable) await requireRestartChildGone(paths, digest, io, error);
+      return message(error);
+    }
   };
   let running: string[];
   // Before the last look for judges, so nothing slow stands between that look and the stop.
@@ -1807,10 +1826,8 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
       if (!bothTracks && go.track !== "cairn") return { skip: "direct refusal restart only applies to cairn track" };
       const after = await fingerprint();
       receipt.hostAfterRefusal = after;
-      if ("error" in before || "error" in after) return { skip: `host fingerprint unavailable: ${before.error ?? after.error}` };
-      if (before.intended !== null) return { skip: "install record already had an intended release" };
-      const changed = (Object.keys(before) as (keyof typeof before)[]).filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
-      if (changed.length > 0) return { skip: `host fingerprints changed: ${changed.join(", ")}` };
+      const skip = refusalFingerprintProblem(before, after);
+      if (skip !== undefined) return { skip };
       if (run.recoverable) decideUpdate(paths, digest, { word: "go back", reason: "The candidate installer refused", restartOld: true });
       const problem = await restart("refused-restart");
       return problem === undefined ? {} : { problem };
@@ -1824,6 +1841,15 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
     if (problem === undefined) throw new Refused(message(error));
     throw new Error(`${message(error)}; ${problem}`, { cause: error });
   }
+}
+
+function refusalFingerprintProblem(before: unknown, after: Awaited<ReturnType<ReturnType<typeof hostFingerprintReader>>>): string | undefined {
+  if (!isRecord(before) || typeof before.error === "string" || "error" in after) {
+    return `host fingerprint unavailable: ${isRecord(before) && typeof before.error === "string" ? before.error : after.error ?? "saved fingerprint is missing"}`;
+  }
+  if (before.intended !== null) return "install record already had an intended release";
+  const changed = Object.keys(after).filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key as keyof typeof after]));
+  return changed.length > 0 ? `host fingerprints changed: ${changed.join(", ")}` : undefined;
 }
 
 function clearPendingSave(folder: string): void {
@@ -2458,13 +2484,19 @@ export const runResultPath = (paths: Pick<Paths, "owned">, digest: string): stri
 const runLockPath = (paths: Pick<Paths, "owned">): string => join(paths.owned, "run.lock");
 const decisionPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "decision.json");
 type OpenOutcome = "DONE" | "RESUME-UNCONFIRMED" | "EXTERNAL-OUTAGE";
+type PendingFailure = { word: "pending failure"; reason: string } &
+  ({ failure: "installer refusal"; bothTracks: boolean } | { failure: "external outage" });
 type UpdateDecision = { word: "open"; outcome: OpenOutcome; reason?: string; receipt?: Record<string, unknown> }
-  | { word: "go back"; reason: string; restartOld?: true };
+  | { word: "go back"; reason: string; restartOld?: true } | PendingFailure;
 
 function readDecision(paths: Pick<Paths, "owned">, digest: string): UpdateDecision | undefined {
   const path = decisionPath(paths, digest);
   if (!existsSync(path)) return undefined;
-  const { word, outcome, reason, receipt, restartOld } = readJson(path) ?? {};
+  const { word, outcome, reason, receipt, restartOld, failure, bothTracks } = readJson(path) ?? {};
+  if (word === "pending failure" && typeof reason === "string") {
+    if (failure === "external outage") return { word, reason, failure };
+    if (failure === "installer refusal" && typeof bothTracks === "boolean") return { word, reason, failure, bothTracks };
+  }
   if (word === "go back" && typeof reason === "string") return { word, reason, ...(restartOld === true ? { restartOld } : {}) };
   if (word === "open" && (outcome === "DONE" || outcome === "RESUME-UNCONFIRMED" || outcome === "EXTERNAL-OUTAGE") &&
       (reason === undefined || typeof reason === "string")) return { word, outcome, ...(reason === undefined ? {} : { reason }), ...(isRecord(receipt) ? { receipt } : {}) };
@@ -2483,11 +2515,27 @@ function decideUpdate(paths: Pick<Paths, "owned">, digest: string, decision: Upd
       console.error(`Replacing a damaged decision: ${message(error)}`);
       replaceFile(path, body);
     }
-  } else writeOnce(path, body);
+  } else if (!writeOnce(path, body) && decision.word !== "pending failure") {
+    const pending = readDecision(paths, digest);
+    if (pending?.word === "pending failure" && (decision.word === "go back" ||
+        (pending.failure === "external outage" && decision.outcome === "EXTERNAL-OUTAGE"))) replaceFile(path, body);
+  }
   const recorded = readDecision(paths, digest);
   if (recorded?.word !== decision.word || (!manual && "outcome" in recorded && "outcome" in decision && recorded.outcome !== decision.outcome)) throw new Error("The update decision conflicts with this transition");
   return earlier?.word === "open" ? earlier.outcome : undefined;
 }
+function recordUpdateFailure(paths: Paths, digest: string, error: unknown, restartOld = false): UpdateDecision {
+  const previous = readDecision(paths, digest);
+  if (previous !== undefined) return previous;
+  const reason = message(error);
+  const decision: UpdateDecision = restartOld ? { word: "go back", reason, restartOld: true }
+    : error instanceof InstallRefused ? { word: "pending failure", failure: "installer refusal", bothTracks: error.bothTracks, reason }
+    : canaryHoldOutcome(error) !== undefined ? { word: "pending failure", failure: "external outage", reason }
+    : { word: "go back", reason };
+  decideUpdate(paths, digest, decision);
+  return decision;
+}
+
 function requireOutcomeDecision(paths: Pick<Paths, "owned">, digest: string, outcome: ReceiptOutcome, reason: string | undefined, receipt: Record<string, unknown>, held = true): void {
   if (!held) return;
   if (outcome === "ROLLBACK-UNSAFE") {
@@ -3194,7 +3242,11 @@ function buildRunContext(go: Go, paths: Paths, digest: string, receipt: Record<s
 async function finishUnchangedInstallRefusal(error: unknown, recover: StoreBackup["recoverRefusal"], parts: string[],
   finish: ReturnType<typeof receiptWriter>["finish"], held: boolean): Promise<number | undefined> {
   if (!(error instanceof InstallRefused) || recover === undefined) return undefined;
-  const recovery = await recover(error.bothTracks);
+  const recovery = await recover(error.bothTracks).catch((failure: unknown) => {
+    if (failure instanceof UpdateChildBusy) return undefined;
+    throw failure;
+  });
+  if (recovery === undefined) return 0;
   if (recovery.skip !== undefined) { parts.push(`refused restart skipped: ${recovery.skip}`); return undefined; }
   if (recovery.problem !== undefined) return finish(held ? "ROLLBACK-UNSAFE" : "FAILED", [...parts, `refused-restart: ${recovery.problem}`].filter(Boolean).join("; "));
   await error.freeTarget();
@@ -3279,12 +3331,17 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
     await activateAfterOpen(paths, digest, runIo, receipt);
     return finish(outcome, reason);
   };
-  const finishFailure = async (error: unknown): Promise<number> => {
+  const prepareFailure = async (error: unknown): Promise<number | undefined> => {
     if (options.locked && crossed && rollBack === undefined) {
       activeJournal?.stopHeartbeat();
       return recoverUpdate(paths, digest, runIo, { cause: error });
     }
-    if (options.locked && await waitForUpdateChild(paths, digest, runIo)) return 0;
+    if (options.locked && crossed) recordUpdateFailure(paths, digest, error);
+    return options.locked && await waitForUpdateChild(paths, digest, runIo) ? 0 : undefined;
+  };
+  const finishFailure = async (error: unknown): Promise<number> => {
+    const deferred = await prepareFailure(error);
+    if (deferred !== undefined) return deferred;
     const outage = canaryHoldOutcome(error), parts = [message(error)];
     try { if (outage !== undefined) return settle(outage, parts.concat(await verifyHerdr?.() ?? []).join("; ")); }
     catch (drift) { parts.push(openActivationProblem(paths, digest, drift)); }
@@ -3594,6 +3651,10 @@ async function waitForUpdateChild(paths: Paths, digest: string, io: DeployIo, un
   }
 }
 
+async function requireRestartChildGone(paths: Paths, digest: string, io: DeployIo, error: unknown): Promise<void> {
+  if (await waitForUpdateChild(paths, digest, io)) throw new UpdateChildBusy("The old task restart is still running", { cause: error });
+}
+
 function timeBefore(io: Pick<DeployIo, "now">, deadline: number, ceiling = Infinity): number {
   const time = Math.min(deadline - io.now(), ceiling);
   if (time <= 0) throw new Error("The update child deadline expired");
@@ -3763,11 +3824,44 @@ function readRecoveryGo(facts: Record<string, unknown> | undefined, digest: stri
   return facts?.digest === digest ? parseGo(Buffer.from(JSON.stringify(facts.go)), Date.parse(startedAt)) : undefined;
 }
 
-function recordPreSwitchFailure(paths: Paths, digest: string, failure?: { cause: unknown }): UpdateDecision | undefined {
-  if (failure === undefined || !existsSync(stoppedFile(paths, digest)) || existsSync(switchIntentPath(paths, digest))) return undefined;
-  const decision = { word: "go back", reason: message(failure.cause), restartOld: true } as const;
-  decideUpdate(paths, digest, decision);
-  return decision;
+function recordRecoveryFailure(paths: Paths, digest: string, failure?: { cause: unknown }): UpdateDecision | undefined {
+  const switched = existsSync(switchIntentPath(paths, digest));
+  if (failure === undefined || (!switched && !existsSync(stoppedFile(paths, digest)))) return undefined;
+  return recordUpdateFailure(paths, digest, failure.cause, !switched);
+}
+
+async function resolvePendingFailure(run: Run, facts: Record<string, unknown>, pending: PendingFailure, io: DeployIo): Promise<UpdateDecision> {
+  const { go, paths, digest, receipt } = run;
+  const { bin, releaseDir } = savedRestore(paths, digest, go.target.sha, facts, io);
+  if (pending.failure === "external outage") {
+    try {
+      const warning = await verifyPendingOutage(run, facts, bin, releaseDir, io);
+      return { word: "open", outcome: "EXTERNAL-OUTAGE", reason: [pending.reason, warning].filter(Boolean).join("; ") };
+    } catch (error) { receipt.outageCheckProblem = message(error); }
+  } else if ((go.track === "cairn" || pending.bothTracks) && typeof facts.configPath === "string") {
+    const after = await hostFingerprintReader(run, facts.configPath, io)();
+    receipt.hostAfterRefusal = after;
+    if (refusalFingerprintProblem(facts.hostBeforeInstall, after) === undefined) return { word: "go back", reason: pending.reason, restartOld: true };
+  }
+  return { word: "go back", reason: pending.reason };
+}
+
+async function verifyPendingOutage(run: Run, facts: Record<string, unknown>, bin: string, releaseDir: string, io: DeployIo): Promise<string> {
+  const { go, receipt, left, paths } = run;
+  if (typeof facts.herdrLauncher !== "string" || typeof facts.configPath !== "string") throw new Error("The saved check inputs are unreadable");
+  const boot = await io.powershell(FACTS_SCRIPT, { CAIRN_RUNNER_PID: String(process.pid), CAIRN_RUNNER_TASK: TASK_NAME,
+    CAIRN_RUNNER_PRIVATE: paths.owned, CAIRN_RUNNER_CHECK_JUDGE: "false" }, FACTS_READ_MS);
+  if (readBootIdentity(boot.bootIdentity) === undefined || boot.bootIdentity !== facts.bootId) throw new Error("The saved check is from another or unverified boot");
+  const served = await io.loopbackRead(facts.configPath, LOOPBACK_READ_MS);
+  if (served.served !== go.target.sha || served.health !== "ok" || served.held !== true ||
+      !matchesAccessVerification(go.accessVerification, served.accessVerification)) throw new Error("The held target is unverified");
+  const checked: Checked = { configPath: facts.configPath, managedHerdr: String(facts.managedHerdr), archiveBytes: Buffer.alloc(0),
+    ...await trackReads(go, facts.herdrLauncher, receipt, [], left, true, io) };
+  if (isRecord(facts.herdrAfter)) receipt.herdrAfter = facts.herdrAfter;
+  const read = checked.readHerdr;
+  const warning = await checkUpdatedHost(run, checked, bin, releaseDir, WINDOWS_STEPS, readHerdrBaseline(facts.herdrBefore),
+    read === undefined ? undefined : () => read(left), true);
+  return [warning, isRecord(facts.installed) ? facts.installed.warning : undefined].filter(Boolean).join("; ");
 }
 
 export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo = WINDOWS_IO, failure?: { cause: unknown },
@@ -3776,7 +3870,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   const prior = statSync(file, { throwIfNoEntry: false })?.isFile() ? readJson(file) : undefined;
   const held = isHeldRun(paths, digest, fileIo);
   if (held && prior?.outcome === "ROLLBACK-UNSAFE") return 0;
-  const word = readDecision(paths, digest) ?? recordPreSwitchFailure(paths, digest, failure);
+  let word = readDecision(paths, digest) ?? recordRecoveryFailure(paths, digest, failure);
   const reading = await readRunJournal(runJournalPath(paths, digest));
   const journal = reading.kind === "run" ? reading.run : undefined;
   const receipt: Record<string, unknown> = { digest, startedAt: journal?.startedAt, mode: "run",
@@ -3824,21 +3918,31 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     if (action === "fail") throw new Error("The update journal or switch intent cannot be verified");
     if (action === "refuse") return recoverPreparation(paths, digest, journal, facts, receipt, replayOptions);
     const replay = tryForwardReplay(paths, digest, journal, facts, receipt, forwardEligible && Boolean(go));
-    if (replay !== undefined) return replay;
+    return replay ?? recoverStopped(go, facts, action);
+  };
+  const recoverStopped = async (go: Go | undefined, facts: Record<string, unknown> | undefined, action: ReturnType<typeof interruptedUpdateAction>): Promise<{ outcome: ReceiptOutcome; reason: string }> => {
     sweepInterruptedRehearsal(paths, receipt);
     const configPath = win32.join(paths.profile, ".config", "cairn", "config.json");
     const stopList = readJson(stoppedFile(paths, digest));
     if (stopList.digest !== digest || typeof stopList.rollback !== "string" || !SHA.test(stopList.rollback)) throw new Error("The saved stop list cannot be verified");
     const tasks = readExpectedTasks(["cairn.herdr", ...list(stopList.tasks, 32, "saved tasks", (name, at) => text(name, /^cairn\.[a-z0-9.-]+$/u, at))]);
-    if (action === "start-old") {
+    const releasesMatch = go !== undefined && facts !== undefined && go.rollback.sha === stopList.rollback && go.target.sha === stopList.target;
+    if (word?.word === "pending failure") {
+      if (!releasesMatch) throw new Error("The update releases do not match the stop list");
+      word = await resolvePendingFailure({ go, paths, digest, receipt, step, left: (ceiling) => ceiling }, facts, word, io);
+      decideUpdate(paths, digest, word);
+      if (word.word === "open") return interruptedResult(word, undefined);
+    }
+    if (action === "start-old" || (word?.word === "go back" && word.restartOld)) {
       decideUpdate(paths, digest, { word: "go back", reason: "The interrupted update must restart the old version", restartOld: true });
       step("restart-tasks");
-      const started = await startAndCheck(updateTaskIo({ paths, digest, recoverable: true }, io), { expectedTasks: tasks, accessVerification: go ? go.accessVerification : undefined }, { configPath }, tasks.filter((name) => name !== "cairn.herdr"), stopList.rollback, START_TASKS_MS, true);
+      const started = await startAndCheck(updateTaskIo({ paths, digest, recoverable: true }, io), { expectedTasks: tasks, accessVerification: go ? go.accessVerification : undefined }, { configPath }, tasks.filter((name) => name !== "cairn.herdr"), stopList.rollback, START_TASKS_MS, true)
+        .catch(async (error: unknown) => { await requireRestartChildGone(paths, digest, io, error); throw error; });
       Object.assign(receipt, started);
       if (started.problem !== undefined) throw new Error(started.problem);
       return { outcome: "REFUSED", reason: "The interrupted update restarted the old version" };
     }
-    if (!go || !facts || go.rollback.sha !== stopList.rollback || go.target.sha !== stopList.target) throw new Error("The update releases do not match the stop list");
+    if (!releasesMatch) throw new Error("The update releases do not match the stop list");
     const { bin, releaseDir, backup } = await interruptedRestoreInputs(paths, digest, Object.assign(go, { expectedTasks: tasks }), facts, io);
     const phase = programRunProgress(journal).step?.replaceAll("-", " ") ?? "installation";
     const reason = word?.reason ?? (failure === undefined ? `the update broke off during ${phase}` : message(failure.cause));
