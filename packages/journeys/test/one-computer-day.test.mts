@@ -38,6 +38,36 @@ void test("each one-computer command is approved through the page before its rep
   assert.equal(await agent.askWork(PULL_REQUEST_STEP, "second"), PULL_REQUEST_STEP.done);
 });
 
+void test("an unanswered permission fails the named step when its timer expires", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <script>
+      document.querySelector('[data-walk="agent-send"]').onclick = () => {
+        const box = document.createElement('section');
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+        box.innerHTML = '<textarea aria-label="Answer question"></textarea><button>Answer</button>';
+        box.querySelector('button').onclick = () => { document.body.dataset.answered = 'yes'; };
+        document.body.append(box);
+      };
+    </script>`);
+  let expire: (() => void) | undefined;
+  let milliseconds = 0;
+  const result = new AgentPage(page).askWork(COMMIT_STEP, "first", (callback, duration) => {
+    expire = callback;
+    milliseconds = duration;
+    return () => undefined;
+  });
+  void result.catch((error: unknown) => error);
+  await page.waitForFunction(() => document.body.dataset.answered === "yes");
+  assert.ok(expire, "the answer timer did not start");
+  assert.ok(milliseconds > 0 && milliseconds <= 60_000);
+  expire();
+  await assert.rejects(result, { message: "Agent waits for an answer on the page during One-computer test, step 1:" });
+  await page.close();
+});
+
 /** A day whose `broken` step throws; the pull request asks twice, as the real one does. */
 function day(broken?: string): DayActions {
   const step = (name: string) => () => name === broken ? Promise.reject(new Error("made to fail")) : Promise.resolve();

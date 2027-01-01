@@ -1,6 +1,11 @@
 import type { Page } from "playwright";
 
 const ANSWER_CEILING_MS = 45_000;
+type AnswerTimer = (expire: () => void, milliseconds: number) => () => void;
+const answerTimer: AnswerTimer = (expire, milliseconds) => {
+  const timer = setTimeout(expire, milliseconds);
+  return () => clearTimeout(timer);
+};
 
 export class AgentPage {
   private readonly page: Page;
@@ -80,40 +85,32 @@ export class AgentPage {
   }
 
   async answerQuestion(answer: string, ceiling?: number): Promise<void> {
-    const deadline = ceiling === undefined ? undefined : Date.now() + ceiling;
-    const timeout = () => deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
     const question = this.page.getByRole("region", { name: "Question", exact: true });
-    await question.getByRole("textbox", { name: "Answer question", exact: true }).fill(answer, { timeout: timeout() });
-    await question.getByRole("button", { name: "Answer", exact: true }).click({ timeout: timeout() });
-    await question.waitFor({ state: "detached", timeout: timeout() });
+    await question.getByRole("textbox", { name: "Answer question", exact: true }).fill(answer, { timeout: ceiling });
+    await question.getByRole("button", { name: "Answer", exact: true }).click({ timeout: ceiling });
+    await question.waitFor({ state: "detached", timeout: ceiling });
   }
 
-  async askWork(wanted: { done: string; failed: string }, prompt: string): Promise<string> {
+  async askWork(wanted: { ask: string; done: string; failed: string }, prompt: string, timer: AnswerTimer = answerTimer): Promise<string> {
     await this.sendPrompt(prompt);
     const said = (text: string) => this.page.locator('[data-chat-kind="agent"][data-chat-side="left"]').filter({ hasText: text });
     const reply = said(wanted.done).or(said(wanted.failed)).first();
     const question = this.page.getByRole("region", { name: "Question", exact: true });
-    await reply.or(question).first().waitFor();
+    await reply.or(question).first().waitFor({ timeout: 0 });
     if (await question.isVisible()) {
+      let cancel = () => {};
+      const limit = new Promise<never>((_resolve, reject) => {
+        cancel = timer(() => reject(new Error(`Agent waits for an answer on the page during ${wanted.ask}`)), ANSWER_CEILING_MS);
+      });
       try {
-        await this.answerQuestion("Yes", ANSWER_CEILING_MS);
-      } catch (error) {
-        throw new Error(await this.waitingQuestion(), { cause: error });
+        await Promise.race([this.answerQuestion("Yes", 0), limit]);
+      } finally {
+        cancel();
       }
-      await reply.or(question).first().waitFor();
-      if (await question.isVisible()) throw new Error(await this.waitingQuestion());
+      await reply.or(question).first().waitFor({ timeout: 0 });
+      if (await question.isVisible()) throw new Error(`Agent waits for an answer on the page during ${wanted.ask}`);
     }
-    return (await reply.innerText()).includes(wanted.done) ? wanted.done : wanted.failed;
-  }
-
-  private async waitingQuestion(): Promise<string> {
-    try {
-      await this.page.locator('[data-view-tab="terminal"]').click({ timeout: 3_000 });
-      const screen = await this.page.locator(".xterm-rows").innerText({ timeout: 3_000 });
-      return `Agent is waiting for an answer: ${screen.replaceAll("?", "")}`;
-    } catch (error) {
-      throw new Error("Agent is waiting for an answer; terminal text unavailable", { cause: error });
-    }
+    return (await reply.innerText({ timeout: 0 })).includes(wanted.done) ? wanted.done : wanted.failed;
   }
 
   async rename(name: string): Promise<void> {
