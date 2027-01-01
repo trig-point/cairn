@@ -12,7 +12,12 @@ import { readWindowsFileDescriptor, runScript, serviceCommandPolicy, withSharedP
 import { LOCAL_TOOL_HANG_CEILING_MS, OutsideCommandFailure, outsideCommandDeadlineFailure, runOutsideCommand, setupCommandLog, withOutsideCommands, withOutsideCommandStep } from "../src/outside-command.ts";
 import { captureReadinessProgram, createSetupReadinessRuntime } from "../src/setup-readiness-runtime.ts";
 import { captureLoggedToolProcess } from "../src/setup-tool-process.ts";
-import { createSetupCommandRunner, createSetupCliResolver, createLoggedSetupBrowser, createLoggedMacToolRunner, withLoggedServiceCommands } from "../src/setup-command-runner.ts";
+import { createSetupCommandRunner, createSetupCliResolver, createLoggedSetupBrowser, createLoggedMacToolRunner, withLoggedServiceCommands, createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
+import { planContainers, stageGatewayContainers } from "../src/gateway-move-plan.ts";
+import { PrivateEnvironment } from "../src/gateway-move-source-types.ts";
+import { runDockerProgramWithInput } from "../src/model-gateway-install.ts";
+import { limited, survivingSignals } from "../src/model-gateway-update.ts";
+import { admissionClock } from "../src/admission-probe.ts";
 import { SETUP_FINAL_CHECK_TIMEOUT_MS } from "../src/setup-final-types.ts";
 import { createSetupToolRuntime } from "../src/setup-tool-runtime.ts";
 import { runSetupSteps } from "../src/setup-runner.ts";
@@ -28,6 +33,57 @@ async function sandbox(context: TestContext) {
   context.after(() => rm(home, { recursive: true, force: true }));
   return { platform: process.platform, environment: { HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_STATE_HOME: home, ...windowsChildVariables(process.env) }, signal: new AbortController().signal, commandLog: setupCommandLog };
 }
+
+void test("staged Docker arguments are private by position in command logs and failures", async context => {
+  const local = await sandbox(context);
+  const name = "gateway1", image = "registry.example/gateway:1", id = "a".repeat(64), volume = "gateway-data";
+  const check = async (index: number, value: string, wsl = false, throws = false) => {
+    const logPath = join(local.environment.HOME, `docker-${index}.jsonl`);
+    const ports = [{ hostPort: 2455, containerPort: 2455 }], environment = { CAIRN_DEFAULT: "16" };
+    const [plan] = planContainers({ containers: [{ kind: "codex", id, image, imageId: id, transfer: { pull: image }, ports, stopTimeout: 60,
+      plan: { kind: "codex-lb", name, image, volume, mountPath: "/data", command: [], ports, environment, restartPolicy: "always" },
+      environment: new PrivateEnvironment(new Map([["CAIRN_DEFAULT", "16"], ["OWNER", "xy"]])), command: [value], entrypoint: "private-entrypoint", restartPolicy: "always" }] });
+    const diagnostic = `bad argument at private-entrypoint: 16, 60, 127.0.0.1:2455:2455, OWNER=xy and xy: ${value}`;
+    const adapter = createLoggedDockerAdapter({ ...local, platform: wsl ? "win32" : local.platform, architecture: process.arch },
+      { withInput: runDockerProgramWithInput, run: (program, args, _mode, _signal, record) => {
+      if (args.includes("info")) return Promise.resolve({ exitCode: program === "wsl.exe" ? 0 : 1, stdout: "27.0" });
+      if (throws && args.includes("create")) return Promise.reject(new Error(diagnostic));
+      const result = args.includes("create") ? { exitCode: 7, stdout: "", stderr: diagnostic }
+        : args.includes("volume") ? { exitCode: 0, stdout: id } : { exitCode: 1, stdout: "", stderr: "No such container" };
+      record?.(result);
+      return Promise.resolve(result);
+    } }, () => wsl ? undefined : "ssh://fixture@docker");
+    const guarded = survivingSignals({ context: { adapter: limited(adapter, admissionClock) }, signals: { count: 0 } });
+    const error = await withOutsideCommands(local, () => stageGatewayContainers(guarded, [plan!],
+      { complete: true, volumes: [{ name: volume, containerId: id }], files: [] }, [], () => Promise.resolve()),
+    { path: logPath, recordReceipt: false }).catch((cause: unknown) => cause);
+    const row = (await readFile(logPath, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { tool: string; arguments: string[]; stderrTail: string })
+      .find(item => item.arguments.includes("create"))!;
+    assert.deepEqual([row.tool, row.arguments.at(-2), row.arguments.at(-1), row.arguments[row.arguments.indexOf("--name") + 1]],
+      [wsl ? "wsl.exe" : "docker", image, "[redacted]", name]);
+    for (const flag of ["--entrypoint", "--publish", "--stop-timeout", "--env"]) assert.equal(row.arguments[row.arguments.indexOf(flag) + 1], "[redacted]");
+    assert.equal(row.arguments[row.arguments.lastIndexOf("--env") + 1], "[redacted]");
+    assert.ok(error instanceof Error);
+    if (throws) {
+      assert.ok(error.cause instanceof OutsideCommandFailure && error.cause.message.startsWith("docker failed."));
+      assert.ok(error.cause.cause instanceof Error);
+      const expected = "bad argument at [redacted]: 16, 60, 127.0.0.1:2455:2455, [redacted] and [redacted]: [redacted]";
+      assert.equal(error.cause.cause.message, expected);
+      assert.equal(row.stderrTail, expected);
+    }
+    else {
+      const shown = value === "1" ? "[redacted]6, 60, [redacted]27.0.0.[redacted]:2455:2455" : "16, 60, 127.0.0.1:2455:2455";
+      const expected = `bad argument at [redacted]: ${shown}, [redacted] and [redacted]: [redacted]`;
+      assert.equal(row.stderrTail, expected);
+      assert.equal(error.message, `Could not create container ${name}: ${expected}`);
+    }
+  };
+  await context.test("a plain private argument stays out of logs and errors", () => check(0, "fixture-private-argument"));
+  await context.test("a one-character private argument keeps the image and name readable", () => check(1, "1"));
+  await context.test("private values are redacted before trimming with public Docker diagnostics intact", () => check(2, " padded value \n", true));
+  await context.test("a thrown Docker failure preserves its already-redacted cause", () => check(3, "docker", false, true));
+  await context.test("a private logs argument keeps the redacted Docker diagnostic", () => check(4, "logs"));
+});
 
 void test("a local hang names the tool, ceiling and elapsed time", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
   for (const stop of ["local", "step", "caller"] as const) {
