@@ -63,7 +63,7 @@ function chain(rows: readonly SavedLink[], start: SavedLink): SavedLink[] | unde
   while (next?.successor) {
     if (steps.includes(next)) return undefined;
     steps.push(next);
-    const successor = next.successor;
+    const successor: Identity = next.successor;
     next = rows.find(row => row.successor !== null && sameIdentity(row.predecessor, successor));
   }
   return steps;
