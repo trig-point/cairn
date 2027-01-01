@@ -554,31 +554,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     || !balancers.every((kind) => MODEL_BALANCER_IDS.includes(kind))) return "Gateway agent kinds are missing or invalid; rerun install.";
   const unpinned = buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort);
   if (unpinned === undefined) return "Model gateway settings are invalid; nothing was changed.";
-  if (balancers.includes("gemini") && !await cliproxyDebugSafe()) {
-    const { CLIPROXY_DEBUG_REFUSAL } = await import("@cairn/host-service/cliproxy-management");
-    return CLIPROXY_DEBUG_REFUSAL;
-  }
-  await installWait(inputs, "checking gateway Docker engine", inputs.clock ?? admissionClock, async () => {
-    const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
-    const signal = inputs.signal === undefined ? ceiling : AbortSignal.any([inputs.signal, ceiling]);
-    const reading = await inputs.adapter.inspectEngine?.(inputs.record.modelGateway, signal).catch((error: unknown) => {
-      inputs.signal?.throwIfAborted();
-      return { kind: "unavailable" as const, cause: error };
-    });
-    // Adoption can add IDs to the record, so probe the original record first.
-    const before = inputs.record.modelGateway;
-    const adopted = await adoptUnrecordedContainers(inputs, unpinned);
-    try {
-      const first = before === undefined ? {
-        resources: [], publicCaPath: unpinned.publicCaPath, balancers, unfinished: balancers,
-      } : undefined;
-      await saveGatewayEngine(inputs.record, reading, inputs.persist, first, adopted);
-    } catch (error) {
-      if (before === undefined) delete inputs.record.modelGateway;
-      else inputs.record.modelGateway = before;
-      throw error;
-    }
-  });
+  await prepareGatewayEngine(inputs, unpinned);
   let plan: ModelGatewayPlan = unpinned;
   const removing = await beginGeminiRemoval(inputs, unpinned);
   const preflight = await installWait(inputs, "checking gateway Docker resources", inputs.clock ?? admissionClock, async () => {
@@ -611,6 +587,31 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   if (removalProblem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
   if (removalProblem === undefined) (inputs.askForSignIn ? printSignInOutcome : printGatewaysRunning)(inputs, plan, preflight);
   return removalProblem;
+}
+
+async function prepareGatewayEngine(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan): Promise<void> {
+  if (plan.balancers.includes("gemini") && !await cliproxyDebugSafe()) return;
+  await installWait(inputs, "checking gateway Docker engine", inputs.clock ?? admissionClock, async () => {
+    const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
+    const signal = inputs.signal === undefined ? ceiling : AbortSignal.any([inputs.signal, ceiling]);
+    const reading = await inputs.adapter.inspectEngine?.(inputs.record.modelGateway, signal).catch((error: unknown) => {
+      inputs.signal?.throwIfAborted();
+      return { kind: "unavailable" as const, cause: error };
+    });
+    // Adoption can add IDs to the record, so probe the original record first.
+    const before = inputs.record.modelGateway;
+    const adopted = await adoptUnrecordedContainers(inputs, plan);
+    try {
+      const first = before === undefined ? {
+        resources: [], publicCaPath: plan.publicCaPath, balancers: plan.balancers, unfinished: plan.balancers,
+      } : undefined;
+      await saveGatewayEngine(inputs.record, reading, inputs.persist, first, adopted);
+    } catch (error) {
+      if (before === undefined) delete inputs.record.modelGateway;
+      else inputs.record.modelGateway = before;
+      throw error;
+    }
+  });
 }
 
 /** The last step of every install and login, once this machine's connector is up. It prints a problem and never fails the run that called it. */

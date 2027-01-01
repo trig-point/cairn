@@ -2138,7 +2138,7 @@ void test("an SSH gateway save removes the local engine ID without probing SSH f
     const record = { ...emptyRecord(), modelGateway: { ...fixture.gateway(directory), engineId: "local-engine" } };
     const stopped = new Error("stop after SSH save");
     const adapter = createModelGatewayDockerAdapter("win32", () => assert.fail("unexpected Docker probe"), undefined,
-      undefined, undefined, () => "ssh://owner@example.test");
+      undefined, undefined, () => "ssh://made@up");
     await assert.rejects(engineInstall(adapter, directory, record, () => {
       assert.equal(record.modelGateway.engineId, undefined);
       return Promise.reject(stopped);
