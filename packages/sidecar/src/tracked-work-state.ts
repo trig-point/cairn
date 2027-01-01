@@ -94,7 +94,7 @@ export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence,
   const declared = postMerge === undefined ? [] : postMergeStatusNames(postMerge);
   const final = postMerge?.onVerify ?? postMerge?.onDeploy ?? postMerge?.onMerge;
   const failure = own === undefined ? (latest?.latest.failure === "workflow-multiple-repositories" ? latest : workflow)?.latest.failure ?? null : null;
-  return { repository, workflow, postMerge, declared, waiting: declared.filter((name) => name !== final), failure };
+  return { repository, latest, workflow, postMerge, declared, waiting: declared.filter((name) => name !== final), failure };
 }
 
 export const waitsAfterMerge = (member: Pick<Member, "category" | "workflowStateName">, waiting: readonly string[]): boolean =>

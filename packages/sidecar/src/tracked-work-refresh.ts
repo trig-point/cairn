@@ -28,6 +28,7 @@ import { readCredentialVault, type CredentialVault } from "./credential-vault.ts
 import { keyFileSource, reconcileLinearConnections, settingsPolling } from "./tracked-work-linear-connections.ts";
 import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
+import { moveMergedTickets } from "./tracked-work-merge-moves.ts";
 import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { readRequiredChecks } from "./tracked-work-required-checks.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
@@ -871,6 +872,18 @@ export class TrackedWorkRefresher {
           if (driver !== undefined && stored) {
             cost = addCost(cost, await this.#readLinks(ref, driver, item.itemId, signal, { ids: named, refusal: undefined }));
             if (this.#merges !== undefined) cost = addCost(cost, await this.#readOpenLinks(item, driver, signal, false, named));
+            if (this.#merges !== undefined && driver.readMoveTicket !== undefined && named.size > 0
+              && !signal.aborted && this.#store.moveWorkflowSince(ref) !== null) {
+              const workflowAfter = this.#workflowSequence(item);
+              await this.#readKeel(item, signal);
+              await this.#readWorkflowWithoutPlan(item, signal);
+              const prs = new Set([...this.#mergeGroups(ref)].filter(([, group]) => group.scopes.some(({ memberRef }) => named.has(memberRef.externalId))).map(([key]) => key));
+              await this.#readMerges(ref, driver.refreshIntervalMs, item.itemId, signal, prs);
+              if (await moveMergedTickets({ store: this.#store, item, driver, github: this.#merges, signal, workflowAfter, now: this.#now, named })) {
+                const refreshed = await this.#readMembership(item, signal);
+                if (refreshed !== undefined) cost = addCost(cost, refreshed.cost);
+              }
+            }
           }
           this.#log(ref, membership.outcome, cost, ", started by a webhook signal");
         }
@@ -925,6 +938,7 @@ export class TrackedWorkRefresher {
   async #readItemDetails(item: TrackedItem, membership: Readonly<{ driver: TrackerDriver | undefined; stored: boolean; cost: ReadCost; outcome: string }>,
     signal: AbortSignal, passAt: number, catchUp: boolean): Promise<boolean> {
     const { projectRef: ref, itemId } = item;
+    const workflowAfter = this.#workflowSequence(item);
     const { driver, stored } = membership;
     if (stored) this.#healthy.add(ref.connectionId);
     let spent = driver !== undefined && stored ? addCost(membership.cost, await this.#readLinks(ref, driver, itemId, signal,
@@ -942,7 +956,14 @@ export class TrackedWorkRefresher {
     await this.#readClosedStatuses(item, signal, passAt, catchUp, pending);
     await this.#readWorkflowWithoutPlan(item, signal);
     this.#log(ref, membership.outcome, addCost(spent, await this.#readWorkflowTeams(item, driver, signal)));
+    if (await moveMergedTickets({ store: this.#store, item, driver, github: this.#merges, signal, workflowAfter, now: this.#now })) {
+      await this.#readMembership(item, signal);
+    }
     return !pending.retry;
+  }
+
+  #workflowSequence(item: TrackedItem): number {
+    return this.#store.listObservations("workflow", item.projectRef)[0]?.latest.sequence ?? 0;
   }
 
   /**

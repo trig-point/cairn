@@ -79,7 +79,7 @@ void test("ticket moves retain sent and settled outcomes after restart and proje
   const reopened = openStore(path);
   context.after(() => reopened.close());
   assert.deepEqual(reopened.ticketMoveState(move), move.state);
-  const settled = { kind: "settled", outcome: "target" } as const;
+  const settled = { kind: "settled", outcome: "target", targetId: move.state.targetId } as const;
   assert.equal(reopened.saveTicketMove({ ...move, state: settled }), true);
   reopened.remove(id);
   assert.equal(reopened.saveTicketMove({ ...move, projectId: "new-project" }), false);

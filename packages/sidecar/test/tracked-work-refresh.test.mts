@@ -728,6 +728,170 @@ const planStates = (run: ReturnType<typeof mergeSetup>) => {
   const { selection } = run.page();
   return selection.kind === "project" ? selection.detail.keel?.tasks.map(({ state }) => state) : undefined;
 };
+
+function moveSetup() {
+  const run = mergeSetup({ keelSource: KEEL_SOURCE });
+  const issueId = "900001";
+  const pullRequest = { connectionId: "github-work", externalId: `${KEEL_SOURCE.repository}#49` };
+  const key = { issue: { ...projectRef(), externalId: issueId }, trigger: "merge", pullRequest } as const;
+  const targetId = "waiting";
+  const landedId = "landed";
+  const history = [{ toStateId: landedId, at: Date.parse(MERGED_AT), sourceActor: { type: "integration", subType: "github" } }];
+  const statuses = [{ id: targetId, name: "Queued for release", type: "completed" }];
+  const write = { attempts: [] as string[], current: landedId, error: false, left: false };
+  const driver = {
+    readMoveTicket: async () => write.left ? { kind: "left" as const } : { kind: "read" as const, state: { id: write.current, category: "completed" as const }, history, statuses },
+    writeMoveTicket: async (_issue: string, target: string) => {
+      assert.equal(run.store.ticketMoveState(key)?.kind, "sent");
+      write.attempts.push(target);
+      if (write.error) return { kind: "failed" as const, reason: "status-rejected" };
+      write.current = target;
+      return { kind: "accepted" as const };
+    },
+  };
+  Object.assign(run.driver, driver);
+  const workflow = (postMerge: string | null) => {
+    const reply = keelReply(blob()) as { data: { repository: Record<string, unknown> } };
+    Object.assign(reply.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: postMerge === null ? null : blob(postMerge) });
+    run.keel.reply = () => Response.json(reply);
+  };
+  workflow('{"version":1,"postMerge":{"onMerge":"Queued for release"}}');
+  run.link(issueId, [pullRequest.externalId]);
+  run.link("900002", [], X, "started");
+  const enable = () => run.pass((Date.parse(MERGED_AT) - NOW.getTime()) / MINUTE - 1);
+  const merge = () => run.states.set(pullRequest.externalId, "merged");
+  const sent = () => run.store.saveTicketMove({ ...key, projectId: projectRef().externalId, ticketKey: "CAI-900001",
+    mergedAt: new Date(MERGED_AT).toISOString(), revision: "a".repeat(40),
+    state: { kind: "sent", targetId, sourceAt: Date.parse(MERGED_AT), failure: null } });
+  return { ...run, key, targetId, landedId, history, statuses, write, workflow, enable, merge, sent, writer: driver };
+}
+
+void test("a merge moves its ticket once while another ticket is open and mirroring is off", async () => {
+  const run = moveSetup();
+  await run.enable();
+  run.merge();
+  await run.pass(0);
+  assert.deepEqual(run.write.attempts, [run.targetId]);
+  assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "target", targetId: run.targetId });
+  run.write.current = run.landedId;
+  await run.pass(15);
+  assert.deepEqual(run.write.attempts, [run.targetId]);
+});
+
+void test("an absent or unreadable workflow cannot move a ticket, even after a good read", async () => {
+  const run = moveSetup();
+  await run.enable();
+  run.merge();
+  run.workflow("bad JSON");
+  await run.pass(0);
+  assert.deepEqual(run.write.attempts, []);
+  assert.ok(run.store.moveWorkflowSince(projectRef()));
+  run.workflow(null);
+  await run.pass(15);
+  assert.deepEqual(run.write.attempts, []);
+  assert.equal(run.store.moveWorkflowSince(projectRef()), null);
+});
+
+void test("a refused ticket move stays visible and retries from fresh evidence", async () => {
+  const run = moveSetup();
+  await run.enable();
+  run.merge();
+  run.write.error = true;
+  await run.pass(0);
+  assert.deepEqual(run.store.projectTicketMoves(projectRef()), [{
+    ticketKey: "CAI-900001", state: { kind: "sent", targetId: run.targetId, sourceAt: Date.parse(MERGED_AT), failure: "status-rejected" },
+  }]);
+  run.write.error = false;
+  await run.pass(15);
+  assert.deepEqual(run.write.attempts, [run.targetId, run.targetId]);
+});
+
+void test("a fresh read leaves a ticket that moved to a different project", async () => {
+  const run = moveSetup();
+  await run.enable();
+  run.merge();
+  run.write.left = true;
+  await run.pass(0);
+  assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "left" });
+  assert.deepEqual(run.write.attempts, []);
+});
+
+void test("two merged pull requests keep separate decisions and one status write", async () => {
+  const run = moveSetup();
+  const pullRequest = { ...run.key.pullRequest, externalId: `${KEEL_SOURCE.repository}#50` };
+  run.members[0]!.prs.push(pullRequest.externalId);
+  await run.enable();
+  run.merge();
+  run.states.set(pullRequest.externalId, "merged");
+  await run.pass(0);
+  assert.equal(run.store.ticketMoveState(run.key)?.kind, "settled");
+  assert.equal(run.store.ticketMoveState({ ...run.key, pullRequest })?.kind, "settled");
+  assert.deepEqual(run.write.attempts, [run.targetId]);
+});
+
+void test("a webhook reads the named merged pull request and moves its ticket", async () => {
+  const run = moveSetup();
+  await run.enable();
+  run.merge();
+  run.delayReply(NOW.getTime() - Date.parse(MERGED_AT) + MINUTE);
+  const { signals, signal, waiting } = signalStore(() => NOW);
+  signal(projectRef().externalId, [run.key.issue.externalId]);
+  run.refresher.readSignals(signals);
+  run.fireDue(1);
+  await run.refresher.idle();
+  assert.deepEqual(waiting(), []);
+  assert.deepEqual(run.write.attempts, [run.targetId]);
+});
+
+for (const landed of [false, true]) {
+  void test(`recovery after the sent checkpoint with the write ${landed ? "applied" : "missing"}`, async () => {
+    const run = moveSetup();
+    await run.enable();
+    run.merge();
+    assert.equal(run.sent(), true);
+    if (landed) run.write.current = run.targetId;
+    await run.pass(0);
+    assert.deepEqual(run.write.attempts, landed ? [] : [run.targetId]);
+    assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "target", targetId: run.targetId });
+  });
+}
+
+void test("missing GitHub history waits silently and then settles as unknown", async () => {
+  const run = moveSetup();
+  await run.enable();
+  run.merge();
+  run.history.length = 0;
+  await run.pass(0);
+  assert.equal(run.store.ticketMoveState(run.key)?.kind, "pending");
+  assert.equal(run.store.hasPendingTicketMoves(projectRef()), true);
+  await run.pass(30);
+  assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "cannot-tell" });
+  assert.deepEqual(run.write.attempts, []);
+});
+
+void test("stopping during a ticket write waits for the send to finish", async () => {
+  const run = moveSetup();
+  await run.enable();
+  run.merge();
+  const sending = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const order: string[] = [];
+  Object.assign(run.driver, { writeMoveTicket: async (issue: string, target: string) => {
+    sending.resolve();
+    await finish.promise;
+    const written = await run.writer.writeMoveTicket(issue, target);
+    order.push("write finished");
+    return written;
+  } });
+  const pass = run.pass(0);
+  await Promise.race([sending.promise, pass.then(() => assert.fail("pass ended without starting the write"))]);
+  const stop = run.refresher.stop().then(() => order.push("stop finished"));
+  finish.resolve();
+  await stop;
+  await pass;
+  assert.deepEqual(order, ["write finished", "stop finished"]);
+  assert.equal(run.store.ticketMoveState(run.key)?.kind, "accepted");
+});
 const cairnPr = (number: number) => `trig-point/cairn#${number}`;
 
 /** A commit's rollup with one status in the given state. */

@@ -8,6 +8,8 @@ import { TrackerDriverRegistry } from "../src/tracked-work-drivers.ts";
 import { LinearDriver, type LinearDriverConnection } from "../src/tracked-work-linear.ts";
 import { connectionPolicy, keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
+import { stageItemMirror } from "../src/tracked-work-mirror.ts";
+import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 import { PROJECT_UUID, fakeLinear, issue, type Call, type MirrorSource, type Source } from "./tracked-work-linear-fake.mts";
@@ -79,6 +81,26 @@ void test("CAI-5795: a pass writes the mapped status and one update, and reads b
   assert.equal((lab.mirror.project as { status: { id: string } }).status.id, "status-started");
   assert.deepEqual(lab.mirror.updates, [{ id: lab.row().clientId, body: "State: In progress\nNext step: CAI-a\nNot stale", project: { id: PROJECT_UUID } }]);
   assert.equal("health" in (lab.calls.find((call) => call.name === "MirrorCreateUpdate")!.variables.input as object), false, "a project with no health leaves it to Linear");
+});
+
+void test("a pending ticket move keeps a project from being mirrored as done", () => {
+  const lab = mirrorLab();
+  const item = lab.store.item(lab.itemId)!;
+  const at = new Date(START).toISOString();
+  lab.store.recordMoveWorkflow(item.projectRef, new Date(START - 1).toISOString());
+  const move = { issue: { ...item.projectRef, externalId: "issue" }, trigger: "merge",
+    pullRequest: { connectionId: "github-work", externalId: "example/project#1" }, ticketKey: "EXAMPLE-1", projectId: item.projectRef.externalId,
+    mergedAt: at, revision: "1234567", state: { kind: "pending", since: START, failure: null } } as const;
+  lab.store.saveTicketMove(move);
+  const stage = () => stageItemMirror(lab.store, { projects: [item.projectRef.externalId], statuses: { done: "status-landed" } }, {
+    item, evidence: loadItemEvidence(lab.store, item), evaluatedAt: START,
+    policy: { refreshIntervalMs: { project: INTERVAL_MS, membership: INTERVAL_MS }, reviewStates: new Map() },
+  }, "done");
+  stage();
+  assert.equal(lab.store.mirrorRow(lab.itemId), undefined);
+  lab.store.saveTicketMove({ ...move, state: { kind: "settled", outcome: "left" } });
+  stage();
+  assert.equal(lab.row().desired.state, "done");
 });
 
 void test("CAI-5795: an interrupted mirror is recovered on the next run, after the status write and after a lost create reply, with one update", async () => {
