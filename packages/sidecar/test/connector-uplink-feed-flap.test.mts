@@ -54,8 +54,8 @@ const HELLO = {
   daemonProtocolVersion: 20,
 };
 
-function sendFeedStatus(socket: UplinkSocket, status: "feed-available" | "feed-unavailable"): void {
-  socket.send(JSON.stringify({ type: "connector.feed.status", status }));
+function sendFeedStatus(socket: UplinkSocket, status: "feed-available" | "feed-unavailable", reason?: string): void {
+  socket.send(JSON.stringify({ type: "connector.feed.status", status, reason }));
 }
 
 function withFeedOutages(run: (fixture: {
@@ -162,10 +162,13 @@ void test("one daemon feed failure invalidates the roster without showing an out
     sendFreshRoster(socket);
     assert.notEqual(consumer.rosterGenerationFor(CREDENTIAL.nodeId), undefined);
     assert.equal(offline().length, 0, "a recovered daemon feed failure must not publish an offline frame");
-    sendFeedStatus(socket, "feed-unavailable");
+    sendFeedStatus(socket, "feed-unavailable", "first read failed");
     assert.equal(offline().length, 0);
-    sendFeedStatus(socket, "feed-unavailable");
+    sendFeedStatus(socket, "feed-unavailable", "retry failed");
     assert.equal(offline().length, 1, "the next failed daemon recovery confirms the outage");
+    assert.partialDeepStrictEqual(offline().at(-1)?.message, { reason: "retry failed" });
+    sendFeedStatus(socket, "feed-unavailable", "daemon stopped");
+    assert.partialDeepStrictEqual(offline().at(-1)?.message, { reason: "daemon stopped" });
   });
 });
 
@@ -197,7 +200,7 @@ void test("a reconnect hello and cached list do not prevent a confirmed offline 
 });
 
 void test("one recovered canonical control close does not show host-unreachable", async (context) => {
-  await withFeedOutages(({ redial, corpusStatuses }) => {
+  await withFeedOutages(({ redial, corpusStatuses, browserStatuses }) => {
     const corpusWarnings = () => corpusStatuses().filter(({ message }) => message.corpusHost?.state === "host-unreachable");
     context.mock.timers.enable({ apis: ["setTimeout"] });
     try {
@@ -205,18 +208,21 @@ void test("one recovered canonical control close does not show host-unreachable"
       sendFreshRoster(socket);
       const previousWarnings = corpusWarnings().length;
       assert.ok(previousWarnings > 0, "the observer received the initial canonical-host warning");
+      const beforeClose = browserStatuses().length;
       socket.terminate();
+      assert.equal(browserStatuses().length - beforeClose, 1, "the canonical machine receives one close status");
       const replacement = redial();
       sendFreshRoster(replacement);
       assert.equal(corpusWarnings().length, previousWarnings, "a recovered control close must not warn that the corpus host is unreachable");
       replacement.terminate();
-      const unconfirmed = redial();
       context.mock.timers.tick(MACHINE_RECOVERY_MS - 1);
       assert.equal(corpusWarnings().length, previousWarnings);
       context.mock.timers.tick(1);
-      assert.equal(corpusWarnings().length, previousWarnings + 1, "a hello without a roster does not clear the corpus warning");
-      sendFreshRoster(unconfirmed);
-      assert.equal(corpusStatuses().at(-1)?.message.corpusHost, null);
+      assert.equal(corpusWarnings().length, previousWarnings + 1);
+      const returning = redial();
+      sendFeedStatus(returning, "feed-available");
+      assert.equal(corpusStatuses().at(-1)?.message.corpusHost, null, "the control leg clears the corpus warning before the roster arrives");
+      returning.send(JSON.stringify({ type: "connector.feed", event: AGENT_LIST_EVENT }));
     } finally {
       context.mock.timers.reset();
     }

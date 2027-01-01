@@ -10,6 +10,8 @@ import {
   PROTOCOL_VERSION_MAX,
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN,
   PROTOCOL_VERSION_MIN,
+  SIDECAR_AUTH_SUBPROTOCOL,
+  SIDECAR_TOKEN_SUBPROTOCOL_PREFIX,
   LEASE_RENEW_CAPABILITY,
   type ServerMessage,
   type GlossaryDefinitionMessage,
@@ -63,6 +65,7 @@ import { TEST_OPERATOR_ACCESS,
   closeTestSidecar,
   closeWebSocket,
   openLocalPage,
+  openWebSocket,
   sidecarConfig,
   startHandshakeTestSidecar,
   TEST_HANG_CEILING_MILLISECONDS,
@@ -1827,6 +1830,33 @@ void test("a browser start says it is from the web and names its ticket beside t
   assert.deepEqual(seen, [[false, "CAI-1", { via: "web", ticket: "CAI-1" }], [false, undefined, { via: "web", ticket: undefined }]]);
 });
 
+void test("the readiness socket sees loss while a signed-in page holds and reconciles rows", async () => {
+  const { source, sidecar } = await startRouterFixture();
+  const page = await connectClient(sidecar, "page");
+  const cli = await openWebSocket(sidecar, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(VALID_TOKEN).toString("base64url")]);
+  await runClientHello(cli, { requestId: "cli", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [], timeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS });
+  const ended = rawAgent({ terminal_id: "ended", pane_id: "ended-pane", agent_session: null });
+  const changed = rawAgent({ agent_status: "working" });
+  const joined = rawAgent({ terminal_id: "joined", pane_id: "joined-pane", agent_session: null });
+  source.open();
+  source.emit({ event: "agent.list", agents: [ended, changed] });
+  source.close("feed lost");
+  const pageFrames = new JsonFrameQueue(page);
+  const cliFrames = new JsonFrameQueue(cli);
+  send(page, { type: "agent.feed.subscribe", requestId: "page-feed" });
+  send(cli, { type: "agent.feed.subscribe", requestId: "cli-feed" });
+  assert.partialDeepStrictEqual(await cliFrames.next(), { type: "agent.feed.status", status: "feed-unavailable" });
+  for (const agent of [ended, changed]) assert.partialDeepStrictEqual(await pageFrames.next(), { type: "agent.state", agentId: agent.terminal_id });
+  assert.partialDeepStrictEqual(await pageFrames.next(), { type: "agent.feed.status", status: "feed-available" });
+  source.open();
+  source.emit({ event: "agent.list", agents: [{ ...changed, agent_status: "blocked" }, joined] });
+  assert.partialDeepStrictEqual(await pageFrames.next(), { type: "agent.gone", agentId: ended.terminal_id });
+  for (const agent of [changed, joined]) assert.partialDeepStrictEqual(await pageFrames.next(), { type: "agent.state", agentId: agent.terminal_id,
+    ...(agent === changed ? { state: "blocked" } : {}) });
+  assert.partialDeepStrictEqual(await pageFrames.next(), { type: "agent.feed.status", rosterComplete: true });
+});
+
 void test("director roles and parents cross the browser socket", async () => {
   const spawnResult = Object.freeze({
     nodeId: "node-router", agentId: "agent", name: "agent", sessionId: "session-router", paneId: "pane-router",
@@ -2877,6 +2907,11 @@ void test("agent inbox refuses peers below protocol 60 before dispatch", { timeo
   }
 });
 
+const emptyHealthFeed = {
+  getFeedStatuses: () => [], latestFeedObservation: () => undefined,
+  displayFeedStatuses: () => [], displayFeedObservation: () => undefined,
+};
+
 void test("Fleet Health separates failed corpus and member feed readings on the operator socket", async () => {
   const consumer = new FeedConsumer([], { heartbeatSilenceMs: 20_000 });
   const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: 20_000 }), () => undefined, {});
@@ -2888,9 +2923,9 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
       list: request => { reads += 1; assert.equal(request.limit, 1); return Promise.resolve(unavailable); },
       read: () => Promise.resolve(unavailable), prefixes: () => Promise.resolve(unavailable), status: () => Promise.resolve(unavailable),
     },
-    feed: { displayFeedStatuses: () => [{ nodeId: "test-member", message: {
+    feed: { ...emptyHealthFeed, getFeedStatuses: () => [{ nodeId: "test-member", message: {
       type: "agent.feed.status", status: "feed-unavailable", unavailable: "never-connected",
-    } }], displayFeedObservation: () => undefined },
+    } }] },
     members: () => ["test-member"], feedTtlMs: 20_000, gateway: () => ({ mode: "own-logins" }),
     gatewayEvidence: () => assert.fail("own-login reading consulted gateway evidence"),
   });
@@ -2959,10 +2994,36 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
   }
 });
 
+void test("Fleet Health shows the page the held reading and the lane the immediate loss", async (context) => {
+  const source = new ScriptedFeedSource();
+  const feed = new FeedConsumer([source], { heartbeatSilenceMs: 20_000 });
+  const controller = new FeedLeaseRouterController(feed, new LeaseRegistry({ ttlMs: 20_000 }), () => undefined, {});
+  const router = new MessageRouter({ dispositions: controller.createDispositionTable(), nodeIdDefault: source.nodeId,
+    readFleetHealth: createFleetHealthReader({ feed, hostNodeId: source.nodeId, members: () => [], feedTtlMs: 20_000,
+      gateway: () => undefined, gatewayEvidence: () => undefined, hasNoAccount: () => false }),
+  });
+  context.after(() => { router.close(); controller.close(); feed.close(); });
+  source.open();
+  source.emit({ event: "agent.list", agents: [] });
+  source.close("feed lost");
+  for (const [identity, state] of [
+    [{ laneNodeId: source.nodeId, laneCredentialCurrent: () => true }, "unavailable"],
+    [{ browserSocket: true, operatorAccess: TEST_OPERATOR_ACCESS }, "live"],
+  ] as const) {
+    const socket = new RouterTestSocket();
+    router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ...identity });
+    socket.emit("message", Buffer.from(JSON.stringify({ type: "fleet.health.get", requestId: "health", version: "1" })), false);
+    await flushRouterDispatch();
+    const reply = parseServerMessage(JSON.parse(socket.sentFrames[0]!));
+    assert.equal(reply.type, "fleet.health.snapshot");
+    assert.equal(reply.readings.find(row => row.kind === "member-feed")?.state, state);
+  }
+});
+
 void test("Gemini in a gateway acknowledgment leaves Fleet Health routes unchanged", async () => {
   let balancers: readonly ("claude" | "codex" | "gemini")[] = ["codex", "claude"];
   const read = createFleetHealthReader({ hasNoAccount: () => false,
-    hostNodeId: "test-host", feed: { displayFeedStatuses: () => [], displayFeedObservation: () => undefined },
+    hostNodeId: "test-host", feed: emptyHealthFeed,
     members: () => [], feedTtlMs: 20_000,
     gateway: () => ({ mode: "gateway", gatewayNodeId: "test-host", relayUrl: "wss://localhost", balancers }),
     gatewayEvidence: () => "waiting", now: () => 110,
@@ -2979,7 +3040,7 @@ void test("Fleet Health expires gateway evidence and discards it on leg replacem
     claude: { reachable: true, observedAt: 95 },
   };
   const read = createFleetHealthReader({ hasNoAccount: () => false,
-    hostNodeId: "test-host", feed: { displayFeedStatuses: () => [], displayFeedObservation: () => undefined },
+    hostNodeId: "test-host", feed: emptyHealthFeed,
     members: () => ["test-member"], feedTtlMs: 20_000, gateway: () => ({ mode: "gateway", gatewayNodeId: "test-gateway", relayUrl: "wss://localhost", balancers: ["claude"] }),
     gatewayEvidence: nodeId => nodeId === "test-member" ? evidence : undefined,
     now: () => now,
@@ -3035,7 +3096,7 @@ void test("drain closes idle connections with 1012, keeps a busy one open until 
 void test("Fleet Health says a reachable gateway has no account, and only then", async () => {
   let reachable = true;
   const read = createFleetHealthReader({
-    hostNodeId: "test-host", feed: { displayFeedStatuses: () => [], displayFeedObservation: () => undefined },
+    hostNodeId: "test-host", feed: emptyHealthFeed,
     members: () => [], feedTtlMs: 20_000, now: () => 100,
     gateway: () => ({ mode: "gateway", gatewayNodeId: "test-gateway", relayUrl: "wss://localhost", balancers: ["claude", "codex"] }),
     gatewayEvidence: () => ({ claude: { reachable, observedAt: 100 }, codex: { reachable, observedAt: 100 } }),

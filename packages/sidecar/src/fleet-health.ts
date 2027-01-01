@@ -18,7 +18,7 @@ type Sources = Readonly<{
   hostNodeId: string;
   corpusNodeId?: string | undefined;
   corpusReader?: CorpusReaderPort | undefined;
-  feed: Pick<FeedConsumer, "displayFeedStatuses" | "displayFeedObservation">;
+  feed: Pick<FeedConsumer, "displayFeedStatuses" | "displayFeedObservation" | "getFeedStatuses" | "latestFeedObservation">;
   members: () => Iterable<string>;
   feedTtlMs: number;
   gateway: () => ConnectorHelloAckFrame["modelGateway"];
@@ -27,13 +27,20 @@ type Sources = Readonly<{
   now?: () => number;
 }>;
 
-export function createFleetHealthReader(sources: Sources): () => Promise<Reading[]> {
+function feedReadings(feed: Sources["feed"], browserDisplay: boolean) {
+  return browserDisplay
+    ? { statuses: feed.displayFeedStatuses(), observedAt: (nodeId: string) => feed.displayFeedObservation(nodeId) }
+    : { statuses: feed.getFeedStatuses(), observedAt: (nodeId: string) => feed.latestFeedObservation(nodeId) };
+}
+
+export function createFleetHealthReader(sources: Sources): (browserDisplay?: boolean) => Promise<Reading[]> {
   const now = sources.now ?? (() => performance.now());
   const probeCorpus = corpusProbe(sources.corpusReader, sources.corpusNodeId, sources.hostNodeId, now);
-  return async () => {
+  return async (browserDisplay = false) => {
     const corpus = await probeCorpus();
     const members = new Set([sources.hostNodeId, ...sources.members()]);
-    const feeds = new Map(sources.feed.displayFeedStatuses().map(({ nodeId, message }) => [nodeId, message]));
+    const { statuses, observedAt } = feedReadings(sources.feed, browserDisplay);
+    const feeds = new Map(statuses.map(({ nodeId, message }) => [nodeId, message]));
     const host: Reading = {
       kind: "host", nodeId: sources.hostNodeId, source: "host-reply",
       state: "live", ageMs: 0, expiresInMs: HOST_TTL_MS,
@@ -50,7 +57,7 @@ export function createFleetHealthReader(sources: Sources): () => Promise<Reading
     for (const nodeId of members) {
       rows.push({
         kind: "member-feed", nodeId, source: "feed-authority",
-        ...feedReading(feeds.get(nodeId), sources.feed.displayFeedObservation(nodeId), now(), sources.feedTtlMs),
+        ...feedReading(feeds.get(nodeId), observedAt(nodeId), now(), sources.feedTtlMs),
       });
       const evidence = gateway?.mode === "gateway" ? sources.gatewayEvidence(nodeId, gateway) : undefined;
       for (const route of routes) {

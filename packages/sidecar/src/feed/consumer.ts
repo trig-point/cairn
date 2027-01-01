@@ -851,6 +851,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   public handleClientMessage(
     message: AgentFeedSubscribeMessage | AgentFeedUnsubscribeMessage,
     listener?: FeedMessageListener,
+    browserDisplay = false,
   ): FeedSubscription | undefined {
     if (message.type === "agent.feed.unsubscribe") {
       this.clientSubscriptions.get(message.requestId)?.();
@@ -861,7 +862,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       throw new Error("agent.feed.subscribe requires a message listener");
     }
     this.clientSubscriptions.get(message.requestId)?.();
-    const subscription = this.subscribe(listener, { browserDisplay: true });
+    const subscription = this.subscribe(listener, { browserDisplay });
     const removeSubscription: FeedSubscription = () => {
       if (this.clientSubscriptions.get(message.requestId) === removeSubscription) {
         this.clientSubscriptions.delete(message.requestId);
@@ -911,11 +912,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   }
 
   /** Publishes each named machine's status again, available or not, once it has been announced. */
-  public restateStatuses(nodeIds: Iterable<string>, includeUnannounced = false): void {
+  public restateStatuses(nodeIds: Iterable<string>, includeUnannounced = false, excludedNodeId?: string): void {
     if (this.closed) {
       return;
     }
     for (const nodeId of nodeIds) {
+      if (nodeId === excludedNodeId) continue;
       const machine = this.machines.get(nodeId);
       if (machine !== undefined && (includeUnannounced || machine.statusAnnounced)) this.publish(this.statusMessage(machine));
     }
@@ -1424,7 +1426,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
 
   public displayControlReachability(nodeId: string): boolean | undefined {
     const loss = this.machines.get(nodeId)?.displayLoss;
-    return loss?.cause === "control" ? loss.kind === "holding" : undefined;
+    return loss?.cause === "control" && loss.kind === "holding" ? true : undefined;
   }
 
   public latestFeedObservation(nodeId: string): number | undefined {
@@ -1544,12 +1546,20 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private observeDisplayLoss(machine: MachineState, reason: string, cause: FeedLossCause): boolean {
     const loss = machine.displayLoss;
     if (loss?.kind === "holding") {
-      if (loss.cause === cause && cause !== "silence") return this.confirmDisplayLoss(machine);
+      if (loss.cause === cause && cause !== "silence") {
+        loss.reason = reason;
+        return this.confirmDisplayLoss(machine);
+      }
       // Silence can concern the same read as the following failure. Keep the original deadline.
       if (cause === "control" || loss.cause === "silence") loss.cause = cause;
       return false;
     }
-    if (loss !== undefined || !machine.rosterComplete) return false;
+    if (loss?.kind === "confirmed") {
+      if (loss.reason === reason && loss.cause === cause) return false;
+      machine.displayLoss = { kind: "confirmed", reason, cause };
+      return true;
+    }
+    if (!machine.rosterComplete) return false;
     const cap = this.options.outageDeadlineMs ?? (2 * DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS
       + DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS);
     const rows = [...machine.agents.values()].flatMap(({ message, paneId, snapshot }) => message === undefined
