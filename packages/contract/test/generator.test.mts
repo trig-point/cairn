@@ -5,7 +5,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { renderGeneratedFiles } from "../scripts/generator.mts";
 import { checkCommandReference, commandReferencePath, renderCommandReference } from "../scripts/command-reference.mts";
-import { CAIRN_COMMANDS } from "../src/command-help.ts";
+import { CAIRN_COMMANDS, CAIRN_COMMANDS_WITHOUT_OPERANDS } from "../src/command-help.ts";
 import { CAIRN_TOOLS } from "../src/tool-help.ts";
 import {
   type WireMessageTable,
@@ -20,6 +20,10 @@ type GeneratedSchema = {
 void test("tool access states the host checks for a director tool and an unrestricted tool", () => {
   assert.equal(CAIRN_TOOLS.director_role_set.access.users, CAIRN_COMMANDS.get("director role set")?.[2][0]);
   assert.equal(CAIRN_TOOLS.repository_forget.access.users, CAIRN_COMMANDS.get("repository forget")?.[2][0]);
+  assert.equal(CAIRN_TOOLS.tracked_work_workflow_setting.access.users, CAIRN_TOOLS.directed_crews_read.access.users);
+  const workflowDetails = CAIRN_COMMANDS.get("tracked-work workflow-setting")?.[4];
+  assert.ok(workflowDetails?.kind === "restriction");
+  assert.ok(CAIRN_TOOLS.tracked_work_workflow_setting.access.restriction.includes(workflowDetails.text));
 });
 
 void test("MCP tool access uses the same restrictions as the corresponding commands", () => {
@@ -98,6 +102,9 @@ void test("the command reference check accepts the generated page and rejects a 
   assert.equal(checkCommandReference(renderCommandReference(withoutCommand), generated), false);
   assert.deepEqual([CAIRN_COMMANDS.get("agent report")?.[0], CAIRN_COMMANDS.get("role-move start")?.[0]],
     ["Agent hooks attempt to pass a status report to the local relay.", "Reports that moving the host or gateways is unavailable."]);
+  assert.deepEqual(CAIRN_COMMANDS.get("tracked-work workflow-setting"), ["Reads or changes a project's post-merge statuses or workflow repository.",
+    "tracked-work-states.md#project-post-merge-settings", ["anyone on this machine"], "host", { kind: "restriction", text: "Requires a tracked project item ID." }]);
+  assert.equal(CAIRN_COMMANDS_WITHOUT_OPERANDS.has("tracked-work workflow-setting"), false);
   const restrictions = [
     ["lane resume", "Muse sessions can resume only on macOS."],
     ["lane pull-request", "A lane names only itself, needs a ticket unless it opened the pull request, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent."],

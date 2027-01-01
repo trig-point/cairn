@@ -76,7 +76,7 @@ function problem(code: RunningTotalsProblemCode, row: string | null, message: st
 }
 
 function stripMarkdown(value: string): string {
-  return value.replaceAll("**", "").replaceAll("__", "").replace(/^`|`$/g, "").replaceAll("\\|", "|").trim();
+  return value.replaceAll("**", "").replace(/^__(.+)__$/u, "$1").replace(/^`|`$/g, "").replaceAll("\\|", "|").trim();
 }
 
 function splitRawCells(line: string): string[] {

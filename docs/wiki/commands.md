@@ -73,6 +73,7 @@ A command can refuse for other reasons and will say why.
 | `cairn pull-request merge` | Checks the ledger and merges one pull request at the given head. | anyone on this machine | any |
 | `cairn tracked-work starts` | Shows recorded agent starts and the may-start answer each one got. | anyone on this machine | any |
 | `cairn tracked-work board-setting` | Shows or changes, on the host, which projects the board covers and its limits. | anyone on this machine | host only |
+| `cairn tracked-work workflow-setting` | Reads or changes a project's post-merge statuses or workflow repository. | anyone on this machine. Requires a tracked project item ID. | host only |
 | `cairn tracked-work clear-merge-observations` | Deletes the stored merge observations from tracked work, with the sidecar stopped. | anyone on this machine | host only |
 | `cairn tracked-work backup` | Copies tracked work, asks and rulings into a new folder, without answer pictures. | anyone on this machine | host only |
 | `cairn tracked-work restore` | Replaces tracked work, asks and rulings from a backup, deleting newer answer pictures. | anyone on this machine | host only |
@@ -231,6 +232,7 @@ The "Who can use it" column describes who can call each tool. Some sessions list
 | `tracked_work_ready_read` | Read the ready tickets that nobody works on | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
 | `tracked_work_set_orchestrator` | Set a tracked project's orchestrator | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any except the Mac host's shared server |
 | `tracked_work_starts_read` | Read the recorded agent starts | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
+| `tracked_work_workflow_setting` | Read or change a project's post-merge setting | director. Only the named director can use this tool. Requires a tracked project item ID. | orchestrator, director, no role, other role | any |
 | `workflow_change` | Hand in a workflow change | any agent on your machines. The caller must be in a registered agent pane. A registered agent can see only its own changes on the machine that submitted them. A registered agent can withdraw only its own changes from the machine that submitted them. | orchestrator, lane, director, no role, other role | any except the Mac host's shared server |
 
 ## Used by Cairn itself

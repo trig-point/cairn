@@ -8,7 +8,7 @@ import type { CheckedDesignDecision, readDesignDecisionsInForce } from "./design
 import type { MergeReason, MergeStopSubject } from "@cairn/contract/lifted-stops";
 import { record, type GitHubMergeReader } from "./tracked-work-github.ts";
 type DesignDecisionReading = { reasons: readonly MergeReason[]; decisionsHash?: string; stillEligible?: () => boolean;
-  designDecisionExcludedFiles?: string[]; designDecisionAdvisories?: string[] };
+  designDecisionExcludedFiles?: string[]; designDecisionAdvisories?: string[]; verificationHash?: string };
 export type PullDesignDecisionReader = (input: Readonly<{ subject: MergeStopSubject; mode: "live" | "cached"; signal: AbortSignal;
   baseTip?: string; titleBodyDigest?: string; pullText?: { title: string; body: string }; warm?: boolean }>) => DesignDecisionReading | Promise<DesignDecisionReading>;
 export const unreadDecision = (cause: string): DesignDecisionReading =>
@@ -80,7 +80,8 @@ function project(reading: PullReading, current: readonly Decision[], head: strin
     } else if (finding?.kind === "against") advisories.push(`${id}: Decision receipt unconfirmed`);
     else if (finding?.kind === "not-sure") advisories.push(`${id}: Design decision reading is inconclusive`);
   }
-  const result = { reasons, designDecisionAdvisories: advisories, designDecisionExcludedFiles: [...reading.excluded] };
+  const result = { reasons, designDecisionAdvisories: advisories, designDecisionExcludedFiles: [...reading.excluded],
+    verificationHash: decisionHash([head, base, textHash, reading]) };
   return Buffer.byteLength(JSON.stringify(result)) <= maxEvidenceBytes ? result : unreadDecision("Design decision evidence is too large");
 }
 export function pullDesignDecisionReader(options: {
@@ -117,7 +118,7 @@ export function pullDesignDecisionReader(options: {
     if (signal.aborted || shutdown.signal.aborted) return unreadDecision("Design decision read was cancelled");
     const current = snapshot();
     if (current === undefined) return unreadDecision("Design decisions could not be read");
-    if (current.decisions.length === 0) return { reasons: [], decisionsHash: current.hash };
+    if (current.decisions.length === 0) return { reasons: [], decisionsHash: current.hash, verificationHash: decisionHash([]) };
     const github = options.github;
     if (!baseTip || !pullText || !titleBodyDigest || !github) return unreadDecision("Pull request text or base could not be read");
     const response = await github.freshSource(subject.repository.split("/")[0]!, signal, warm ? "readiness-background" : "readiness")

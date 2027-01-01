@@ -207,6 +207,7 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 		case "directed-crews": return line(JSON.stringify(result.crews));
 		case "paid-agents": return line(JSON.stringify(result.agents));
 		case "board-setting": return line(JSON.stringify(result.setting));
+		case "workflow-setting": return line(JSON.stringify({current: result.current, previous: result.previous}));
 		case "machines": return line(JSON.stringify(result.machines));
 		case "move-status": return {...line(JSON.stringify(result.reading)),
 			...(result.reading.kind === "damaged" || (result.reading.kind === "journal" && result.reading.recordProblem !== undefined) ? {isError: true as const} : {})};
@@ -265,7 +266,8 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 }
 
 export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) => {
-	const lost = ["board-setting", "directed-crews", "paid-agents", "machines", "move-status"].includes(operation.action) ? "no-answer" : "unconfirmed";
+	const lost = ["board-setting", "directed-crews", "paid-agents", "machines", "move-status"].includes(operation.action)
+		|| (operation.action === "workflow-setting" && operation.value === undefined) ? "no-answer" : "unconfirmed";
 	const answerWith = operation.action === "machines" ? machinesAnswer
 		: operation.action === "move-status" ? moveStatusAnswer
 		: (reply: ServerMessage) => answer(reply, lost);
@@ -1215,7 +1217,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		refuse: code => code === "change-unconfirmed" || code === "host-unreachable" ? reviewModelSettingsUnconfirmed()
 			: reviewModelSettingsToolResult({status: "refused", code: "denied", error: FAILURE[code]}),
 	}, options));
-	const [add, setOrchestrator, , , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
+	const [add, setOrchestrator, , , , , , setBoardSetting, workflowSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("design_decision", {
 		roles: CAIRN_TOOLS.design_decision.listing.roles,
 		title: "Record the operator's design decision",
@@ -1343,6 +1345,12 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"To undo a change, send the values of previous. It is never permission to start, send or merge anything.",
 		inputSchema: setBoardSetting.omit({action: true}),
 	}, change => askHost({action: "set-board-setting", ...change}, {undoable: true}, options));
+	registrar.registerTool("tracked_work_workflow_setting", {
+		roles: CAIRN_TOOLS.tracked_work_workflow_setting.listing.roles,
+		title: "Read or change a project's post-merge setting",
+		description: `Reads or changes the post-merge setting for itemId. ${FOR_WHOM} Omit value to read, use null to clear, or give statuses or a repository. Returns current and previous values.`,
+		inputSchema: workflowSetting.omit({action: true}),
+	}, input => askHost({action: "workflow-setting", ...input}, {undoable: true}, options));
 	registrar.registerTool("account_usage_read", {
 		roles: CAIRN_TOOLS.account_usage_read.listing.roles,
 		title: "Read every account's usage",

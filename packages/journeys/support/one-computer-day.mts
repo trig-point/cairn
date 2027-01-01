@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -8,6 +9,7 @@ import { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER } from "@cairn/contra
 import { AgentPage } from "../pages/agent.mts";
 import { SpawnPage } from "../pages/spawn.mts";
 import { harnessRoot } from "./driver-entry.mts";
+import { captureBrowserPane } from "./install-access.mts";
 import { PRELOAD_SOURCE, fixtureIdentity, preloadEnvironment, startFixtureProxy } from "./install-fixture-identity.mts";
 import { withSwappedSidecar, type SwapOptions } from "./install-sidecar-swap.mts";
 import { loopbackSignIn } from "./loopback-sign-in.mts";
@@ -24,12 +26,15 @@ const KEY_OWNER = "trig-point";
 export type DayActions = Readonly<{
   openPage: () => Promise<void>; saveKey: () => Promise<void>; startAgent: () => Promise<Ask>;
   pullRequest: (startAgent: () => Promise<Ask>, opened: () => void) => Promise<void>;
+  captureFailure?: () => Promise<void>;
 }>;
 
 /** Runs the day in order. The step under way when something throws is the failed one, and the later ones stay untested. */
 export async function runDaySteps(actions: DayActions, secrets: readonly string[] = []): Promise<{ parts: Part[]; failure?: Error }> {
   const parts = dayParts();
-  let step = "page opened", asks = 0;
+  let step = "page opened", asks = 0, agentStarted = false;
+  let capture: Promise<void> | undefined;
+  const captureFailure = () => capture ??= Promise.resolve().then(() => actions.captureFailure?.());
   const mark = (outcome: Part["outcome"]) => {
     const found = parts.find(({ part }) => part === step);
     if (found) found.outcome = outcome;
@@ -37,6 +42,14 @@ export async function runDaySteps(actions: DayActions, secrets: readonly string[
   const passed = (next: string) => {
     mark("passed");
     step = next;
+  };
+  const agentWork = async <Value,>(work: () => Promise<Value>): Promise<Value> => {
+    try { return await work(); }
+    catch (error) {
+      try { await captureFailure(); }
+      catch (captureError) { throw new AggregateError([error, captureError], "Agent failed and its screen could not be saved"); }
+      throw error;
+    }
   };
   try {
     await actions.openPage();
@@ -46,18 +59,24 @@ export async function runDaySteps(actions: DayActions, secrets: readonly string[
     // The repository's and the key's checks and the clone still belong to "GitHub key saved".
     await actions.pullRequest(async () => {
       passed("agent started on the page");
-      const ask = await actions.startAgent();
+      agentStarted = true;
+      const ask = await agentWork(actions.startAgent);
       passed("file changed and committed");
       return (wanted, prompt) => {
         if (++asks === 2) passed("pull request opened");
-        return ask(wanted, prompt);
+        return agentWork(() => ask(wanted, prompt));
       };
     }, () => passed(""));
     return { parts };
   } catch (error) {
     mark("failed");
     const where = step ? `at the step "${step}"` : "after its last step";
-    return { parts, failure: new Error(`The day failed ${where}: ${describe(error, secrets)}`, { cause: error }) };
+    let failure = error;
+    if (agentStarted && capture === undefined) {
+      try { await captureFailure(); }
+      catch (captureError) { failure = new AggregateError([error, captureError], "Agent failed and its screen could not be saved"); }
+    }
+    return { parts, failure: new Error(`The day failed ${where}: ${describe(failure, secrets)}`, { cause: failure }) };
   }
 }
 
@@ -217,14 +236,24 @@ async function keyedDay(day: Day, key: string, secrets: string[], keep: (result:
     const { chromium } = createRequire(join(harnessRoot, "packages", "journeys", "package.json"))("playwright") as typeof import("playwright");
     return withBrowser(() => startFixtureProxy({ upstreamPort: swapped.port, allowedOrigin: origin, assertion: identity.assertion }), () => chromium.launch(), async (proxy, browser) => {
       proxyPort = Number(new URL(proxy.url).port);
-      signal.addEventListener("abort", () => void browser.close(), { once: true });
       const context = await browser.newContext({ serviceWorkers: "block" });
       context.setDefaultTimeout(DAY_CEILING_MS);
       const page = await context.newPage(), agent = new AgentPage(page);
       const settings = () => ({ url: `http://127.0.0.1:${swapped.port}`, origin, assertion: identity.assertion });
       let saved = false;
+      let capture: Promise<void> | undefined;
+      const captureFailure = () => capture ??= captureBrowserPane({ ...process.env,
+        CAIRN_INSTALLED_HERDR_TOOLS: join(homedir(), ".local", "share", "cairn", "tools"),
+        CAIRN_INSTALLED_HERDR_CONFIG_HOME: day.swap.environment.XDG_CONFIG_HOME,
+        CAIRN_INSTALLED_PANES_LOG: join(day.swap.stateDirectory, "panes-one-computer.log") }, { name, kind: "claude" }, undefined, secrets);
+      const onAbort = () => {
+        void captureFailure().catch((error: unknown) => console.error("Agent screen capture failed", error))
+          .finally(() => browser.close()).catch((error: unknown) => console.error("Browser close failed", error));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
       const result = await runRecordedDay({ record: day.record, secrets,
         removeKey: () => removeGitHubKey({ ...settings(), saved, signal: AbortSignal.timeout(60_000) }), actions: {
+        captureFailure,
         openPage: () => loopbackSignIn(context, page, { cookie: `${proxy.cookie.name}=${proxy.cookie.value}`, proxyUrl: proxy.url }, passphrase),
         saveKey: async () => {
           await saveGitHubKey({ ...settings(), key, signal });
@@ -233,16 +262,10 @@ async function keyedDay(day: Day, key: string, secrets: string[], keep: (result:
         startAgent: async () => {
           await new SpawnPage(page, new URL(page.url()).origin).startLane(answers.nodeId, name, true, { directory: folder });
           await agent.showChat();
-          return async (wanted, prompt) => {
-            await agent.sendPrompt(prompt);
-            const said = (text: string) => page.locator('[data-chat-kind="agent"][data-chat-side="left"]').filter({ hasText: text });
-            const reply = said(wanted.done).or(said(wanted.failed)).first();
-            await reply.waitFor();
-            return (await reply.innerText()).includes(wanted.done) ? wanted.done : wanted.failed;
-          };
+          return (wanted, prompt) => agent.askWork(wanted, prompt);
         },
         pullRequest: (startAgent, opened) => runOneComputerPullRequest({ folder, settings: { id: repository, key }, run: commandRunner(workLimit(signal)), cleanup: commandRunner(), startAgent, opened }),
-      } });
+      } }).finally(() => signal.removeEventListener("abort", onAbort));
       keep(result);
       return result;
     });

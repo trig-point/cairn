@@ -10,7 +10,7 @@ import {
 import { readMusePrompt } from "@cairn/contract/fleet";
 
 import { AGENT_MENU_MARKERS, MAX_ACTIVE_LINES_WITHOUT_COMPOSER, QUEUED_MESSAGES_TEXT, RULE_PATTERN,
-  matchAgyDraft, parseAgyScreen, type AgyScreen } from "./agy-screen.ts";
+  matchAgyDraft, matchesWrappedPrompt, parseAgyScreen, type AgyScreen } from "./agy-screen.ts";
 export { GEMINI_TURN_FOOTER, QUEUED_MESSAGES_TEXT } from "./agy-screen.ts";
 
 /** The image prompt the connector typed: the operator's text and the paths it appended. */
@@ -406,7 +406,7 @@ export function promptStandsInLine(
   screen: string,
   promptText: string,
   imagePrompt?: ClaudeImagePrompt,
-  options?: { allowScrolledSuffix?: boolean },
+  options?: { allowScrolledSuffix?: boolean; pathImage?: boolean },
 ): PromptLineState {
   if (kind === "gemini") {
     const agy = parseAgyScreen(screen);
@@ -416,18 +416,24 @@ export function promptStandsInLine(
   const reading = readDeliveryScreen(kind, screen);
   if (reading.state === "empty") return "empty";
   if (reading.state !== "draft") return "unclear";
-  if (kind === "claude" && imagePrompt !== undefined) {
-    return claudeImageDraftHeld(reading.rows, promptText, imagePrompt) ? "held" : "unclear";
-  }
+  const held = comparePromptDraft(kind, reading.rows, promptText, imagePrompt, options?.pathImage === true);
+  return held ? "held" : "unclear";
+}
+
+function comparePromptDraft(kind: "claude" | "codex", rows: readonly string[], promptText: string,
+  imagePrompt: ClaudeImagePrompt | undefined, pathImage: boolean): boolean {
+  if (kind === "claude" && imagePrompt !== undefined) return claudeImageDraftHeld(rows, promptText, imagePrompt);
   const safe = stripControlsForPaste(promptText);
+  if (kind === "codex" && pathImage) {
+    return matchesWrappedPrompt(rows, safe) || rows.join("").trim() === codexPasteMarker(safe);
+  }
   const compactExpected = withoutWhitespace(safe);
-  if (compactExpected.length === 0) return "unclear";
-  const joined = reading.rows.join("\n");
+  if (compactExpected.length === 0) return false;
+  const joined = rows.join("\n");
   const actualWords = normalizePromptWords(joined);
   const expectedWords = normalizePromptWords(safe);
-  if (actualWords === expectedWords || withoutWhitespace(joined) === compactExpected) return "held";
-  if (kind === "codex") return actualWords === codexPasteMarker(safe) ? "held" : "unclear";
-  return matchesClaudePaste(joined.trim(), safe) ? "held" : "unclear";
+  if (actualWords === expectedWords || withoutWhitespace(joined) === compactExpected) return true;
+  return kind === "codex" ? actualWords === codexPasteMarker(safe) : matchesClaudePaste(joined.trim(), safe);
 }
 
 function matchesClaudePaste(trimmed: string, safe: string): boolean {

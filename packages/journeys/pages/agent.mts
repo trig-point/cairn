@@ -1,5 +1,12 @@
 import type { Page } from "playwright";
 
+const ANSWER_CEILING_MS = 45_000;
+type AnswerTimer = (expire: () => void, milliseconds: number) => () => void;
+const answerTimer: AnswerTimer = (expire, milliseconds) => {
+  const timer = setTimeout(expire, milliseconds);
+  return () => clearTimeout(timer);
+};
+
 export class AgentPage {
   private readonly page: Page;
 
@@ -77,11 +84,43 @@ export class AgentPage {
     return this.page.locator(".xterm-rows").innerText();
   }
 
-  async answerQuestion(answer: string): Promise<void> {
+  async answerQuestion(answer: string, options: { timeout?: number } = {}): Promise<void> {
     const question = this.page.getByRole("region", { name: "Question", exact: true });
-    await question.getByRole("textbox", { name: "Answer question", exact: true }).fill(answer);
-    await question.getByRole("button", { name: "Answer", exact: true }).click();
-    await question.waitFor({ state: "detached" });
+    await question.getByRole("textbox", { name: "Answer question", exact: true }).fill(answer, options);
+    await question.getByRole("button", { name: "Answer", exact: true }).click(options);
+    await question.waitFor({ ...options, state: "detached" });
+  }
+
+  async askWork(wanted: { ask: string; done: string; failed: string }, prompt: string, timer: AnswerTimer = answerTimer): Promise<string> {
+    await this.sendPrompt(prompt);
+    const said = (text: string) => this.page.locator('[data-chat-kind="agent"][data-chat-side="left"]').filter({ hasText: text });
+    const reply = said(wanted.done).or(said(wanted.failed)).first();
+    const question = this.page.getByRole("region", { name: "Question", exact: true });
+    await reply.or(question).first().waitFor({ timeout: 0 });
+    if (!await question.isVisible()) throw new Error(`Agent replied without a permission question during ${wanted.ask}`);
+    const waiting = () => `Agent waits for an answer on the page during ${wanted.ask}`;
+    let cancel = () => {}, closing: Promise<void> | undefined;
+    const limit = new Promise<never>((_resolve, reject) => {
+      cancel = timer(() => {
+        closing = this.page.close();
+        void closing.then(() => reject(new Error(waiting())), error => reject(new Error(waiting(), { cause: error })));
+      }, ANSWER_CEILING_MS);
+    });
+    try {
+      await Promise.race([this.answerQuestion("Yes", { timeout: 0 }), limit]);
+    } catch (error) {
+      if (closing !== undefined) {
+        try { await closing; }
+        catch (closeError) { throw new Error(waiting(), { cause: closeError }); }
+        throw new Error(waiting(), { cause: error });
+      }
+      throw error;
+    } finally {
+      cancel();
+    }
+    await reply.or(question).first().waitFor({ timeout: 0 });
+    if (await question.isVisible()) throw new Error(waiting());
+    return (await reply.innerText({ timeout: 0 })).includes(wanted.done) ? wanted.done : wanted.failed;
   }
 
   async rename(name: string): Promise<void> {

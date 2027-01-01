@@ -127,6 +127,7 @@ export const CAIRN_TOOLS = {
   tracked_work_ready_read: { description: "Read the ready tickets that nobody works on", access: connected, listing: directorListing },
   tracked_work_set_orchestrator: { description: "Set a tracked project's orchestrator", access: namedDirectorShared, listing: directorListing },
   tracked_work_starts_read: { description: "Read the recorded agent starts", access: connected, listing: startersListing },
+  tracked_work_workflow_setting: { description: "Read or change a project's post-merge setting", access: { ...namedDirector, restriction: `${namedDirector.restriction} ${commandRestriction("tracked-work workflow-setting")}` }, listing: directorListing },
   workflow_change: { description: "Hand in a workflow change", access: workflow, listing: allAgentListing },
 } satisfies Record<string, ToolReference>;
 

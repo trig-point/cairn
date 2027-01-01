@@ -98,16 +98,16 @@ function leaveOutOfLaunches(database: DatabaseSync, folder: string): void {
 }
 
 /** Why the host keeps a project on its own when its initiative drops it (#leaveInitiative in tracked-work-store.ts). */
-const KEPT_BY_HOST = `(orchestrator_name IS NOT NULL OR keel_source IS NOT NULL OR version > 1 OR item_id IN (
+const KEPT_BY_HOST = (workflow: boolean) => `(orchestrator_name IS NOT NULL OR keel_source IS NOT NULL ${workflow ? "OR json_extract(workflow_override, '$.current') IS NOT NULL" : ""} OR version > 1 OR item_id IN (
     SELECT value FROM json_each((SELECT iif(json_valid(projects), projects, '[]') FROM saved.board_settings ORDER BY sequence DESC LIMIT 1))))`;
 /**
  * Each read of an initiative adds its projects and drops them again. One that the host has a reason to keep stays in the
  * comparison, so its removal counts. Without a reason in the saved row, a person tracked it on its own.
  */
-const PROJECTS_OF_INITIATIVES = `
+const PROJECTS_OF_INITIATIVES = (workflow: boolean) => `
   UPDATE main.tracked_items SET on_own = 0 WHERE initiative_id IS NULL
-    AND item_id IN (SELECT item_id FROM saved.tracked_items WHERE on_own = 0 AND initiative_id IS NOT NULL AND ${KEPT_BY_HOST});
-  ${SIDES.map((side) => `DELETE FROM ${side}.tracked_items WHERE on_own = 0 AND NOT ${KEPT_BY_HOST} AND orchestrator_set_by IS NULL
+    AND item_id IN (SELECT item_id FROM saved.tracked_items WHERE on_own = 0 AND initiative_id IS NOT NULL AND ${KEPT_BY_HOST(workflow)});
+  ${SIDES.map((side) => `DELETE FROM ${side}.tracked_items WHERE on_own = 0 AND NOT ${KEPT_BY_HOST(workflow)} AND orchestrator_set_by IS NULL
     AND json_extract(added_by, '$.kind') = 'initiative'`).join(";\n  ")}`;
 
 /**
@@ -118,5 +118,5 @@ export const LEAVE_OUT: Readonly<Record<"operator-asks" | "director-inbox" | "la
   "operator-asks": leaveOutOfAsks,
   "director-inbox": leaveOutOfInbox,
   "lane-attempts": leaveOutOfLaunches,
-  "tracked-work": (copies) => { copies.exec(PROJECTS_OF_INITIATIVES); },
+  "tracked-work": (copies) => { copies.exec(PROJECTS_OF_INITIATIVES(copies.prepare("SELECT name FROM pragma_table_info('tracked_items') WHERE name = 'workflow_override'").get() !== undefined)); },
 };

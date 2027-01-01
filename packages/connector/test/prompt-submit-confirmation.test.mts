@@ -61,12 +61,16 @@ class ScriptedDaemon implements ActionDaemonRequestClient {
   public readonly calls: DaemonCall[] = [];
   private readonly screens: ScreenStep[];
   public agentKind: string;
+  public geminiSettings = '{"queuedMessages":"queue"}';
   private readonly sessions: string[];
+  private readonly status: string;
 
-  public constructor(agentKind: string, screens: readonly ScreenStep[], sessions: readonly string[] = [SESSION_ID]) {
+  public constructor(agentKind: string, screens: readonly ScreenStep[], sessions: readonly string[] = [SESSION_ID],
+    status = "idle") {
     this.agentKind = agentKind;
     this.screens = [...screens];
     this.sessions = [...sessions];
+    this.status = status;
   }
 
   public request(
@@ -93,9 +97,16 @@ class ScriptedDaemon implements ActionDaemonRequestClient {
       const session = this.sessions.length > 1 ? this.sessions.shift() : this.sessions[0];
       return Promise.resolve({ type: "agent_info", agent: this.agent(session ?? SESSION_ID) });
     }
+    if (method === "pane.process_info") {
+      return Promise.resolve({ type: "pane_process_info", process_info: {
+        foreground_process_group_id: 1, foreground_processes: [{
+          pid: 1, cwd: "/", argv: ["agy", "--settings", this.geminiSettings],
+        }],
+      } });
+    }
     if (method === "pane.read") {
       const pastes = this.calls.filter(call => call.method === "pane.send_text").length;
-      if (pastes > 0 && !this.calls.some(call => call.method === "agent.prompt" || call.method === "pane.send_keys")) {
+      if (this.agentKind === "claude" && pastes > 0 && !this.calls.some(call => call.method === "agent.prompt" || call.method === "pane.send_keys")) {
         const markers = Array.from({ length: pastes }, (_, index) => `[Image #${index + 30}]`).join("");
         return Promise.resolve({ type: "pane_read", read: { text: [RULE, `❯\u00a0${markers}`, RULE].join("\n"), truncated: false } });
       }
@@ -115,6 +126,7 @@ class ScriptedDaemon implements ActionDaemonRequestClient {
   private agent(session: string): Readonly<Record<string, unknown>> {
     return {
       agent: this.agentKind,
+      agent_status: this.status,
       pane_id: PANE_ID,
       terminal_id: "terminal-1",
       agent_session: { agent: this.agentKind, kind: "id", source: `herdr:${this.agentKind}`, value: session },
@@ -208,7 +220,7 @@ type PromptWorld = Readonly<{ daemon: ScriptedDaemon; clock: SteppedClock; frame
 
 function promptWorld(
   daemon: ScriptedDaemon,
-  options: Readonly<{ budgetMs?: number; withImage?: boolean; imagePaths?: readonly string[]; verifySubmission?: true }> = {},
+  options: Readonly<{ budgetMs?: number; withImage?: boolean; imagePaths?: readonly string[]; verifySubmission?: true; text?: string }> = {},
 ): PromptWorld {
   const clock = new SteppedClock();
   const frames: string[] = [];
@@ -222,11 +234,12 @@ function promptWorld(
     isCurrentLink: (candidate) => candidate === link,
     clock: clock.clock,
     timer: clock.timer,
+    platform: "win32",
     promptAttachments: { ...attachmentStore, write: () => Promise.resolve(imagePaths ?? [IMAGE_PATH]), remove: paths => { removed.push(...paths); return Promise.resolve(); } },
   });
   const payload = options.withImage === false
     ? { paneId: PANE_ID, text: PROMPT_TEXT }
-    : { paneId: PANE_ID, text: PROMPT_TEXT, attachments: (options.imagePaths ?? [IMAGE_PATH]).map(() => ({ data: PNG_BASE64 })),
+    : { paneId: PANE_ID, text: options.text ?? PROMPT_TEXT, attachments: (options.imagePaths ?? [IMAGE_PATH]).map(() => ({ data: PNG_BASE64 })),
       ...(options.verifySubmission === true ? { verifySubmission: true as const } : {}) };
   executor.receive({
     type: "connector.action.request",
@@ -434,10 +447,103 @@ void test("another input cannot press Enter between the two image pastes", hang,
   } finally { release.resolve(); await runUntilReply(world); }
 });
 
-void test("an image answer is refused before typing when the agent cannot prove submission", hang, async () => {
-  const world = promptWorld(new ScriptedDaemon("codex", [BEFORE_SCREEN]), { verifySubmission: true });
-  assert.equal((await runUntilReply(world))?.outcome, "refused");
-  assert.equal(world.daemon.methods().includes("agent.prompt"), false);
+void test("idle and working agents receive image answers with their available submission proof", hang, async () => {
+  const path = "C:\\Fixture\\Example User\\.local\\state\\cairn\\prompt-images\\answer.png";
+  const text = "See the picture.\nThen continue.";
+  const scenarios = ["codex", "agy", "muse", "claude"].flatMap(kind => ["idle", "working"].map(status => ({ kind, status })));
+  for (const { kind, status } of scenarios) {
+    const claude = kind === "claude";
+    const keyed = kind === "codex" || kind === "agy";
+    const empty = kind === "codex" ? fixture("codex-0.179.0-empty-ansi") : fixture("agy-1.6.4-empty-ansi");
+    const marker = kind === "codex" ? "›" : ">";
+    const draft = [RULE, ` ${marker} See the picture.`, "  Then continue.", "",
+      "  Attached image: C:\\Fixture\\Example User\\.local\\state\\cairn\\", "  prompt-images\\answer.png", RULE].join("\n");
+    const screens = claude ? [BEFORE_SCREEN, SUBMITTED_SCREEN] : [empty, draft, draft, empty];
+    const daemon = new ScriptedDaemon(kind, screens, [SESSION_ID], status);
+    const world = promptWorld(daemon, {
+      verifySubmission: true,
+      ...(claude ? {} : { imagePaths: [path], text }),
+    });
+    const label = `${kind} ${status}`;
+    const reply = await runUntilReply(world);
+    assert.equal(reply?.outcome, "ok", label);
+    assert.equal(submissionOf(reply), kind === "muse" ? "unconfirmed" : "confirmed", label);
+    assert.equal(daemon.methods().includes("agent.prompt"), !keyed, label);
+    if (keyed) {
+      assert.deepEqual(daemon.calls.filter(call => call.method === "pane.send_keys").map(call => call.params.keys), [["enter"]], label);
+      assert.equal(daemon.calls.find(call => call.method === "pane.send_text")?.params.text,
+        `\u001b[200~${text}\n\nAttached image: ${path}\u001b[201~`, label);
+    } else if (kind === "muse") {
+      assert.equal(daemon.calls.find(call => call.method === "agent.prompt")?.params.text,
+        `${text}\n\nAttached image: ${path}`, label);
+    }
+  }
+});
+
+const PATH_ANSWER = "See this.\nThen continue.";
+const WINDOWS_IMAGE = "C:\\Fixture\\Example User\\answer.png";
+
+function pathAnswerScreens(kind: "codex" | "agy", answerRows = ["See this.", "  Then continue."]) {
+  const marker = kind === "codex" ? "›" : ">";
+  const empty = fixture(kind === "codex" ? "codex-0.179.0-empty-ansi" : "agy-1.6.4-empty-ansi");
+  const [first, ...rest] = answerRows;
+  const draft = [RULE, ` ${marker} ${first}`, ...rest, "", `  Attached image: ${WINDOWS_IMAGE}`, RULE].join("\n");
+  return { empty, draft };
+}
+
+void test("idle Gemini verifies an image answer without reading queue settings", hang, async () => {
+  const { empty, draft } = pathAnswerScreens("agy");
+  for (const settings of ['{"queuedMessages":"steer"}', "{invalid json"]) {
+    const daemon = new ScriptedDaemon("agy", [empty, draft, draft, empty]);
+    daemon.geminiSettings = settings;
+    const world = promptWorld(daemon, { text: PATH_ANSWER, imagePaths: [WINDOWS_IMAGE], verifySubmission: true });
+    assert.equal(submissionOf(await runUntilReply(world)), "confirmed");
+    assert.equal(daemon.methods().includes("pane.process_info"), false);
+    assert.equal(enterPresses(daemon), 1);
+  }
+});
+
+void test("image answers with tabs and spaces at a wrap receive Enter", hang, async () => {
+  for (const kind of ["codex", "agy"] as const) {
+    const { empty, draft } = pathAnswerScreens(kind, ["a.", "  Next    line"]);
+    const daemon = new ScriptedDaemon(kind, [empty, draft, draft, empty]);
+    const world = promptWorld(daemon, { text: "a.  Next\tline", imagePaths: [WINDOWS_IMAGE], verifySubmission: true });
+    assert.equal(submissionOf(await runUntilReply(world)), "confirmed", kind);
+    assert.match(String(daemon.calls.find(call => call.method === "pane.send_text")?.params.text), /a\. {2}Next {4}line/u, kind);
+    assert.equal(enterPresses(daemon), 1, kind);
+  }
+});
+
+void test("held path image drafts block later prompts until the composer clears", hang, async () => {
+  for (const kind of ["codex", "agy"] as const) {
+    const { empty, draft } = pathAnswerScreens(kind);
+    const daemon = new ScriptedDaemon(kind, [empty, draft, draft, draft, draft, draft, draft, empty]);
+    const world = promptWorld(daemon, { text: PATH_ANSWER, imagePaths: [WINDOWS_IMAGE], verifySubmission: true });
+    assert.equal(submissionOf(await runUntilReply(world)), "held", kind);
+    assert.equal((await followUp(world, "report"))?.outcome, "refused", kind);
+    assert.equal(daemon.methods().includes("agent.prompt"), false, kind);
+    assert.equal((await followUp(world, "after clear"))?.outcome, "ok", kind);
+  }
+});
+
+void test("a changed path or a standing draft prevents image answer submission", hang, async () => {
+  for (const kind of ["codex", "agy"] as const) {
+    const { empty, draft } = pathAnswerScreens(kind);
+    const changed = draft.replace("Example User", "ExampleUser");
+    for (const { label, screens, occupied } of [
+      { label: "standing draft", screens: [draft], occupied: true },
+      { label: "changed path", screens: [empty, changed], occupied: false },
+      { label: "changed before key write", screens: [empty, draft, changed], occupied: false },
+    ]) {
+      const daemon = new ScriptedDaemon(kind, screens);
+      const world = promptWorld(daemon, { text: PATH_ANSWER, imagePaths: [WINDOWS_IMAGE], verifySubmission: true });
+      const reply = await runUntilReply(world);
+      const description = `${kind} ${label}`;
+      assert.equal(occupied ? reply?.outcome : submissionOf(reply), occupied ? "refused" : "held", description);
+      assert.equal(daemon.calls.filter(call => call.method === "pane.send_text").length, occupied ? 0 : 1, description);
+      assert.equal(enterPresses(daemon), 0, description);
+    }
+  }
 });
 
 void test("a lost submit gets one Enter after the occupant is checked, and the prompt is typed once", hang, async () => {

@@ -8,7 +8,7 @@ import { dispatchReviewHistoryTool, openReviewHistory, type ReviewToolStore } fr
 import { loadSql } from "./support.mts";
 import { serializeRoundPayload } from "../src/round/payload.ts";
 
-type Seat = { voteWeight?: 1; id: string; status?: string; reason?: string; vote?: string; start?: string; minutes?: number; usage?: object; model?: string };
+type Seat = { voteWeight?: 1; id: string; status?: string; reason?: string; vote?: string; start?: string; minutes?: number; usage?: object; model?: string; askedModel?: string };
 type Round = {
   label?: string; commit?: string; repo?: string; pr?: number; verdict?: string; recordedAt?: string; supersedes?: string | undefined;
   selected?: string[]; seats?: Seat[]; findings?: unknown; neonVotes?: boolean;
@@ -33,8 +33,8 @@ function store(context: TestContext) {
     const { seats = [{ id: "codex", start: noon("2026-12-22") }] } = round;
     const payload = {
       pr: round.pr, roundVerdict: round.verdict, selectedSeatIds: round.selected,
-      census: seats.map(({ id, status = "reviewed", reason, vote, usage, model, voteWeight }) =>
-        ({ seatId: id, voteWeight, outcome: { status, reason, verdict: vote, usage, observedModel: model } })),
+      census: seats.map(({ id, status = "reviewed", reason, vote, usage, model, askedModel, voteWeight }) =>
+        ({ seatId: id, askedModel, voteWeight, outcome: { status, reason, verdict: vote, usage, observedModel: model } })),
       findings: "findings" in round ? round.findings : [],
       neonVotes: round.neonVotes,
     };
@@ -286,6 +286,52 @@ void test("GLM 5.3 and 5.4 are counted apart under their one seat ID, a failure 
     ["glm-gw (glm-5.3)", 2, 1, 1, 0, 0], ["glm-gw (glm-5.4)", 3, 2, 0, 1, 1], ["glm-gw (model not recorded)", 2, 2, 0, 0, 0],
   ]);
   assert.match(markdown, /\| glm-gw \(glm-5\.4\) \| glm-5\.4 \| gateway budget \|.* 1 of 1 assessed \|/u);
+});
+
+void test("the daily seat and token tables group Helium reviews across efforts", (context) => {
+  const { add, report } = store(context);
+  const start = noon("2026-12-22");
+  for (const [id, model] of [["hydrogen-agy", "gemini-helium-medium"], ["review.gemini.high.gemini-helium", "gemini-helium-high"],
+    ["hydrogen-agy", "gemini-4-hydrogen"]] as const) {
+    add({ seats: [{ id, model, start, vote: "SHIP", usage: spent("gateway-budget", 10, 0, 5) }],
+      findings: [{ foundBy: id, assessment: "accepted" }] });
+  }
+  add({ seats: [
+    { id: "hydrogen-agy", model: "gemini-helium-medium", start, vote: "HOLD" },
+    { id: "review.gemini.high.gemini-helium", start, status: "no_output" },
+  ] });
+  const { day, markdown } = report();
+  assert.deepEqual(day.seats.map(({ seat, selected, withoutReview, votes, findings }) =>
+    [seat, selected, withoutReview, votes.ship, votes.hold, findings.accepted]),
+    [["gemini-helium", 3, 0, 2, 1, 2], ["hydrogen-agy", 1, 0, 1, 0, 1]]);
+  assert.match(markdown, /\| gemini-helium \|[^\n]+2 of 2 assessed \|/u);
+  assert.doesNotMatch(markdown, /review\.gemini\.high\.gemini-helium/u);
+});
+
+void test("duplicate Helium reviews prefer HOLD over SHIP and SHIP over an unrecorded verdict", (context) => {
+  const { add, report } = store(context);
+  const pinned = { id: "hydrogen-agy", model: "gemini-helium" };
+  const derived = { id: "review.gemini.high.gemini-helium", vote: "SHIP" };
+  for (const other of [{ ...pinned, vote: "HOLD" }, pinned]) {
+    add({ seats: [other, derived] });
+    add({ seats: [derived, other] });
+  }
+  const [helium] = report().day.seats;
+  assert.equal(helium?.seat, "gemini-helium");
+  assert.deepEqual(helium?.votes, { hold: 2, ship: 2, notRecorded: 0 });
+});
+
+void test("Helium token rows retain the lower bound when a run did not record its model", (context) => {
+  const { add, report } = store(context);
+  const start = noon("2026-12-22");
+  add({ seats: [{ id: "review.gemini.high.gemini-helium", start, model: "gemini-helium-high", usage: spent("gateway-budget", 20, 0, 5) }] });
+  add({ seats: [{ id: "hydrogen-agy", start, askedModel: "gemini-helium", status: "unavailable" }] });
+  const { day, markdown } = report();
+  assert.deepEqual(day.tokens.seats, [
+    { seat: "gemini-helium", model: "gemini-helium", sums: [sum("gateway budget", 20, 0, 5, 1, 0, true)] },
+    { seat: "gemini-helium", model: "not recorded", sums: [sum("not recorded", null, null, null, 0, 1, true)] },
+  ]);
+  assert.match(markdown, /\| gemini-helium \| gemini-helium \| gateway budget \| at least 20 \|/u);
 });
 
 void test("a GLM run without a model name makes the tokens of each GLM row a lower bound", (context) => {

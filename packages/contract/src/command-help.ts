@@ -84,6 +84,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["pull-request merge", ["Checks the ledger and merges one pull request at the given head.", "tracked-work-states.md", ["anyone on this machine"], "any"]],
   ["tracked-work starts", ["Shows recorded agent starts and the may-start answer each one got.", "tracked-work-states.md#recorded-agent-starts", ["anyone on this machine"], "any"]],
   ["tracked-work board-setting", ["Shows or changes, on the host, which projects the board covers and its limits.", "tracked-work-states.md#what-happened-after-each-recorded-step", ["anyone on this machine"], "host"]],
+  ["tracked-work workflow-setting", ["Reads or changes a project's post-merge statuses or workflow repository.", "tracked-work-states.md#project-post-merge-settings", ["anyone on this machine"], "host", { kind: "restriction", text: "Requires a tracked project item ID." }]],
   ["tracked-work clear-merge-observations", ["Deletes the stored merge observations from tracked work, with the sidecar stopped.", "install/reference.md#rollback", ["anyone on this machine"], "host"]],
   ["tracked-work backup", ["Copies tracked work, asks and rulings into a new folder, without answer pictures.", "install/reference.md#rollback", ["anyone on this machine"], "host"]],
   ["tracked-work restore", ["Replaces tracked work, asks and rulings from a backup, deleting newer answer pictures.", "install/reference.md#rollback", ["anyone on this machine"], "host"]],

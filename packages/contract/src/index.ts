@@ -300,7 +300,7 @@ export {
   GITHUB_PULL_REQUEST_PATH, githubRepositoryNameSchema, githubPullRequestRequestSchema, githubPullRequestResponseSchema, githubPullRequestSchema, requestGitHubPullRequest,
   type GitHubLookupRefusal, type GitHubPullRequest, type GitHubPullRequestRequest, type GitHubPullRequestResponse,
   GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS,
-  githubMergeShaSchema, mergeCheckAnswerSchema, mergeCheckJudgmentSchema, pullTitleBodyDigest, type MergeCheckAnswer,
+  githubMergeShaSchema, mergeCheckAnswerSchema, mergeCheckJudgmentSchema, pullTitleBodyDigest, type MergeCheckAnswer, type PullVerification,
 } from "./github-pull-request.ts";
 export {
   GITHUB_COMMIT_PATH, githubCommitRequestSchema, githubCommitResponseSchema, githubCommitSchema, requestGitHubCommit,

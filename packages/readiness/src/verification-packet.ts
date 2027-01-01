@@ -22,6 +22,17 @@ const INCONCLUSIVE_REASONS = [
 export type VerificationSubject = Readonly<{
   repository: string; pullNumber?: number; headSha: string; baseTip: string; targetBranch?: string;
 }>;
+type HostFacts =
+  | Readonly<{ kind: "review_round"; reviewed: string; mergeBase: string; countVersion: number;
+      result: string; runs: readonly Readonly<{ machine: string; runId: string }>[];
+      files: readonly Readonly<{ path: string; readers: readonly string[] }>[] }>
+  | Readonly<{ kind: "test_step"; result: string; checks: readonly Readonly<{
+      name: string; app?: number; answer: string;
+      runs: readonly Readonly<{ id: number; workflow?: number; conclusion?: string }>[] }>[] }>
+  | Readonly<{ kind: "risk_check"; risk: string; panel: string; lines?: number; limit?: number }>
+  | Readonly<{ kind: "repair_check"; result: string; reviewed?: string; machine?: string; receivedAt?: string }>
+  | Readonly<{ kind: "design_decision_check"; result: string; decisionsHash?: string }>;
+
 export type VerificationPayload = Readonly<{
   payloadType: typeof VERIFICATION_PAYLOAD_TYPE;
   stepKind: (typeof VERIFICATION_STEP_KINDS)[number];
@@ -41,6 +52,7 @@ export type VerificationPayload = Readonly<{
   replay: Readonly<{ kind: "command"; argv: readonly string[]; cwd: string; envKeys: readonly string[] }>
     | Readonly<{ kind: "host-lookup"; target: string; id: string }>;
   evidenceDigests: readonly Readonly<{ label: string; digest: string }>[];
+  hostFacts?: HostFacts;
   acknowledgedEvidenceDigest?: string;
 }>;
 
@@ -74,7 +86,19 @@ const schema: JTDSchemaType<VerificationPayload> = {
     },
     evidenceDigests: { elements: { properties: { label: text, digest: text } } },
   },
-  optionalProperties: { acknowledgedEvidenceDigest: text },
+  optionalProperties: { acknowledgedEvidenceDigest: text, hostFacts: {
+    discriminator: "kind", mapping: {
+      review_round: { properties: { reviewed: text, mergeBase: text, countVersion: number, result: text,
+        runs: { elements: { properties: { machine: text, runId: text } } },
+        files: { elements: { properties: { path: text, readers: texts } } } } },
+      test_step: { properties: { result: text, checks: { elements: { properties: {
+        name: text, answer: text, runs: { elements: { properties: { id: number }, optionalProperties: { workflow: number, conclusion: text } } },
+      }, optionalProperties: { app: number } } } } },
+      risk_check: { properties: { risk: text, panel: text }, optionalProperties: { lines: number, limit: number } },
+      repair_check: { properties: { result: text }, optionalProperties: { reviewed: text, machine: text, receivedAt: text } },
+      design_decision_check: { properties: { result: text }, optionalProperties: { decisionsHash: text } },
+    },
+  } },
 };
 const checkShape = new Ajv({ ownProperties: true }).compile(schema);
 type VerificationMintInput = Pick<PacketMintInput, "identities" | "mintedAt" | "observedAt">;
@@ -134,6 +158,8 @@ function parseVerificationPayload(bytes: Uint8Array): VerificationPayload {
   const { replay, ruleVersion, subject, harnessDigest, evidenceDigests, acknowledgedEvidenceDigest } = parsed;
   if (ruleVersion < 1 || (subject.pullNumber !== undefined && subject.pullNumber < 1) ||
     !isDigestRef(harnessDigest) || !evidenceDigests.every(evidence => isDigestRef(evidence.digest)) ||
+    (parsed.hostFacts !== undefined && parsed.hostFacts.kind !== parsed.stepKind) ||
+    (parsed.hostFacts?.kind === "review_round" && !parsed.hostFacts.files.every(({ path }) => repoRelative(path))) ||
     (acknowledgedEvidenceDigest !== undefined &&
       (parsed.stepKind !== "operator_acknowledgement" || !isDigestRef(acknowledgedEvidenceDigest))) ||
     !parsed.scope.excludedPaths.every(repoRelative) ||
