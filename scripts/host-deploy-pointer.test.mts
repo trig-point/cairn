@@ -59,7 +59,7 @@ void test("registration restores the old folder if installing a repair fails", a
   const original = filesystem.renameSync;
   const rename = context.mock.method(filesystem, "renameSync", (...args: Parameters<typeof filesystem.renameSync>) => {
     if (String(args[0]).includes(".install-") && String(args[1]) === folder) throw Object.assign(new Error("replacement blocked"), { code: "EACCES" });
-    return Reflect.apply(original, filesystem, args) as void;
+    return Reflect.apply(original, filesystem, args);
   });
   syncBuiltinESMExports();
   try {
@@ -100,7 +100,7 @@ void test("registration flushes version files before publishing the pointer", as
   const mock = context.mock.method(filesystem, "writeFileSync", (...args: Parameters<typeof writeFileSync>) => {
     const [path, , options] = args;
     if (typeof path === "string" && path.includes(".install-") && typeof options === "object" && options !== null && "flush" in options && options.flush === true) flushed.push(path);
-    return Reflect.apply(original, filesystem, args) as void;
+    return Reflect.apply(original, filesystem, args);
   });
   syncBuiltinESMExports();
   try {
@@ -124,10 +124,10 @@ void test("registration retries a held rename without waiting on real time", asy
       retried.add(destination);
       throw Object.assign(new Error("held"), { code: "EBUSY" });
     }
-    return Reflect.apply(original, filesystem, args) as void;
+    return Reflect.apply(original, filesystem, args);
   });
   // eslint-disable-next-line cairn/no-test-sleep -- The mock records delays and never waits.
-  const pause = context.mock.method(Atomics, "wait", (_array, _index, _value, milliseconds) => { waits.push(milliseconds ?? 0); return "timed-out"; });
+  const pause = context.mock.method(Atomics, "wait", (_array, _index, _value, milliseconds: number | undefined) => { waits.push(milliseconds ?? 0); return "timed-out"; });
   syncBuiltinESMExports();
   try {
     await installRunner(installed, files, bundleHash, process.execPath, () => Promise.resolve());
