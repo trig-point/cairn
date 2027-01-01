@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
-  companyOf, fleetParentRefFromWire, providerCompanies, resolveFleetParentRef, roleForAgentName, stableAgentRef, supportedAgentKindFor,
+  companyOf, fleetParentRefFromWire, parseReviewSeatId, plainName, providerCompanies, resolveFleetParentRef, roleForAgentName, stableAgentRef, supportedAgentKindFor,
   type AgentRole, type GitHubPullRequestResponse, type PullRequestAgentAnswer, type PullRequestAgentRequestMessage, type PullRequestAgentResultMessage,
   type PullRequestAuthorship,
 } from "@cairn/contract";
@@ -72,8 +72,14 @@ type AuthorFamily = ReviewCompany | typeof UNKNOWN_COMPANY | typeof NAMED_AUTHOR
 const UNKNOWN_MODEL = "An author's model company is unknown";
 const reviewCompanies: ReadonlySet<string> = new Set(REVIEW_COMPANIES);
 const isCompany = (value: string): value is ReviewCompany => reviewCompanies.has(value);
+function modelCompany(model: string): ReviewCompany | undefined {
+  const known = companyOf(model);
+  if (known !== undefined) return known;
+  const normalized = plainName(model);
+  return normalized === "grok" ? parseReviewSeatId(normalized)?.company : undefined;
+}
 const storedCompany = (value: string): ReviewCompany | undefined =>
-  value === "muse" ? "meta" : isCompany(value) ? value : companyOf(value);
+  value === "muse" ? "meta" : isCompany(value) ? value : modelCompany(value);
 
 function observedFamilies(agent: Agent["message"] | undefined, savedSession: string | null = null): AuthorFamily[] {
   const session: unknown = savedSession === null ? null : JSON.parse(savedSession);
@@ -81,8 +87,8 @@ function observedFamilies(agent: Agent["message"] | undefined, savedSession: str
   const program = agent?.agentKind ?? supportedAgentKindFor(typeof sessionKind === "string" ? sessionKind : undefined);
   const model = agent?.model;
   const priorModel = agent?.agentSwitch?.launch?.from?.model;
-  const current = model === undefined ? undefined : companyOf(model);
-  const prior = priorModel === undefined ? undefined : companyOf(priorModel);
+  const current = model === undefined ? undefined : modelCompany(model);
+  const prior = priorModel === undefined ? undefined : modelCompany(priorModel);
   const fallback = program === undefined ? undefined : providerCompanies[program];
   const company = current ?? (prior !== undefined && model === undefined ? prior : fallback);
   const uncertain = current === undefined && (model !== undefined || priorModel !== undefined || program === "codex" || program === "muse" || company === undefined)
