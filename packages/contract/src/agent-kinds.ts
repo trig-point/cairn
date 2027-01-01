@@ -90,4 +90,4 @@ export const BUILT_IN_LAUNCH_MODELS = {
 } as const satisfies Record<SupportedAgentKind, readonly string[]>;
 
 /** The aliases `claude --help` documents for `--model`; each resolves to that family's latest. */
-export const CLAUDE_MODEL_ALIASES = ["opus", "sonnet", "haiku"] as const;
+export const CLAUDE_MODEL_ALIASES = ["opus", "fable", "sonnet", "haiku"] as const;

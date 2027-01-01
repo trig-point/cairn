@@ -86,7 +86,7 @@ void test("gateway models have stable companies and new row IDs retain provider,
   assert.equal(typeof companyOf, "function");
   const cases: readonly (readonly [model: string, company: string])[] = [
     ["gpt-6.2-sol", "openai"], ["claude-sonnet-5-6", "anthropic"], ["gemini-4-neon", "google"],
-    ["muse-ember-1.1", "meta"], ["grok-4.7", "xai"], ["mimo-v2.6-pro-rl", "xiaomi"],
+    ["muse-ember-1.1", "meta"], ["grok", "xai"], ["grok-4.7", "xai"], ["mimo-v2.6-pro-rl", "xiaomi"],
     ["ember-1", "ember"], ["ergo-1.0", "ember"], ["qwen3.8-2.4t-a95b", "alibaba"],
     ["deepseek-v4.1-flash-1017", "deepseek"], ["deepseek-v4.1-flash-1214", "deepseek"],
     ["glm-5.3", "zhipu"], ["glm-5.4", "zhipu"], ["kimi-k3.1-pro", "moonshot"], ["minimax-m3.1-flash", "minimax"],
@@ -284,6 +284,11 @@ void test("historical reviewer IDs retain their names, companies and reading rol
     assert.ok(parsed, id);
     assert.deepEqual([parsed.name, parsed.company, parsed.kind === "conventions" ? false : parsed.readsFolder], [name, company, readsFolder], id);
   }
+});
+
+void test("Claude's Fable alias identifies Anthropic with or without its context suffix", () => {
+  assert.equal(companyOf("fable"), "anthropic");
+  assert.equal(companyOf("fable[1m]"), "anthropic");
 });
 
 void test("Grok 5 has fixed versioned identities independent of a model ID", () => {
