@@ -359,7 +359,7 @@ async function wired(t: test.TestContext, over?: {
       agentCliPresence: () => ({ claude: "present" as const }),
     }),
     daemonClient: over?.harness === undefined ? { request: (_node, method) => respond(method) }
-      : harnessTestDaemon(over.harness.close, respond),
+      : harnessTestDaemon(() => over.harness!.close(), respond),
   });
   t.after(async () => { await connector.stop(); await rm(directory, { recursive: true, force: true }); });
   connector.start();
