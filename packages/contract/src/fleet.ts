@@ -129,6 +129,7 @@ export {
   LANE_COPY_REFUSALS,
   isStartRefusalCause,
   startRefusalDisplay,
+  START_REFUSAL_DISPLAY,
   paidConversationCause,
   paidModelCause,
   geminiModelUnlistedCause,

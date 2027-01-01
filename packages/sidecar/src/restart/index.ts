@@ -406,9 +406,9 @@ export class AgentRestartHandler {
       case "operator-required": return this.#operatorRequired(message);
       case "gone": return this.#gone(message);
       case "unavailable": {
-        if (message.type !== "agent.model.restart") return this.#unavailable(message, answer.words);
+        if (message.type !== "agent.model.restart") return this.#unavailable(message, startRefusalDisplay(answer.words));
         const outcome = MODEL_REFUSAL_OUTCOMES.get(answer.words);
-        return outcome === undefined ? this.#unavailable(message, answer.words) : this.#modelResult(message, outcome);
+        return outcome === undefined ? this.#unavailable(message, startRefusalDisplay(answer.words)) : this.#modelResult(message, outcome);
       }
     }
   }

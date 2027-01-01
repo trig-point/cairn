@@ -1467,6 +1467,14 @@ void test("every Gemini gateway refusal reaches the spawn caller as its sentence
       neverOpened ? "gemini-never-opened" : GEMINI_REFUSED_FAILURE, reason);
     assert.equal(harness.dispatcher.actions.at(-1), "pane.close", reason);
   }
+  const harness = spawnHarness();
+  harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "gateway-unreachable", cause: "Update Harborwall to use this agy version." } });
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const response = await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null },
+    { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
+  assert.equal(response.type === "error" ? response.message : response.type, "Update Harborwall to use this agy version.");
+  assert.equal(response.type === "error" ? response.daemonCode : undefined, GEMINI_REFUSED_FAILURE);
 });
 
 void test("Gemini gateway refusal whose pane fails to close omits daemonCode", async () => {

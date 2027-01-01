@@ -659,7 +659,7 @@ const START_REFUSAL_DISPLAY_PAIRS = [
   ["Paid conversation: resume it in Cairn Web", `Paid conversation: resume it in ${PRODUCT_NAME} Web`],
   ["Cairn could not open the paid key's port.", `${PRODUCT_NAME} could not open the paid key's port.`],
 ] as const;
-const START_REFUSAL_DISPLAY: ReadonlyMap<string, string> = new Map(START_REFUSAL_DISPLAY_PAIRS);
+export const START_REFUSAL_DISPLAY: ReadonlyMap<string, string> = new Map(START_REFUSAL_DISPLAY_PAIRS);
 
 export function startRefusalDisplay(cause: string): string {
   return START_REFUSAL_DISPLAY.get(cause) ?? cause;
