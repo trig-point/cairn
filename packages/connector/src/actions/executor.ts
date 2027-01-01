@@ -269,7 +269,7 @@ import type { BalancerAccounts } from "../uplink/claude-accounts.ts";
 import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
 import type { ProviderEndpointsRequest, ProviderEndpointsResult, ProviderKeysRequest, ProviderKeysResult } from "@cairn/contract";
-import { otherProvidersKey } from "@cairn/contract";
+import { GROK_ACCOUNT_NAME, otherProvidersKey } from "@cairn/contract";
 import type { GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
 import type { BalancerKeys } from "../uplink/gateway-provider-keys.ts";
 import type { GatewayKeyIssueActionResult, GatewayKeyStoreActionResult, GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
@@ -2214,6 +2214,7 @@ export class ActionExecutor {
     if (request.op === "list") return await store.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     if (request.op === "remove") return await stores[request.balancer]!.remove!(request.name, signal);
+    if ("name" in request && request.name === GROK_ACCOUNT_NAME) return { status: "unavailable", reason: "name-taken" };
     const wrong = otherProvidersKey(request.balancer, request.key);
     if (wrong !== undefined) return { status: "unavailable", reason: wrong };
     return await store.add(request.key, signal, "name" in request ? request.name : undefined);
@@ -2223,6 +2224,9 @@ export class ActionExecutor {
     accounts: BalancerAccounts, request: ProviderAccountsRequest, entry: PendingAction,
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+    if (request.op === "claim-grok" || "account" in request) {
+      return await this.executeGrokAccounts(accounts.grok, request, signal);
+    }
     const port = accounts[request.balancer];
     if (port === undefined) return { status: "unavailable", reason: "not-in-gateway" };
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
@@ -2242,6 +2246,23 @@ export class ActionExecutor {
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
     if (request.op === "sign-in-code") return await accounts[request.balancer]!.signIn(request, signal);
     return await accounts[request.balancer]!.signIn(request, signal);
+  }
+
+  private async executeGrokAccounts(
+    grok: BalancerAccounts["grok"],
+    request: Extract<ProviderAccountsRequest, { op: "claim-grok" } | { account: string }>,
+    signal: AbortSignal,
+  ): Promise<ProviderAccountsResult> {
+    if (grok === undefined) return { status: "unavailable", reason: "not-in-gateway" };
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
+    if (request.op !== "list" && await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    const store = await grok.open(signal).catch((error: unknown) => {
+      this.onDiagnostic(error instanceof Error ? "Grok account management failed." : "Grok account management failed without an error.");
+      return null;
+    });
+    if (store == null) return { status: "unavailable", reason: store === null ? "read-failed" : "not-in-gateway" };
+    if (request.op === "list") return await store.list(signal);
+    return request.op === "remove" ? await store.remove(request.handle, signal) : await store.claim(signal);
   }
 
   private async executeBalancerEndpoints(

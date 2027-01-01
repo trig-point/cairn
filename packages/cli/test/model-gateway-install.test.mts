@@ -3534,7 +3534,7 @@ void test("a gateway machine's member install adds Gemini when admitted with it 
   } finally { await fixture.close(); }
 });
 
-const GEMINI_WARNING = "Removing Gemini deletes its Google keys, Google account, paid OpenAI keys and endpoints, and every machine's access to Gemini.";
+const GEMINI_WARNING = "Removing Gemini deletes its Google keys, Google account, Grok account, paid OpenAI keys and endpoints, and every machine's access to Gemini.";
 const GEMINI_REMOVED = "Removed the Gemini gateway and its keys.";
 
 void test("taking Gemini out removes its container, volume and record entries and says so", async () => withTemporaryDirectory(async (directory) => {
@@ -3553,8 +3553,8 @@ void test("taking Gemini out removes its container, volume and record entries an
 }));
 
 void test("taking Gemini out names the endpoints it deletes, also with the container stopped", async () => {
-  for (const [names, line] of [[["local", "lab"], "Endpoints and their keys are deleted too: local, lab. Paid OpenAI keys are deleted too: work."],
-    [["not a name"], "Any endpoints and their keys are deleted too. Paid OpenAI keys are deleted too: work."]] as const) {
+  for (const [names, line] of [[["local", "lab"], "Any Grok account is deleted too. Endpoints and their keys are deleted too: local, lab. Paid OpenAI keys are deleted too: work."],
+    [["not a name"], "Any Grok account is deleted too. Any endpoints and their keys are deleted too. Paid OpenAI keys are deleted too: work."]] as const) {
     await withTemporaryDirectory(async (directory) => {
       const { docker, state, output, run } = await geminiGateway(directory);
       const config = JSON.parse(state.config) as { "api-keys": Record<string, unknown> };

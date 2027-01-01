@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_REFUSED, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerSignInEnded,
+  PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_REFUSED, PROVIDER_ACCOUNTS_PATH, SAVE_PROVIDER_KEY, providerAccountsRequestSchema, providerSignInEnded,
   type ProviderAccountsRequest, type ProviderAccountsResult, type ProviderAccountsUnavailable,
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
@@ -41,7 +41,7 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
     // A machine that is away advertises nothing at all.
     if (!capabilities.includes("balancer.accounts")) return unavailable(capabilities.length === 0 ? "unreachable" : "unsupported");
     // A Google paste holds a code: not with transport debug on here, and only to a connector that said it can take it.
-    const signsIn = request.balancer === "gemini" && request.op !== "list" && request.op !== "remove";
+    const signsIn = request.balancer === "gemini" && !["list", "remove", "claim-grok"].includes(request.op);
     if (signsIn && (debugEnabled() || uplink()?.takesGoogleSignIn?.(gatewayNodeId) !== true)) return unavailable("unsafe-link");
     if (!live()) return undefined;
     const outcome = authority().dispatch(
@@ -59,7 +59,7 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
     const result: ProviderAccountsResult = settlement.outcome === "ok" ? settlement.result
       : request.op === "list" || request.op === "sign-in-status" ? unavailable("read-failed") : { status: "unconfirmed" };
     // An unconfirmed add or sign-in may have happened too.
-    if ((result.status === "done" || result.status === "unconfirmed") && request.op !== "rename" && request.op !== "remove") {
+    if ((result.status === "done" || result.status === "unconfirmed") && !["rename", "remove", "claim-grok"].includes(request.op)) {
       onAccountsAdded(request.balancer);
     }
     return result;
@@ -156,6 +156,7 @@ export function createProviderAccountsHandler(
     // "usage" is the host's own read for usage.get; no browser asks for it.
     path: PROVIDER_ACCOUNTS_PATH, schema: providerAccountsRequestSchema.refine((request) => request.op !== "usage" && request.op !== "muse-usage"),
     label: "Provider accounts", dispatch,
+    guardedAction: request => request.op === "claim-grok" ? SAVE_PROVIDER_KEY : undefined,
     poll: { op: "sign-in-status", ended: providerSignInEnded },
   }, verifier, onDiagnostic);
 }

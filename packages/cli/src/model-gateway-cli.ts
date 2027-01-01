@@ -47,6 +47,10 @@ export async function runModelGatewayCli(argumentList: readonly string[], signal
   }
   const adapter = createAdapter(process.platform, environment);
   if (argumentList[1] === "endpoint") return runModelGatewayEndpointCli(argumentList.slice(2), adapter, signal, environment);
+  if (argumentList[1] === "grok") {
+    const { runGrokClaimCommand } = await import("./cliproxy-endpoint-command.ts");
+    return runGrokClaimCommand(argumentList.slice(2), { environment, adapter, signal, print: line => { process.stdout.write(`${line}\n`); } });
+  }
   if (argumentList[1] === "usage") return runModelGatewayUsageCli(argumentList.slice(1), adapter, signal, environment);
   const print = (line: string) => { process.stdout.write(`${line}\n`); };
   if (argumentList[1] === "open" || argumentList[1] === "close") {

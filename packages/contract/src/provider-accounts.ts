@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { geminiListsShape, museUsageReadingSchema } from "./fleet/gemini-usage.ts";
 import { MAX_PROVIDER_USAGE_ACCOUNTS } from "./fleet/provider-account-usage.ts";
+import { GROK_ACCOUNT_NAME } from "./provider-keys.ts";
 
 export const PROVIDER_ACCOUNTS_PATH = "/settings/provider-accounts";
 
@@ -61,7 +62,7 @@ const balancer = z.literal("codex");
 // A Google account has no name of the operator's to change.
 const renamed = z.enum(["claude", "codex"]);
 const either = z.enum(["claude", "codex", "gemini"]);
-export const providerAccountsRequestSchema = z.discriminatedUnion("op", [
+const existingAccountsRequest = z.discriminatedUnion("op", [
   z.strictObject({ balancer: either, op: z.literal("list") }),
   // Counts and states only. The host sends it for usage.get; the browser route refuses it.
   // `limits` permits one question to Google where the last is old enough.
@@ -75,9 +76,19 @@ export const providerAccountsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({ balancer: z.enum(["claude", "gemini"]), op: z.literal("sign-in-code"), attemptId, code: claudeSignInCode }),
   z.strictObject({ balancer, op: z.literal("sign-in-status"), attemptId }),
 ]);
+export const providerAccountsRequestSchema = z.union([
+  existingAccountsRequest,
+  z.strictObject({ balancer: z.literal("gemini"), op: z.literal("list"), account: z.literal(GROK_ACCOUNT_NAME) }),
+  z.strictObject({ balancer: z.literal("gemini"), op: z.literal("remove"), handle, account: z.literal(GROK_ACCOUNT_NAME) }),
+  z.strictObject({ balancer: z.literal("gemini"), op: z.literal("claim-grok") }),
+]);
 export const providerAccountsResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("available"), observedAt: z.iso.datetime(), accounts: z.array(account).max(MAX_PROVIDER_USAGE_ACCOUNTS) }),
   z.strictObject({ status: z.literal("unavailable"), reason }),
+  z.strictObject({ status: z.literal("grok"), handle, accountState: z.enum(["active", "grok-inactive", "grok-not-claimed",
+    "grok-prefix-taken", "grok-guards-unconfirmed"]) }),
+  z.strictObject({ status: z.literal("grok-unavailable"), reason: z.enum(["grok-inactive", "grok-identity-missing",
+    "grok-prefix-taken", "grok-guards-unconfirmed"]) }),
   // A change is "done" only when a later read shows it. An added account is named by its handle.
   z.strictObject({ status: z.literal("done"), handle: handle.optional() }),
   z.strictObject({ status: z.literal("code"), attemptId, url: z.literal(DEVICE_SIGN_IN_URL), code: deviceSignInCode }),

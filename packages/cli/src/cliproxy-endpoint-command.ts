@@ -1,6 +1,7 @@
 import type { ReadStream } from "node:tty";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
+import type { ProviderAccountsResult } from "@cairn/contract";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { CliproxyEndpointRefusal, createCliproxyEndpoints, validateCliproxyEndpoint,
   type CliproxyEndpoint, type CliproxyEndpointChange } from "@cairn/host-service/cliproxy-endpoints";
@@ -25,6 +26,7 @@ const ENDPOINT_USAGE = [
 
 type Command = Readonly<
   | { action: "list" }
+  | { action: "claim-grok" }
   | { action: "add" | "change"; name: string; baseUrl?: string; models?: readonly string[] }
   | { action: "key" | "on" | "off" | "remove"; name: string }>;
 
@@ -66,13 +68,25 @@ export async function runEndpointCommand(args: readonly string[], context: Conte
     context.print(`Usage:\n  ${ENDPOINT_USAGE.join("\n  ")}`);
     return 2;
   }
+  return await run(command, context);
+}
+
+export async function runGrokClaimCommand(args: readonly string[], context: Context): Promise<number> {
+  if (args.length !== 1 || args[0] !== "claim") {
+    context.print("Usage: cairn model-gateway grok claim");
+    return 2;
+  }
+  return await run({ action: "claim-grok" }, context);
+}
+
+async function run(command: Command, context: Context): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
   try {
-    if (command.action !== "list") validateCliproxyEndpoint(command);
+    if ("name" in command) validateCliproxyEndpoint(command);
     exitCode = await locked(command, context);
   } catch (error) {
-    context.print(problemLine(error));
+    context.print(command.action === "claim-grok" ? "Grok account claim failed." : problemLine(error));
   } finally {
     await emitCommandRun("cliproxy-endpoint-command.ts", started, exitCode, context.environment);
   }
@@ -87,7 +101,7 @@ function problemLine(error: unknown): string {
 
 async function locked(command: Command, context: Context): Promise<number> {
   const paths = resolveHostInstallPaths(context.environment, "");
-  const attempt = await tryTakeRunLock(paths.lockPath, "cairn model-gateway endpoint");
+  const attempt = await tryTakeRunLock(paths.lockPath, command.action === "claim-grok" ? "cairn model-gateway grok claim" : "cairn model-gateway endpoint");
   if (attempt.kind !== "held") {
     context.print(attempt.kind === "busy" ? "Model gateway is busy." : "Model gateway lock unavailable.");
     return 1;
@@ -109,8 +123,14 @@ async function locked(command: Command, context: Context): Promise<number> {
     }
     const progress = bindInstallProgress();
     const wait = <T>(step: string, run: () => Promise<T>) => installWait({ progress }, step, admissionClock, run);
-    const endpoints = createCliproxyEndpoints(await wait("checking CLIProxyAPI",
-      () => openInstalledCliproxyManagement(context.adapter, record.modelGateway, context.signal)));
+    const manage = await wait("checking CLIProxyAPI", () => openInstalledCliproxyManagement(context.adapter, record.modelGateway, context.signal));
+    if (command.action === "claim-grok") {
+      const { createCliproxyGrok } = await import("@cairn/host-service/cliproxy-grok");
+      const claim = await wait("claiming Grok account", () => createCliproxyGrok(manage).claim(context.signal));
+      context.print(claimLine(claim));
+      return claim.status === "done" ? 0 : 1;
+    }
+    const endpoints = createCliproxyEndpoints(manage);
     const current = await wait("reading endpoints", () => endpoints.list(context.signal));
     if (command.action === "list") {
       printList(current, context.print);
@@ -126,13 +146,28 @@ async function locked(command: Command, context: Context): Promise<number> {
   }
 }
 
+function claimLine(result: ProviderAccountsResult): string {
+  if (result.status === "done") return "Grok account claimed.";
+  if (result.status === "grok-unavailable") {
+    switch (result.reason) {
+      case "grok-inactive": return "The Grok account is inactive.";
+      case "grok-identity-missing": return "The Grok account has no stable identity.";
+      case "grok-prefix-taken": return "The paid-grok prefix is already in use.";
+      case "grok-guards-unconfirmed": return "Could not confirm the Grok routing guards.";
+    }
+  }
+  if (result.status === "unavailable" && result.reason === "no-login") return "No Grok account found.";
+  if (result.status === "unavailable" && result.reason === "duplicate-account") return "More than one Grok account found.";
+  return "Grok account claim not confirmed.";
+}
+
 function printList(endpoints: readonly CliproxyEndpoint[], print: (line: string) => void): void {
   if (endpoints.length === 0) print("No endpoints.");
   for (const { name, enabled, baseUrl, models } of endpoints) print(`${name}  ${enabled ? "on" : "off"}  ${baseUrl}  ${models.join(", ")}`);
 }
 
 /** The prompt has no time limit, so the write reads the list again after it. */
-async function withKey(command: Exclude<Command, { action: "list" }>, current: readonly CliproxyEndpoint[],
+async function withKey(command: Extract<Command, { name: string }>, current: readonly CliproxyEndpoint[],
   context: Context): Promise<CliproxyEndpointChange> {
   const found = current.find(endpoint => endpoint.name === command.name);
   if (command.action === "add" ? found !== undefined : found === undefined) {
