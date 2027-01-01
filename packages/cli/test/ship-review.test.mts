@@ -92,7 +92,7 @@ void test("ship waits for the panel and returns its exact-head artifacts", posix
   assert.equal((await run(changed, execution)).code, 2);
 });
 
-void test("ship checks a one-company round against the reviewers the panel chose", posix, async context => {
+void test("ship reports a round refused before admission when the only launcher is missing", posix, async context => {
   const root = scratch(context), repo = join(root, "checkout"), prompt = join(root, "focus.md"), artifactRoot = join(root, "artifacts");
   mkdirSync(repo);
   gitIn(repo, ["init", "-q"]);
@@ -108,20 +108,18 @@ void test("ship checks a one-company round against the reviewers the panel chose
   const prior = names.map(name => [name, process.env[name]] as const);
   context.after(() => { for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
   for (const name of names) delete process.env[name];
-  Object.assign(process.env, { HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"), PATH: "/usr/bin:/bin" });
+  const bin = join(root, "empty-bin");
+  mkdirSync(bin);
+  Object.assign(process.env, { HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"), PATH: bin });
   mkdirSync(join(root, "home", ".claude", "projects"), { recursive: true });
-  const execution = { artifactRoot, openAdmission: () => ReviewAdmission.open(admission, {
+  const execution = { artifactRoot, admissionDirectory: admission, openAdmission: () => ReviewAdmission.open(admission, {
     boot: reviewBootIdentity(), wall: () => 100, now: () => 100, inspect: () => "fixture-owner",
   }) };
   const { code, result } = await run(["run", "--expected-head", head, "--request-id", "one-company", "--repo", repo, "--prompt-file", prompt], execution);
   assert.equal(code, 2, JSON.stringify(result));
-  assert.deepEqual([result.ok, result.kind, result.reason], [false, "review", "No reviewer gave a verdict."]);
-  assert.ok(result.envelope.selectedSeatIds.includes("opus"), result.envelope.selectedSeatIds.join(" "));
-  assert.equal(result.envelope.verdictSeatCount, 0);
-  assert.match(result.envelopeHash ?? "", /^[0-9a-f]{64}$/u);
-  assert.deepEqual(result.manifest, JSON.parse(readFileSync(join(result.runDir, "run.json"), "utf8")));
-  assert.deepEqual(Object.keys(result.transcripts ?? {}), result.envelope.selectedSeatIds);
-  assert.ok(result.adapted.inventory.unavailable.length > 0);
+  assert.equal(result.ok, false);
+  assert.match(result.reason ?? "", /No review seat can run.*sonnet: claude launcher is unavailable/su);
+  assert.equal(existsSync(join(artifactRoot, "one-company")), false);
 });
 
 void test("ship reads the sidecar of a stored review whose seat ID contains an underscore", posix, async context => {

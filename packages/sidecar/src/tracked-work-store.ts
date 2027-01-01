@@ -309,13 +309,13 @@ type ObservationRows = Readonly<{
 type CachedObservationRows = Readonly<{ version: number; changes: number; rows: ObservationRows }>;
 
 type TicketMoveKey = Readonly<{ issue: ExternalRef; trigger: "merge"; pullRequest: ExternalRef }>;
-const HISTORY_WAIT_INTERVALS = 2;
-type TicketMoveState =
+export const HISTORY_WAIT_INTERVALS = 2;
+export type TicketMoveState =
   | Readonly<{ kind: "pending"; since: number; failure: string | null }>
   | Readonly<{ kind: "sent" | "accepted"; targetId: string; since: number; sourceAt: number; failure: string | null }>
   | Readonly<{ kind: "settled"; outcome: "target"; targetId: string }>
   | Readonly<{ kind: "settled"; outcome: "left" | "cannot-tell" }>;
-type TicketMove = TicketMoveKey & Readonly<{
+export type TicketMove = TicketMoveKey & Readonly<{
   projectId: string; ticketKey: string; mergedAt: string; revision: string; state: TicketMoveState; addresses?: readonly string[];
 }>;
 

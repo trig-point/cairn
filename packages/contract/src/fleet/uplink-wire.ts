@@ -195,8 +195,12 @@ export const ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION = 59;
 const EXPECTED_REPOSITORY_PROTOCOL_VERSION = 61;
 // Version 62 adds a managed start that reads workspace trust without accepting it.
 const WAITING_START_PROTOCOL_VERSION = 62;
-export const CONNECTOR_PROTOCOL_VERSION = WAITING_START_PROTOCOL_VERSION;
+// Harness end is advertised and routed from protocol 63 onward.
+const HARNESS_END_PROTOCOL_VERSION = WAITING_START_PROTOCOL_VERSION + 1;
+export const CONNECTOR_PROTOCOL_VERSION = HARNESS_END_PROTOCOL_VERSION;
 export function supportsExpectedRepository(version: number): boolean { return version >= EXPECTED_REPOSITORY_PROTOCOL_VERSION; }
+export function supportsWaitingStart(version: number): boolean { return version >= WAITING_START_PROTOCOL_VERSION; }
+export function supportsHarnessEnd(version: number): boolean { return version >= HARNESS_END_PROTOCOL_VERSION; }
 export const CONNECTOR_PROTOCOL_VERSION_MIN = 58;
 /**
  * The build a process reports when it has no release record to read. Kept apart from a connector
@@ -349,8 +353,8 @@ const harnessEndResultSchema = z.discriminatedUnion("kind", [
     survivorCensus: z.enum(["complete", "incomplete"]) }),
 ]);
 export type HarnessEndTarget = Readonly<z.infer<typeof harnessEndTargetSchema>>;
-type HarnessEndPayload = Readonly<z.infer<typeof harnessEndPayloadSchema>>;
-type HarnessEndResult = z.infer<typeof harnessEndResultSchema>;
+export type HarnessEndPayload = Readonly<z.infer<typeof harnessEndPayloadSchema>>;
+export type HarnessEndResult = z.infer<typeof harnessEndResultSchema>;
 
 function parseHarnessEnd<Value>(schema: z.ZodType<Value>, value: unknown): Value {
   const parsed = schema.safeParse(value);

@@ -69,8 +69,7 @@ const NEEDS_PASSWORD: Failure = { code: "validation-failed", message: "Needs the
 const NO_CHECK: Failure = { code: "not-found", message: "No check for this machine" };
 const OTHER_BUILD: Failure = { code: "validation-failed", message: "New build. Click Update again" };
 
-const canCheckReadiness = (run: UpdateRun): boolean => run.state !== "not-started"
-  && !(run.state === "exited" && run.exitCode !== 0) && !(run.state === "ended" && run.reportedBuild !== run.wantedBuild);
+const canCheckReadiness = (run: UpdateRun): boolean => run.expectKinds !== undefined && runEnded(run);
 
 export type MachineUpdates = ReturnType<typeof createMachineUpdates>;
 
@@ -92,13 +91,19 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   const view = (run: UpdateRun): MachineUpdateRun => {
     const result: MachineUpdateRun = { ...runView(run), nodeId: run.nodeId, wantedBuild: run.wantedBuild,
       ...(run.reportedBuild === undefined ? {} : { reportedBuild: run.reportedBuild }) };
-    if (!runEnded(run) || !canCheckReadiness(run)) return result;
     if (run.check?.state === "passed") {
       const presence = options.machineStatus(run.nodeId).agentCliPresence;
       const missing = run.expectKinds?.filter(kind => presence?.[kind as keyof NonNullable<typeof presence>] === "missing") ?? [];
       const reason = missing.length === 0 ? undefined : `${missing.map(kind => kind[0]!.toUpperCase() + kind.slice(1)).join(", ")} ${missing.length === 1 ? "is" : "are"} missing`;
       return { ...result, reportedBuild: run.wantedBuild, check: { state: "passed", ...(reason === undefined ? {} : { reason }) } };
     }
+    if (!runEnded(run)) return result;
+    if (run.expectKinds === undefined && run.check === undefined && run.reportedBuild === run.wantedBuild) {
+      return { ...result, check: { state: "passed" } };
+    }
+    if (!canCheckReadiness(run) || run.state === "not-started" || (run.state === "exited" && run.exitCode !== 0)
+      || (run.state === "ended" && run.reportedBuild !== run.wantedBuild)) return result;
+    if (run.state === "exited" && run.reportedBuild !== undefined && run.reportedBuild !== run.wantedBuild) return result;
     const status = options.machineStatus(run.nodeId);
     if (status.status !== "feed-available") return { ...result, check: { state: "checking", reason: "Not connected" } };
     let wait = waits.get(run.nodeId);
@@ -110,10 +115,6 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       waits.set(run.nodeId, wait);
     }
     const reason = status.rosterComplete !== true ? "Waiting for agent list" : status.build === run.wantedBuild ? "Saving update" : "Waiting for build";
-    if (status.build !== undefined && status.build !== run.wantedBuild
-      && (run.reportedBuild === run.wantedBuild || (wait.expired && status.rosterComplete === true))) {
-      return { ...result, reportedBuild: status.build };
-    }
     return { ...result, check: { state: "checking", ...(wait.expired ? { reason } : {}) } };
   };
   const isBusy = (run: UpdateRun | undefined): boolean =>
@@ -132,17 +133,17 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
 
   function changed(db: DatabaseSync, nodeId: string): void {
     let run = latestUpdate(db, nodeId);
-    if (run?.expectKinds !== undefined && run.wantedBuild !== options.hostBuild && run.reportedBuild === run.wantedBuild
-      && runEnded(run) && run.close !== "due" && run.check === undefined) {
-      removeUpdates(db, nodeId);
-      run = undefined;
-    }
     if (run !== undefined && runEnded(run) && canCheckReadiness(run) && run.check?.state !== "passed") {
       const check = readyCheck(run);
       if (check !== undefined) {
         run = { ...run, reportedBuild: run.wantedBuild, check };
         saveUpdate(db, run);
       }
+    }
+    if (run?.expectKinds !== undefined && run.wantedBuild !== options.hostBuild && run.reportedBuild === run.wantedBuild
+      && runEnded(run) && run.close !== "due" && run.check?.state !== "passed") {
+      removeUpdates(db, nodeId);
+      run = undefined;
     }
     if (run === undefined || machineUpdateOutcome(view(run)) === "updated") withOutputs(outputs => removeUpdateOutput(outputs, nodeId));
     const currentView = run === undefined ? undefined : JSON.stringify(view(run));
@@ -285,7 +286,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     guarded(undefined, db => {
       const run = latestUpdate(db, nodeId);
       if (run === undefined) return;
-      if (run.reportedBuild !== build && run.reportedBuild !== run.wantedBuild) saveUpdate(db, { ...run, reportedBuild: build });
+      if (run.reportedBuild !== build && machineUpdateOutcome(view(run)) !== "updated") saveUpdate(db, { ...run, reportedBuild: build });
       changed(db, nodeId);
     });
   }

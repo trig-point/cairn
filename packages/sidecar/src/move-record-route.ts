@@ -4,7 +4,7 @@ import { systemRetryClock } from "@cairn/contract/connect-retry";
 import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import { gatewayMoveSourceMachine, isSameMove, readHostStanding, readRecordEntries, readRunningMove, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
 import { heardRemoteMoveProgram, journalMatchesMove, moveProgramReportSchema, programRunSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, readRoleMoveDecision, roleMoveHeldSource, ROLE_MOVE_RUN, saveReceivedMoveEnd, type ProgramRun } from "@cairn/contract/program-run";
-import { isGatewayPrepare, isGatewayTransfer, isMoveReplaced, moveAnswerMessageSchema, movePlanDigest, permitsGatewayStep, readHostMove, readMoveAnswer, readMoveMachines,
+import { isGatewayImageStep, isGatewayPrepare, isMoveReplaced, moveAnswerMessageSchema, movePlanDigest, permitsGatewayStep, readHostMove, readMoveAnswer, readMoveMachines,
   readMoveQuestion, readMoveYes, readSavedMoveView, saveMoveAnswer, writeHostMove, type GatewayStepCall, type MoveQuestion } from "@cairn/contract/host-move";
 import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 import { machineSecretHash, RevocableMachineRegistry } from "./connector-uplink/registry.ts";
@@ -118,7 +118,7 @@ async function stepIsCurrent({ request, action }: GatewayStepCall, nodeId: strin
   if (request.phase === "went-back") return journal.run.direction === "back" && journal.run.recordAt === request.recordAt;
   if (goingBack && action !== "cancel") return false;
   if (request.phase !== "pre-open") return journal.run.recordAt === request.recordAt
-    && (!isGatewayTransfer(request.step) || roleMoveHeldSource(journal.run));
+    && ((request.step !== "pack" && request.step !== "unpack") || roleMoveHeldSource(journal.run));
   const previous = entries.findLast(entry => entry.role === "gateways");
   if (request.number !== (previous?.number ?? 0) + 1) return false;
   return preOpenStepIsCurrent(request, action, journal.run, entries, goingBack, environment);
@@ -135,7 +135,9 @@ async function preOpenStepIsCurrent(request: GatewayStepCall["request"], action:
   return view?.accepted === true && view.runId === run.id && view.at === request.recordAt && yes?.at === view.at
     && Date.parse(view.at) >= Date.parse(run.startedAt)
     && view.plan.role === "gateways" && view.plan.from.nodeId === request.old && view.plan.to.nodeId === request.destination
-    && shown !== undefined && yes.digest === movePlanDigest(view.plan) && yes.digest === movePlanDigest(shown.plan);
+    && shown !== undefined && yes.digest === movePlanDigest(view.plan) && yes.digest === movePlanDigest(shown.plan)
+    && (!isGatewayImageStep(request.step) || (view.plan.customCodexImage === undefined ? request.image === undefined
+      : request.image?.imageId === view.plan.customCodexImage && request.image.planDigest === yes.digest && request.image.receiverKey === view.imageReceiverKey));
 }
 
 async function gatewayStepTurn(asked: MoveQuestion, nodeId: string, environment: ConfigEnvironment, answering: Set<number>): Promise<MoveRecordTurn | undefined> {

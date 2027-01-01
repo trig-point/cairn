@@ -434,12 +434,15 @@ void test("the list of copies gets each pane's folders and whether an agent is i
   }
 });
 
-void test("the connector refuses staged harness end before reaching the daemon", async () => {
+void test("the connector refuses harness end without its dependencies before reaching the daemon", async () => {
   const socket = fakeSocket();
   const connector = connectorOn(socket, [], undefined, { request: () => assert.fail("staged close reached the daemon") });
   try {
     connector.start();
     socket.open();
+    const hello = parseConnectorFrame(socket.sent[0]!);
+    assert.ok(hello.type === "connector.hello");
+    assert.equal(hello.capabilities?.includes("agent.harness.end"), false);
     socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
     socket.receive(serializeFrame({ type: "connector.action.request", requestId: "staged-end", nodeId: CREDENTIAL.nodeId,
       action: "agent.harness.end", budgetMs: 1_000, fence: 0, daemonGeneration: 0,

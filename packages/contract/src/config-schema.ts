@@ -512,6 +512,7 @@ export const configSchemaForHome = (home?: string) => zod
       .object({
         providerUsage: providerUsageSourcesSchema.optional(),
         resetNews: zod.boolean().optional(),
+        resetPosts: zod.unknown().optional(),
         // "local" serves only http://localhost:<port> without a domain or tunnel; absent means "web-address".
         hostMode: zod.enum(HOST_INSTALL_MODES).optional(),
         localPersonCheckWithoutAuthenticator: zod.boolean().optional(),

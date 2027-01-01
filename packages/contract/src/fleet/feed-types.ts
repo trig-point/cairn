@@ -183,7 +183,7 @@ export type FeedSourceLifecycle = Readonly<{
    * undefined, and every record it retains then fails the spawn adapter's generation match.
    */
   open(generation?: number): void;
-  closed(reason: string): void;
+  closed(reason: string, loss?: "control"): void;
   error(error: Error): void;
   inventorySession?(sessionId: string): void;
 }>;

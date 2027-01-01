@@ -164,3 +164,9 @@ The lines above use the numbers from before the plan was sorted by the work on D
 - 2026-12-29 | 13.14 | added | split | Live acceptance for the orchestrator and director guides after install
 - 2026-12-29 | 1.25, 4.20 | removed | operator | Trigger-only tickets belong in Known issues (CAI-7691), not active project plans.
 - 2026-12-29 | 13.14 | dependency | operator | Waits for an installed build carrying #1526 and #1530.
+- 2027-01-01 | 5.26 | added | split | Carry the old agent's lanes, asks and inbox to its successor.
+- 2027-01-01 | 5.27 | added | split | Read the predecessor's saved conversation after handover.
+- 2027-01-01 | 5.28 | added | split | Prove the waiting start in the same folder before changing the old agent.
+- 2027-01-01 | 5.29 | added | split | Retire and close the old agent with proof in its own pull request.
+- 2027-01-01 | 5.30 | added | split | Join the start, handover and close in a recoverable switch.
+- 2027-01-01 | 5.31 | added | operator | Offer Switch harness in the agent's right-click menu.

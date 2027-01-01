@@ -34,7 +34,7 @@ export {
   type RoleMoveRequest, type RoleMoveRunOptions, type RoleMoveRunOutcome, type RoleMoveStepFactory, type RoleMoveStepRegistry,
 } from "./role-move-runner.ts";
 export { askGatewayStep, askReceiverKey, exchangeMoveRecord, remoteRecordCopy } from "./move-record-remote.ts";
-export { readRunningInstall, withMoveInstallLocks } from "./running-install.ts";
+export { MoveInstallBusy, readRunningInstall, withMoveInstallLocks } from "./running-install.ts";
 export { agreedEntry, hostYesPort, waitForYesStep, type ShownPlan, type YesClock, type YesPort } from "./move-yes.ts";
 export { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 export { serviceName, servicePathLead } from "./service.ts";

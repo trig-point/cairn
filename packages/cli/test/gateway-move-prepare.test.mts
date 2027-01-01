@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { createServer, type Server } from "node:net";
@@ -10,17 +10,18 @@ import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { inspect } from "node:util";
 import { test, finishTests } from "./support/shared-test-powershell.mts";
-import { gatewaySourceProbe, preOpenImageItem } from "@cairn/contract/host-move";
+import { gatewaySourceProbe } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
 import { createWindowsConfigWriteOperations, tryTakeRunLock } from "@cairn/host-service";
+import { gatewayTransferRefusal } from "@cairn/host-service/move-pipe-client";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
 import { exportImage, planCustomCodexImage, prepareImages, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
 import { gatewayProbeRefusal, gatewayRoleRefusal, serveGatewayPrepare, sourcePrepareFacts } from "../src/gateway-move-prepare.ts";
-import { GATEWAY_CHECK_HELPERS } from "../src/gateway-move-check-helpers.ts";
+import { GATEWAY_CHECK_HELPERS, withGatewayCheckHelpers } from "../src/gateway-move-check-helpers.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
 import { readHeldGatewayLaunch, readOldGateway, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
@@ -40,7 +41,7 @@ function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Pr
   const signals: (AbortSignal | undefined)[] = [];
   const received: string[] = [];
   const hidden: string[] = [];
-  let helperId: string | undefined;
+  let helperId: string | undefined, trialVolumeOwner: string | undefined;
   const adapter: ModelGatewayDockerAdapter = {
     run: async (argumentsList, _mode, _signal, privacy) => {
       if (privacy !== undefined) hidden.push(...privacy.output.map(index => argumentsList[index]!));
@@ -50,12 +51,16 @@ function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Pr
       const answer = typeof found === "function" ? await found() : found;
       if (line.startsWith("run --detach")) helperId = /cairn\.move=([a-f0-9]+)/u.exec(line)?.[1];
       if (line.startsWith("rm --force")) helperId = undefined;
-      if (!answer?.stderr?.includes("Cannot inspect helper") && line.startsWith("container inspect") && /cairn-move-(?:helper|probe)-/u.test(line)) {
+      if (!answer?.stderr?.includes("Cannot inspect helper") && line.startsWith("container inspect") && (!line.includes("cairn-move-try-") || line.includes("cairn.move")) && /cairn-move-(?:helper|probe|try)-/u.test(line)) {
         return helperId === undefined ? { exitCode: 1, stdout: "", stderr: "No such container" }
           : { exitCode: 0, stdout: `${helperId}|${ID}|running|no` };
       }
       if (answer === undefined && line.startsWith("image inspect") && !line.includes("--format")) return { exitCode: 1, stdout: "", stderr: "No such image" };
-      const owned = /--name (cairn-move-(?:helper|probe)-[^ ]+).*cairn\.move=([a-f0-9]+)/u.exec(line);
+      if (line.startsWith("volume create") && line.includes("cairn-move-try-")) trialVolumeOwner = /cairn\.move=([a-f0-9]+)/u.exec(line)?.[1];
+      if (answer === undefined && /^volume inspect .*cairn-move-try-/u.test(line)) return trialVolumeOwner === undefined
+        ? { exitCode: 1, stdout: "", stderr: "No such volume" } : { exitCode: 0, stdout: trialVolumeOwner };
+      if (line.startsWith("volume rm cairn-move-try-")) trialVolumeOwner = undefined;
+      const owned = /--name (cairn-move-(?:helper|probe|try)-[^ ]+).*cairn\.move=([a-f0-9]+)/u.exec(line);
       if (owned !== null) {
         const saved = JSON.parse(await readFile(resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env), "utf8")) as unknown;
         assert.ok(typeof saved === "object" && saved !== null && "helper" in saved);
@@ -483,45 +488,88 @@ void test("images reach the new machine", async (t) => {
       notReported: [], wayBack: "Keep the old gateway.", waitsForWindowsSignIn: false, madeAt: at };
     const approved = planCustomCodexImage(plan, from);
     assert.equal(approved.customCodexImage, IMAGE);
-    const record = { role: "gateways", number: 1, outcome: "pre-open", receiverKey: ID, planDigest: ID, imageId: approved.customCodexImage } as const;
-    const options = { record, maxStagingBytes: 1024, signal: t.signal, dial: () => assert.fail("The transfer fixture supplies the staged file.") };
-    const kept = "kept:1";
-    for (const loadedIds of [[IMAGE], [HAND_BUILT], [IMAGE, HAND_BUILT, kept]]) {
-      const valid = loadedIds.every(id => id === IMAGE);
-      const fake = docker([[/^image ls/u, { stdout: kept }],
-        ...loadedIds.map(id => [new RegExp(`^image inspect .* ${id}$`, "u"), { stdout: id }] as const),
-        [/^container inspect/u, { stdout: "true" }], [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]],
-      loadedIds.map(id => `Loaded image: ${id}\n`).join(""));
-      const name = preOpenImageItem(record);
-      const result = await stagePreOpenCodexImage(options, {
-        fingerprint: ID,
-        receive: (transfer, names, _root, use) => {
-          assert.equal(transfer.maxStagingBytes, options.maxStagingBytes);
-          assert.deepEqual(names, [name]);
-          return use([{ name, open: () => Readable.from("tar") }]);
-        },
-      }, "test-state", { source: from, adapter: fake.adapter, clock: steppedClock() });
-      assert.deepEqual(codes(result), valid ? [] : ["image-transfer"]);
-      assert.equal(fake.asked.some(line => line.startsWith("run --detach ")), valid);
-      if (!valid) {
-        assert.ok(fake.asked.includes(`image rm ${HAND_BUILT}`));
-        assert.ok(fake.asked.includes(`image rm ${IMAGE}`));
-        assert.ok(!fake.asked.includes(`image rm ${kept}`));
-      }
+    for (const [loadedId, architecture, wasPresent] of [[IMAGE, "arm64", false], [HAND_BUILT, "arm64", false],
+      [IMAGE, "amd64", true]] as const) {
+      const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env);
+      const fake = docker([[/^image ls/u, { stdout: wasPresent ? IMAGE : "" }],
+        [/^image inspect .*Architecture/u, { stdout: architecture }], [/^image inspect/u, async () => {
+          const saved = JSON.parse(await readFile(path, "utf8")) as { trial: { loaded: string[] } };
+          assert.deepEqual(saved.trial.loaded, wasPresent ? [] : [loadedId]);
+          return { stdout: loadedId };
+        }],
+        [/^info .*ID/u, { stdout: "fixture-engine" }], [/^info/u, { stdout: "aarch64" }],
+        [/^container inspect.*State.Running/u, { stdout: "true" }],
+        [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]], `Loaded image ID: ${loadedId}\n`);
+      const original = fake.adapter.stream!;
+      const adapter = { ...fake.adapter, stream: async (...args: Parameters<typeof original>) => {
+        const saved = JSON.parse(await readFile(path, "utf8")) as { trial: unknown };
+        assert.deepEqual(saved.trial, { imageId: IMAGE, wasPresent });
+        return original(...args);
+      } };
+      const stage = () => stagePreOpenCodexImage(process.env, adapter, IMAGE, Readable.from("tar"), t.signal, steppedClock());
+      if (loadedId !== IMAGE) await assert.rejects(stage(), /does not match the planned image ID/u);
+      else assert.equal(await stage(), architecture === "arm64" ? undefined : "The hand-built codex-lb image does not run on the destination.");
+      assert.equal(fake.asked.some(line => line.startsWith("run --detach ")), loadedId === IMAGE && architecture === "arm64");
+      assert.equal(fake.asked.includes(`image rm ${HAND_BUILT}`), loadedId === HAND_BUILT);
+      assert.ok(!fake.asked.includes(`image rm ${IMAGE}`));
+      assert.equal(fake.asked.includes(`rm --force --volumes ${ID}`), loadedId === IMAGE && architecture === "arm64");
+    }
+  });
+  await t.test("a failed trial journal update still removes the reported image", async () => {
+    const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env);
+    const backup = `${path}.fixture`;
+    for (const cut of [false, true]) {
+      let blocked = false;
+      const fake = docker([[/^info .*ID/u, async () => {
+        if (blocked) { await rmdir(path); await rename(backup, path); }
+        return { stdout: "fixture-engine" };
+      }]], `Loaded image ID: ${HAND_BUILT}\n${cut ? "!cut" : ""}`);
+      const stream = fake.adapter.stream;
+      assert.ok(stream);
+      const adapter = { ...fake.adapter, async stream(...args: Parameters<typeof stream>) {
+        await rename(path, backup);
+        await mkdir(path);
+        blocked = true;
+        return stream(...args);
+      } };
+      await assert.rejects(stagePreOpenCodexImage(process.env, adapter, IMAGE, Readable.from("tar"), t.signal),
+        (error: unknown) => error instanceof Error && (!cut || error.message === "the load was cut"));
+      assert.deepEqual(fake.asked.filter(line => line.startsWith("image rm ")), [`image rm ${HAND_BUILT}`]);
+    }
+  });
+  await t.test("a repeat removes only the owned leftovers of a killed image trial", async context => {
+    const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env), name = "cairn-move-try-killed";
+    context.after(() => rm(path, { force: true }));
+    const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
+    for (const [wasPresent, loaded, owner] of [[false, undefined, ID], [true, undefined, ID], [true, [], ID], [true, [HAND_BUILT], IMAGE.slice(7)]] as const) {
+      await writeConfigFileAtomically(path, JSON.stringify({
+        engine: "fixture-engine", helper: { name, owner: ID }, trial: { imageId: IMAGE, wasPresent, loaded },
+      }), { replaceExisting: true, flushFolder: true }, writes);
+      const fake = docker([[/^info .*ID/u, { stdout: "fixture-engine" }], [/^info/u, { stdout: "aarch64" }],
+        [/^volume inspect .*try-killed/u, { stdout: owner }], [/^image ls/u, { stdout: IMAGE }],
+        [/^image inspect .*Architecture/u, { stdout: "amd64" }], [/^image inspect/u, { stdout: IMAGE }]], `Loaded image ID: ${IMAGE}\n`);
+      await assert.rejects(withGatewayCheckHelpers(process.env, fake.adapter, [], () => Promise.resolve(), HAND_BUILT),
+        (error: unknown) => /cairn role-move end/u.test(gatewayTransferRefusal(error).refused));
+      await stagePreOpenCodexImage(process.env, fake.adapter, IMAGE, Readable.from("tar"), t.signal, steppedClock());
+      assert.equal(fake.asked.includes(`volume rm ${name}`), owner === ID);
+      assert.deepEqual(fake.asked.slice(0, fake.asked.indexOf("image load")).filter(line => line.startsWith("image rm ")),
+        (loaded ?? (wasPresent ? [] : [IMAGE])).map(reference => `image rm ${reference}`));
     }
   });
   await t.test("a hand-built image is sent and started without a network", async () => {
     const result = await prepare(source(2455, { environment: new PrivateEnvironment(new Map([["OWNER", SECRET]])), entrypoint: "private-entrypoint", command: ["private-command"] }),
       [loaded, [/^container inspect/u, { stdout: "true" }], [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]]);
-    assert.deepEqual(result.hidden, [`OWNER=${SECRET}`, "private-entrypoint", "private-command"]);
+    assert.ok(result.asked.every(line => ![SECRET, "private-entrypoint", "private-command"].some(value => line.includes(value))));
     assert.deepEqual([codes(result), [...result.images]], [[], [[IMAGE, HAND_BUILT]]]);
     assert.ok(result.asked.some((line) => /^run --detach .*--network none --log-driver none /u.test(line)));
     assert.deepEqual(result.received, ["tar"]);
     assert.ok(result.asked.some((line) => line.startsWith("volume rm cairn-move-try-")));
   });
   await t.test("one that cannot run is refused and removed", async () => {
-    const result = await prepare(source(2455), [loaded, [/^container inspect/u, { stdout: "false" }], [/^info/u, { stdout: "x86_64" }]]);
-    assert.match(result.refusals[0]!.message, /Build it for x86_64/u);
+    const from = source(2455), [container] = from.containers;
+    const result = await prepare({ ...from, containers: [{ ...container!, plan: { ...container!.plan, name: "fixture-gateway" } }] },
+      [loaded, [/^container inspect/u, { stdout: "false" }], [/^info/u, { stdout: "x86_64" }]]);
+    assert.match(result.refusals[0]!.message, /fixture-gateway.*Build it for x86_64/u);
     assert.doesNotMatch(result.refusals[0]!.message, new RegExp(SECRET, "u"));
     assert.ok(result.asked.includes(`image rm ${HAND_BUILT}`));
   });

@@ -101,10 +101,10 @@
     {
       "id": "reset-trackers",
       "kind": "outside-service",
-      "name": "AI limit reset trackers",
+      "name": "AI limit reset news sources",
       "technology": "HTTPS JSON APIs",
-      "description": "Community news about AI account limit resets.",
-      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. The host matches reports to account drops by provider and time, and keeps poll times and source readings in SQLite.",
+      "description": "Community trackers and public post search for AI account reset news.",
+      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. A configured host also searches for posts from three reset news sources through SocialData. The host matches reports to account drops by provider and time, and keeps poll times and source readings in SQLite.",
       "parent": null,
       "pointers": [
         {
@@ -195,7 +195,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync reads presence locks through shared PowerShell and checks the starter record before updating Herdr. The connector checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus access, lane starts, gateway traffic and reviews. The app-agent stdio bridge process connects over private local IPC. It leases Claude workers.",
+      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync uses shared PowerShell for presence locks and checks the starter record before updating Herdr. It checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus, lane starts, gateway traffic and reviews. It verifies Gemini answers against process start times. The app-agent bridge uses private IPC. It leases Claude workers.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -245,7 +245,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup defaults to this computer on a fresh install and confirms saved answers on update. After interactive local setup finishes, it uses cairn open to request a one-time sign-in code and open the browser. A fresh interactive local setup can also print a five-minute permit for enrolling the first device key. The CLI manages services, fleet membership, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved local copy. Local gateway unpack holds the install lock through volume flush and stopped container staging.",
+      "details": "Fresh setup defaults to this computer. Updates confirm saved answers. After local setup, cairn open requests a one-time sign-in code and opens the browser. Setup can print a five-minute permit to enroll the first device key. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved copy. Review panels check local admission for a prior request before refusing an unavailable round. Local gateway unpack holds the install lock through volume flush and stopped container staging.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -425,7 +425,7 @@
       "name": "Role move programs",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "launchd or Task Scheduler runs the program under a SQLite lock. Rollback uses a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. The host saves remote attempts and results in program-runs/gateway-step-attempts.json so interrupted steps resume. A fixed-name job restarts services under the install lock and saves its result. An admitted replacement connector confirms success. End and uninstall clear abandoned jobs. Move end removes Docker helpers listed in program-runs/gateway-check-helpers.json.",
+      "details": "launchd or Task Scheduler runs the program under a SQLite lock. Rollback uses a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. The host saves remote attempts and results in program-runs/gateway-step-attempts.json so interrupted steps resume. A fixed-name job restarts services under the install lock; an admitted new connector confirms success. End and uninstall clear abandoned jobs. Move end removes Docker helpers listed in program-runs/gateway-check-helpers.json. Local cleanup then restores the role files.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -486,7 +486,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
-      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, director checks, lanes, roster, asks, decisions, notices, cached readings, candidates, PRs, readiness answers, lifts, rulings, receipt checks. Inboxes: director entries, two boxes per orchestrator, send receipts, turn notices, live fault reasons, prompt attempts. Reset news, agent messages, senders, workflow changes, presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat, answer images, Mac Keychain vaults, device keys, history, latch, recovery permit.",
+      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, director checks, lanes, roster, asks and harness switches, decisions, notices, cached readings, candidates, PRs, readiness answers, lifts, rulings, receipt checks. Inboxes: director mail, two orchestrator boxes, send receipts, turn notices, fault reasons, prompt attempts. Reset news, agent messages, senders, workflow changes, presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat, answer images, Keychain vaults, device keys, history, latch, recovery permit.",
       "parent": "cairn",
       "pointers": [
         {
@@ -692,7 +692,7 @@
       "kind": "part",
       "name": "Reset news",
       "technology": "TypeScript",
-      "description": "Reads trackers hourly and posts reset news.",
+      "description": "Reads trackers for reset news and reports the status of configured SocialData searches.",
       "details": "The sidecar combines public reset reports for installed accounts. It compares weekly Codex and Gemini readings already sent by the connector and tracks Muse catalog presence by machine, including explicit withdrawal. The connector keys Codex and Gemini account IDs with gateway-local secrets. It stores tracker status, samples and reset incidents. One incident keeps the inbox entry, tracker reports and confirmed account changes together across restarts.",
       "parent": "sidecar",
       "pointers": [
@@ -735,7 +735,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "Checks machine, directory and gateway account, refuses Muse bypass and orchestrators where Muse is unreadable, picks a machine if asked, gives a fresh ticket its own worktree, opens a workspace, waits for shell, starts the agent and watches the feed. With the switch on, a start can wait up to 11 seconds and be refused. A failed step closes an empty pane and says why. An agent not ready after 2 minutes (5 if writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane with an undelivered brief notifies its parent.",
+      "details": "Checks machine, folder and account. Refuses Muse bypass and orchestrators where Muse is unreadable. Picks a machine if asked, creates ticket worktrees, waits for the shell, starts agents and watches the feed. Start can wait up to 11 seconds and be refused. Closes empty panes on failure. Asks the operator once after 2 minutes (5 if writing) and withdraws the ask when ready or gone. Notifies the parent of a ready lane with no brief. A harness-switch start shares the source folder and management slot, reads trust and verifies the Cairn ID and empty composer.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -788,7 +788,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "Turns each machine's raw pane feed into agent states, departures and feed status. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. It also reads Claude and Codex turn endings. The router sends these updates to browsers. Input and spawn find a session's pane from the feed, and the lane count uses its roster.",
+      "details": "Publishes agent states, departures and feed status. Rows survive a lost link or feed for one recovery window. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. Gemini's start time marks the old model as changing until its next answer. It reads Claude and Codex turn endings. The router updates browsers. Input and spawn find session panes, and lane count uses the roster.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -898,8 +898,8 @@
       "kind": "part",
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
-      "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks. Records pull request verification packets.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, set orchestrators and adjust board and project workflow settings. Checks tickets against decisions with local review seats. Batches linked ticket reads and tells the director when every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
+      "description": "Builds Tracked Work from Linear and GitHub reads and webhooks, moves merged tickets and records PR verification.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, author companies, end reasons, order and commits. Records eligible moves, updates Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and its director, if any, or the director if unknown. Notifies orchestrators, marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -925,6 +925,10 @@
         {
           "path": "packages/sidecar/src/named-director.ts",
           "symbol": "export function checkNamedDirector("
+        },
+        {
+          "path": "packages/sidecar/src/pull-request-agents.ts",
+          "symbol": "export class PullRequestAgents"
         }
       ]
     },
@@ -949,7 +953,7 @@
       "name": "Connector core",
       "technology": "TypeScript",
       "description": "Handles each frame from the sidecar and sends replies and feed records back.",
-      "details": "FleetConnector handles the sidecar's action requests, fence raises and heartbeat acks. It replies and sends feed records on the same link, forwards corpus and lane start requests from local sockets, and redials with a growing delay. Before a permission switch closes a Claude session, it reads that session's model and effort for the restart. While it restarts agents after a herdr restart, it holds a lock file. Automatic restart skips a process occurrence with a saved harness-switch hold.",
+      "details": "FleetConnector handles the sidecar's action requests, fence raises and heartbeat acks, and reports review seat credentials with heartbeats. It advertises harness end to the host. It replies and sends feed records on one link, forwards corpus and lane start requests from local sockets, and redials with growing delay. Before a permission switch closes a Claude session, it reads its model and effort for the restart. Restarting agents after a herdr restart holds a lock file. The local agent identity store records which process occurrence is held back from automatic restart for a harness switch.",
       "parent": "connector",
       "pointers": [
         {
@@ -998,7 +1002,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends input and closes panes. Checks pane identity, input and Gemini model before writes. Checks Codex and Gemini input before and after image answers. Sends Muse image answers without confirmation. Verifies resume before in-place switches. Reads Codex speed from its session file and restarts it at the requested speed. On macOS, checks Muse's process and conversation before switching. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past sessions, gateway keys, lane worktrees, queued sends and cancels.",
+      "details": "Starts agents and workspaces, sends input and closes panes. Checks pane identity, input and Gemini model before writes. Checks Codex and Gemini image answers before and after sending. Sends Muse image answers without confirmation. Verifies in-place resumes, including macOS Muse process and session, and reads and sets Codex speed. Handles Windows Gemini exit and Claude questions, corpus writes, transcripts, sessions, keys, worktrees, queued sends and cancels. Harness close checks the pane, session and process even mid-turn. It confirms process absence with a later complete list.",
       "parent": "connector",
       "pointers": [
         {
@@ -1597,7 +1601,7 @@
       "from": "sidecar-spawn",
       "to": "sidecar-uplink",
       "kind": "call",
-      "label": "workspace.create, agent.start",
+      "label": "workspace.create, agent.start, pane.read",
       "pointers": [
         {
           "path": "packages/sidecar/src/spawn/remote-port.ts",
@@ -2014,11 +2018,15 @@
       "from": "sidecar-tracked-work",
       "to": "linear",
       "kind": "http",
-      "label": "Reads tickets and team statuses, manages webhooks",
+      "label": "Reads and moves tickets, reads statuses, manages webhooks",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-linear.ts",
           "symbol": "response = await transport.fetch("
+        },
+        {
+          "path": "packages/sidecar/src/tracked-work-linear.ts",
+          "symbol": "writeMoveTicket(issueId:"
         },
         {
           "path": "packages/sidecar/src/linear-webhook-setup.ts",
@@ -2180,7 +2188,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Sends the sealed pack after the source hold",
+      "label": "Sends the approved image and later the sealed pack",
       "pointers": [
         {
           "path": "packages/cli/src/gateway-move-stream.ts",
@@ -2193,7 +2201,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Verifies the sealed pack before feeding CLI stdin",
+      "label": "Verifies the move item before feeding CLI stdin",
       "pointers": [
         {
           "path": "packages/connector/src/gateway-prepare-child.ts",
@@ -2602,6 +2610,19 @@
       ]
     },
     {
+      "id": "sidecar-searches-reset-posts",
+      "from": "sidecar-reset-news",
+      "to": "reset-trackers",
+      "kind": "http",
+      "label": "Searches SocialData for reset posts",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/reset-news.ts",
+          "symbol": "private async fetchPosts("
+        }
+      ]
+    },
+    {
       "id": "uplink-reads-usage",
       "from": "connector-uplink",
       "to": "model-gateway",
@@ -2829,7 +2850,7 @@
       "from": "cli",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Reads risk and reviewers, stores review history and setup",
+      "label": "Reads risk and setup, stores review facts and provenance",
       "pointers": [
         {
           "path": "packages/cli/src/review-request.ts",
@@ -3221,7 +3242,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Review panel: who works on the pull request?",
+      "label": "Reads pull request workers and author companies",
       "pointers": [
         {
           "path": "packages/host-service/src/pull-request-agent-client.ts",

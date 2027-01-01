@@ -77,6 +77,7 @@ import {
   CONNECTOR_CLOSE_REVOKED_REASON,
   CONNECTOR_PROTOCOL_VERSION,
   CONNECTOR_PROTOCOL_VERSION_MIN,
+  supportsHarnessEnd,
   FLEET_REFUSAL_HEADER,
   SELF_REVOKE_DEADLINE_MS,
   SELF_REVOKE_RECEIPT_HEADER,
@@ -355,7 +356,8 @@ export const appAgentRefusal = (status: number, code: string) => Object.assign(n
 
 function actionCapabilitiesOf(frame: ConnectorHelloFrame): UplinkActionName[] {
   const capabilities = (frame.capabilities ?? []).filter((name) =>
-    name !== "review-round.checkpoint" && name !== "bulk-move.hold" && name !== "review-round.write" && name !== "corpus.approval.read" && name !== "corpus.approval.save");
+    name !== "review-round.checkpoint" && name !== "bulk-move.hold" && name !== "review-round.write" && name !== "corpus.approval.read" && name !== "corpus.approval.save"
+    && (name !== "agent.harness.end" || supportsHarnessEnd(frame.protocolVersion)));
   const admitted: UplinkActionName[] = capabilities.filter(name => !APP_AGENT_ACTIONS.some(action => action === name));
   if (frame.appAgent === true) admitted.push(...APP_AGENT_ACTIONS);
   if (frame.agentRename === true) admitted.push("agent.rename");
@@ -625,8 +627,9 @@ class MachineFeedSource implements DaemonFeedSource {
     if (sessionId !== undefined) this.lifecycle?.inventorySession?.(sessionId);
   }
 
-  public disconnected(reason: string): void {
+  public disconnected(reason: string, loss?: "control"): void {
     if (!this.opened) {
+      this.announce(() => this.lifecycle?.closed(reason, loss), "closed");
       return;
     }
     this.opened = false;
@@ -637,7 +640,7 @@ class MachineFeedSource implements DaemonFeedSource {
     );
     // Isolated because this runs inside a leg's teardown: a subscriber that throws here would
     // otherwise strand the sockets the teardown has not reached yet.
-    this.announce(() => this.lifecycle?.closed(reason), "closed");
+    this.announce(() => this.lifecycle?.closed(reason, loss), "closed");
   }
 
   private announce(notify: () => void, transition: string): void {
@@ -1119,10 +1122,15 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return nodeId === this.canonicalCorpusNodeId ? this.connections.get(nodeId)?.leg.corpusHelper : undefined;
   }
 
-  public corpusHostFor(nodeId: string): Readonly<{ nodeId: string; state: "host-unreachable" }> | null | undefined {
+  public get feedOutageDeadlineMs(): number {
+    return this.legIdleDeadlineMs;
+  }
+
+  public corpusHostFor(nodeId: string, browserDisplay = false): Readonly<{ nodeId: string; state: "host-unreachable" }> | null | undefined {
     const host = this.canonicalCorpusNodeId;
     if (host === undefined || host === nodeId) return undefined;
-    return this.connections.has(host)
+    const displayReachability = browserDisplay ? this.feedConsumer?.displayControlReachability(host) : undefined;
+    return (displayReachability ?? this.connections.has(host))
       ? null : { nodeId: host, state: "host-unreachable" };
   }
 
@@ -2631,7 +2639,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       this.connections.delete(nodeId);
       const lastCalibration = leg.reviewCapacity?.lastCalibration;
       if (lastCalibration !== undefined) this.disconnectedReviewCalibrations.set(nodeId, lastCalibration);
-      if (nodeId === this.canonicalCorpusNodeId) this.feedConsumer?.restateStatuses(this.feedConsumer.availability().keys());
       const fleetSettings = this.lastFleetSettings.get(nodeId);
       if (fleetSettings !== undefined) {
         this.lastFleetSettings.set(nodeId, { ...fleetSettings, freshness: "stale" });
@@ -2640,7 +2647,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       if (harness !== undefined) {
         this.lastHarness.set(nodeId, { ...harness, freshness: "stale" });
       }
-      this.machineFeedSource(nodeId).disconnected("connector control connection closed");
+      this.machineFeedSource(nodeId).disconnected("connector control connection closed", "control");
+      if (nodeId === this.canonicalCorpusNodeId) this.feedConsumer?.restateStatuses(this.feedConsumer.availability().keys(), false, nodeId);
       // Only this machine's observations: another machine's legs are still up. Each failure is
       // isolated because a subscriber that throws must not keep the rest from being told.
       for (const entry of this.targetsForMachine(nodeId)) {
@@ -2942,6 +2950,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         }
       },
     });
+    if (replaced !== undefined && replaced.leg !== leg) this.feedConsumer?.evictSessionlessRecords(nodeId);
     if (!this.updateHeld?.() && leg.report !== undefined) this.saveMachineReport?.(nodeId, leg.credentialGeneration, leg.report);
     if (leg.roles !== undefined) this.onRoleReports?.(nodeId, leg.roles);
     this.providerUsage?.controlOpened(leg);
@@ -2951,7 +2960,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (leg.memberLaunch !== undefined) leg.memberLaunch.promotedFence = promotedFence;
     if (replaced !== undefined && replaced.leg !== leg) {
       this.actionDispatcher.legGone(replaced.leg, "replaced");
-      this.feedConsumer?.evictSessionlessRecords(nodeId);
       // Close the predecessor before it can deliver another frame to the still-live feed.
       this.closeLeg(replaced.leg, CLOSE_NORMAL, `control connection replaced by a newer dial`);
     }
@@ -3051,9 +3059,6 @@ export function sendActionOnLeg(
 ): UplinkActionTransportResult {
   if (!leg.socket.isOpen()) {
     return { sent: false, reason: "socket-not-open" };
-  }
-  if (frame.action === "agent.harness.end") {
-    return { sent: false, reason: "send-failed" };
   }
   try {
     const serialized = serializeFrame(actionForPeer(frame, leg.geminiKind === true));

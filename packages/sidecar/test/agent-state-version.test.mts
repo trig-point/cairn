@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { PROTOCOL_VERSION_MAX, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import WebSocket from "ws";
-import { CONNECTOR_PROTOCOL_VERSION, rawFeedEventForPeer, type ConnectorActionRequestFrame } from "@cairn/contract/fleet";
+import { rawFeedEventForPeer } from "@cairn/contract/fleet";
 import { sendActionOnLeg, uplinkLegFromWebSocket } from "../src/connector-uplink/server.ts";
 import { QuestionAnswerHandler } from "../src/answer/index.ts";
 import { QUESTION_TRACKING_INTERVAL_MS } from "../src/feed/index.ts";
@@ -75,21 +75,6 @@ async function flushDispatch(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
-void test("harness end stays off every connector leg while the close is staged", () => {
-  const socket = Object.assign(new FrameSocket(), { OPEN: WebSocket.OPEN });
-  const leg = { socket: uplinkLegFromWebSocket(socket as unknown as WebSocket), nodeId: "node", credentialGeneration: 1 };
-  const request = {
-    type: "connector.action.request", requestId: "close", nodeId: leg.nodeId, budgetMs: 100, fence: 1, daemonGeneration: 1,
-    action: "agent.harness.end", payload: { step: "close", cairnAgentId: "ca4e860d-b5d9-4a8d-a9ca-a40768eeab82",
-      switchId: "be2b7f37-fa79-441c-b942-148bd1c14adc", paneId: "pane", terminalId: "terminal", sessionId: "session", process: { pid: 10, startedAtMs: 100 } },
-  } satisfies ConnectorActionRequestFrame;
-  for (const protocolVersion of [undefined, CONNECTOR_PROTOCOL_VERSION - 1, CONNECTOR_PROTOCOL_VERSION]) {
-    const peer = { ...leg, protocolVersion };
-    assert.equal(sendActionOnLeg(peer, request).sent, false);
-  }
-  assert.deepEqual(socket.frames, []);
-});
-
 void test("a browser receives the unknown state on replay and on update", async () => {
   await withFakeClock(async (clock) => {
     const harness = createQuestionHarness({ now: () => clock.now() });
@@ -108,7 +93,7 @@ void test("a browser receives the unknown state on replay and on update", async 
       harness.source.emit(agentList([rawAgent("a", { agent_status: "idle" })]));
       await clock.flush();
 
-      router.onConnection({ socket: current as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ownerId: "current" });
+      router.onConnection({ socket: current as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ownerId: "current", browserSocket: true });
       current.deliver({ type: "agent.feed.subscribe", requestId: "current-feed" });
       await flushDispatch();
 
