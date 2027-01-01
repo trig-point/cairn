@@ -1,4 +1,5 @@
 import { UNRECORDED_LAUNCH_VALUE } from "@cairn/contract";
+import { WAITING_FOR_BATCH_WORD } from "@cairn/contract/tracked-work";
 
 import { formatQuietAge, formatQuietAgeOrBlank } from "../../../shared/chromeFormat.ts";
 import { needsYouItems } from "../../../shared/fleet/derive.ts";
@@ -107,7 +108,7 @@ export function cardStatus(card: DashboardCard, lanes?: readonly AgentRow[]): Ca
   const { word, tone, title } = status;
   // A pull request and working lanes take no age, which leaves the name its room on a phone.
   const activity = status.run !== undefined ? { time: status.run.age, stale: false }
-    : lanesText !== "" || word === "in PR" || word === "waiting for batch" ? { time: "", stale: false }
+    : lanesText !== "" || word === "in PR" || word === WAITING_FOR_BATCH_WORD ? { time: "", stale: false }
     : activityTime(row);
   return { word, tone, title, unsaid: unsaidText(status, true), lanesText, ...activity, stuck: isStartingAgentStuck(row) };
 }

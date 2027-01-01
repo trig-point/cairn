@@ -1,4 +1,5 @@
 import { waitingOnRun } from "@cairn/contract";
+import { WAITING_FOR_BATCH_WORD } from "@cairn/contract/tracked-work";
 
 import { formatQuietAge } from "../../shared/chromeFormat.ts";
 import { isInReview, statusWord, type StatusTone, type StatusWord, type StatusWordRow } from "../../shared/fleet/statusWord.ts";
@@ -68,7 +69,7 @@ const countOrder = ["question", "blocked", "stale", "live", "idle", "in PR", "st
 
 function countedWord(lane: AgentRow): string {
   const word = railWord(lane).word;
-  if (word === "waiting for batch") return "in PR";
+  if (word === WAITING_FOR_BATCH_WORD) return "in PR";
   // A run goes on by itself, so a lane waiting on one is live.
   return word === "working" || word === "background" || word === WAITING_ON_RUN_WORD ? "live" : word;
 }
@@ -94,8 +95,8 @@ function counted(rows: readonly AgentRow[], keyPrefix = ""): Array<LinePart & { 
       key: `${keyPrefix}${word}`, text: `${String(same.length)} ${word}`, stays: held.length > 0,
       ...(tone === undefined ? {} : { tone: railWord(tone).tone }),
     };
-    const waiting = word === "in PR" ? same.filter((row) => railWord(row).word === "waiting for batch").length : 0;
-    return waiting === 0 ? [part] : [part, { key: `${keyPrefix}waiting for batch`, text: `${String(waiting)} waiting for batch`, stays: false }];
+    const waiting = word === "in PR" ? same.filter((row) => railWord(row).word === WAITING_FOR_BATCH_WORD).length : 0;
+    return waiting === 0 ? [part] : [part, { key: `${keyPrefix}${WAITING_FOR_BATCH_WORD}`, text: `${String(waiting)} ${WAITING_FOR_BATCH_WORD}`, stays: false }];
   });
 }
 

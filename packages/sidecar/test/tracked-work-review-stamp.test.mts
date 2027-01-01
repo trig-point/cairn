@@ -57,8 +57,9 @@ function tracked(context: TestContext) {
   assert.equal(store.register({ projectRef: PROJECT, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
   commit(PROJECT, { role: "membership" }, { outcome: "read", snapshot: { members: [member("CAI-1")] } });
   commit(ISSUE, { role: "open-links" }, { outcome: "read", snapshot: { links: [{ prRef: PR }] } });
-  const pullRequest = (state: "open" | "closed" | "merged", { draft = false, readAt = NOW, queueStep = undefined as "waiting" | "testing" | undefined } = {}) => commit(PR, { role: "pr-status" },
-    { outcome: "read", snapshot: { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" }, state, draft, checks: "passed", headOid: "a".repeat(40), ...(queueStep === undefined ? {} : { queueStep }) } }, readAt);
+  const pullRequest = (state: "open" | "closed" | "merged", { draft = false, readAt = NOW, queueStep = undefined as "waiting" | "testing" | undefined, prRef = PR } = {}) => commit(prRef, { role: "pr-status" },
+    { outcome: "read", snapshot: { repositoryRef: { connectionId: prRef.connectionId, externalId: prRef.externalId.split("#")[0]! }, state, draft, checks: "passed", headOid: "a".repeat(40), ...(queueStep === undefined ? {} : { queueStep }) } }, readAt);
+  const links = (refs: readonly ExternalRef[]) => commit(ISSUE, { role: "open-links" }, { outcome: "read", snapshot: { links: refs.map((prRef) => ({ prRef })) } });
   const members = (project: ExternalRef, keys: readonly string[], category = "started") => {
     commit(project, { role: "membership" }, { outcome: "read", snapshot: { members: keys.map((key) => member(key, category)) } });
   };
@@ -68,7 +69,7 @@ function tracked(context: TestContext) {
     commit(project, { role: "membership" }, { outcome: "read", snapshot: { members: list } }, readAt, startedAt);
   const failedRead = (readAt: number) => commit(PROJECT, { role: "membership" }, { outcome: "failed", failure: "Source timed out" }, readAt);
   const failedPull = () => commit(PR, { role: "pr-status" }, { outcome: "failed", failure: "Source timed out" });
-  return { read, failedRead, failedPull, store, pullRequest, members, unstarted, commitMembers, path: join(directory, "tracked-work.sqlite") };
+  return { read, failedRead, failedPull, store, pullRequest, links, members, unstarted, commitMembers, path: join(directory, "tracked-work.sqlite") };
 }
 
 void test("only an open pull request with a recent status read names a ticket in review", async (context) => {
@@ -121,6 +122,26 @@ void test("a fresh waiting queue step reaches the lane and clears when it change
   now += PR_STATUS_MAX_AGE_MS + 1;
   tick!();
   assert.equal(consumer.getRoster()[0]!.message.reviewQueueWaiting, undefined);
+});
+
+void test("a ticket with two pull requests shows the higher number and that request's queue state", (context) => {
+  const run = tracked(context);
+  const lower: ExternalRef = { connectionId: "github", externalId: "example/project#12" };
+  const higher: ExternalRef = { connectionId: "github", externalId: "example/project#34" };
+  run.links([lower, higher]);
+  run.pullRequest("open", { prRef: lower, queueStep: "waiting" });
+  run.pullRequest("open", { prRef: higher });
+  let latest: readonly [number | undefined, boolean] | undefined;
+  let tick: (() => void) | undefined;
+  const key = ISSUE.externalId.slice(3);
+  startReviewStamps({ staleAfterMs, store: () => run.store, ready: () => NONE, now: () => NOW, onError: assert.ifError,
+    feed: { setTicketStamps: (next) => { latest = [next.reviewPullRequests.get(key), next.queueWaiting.has(key)]; } },
+    timer: (callback) => { tick = callback; return () => undefined; } });
+  assert.deepEqual(latest, [34, false]);
+  run.pullRequest("open", { prRef: lower });
+  run.pullRequest("open", { prRef: higher, queueStep: "waiting" });
+  tick!();
+  assert.deepEqual(latest, [34, true]);
 });
 
 void test("a project's membership is parsed again only after a new read of it, or from another store", (context) => {

@@ -1,4 +1,5 @@
 import type { RequiredCheckAnswer } from "@cairn/contract";
+import type { QueueStep } from "@cairn/contract/tracked-work";
 
 /** Every check run and commit status value GitHub has, and the rollup's own states among them. */
 export const CHECK_VERDICTS = {
@@ -45,7 +46,7 @@ const QUEUE_TITLES = [
   ["Waiting for queue conditions to match", "outside"],
   ["Merge queue is ready", "outside"],
   ["Merged via merge queue", "merged"],
-] as const;
+] as const satisfies readonly (readonly [string, QueueStep])[];
 /** NEUTRAL is an answer of its own here, apart from the skipped it counts as elsewhere. */
 function answerOf(state: unknown): RequiredCheckAnswer | undefined {
   if (state === "NEUTRAL") return "neutral";
@@ -80,10 +81,10 @@ export function runRef(id: unknown, attempt: unknown, workflow: unknown, event: 
     ? { id, attempt, workflow, event } : undefined;
 }
 
-export function queueStateOf(pull: Fields, runs: readonly CommitCheckRun[], unknownTitle?: (title: string) => void): Readonly<{ queue: boolean; inQueue: boolean; step?: "waiting" | "testing" | "blocked" | "failed" | "outside" | "merged" }> {
+export function queueStateOf(pull: Fields, runs: readonly CommitCheckRun[], unknownTitle?: (title: string) => void): Readonly<{ queue: boolean; inQueue: boolean; step?: QueueStep }> {
   let queue = pull.isMergeQueueEnabled === true || pull.isInMergeQueue === true;
   let inQueue = pull.isInMergeQueue === true;
-  let step: "waiting" | "testing" | "blocked" | "failed" | "outside" | "merged" | undefined;
+  let step: QueueStep | undefined;
   for (const entry of QUEUE_CHECKS) {
     const matching = runs.filter((run) => run.name === entry.name && run.app === entry.app);
     if (matching.length === 0) continue;

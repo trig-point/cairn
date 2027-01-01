@@ -1,3 +1,4 @@
+import { WAITING_FOR_BATCH_WORD } from "@cairn/contract/tracked-work";
 import { inputUnknownDetail, inputUnknownLabel, READ_FROM_SCREEN_LABEL } from "./inputUnknownCopy.ts";
 import { needsHumanInputUnknown, type AgentRow } from "./model.ts";
 
@@ -83,7 +84,7 @@ function waitingWord(row: StatusWordRow): StatusWord {
   const busy = notAtRestWord(row);
   if (busy !== undefined) return busy;
   if (isInReview(row)) {
-    return { word: row.reviewQueueWaiting === true ? "waiting for batch" : "in PR", tone: "ink-2", title: `pull request #${String(row.reviewPullRequest)}` };
+    return { word: row.reviewQueueWaiting === true ? WAITING_FOR_BATCH_WORD : "in PR", tone: "ink-2", title: `pull request #${String(row.reviewPullRequest)}` };
   }
   return { word: "idle", tone: "ink-2", title: "idle" };
 }

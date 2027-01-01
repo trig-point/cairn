@@ -17,7 +17,7 @@ group rows, and [Pane stream](pane-stream.md) covers the terminal on the agent p
 | `background` | A Claude Code or Gemini agent finished its turn and still has a background task running. | Nothing, unless that task should have stopped. |
 | `idle` | The agent is waiting for input. Cairn saw an empty prompt, or herdr reported that a resting agent was ready for input. A fresh Codex agent can also be ready before its first turn. | Give it something to do, or leave it. |
 | `in PR` | A lane is at rest and its ticket has an open pull request, drafts included. Only tickets that Tracked work reads pull requests for: started or ready ones. Hover it for the number. An orchestrator reads `idle` here. | Nothing until the review ends. |
-| `waiting for batch` | A lane's pull request waits for a merge queue checks slot. Hover it for the number. The `in PR` count includes these lanes. | Nothing until the batch starts. |
+| `waiting for batch` | A lane's pull request waits for a merge queue checks slot. Hover it for the number. The `in PR` count includes these lanes. The word needs Mergify and a key that can read the repository's checks, while GitHub's own queue stays `in PR`. | Nothing until the batch starts. |
 | `paid` | The rail's mark for a paid key, or a paid conversation that isn't on its key. Hover it for which. | Check that the key is the one you meant. |
 | `shared` | The rail's mark for a row that shares a conversation with another. Hover it for which. | Close one of them. |
 | `waiting on run` | The agent is idle while a run it started in the background is still going. Fleet cards show the run’s age. Hover the status to see the run’s name. Where there’s room, rail rows show the name beside the status. | Nothing, unless the run should have finished. |
