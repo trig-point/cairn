@@ -1,0 +1,364 @@
+import { githubMergeShaSchema, normalizeRepositoryKey } from "@cairn/contract";
+import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
+import { GITHUB_COMPARE_FILE_LIMIT } from "@cairn/contract/review-history-tools";
+import type { RepositoryToken } from "./github-app.ts";
+
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+/** Host GitHub App permission required for commit and compare reads; GitHub may add metadata: read. */
+export const DELIVERY_APP_PERMISSIONS = { contents: "read" } as const;
+
+const DIFF_BYTE_LIMIT = 512 * 1024;
+const COMMIT_BYTE_LIMIT = 2 * 1024 * 1024;
+const MEDIA = { json: "application/vnd.github+json", diff: "application/vnd.github.diff" } as const;
+const SUBMODULE_MODE = "160000";
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: |$)/u;
+
+type Hunk = Readonly<{ oldStart: number; oldCount: number; newStart: number; newCount: number; lines: readonly string[] }>;
+type FileChangeKind = "modified" | "added" | "deleted" | "renamed" | "copied";
+type DiffSection = Readonly<{
+  oldPath: string; newPath: string; kind: FileChangeKind;
+  oldMode: string | undefined; newMode: string | undefined; binary: boolean; hunks: readonly Hunk[];
+}>;
+type AtomicEdit = Readonly<{ oldStart: number; delCount: number; addCount: number }>;
+type CommitMeta = Readonly<{ status: "ok"; parent: string }> | Readonly<{ status: "mismatch" | "unread" }>;
+type HeaderFields = {
+  oldMode?: string; newMode?: string; indexMode?: string; sawIndex: boolean;
+  isNew: boolean; isDeleted: boolean; binary: boolean;
+  renameFrom?: string; renameTo?: string; copyFrom?: string; copyTo?: string;
+  minusPath?: string; plusPath?: string;
+};
+
+async function readBoundedText(response: Response, limit: number): Promise<string | undefined> {
+  const declared = response.headers.get("content-length");
+  if (declared !== null) {
+    const length = Number(declared);
+    if (!Number.isSafeInteger(length) || length < 0 || length > limit) {
+      await response.body?.cancel();
+      return undefined;
+    }
+  }
+  if (response.body === null) {
+    const text = await response.text();
+    return Buffer.byteLength(text) <= limit ? text : undefined;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) { await reader.cancel(); return undefined; }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, total));
+}
+
+function symmetricPaths(rest: string): readonly [string, string] | undefined {
+  if (!rest.startsWith("a/")) return undefined;
+  const midpoint = (rest.length - 1) / 2;
+  if (!Number.isInteger(midpoint) || rest[midpoint] !== " ") return undefined;
+  const path = rest.slice(2, midpoint);
+  return path.length > 0 && rest.slice(midpoint + 1) === `b/${path}` ? [path, path] : undefined;
+}
+
+function parseHunk(lines: readonly string[], startIndex: number, endIndex: number): Readonly<{ hunk: Hunk; nextIndex: number }> | undefined {
+  const match = HUNK_HEADER.exec(lines[startIndex]!);
+  if (match === null) return undefined;
+  const oldStart = Number(match[1]), oldCount = match[2] === undefined ? 1 : Number(match[2]);
+  const newStart = Number(match[3]), newCount = match[4] === undefined ? 1 : Number(match[4]);
+  if (![oldStart, oldCount, newStart, newCount].every(Number.isSafeInteger)) return undefined;
+  const body: string[] = [];
+  let seenOld = 0, seenNew = 0, hasChange = false, cursor = startIndex + 1;
+  while (cursor < endIndex && !lines[cursor]!.startsWith("@@ ")) {
+    const line = lines[cursor]!;
+    if (line.startsWith(" ")) { seenOld++; seenNew++; }
+    else if (line.startsWith("-")) { seenOld++; hasChange = true; }
+    else if (line.startsWith("+")) { seenNew++; hasChange = true; }
+    else if (line !== "\\ No newline at end of file" || body.length === 0 || body.at(-1)!.startsWith("\\")) return undefined;
+    body.push(line);
+    cursor++;
+  }
+  return seenOld === oldCount && seenNew === newCount && hasChange
+    ? { hunk: { oldStart, oldCount, newStart, newCount, lines: body }, nextIndex: cursor } : undefined;
+}
+
+function setOnce(fields: HeaderFields, key: "oldMode" | "newMode" | "renameFrom" | "renameTo" | "copyFrom" | "copyTo" | "minusPath" | "plusPath", value: string): boolean {
+  if (fields[key] !== undefined) return false;
+  fields[key] = value;
+  return true;
+}
+
+function applyHeaderLine(fields: HeaderFields, line: string): boolean {
+  let match: RegExpExecArray | null;
+  if ((match = /^old mode (\d{6})$/u.exec(line)) !== null) return setOnce(fields, "oldMode", match[1]!);
+  if ((match = /^new mode (\d{6})$/u.exec(line)) !== null) return setOnce(fields, "newMode", match[1]!);
+  if ((match = /^new file mode (\d{6})$/u.exec(line)) !== null) { if (fields.isNew) return false; fields.isNew = true; return setOnce(fields, "newMode", match[1]!); }
+  if ((match = /^deleted file mode (\d{6})$/u.exec(line)) !== null) { if (fields.isDeleted) return false; fields.isDeleted = true; return setOnce(fields, "oldMode", match[1]!); }
+  if ((match = /^index [\da-f]+\.\.[\da-f]+(?: (\d{6}))?$/u.exec(line)) !== null) {
+    if (fields.sawIndex) return false;
+    fields.sawIndex = true;
+    if (match[1] !== undefined) fields.indexMode = match[1];
+    return true;
+  }
+  if (/^(?:similarity|dissimilarity) index \d+%$/u.test(line)) return true;
+  if ((match = /^rename from (.+)$/u.exec(line)) !== null) return setOnce(fields, "renameFrom", match[1]!);
+  if ((match = /^rename to (.+)$/u.exec(line)) !== null) return setOnce(fields, "renameTo", match[1]!);
+  if ((match = /^copy from (.+)$/u.exec(line)) !== null) return setOnce(fields, "copyFrom", match[1]!);
+  if ((match = /^copy to (.+)$/u.exec(line)) !== null) return setOnce(fields, "copyTo", match[1]!);
+  if (/^(?:Binary files .+ differ|GIT binary patch)$/u.test(line)) { fields.binary = true; return true; }
+  if ((match = /^--- (\/dev\/null|a\/.+)$/u.exec(line)) !== null) return setOnce(fields, "minusPath", match[1] === "/dev/null" ? "/dev/null" : match[1]!.slice(2));
+  if ((match = /^\+\+\+ (\/dev\/null|b\/.+)$/u.exec(line)) !== null) return setOnce(fields, "plusPath", match[1] === "/dev/null" ? "/dev/null" : match[1]!.slice(2));
+  return false;
+}
+
+function resolveSectionPaths(rest: string, fields: HeaderFields): readonly [string, string] | undefined {
+  if (fields.renameFrom !== undefined && fields.renameTo !== undefined) return [fields.renameFrom, fields.renameTo];
+  if (fields.copyFrom !== undefined && fields.copyTo !== undefined) return [fields.copyFrom, fields.copyTo];
+  if (fields.minusPath !== undefined && fields.plusPath !== undefined) {
+    if (fields.isNew) return fields.minusPath === "/dev/null" && fields.plusPath !== "/dev/null" ? [fields.plusPath, fields.plusPath] : undefined;
+    if (fields.isDeleted) return fields.plusPath === "/dev/null" && fields.minusPath !== "/dev/null" ? [fields.minusPath, fields.minusPath] : undefined;
+    return fields.minusPath !== "/dev/null" && fields.minusPath === fields.plusPath ? [fields.minusPath, fields.plusPath] : undefined;
+  }
+  return symmetricPaths(rest);
+}
+
+function validateHeaderFields(fields: HeaderFields, oldPath: string, newPath: string): Readonly<{ kind: FileChangeKind; oldMode: string | undefined; newMode: string | undefined }> | undefined {
+  const hasRename = fields.renameFrom !== undefined || fields.renameTo !== undefined;
+  const hasCopy = fields.copyFrom !== undefined || fields.copyTo !== undefined;
+  if ((fields.isNew && fields.isDeleted) || (hasRename && hasCopy)) return undefined;
+  if ((fields.renameFrom !== undefined) !== (fields.renameTo !== undefined) || (fields.copyFrom !== undefined) !== (fields.copyTo !== undefined)) return undefined;
+  if ((fields.isNew || fields.isDeleted) && (hasRename || hasCopy)) return undefined;
+  if (fields.isNew && (fields.oldMode !== undefined || (fields.minusPath !== undefined && fields.minusPath !== "/dev/null"))) return undefined;
+  if (fields.isDeleted && (fields.newMode !== undefined || (fields.plusPath !== undefined && fields.plusPath !== "/dev/null"))) return undefined;
+  if (!fields.isNew && fields.minusPath !== undefined && fields.minusPath !== oldPath) return undefined;
+  if (!fields.isDeleted && fields.plusPath !== undefined && fields.plusPath !== newPath) return undefined;
+  if (!fields.isNew && !fields.isDeleted && (fields.oldMode !== undefined) !== (fields.newMode !== undefined)) return undefined;
+  if (fields.indexMode !== undefined && (fields.oldMode !== undefined || fields.newMode !== undefined)) return undefined;
+  const oldMode = fields.isNew ? undefined : (fields.oldMode ?? fields.indexMode);
+  const newMode = fields.isDeleted ? undefined : (fields.newMode ?? fields.indexMode);
+  if (oldMode === SUBMODULE_MODE || newMode === SUBMODULE_MODE) return undefined;
+  const kind: FileChangeKind = fields.isNew ? "added" : fields.isDeleted ? "deleted" : hasRename ? "renamed" : hasCopy ? "copied" : "modified";
+  return { kind, oldMode, newMode };
+}
+
+function parseSectionHeader(lines: readonly string[], startIndex: number, endIndex: number) {
+  const header = lines[startIndex]!, rest = header.slice("diff --git ".length);
+  if (rest.includes('"')) return undefined;
+  const fields: HeaderFields = { sawIndex: false, isNew: false, isDeleted: false, binary: false };
+  let cursor = startIndex + 1;
+  while (cursor < endIndex && !lines[cursor]!.startsWith("@@ ")) {
+    if (!applyHeaderLine(fields, lines[cursor]!)) return undefined;
+    cursor++;
+    if (fields.binary) break;
+  }
+  const paths = resolveSectionPaths(rest, fields);
+  if (paths === undefined) return undefined;
+  const [oldPath, newPath] = paths;
+  if (header !== `diff --git a/${oldPath} b/${newPath}`) return undefined;
+  if (fields.binary) return { section: { oldPath, newPath, kind: "modified" as const, oldMode: fields.oldMode, newMode: fields.newMode, binary: true, hunks: [] }, hunkStart: endIndex };
+  const validated = validateHeaderFields(fields, oldPath, newPath);
+  return validated === undefined ? undefined : { section: { oldPath, newPath, ...validated, binary: false, hunks: [] as Hunk[] }, hunkStart: cursor };
+}
+
+const hunkBounds = (hunk: Hunk): readonly [number, number] =>
+  hunk.oldCount === 0 ? [hunk.oldStart + 1, hunk.oldStart] : [hunk.oldStart, hunk.oldStart + hunk.oldCount - 1];
+
+function parseSection(lines: readonly string[], startIndex: number, endIndex: number): DiffSection | undefined {
+  const parsed = parseSectionHeader(lines, startIndex, endIndex);
+  if (parsed === undefined) return undefined;
+  if (parsed.section.binary) return parsed.section;
+  const hunks: Hunk[] = [];
+  let cursor = parsed.hunkStart;
+  while (cursor < endIndex) {
+    const next = parseHunk(lines, cursor, endIndex);
+    if (next === undefined) return undefined;
+    const previous = hunks.at(-1);
+    if (previous !== undefined && hunkBounds(previous)[1] >= hunkBounds(next.hunk)[0]) return undefined;
+    hunks.push(next.hunk);
+    cursor = next.nextIndex;
+  }
+  const { kind, oldMode, newMode } = parsed.section;
+  if (hunks.length === 0) {
+    if (kind === "modified" && !(oldMode !== undefined && newMode !== undefined && oldMode !== newMode)) return undefined;
+  } else if (oldMode === undefined && newMode === undefined) return undefined;
+  return { ...parsed.section, hunks };
+}
+
+function parseDiff(diff: string, allowEmpty: boolean): readonly DiffSection[] | undefined {
+  if (diff === "") return allowEmpty ? [] : undefined;
+  if (!diff.endsWith("\n")) return undefined;
+  const lines = diff.slice(0, -1).split("\n");
+  if (!lines[0]!.startsWith("diff --git ")) return undefined;
+  const sections: DiffSection[] = [], seen = new Set<string>();
+  let startIndex = 0;
+  while (startIndex < lines.length) {
+    let endIndex = startIndex + 1;
+    while (endIndex < lines.length && !lines[endIndex]!.startsWith("diff --git ")) endIndex++;
+    const section = parseSection(lines, startIndex, endIndex);
+    if (section === undefined) return undefined;
+    const key = `${section.oldPath}\0${section.newPath}`;
+    if (seen.has(key)) return undefined;
+    seen.add(key);
+    sections.push(section);
+    startIndex = endIndex;
+  }
+  return sections.length < GITHUB_COMPARE_FILE_LIMIT ? sections : undefined;
+}
+
+function extractAtomicEdits(hunks: readonly Hunk[]): readonly AtomicEdit[] {
+  const edits: AtomicEdit[] = [];
+  for (const hunk of hunks) {
+    let oldLine = hunk.oldCount === 0 ? hunk.oldStart + 1 : hunk.oldStart;
+    let runStart: number | undefined, delCount = 0, addCount = 0;
+    const flush = () => {
+      if (runStart === undefined) return;
+      edits.push({ oldStart: runStart, delCount, addCount });
+      runStart = undefined; delCount = 0; addCount = 0;
+    };
+    for (const line of hunk.lines) {
+      if (line.startsWith(" ")) { flush(); oldLine++; }
+      else if (line.startsWith("-")) { runStart ??= oldLine; delCount++; oldLine++; }
+      else if (line.startsWith("+")) { runStart ??= oldLine; addCount++; }
+    }
+    flush();
+  }
+  return edits;
+}
+
+function mapHunk(hunk: Hunk, edits: readonly AtomicEdit[]): Hunk | undefined {
+  let shift = 0;
+  const [rangeStart, rangeEnd] = hunkBounds(hunk), zeroContext = hunk.oldCount === 0;
+  for (const edit of edits) {
+    if (edit.delCount === 0) {
+      if (edit.oldStart < rangeStart) shift += edit.addCount;
+      else if (edit.oldStart <= (zeroContext ? rangeStart : rangeEnd + 1)) return undefined;
+    } else {
+      const editEnd = edit.oldStart + edit.delCount - 1;
+      if (editEnd < (zeroContext ? rangeStart - 1 : rangeStart)) shift += edit.addCount - edit.delCount;
+      else if (edit.oldStart <= (zeroContext ? rangeStart : rangeEnd)) return undefined;
+    }
+  }
+  return { ...hunk, oldStart: hunk.oldStart + shift, newStart: hunk.newStart + shift };
+}
+
+function mapSectionHunks(expected: DiffSection, intervening: readonly DiffSection[]): readonly Hunk[] | undefined {
+  if (intervening.length === 0) return expected.hunks;
+  if (intervening.length !== 1) return undefined;
+  const between = intervening[0]!;
+  if (between.binary || expected.kind !== "modified" || between.kind !== "modified" || between.oldMode !== between.newMode) return undefined;
+  if (between.oldMode !== undefined && expected.oldMode !== undefined && between.oldMode !== expected.oldMode) return undefined;
+  const edits = extractAtomicEdits(between.hunks), mapped: Hunk[] = [];
+  for (const hunk of expected.hunks) {
+    const shifted = mapHunk(hunk, edits);
+    if (shifted === undefined) return undefined;
+    const previous = mapped.at(-1);
+    // Base deletions that pull two reviewed hunks adjacent let git coalesce them into one hunk.
+    if (previous !== undefined && hunkBounds(previous)[1] + 1 >= hunkBounds(shifted)[0]) return undefined;
+    mapped.push(shifted);
+  }
+  return mapped;
+}
+
+const hunksEqual = (expected: readonly Hunk[], actual: readonly Hunk[]): boolean =>
+  expected.length === actual.length && expected.every((left, hunkIndex) => {
+    const right = actual[hunkIndex]!;
+    return left.oldStart === right.oldStart && left.oldCount === right.oldCount &&
+      left.newStart === right.newStart && left.newCount === right.newCount &&
+      left.lines.length === right.lines.length && left.lines.every((line, lineIndex) => line === right.lines[lineIndex]);
+  });
+
+function compareSections(reviewed: readonly DiffSection[], baseToParent: readonly DiffSection[], delivered: readonly DiffSection[]): boolean | undefined {
+  if (reviewed.some(section => section.binary) || delivered.some(section => section.binary)) return undefined;
+  if (reviewed.length !== delivered.length) return false;
+  const deliveredByKey = new Map(delivered.map(section => [`${section.oldPath}\0${section.newPath}`, section]));
+  const betweenByPath = new Map<string, DiffSection[]>();
+  const addPath = (path: string, section: DiffSection) => {
+    const entries = betweenByPath.get(path) ?? [];
+    if (!entries.includes(section)) entries.push(section);
+    betweenByPath.set(path, entries);
+  };
+  for (const section of baseToParent) { addPath(section.oldPath, section); addPath(section.newPath, section); }
+  for (const expected of reviewed) {
+    const intervening = [...new Set([...(betweenByPath.get(expected.oldPath) ?? []), ...(betweenByPath.get(expected.newPath) ?? [])])];
+    const mapped = mapSectionHunks(expected, intervening);
+    if (mapped === undefined) return undefined;
+    const actual = deliveredByKey.get(`${expected.oldPath}\0${expected.newPath}`);
+    if (actual === undefined || actual.kind !== expected.kind || actual.oldMode !== expected.oldMode ||
+      actual.newMode !== expected.newMode || !hunksEqual(mapped, actual.hunks)) return false;
+  }
+  return true;
+}
+
+async function readCommitMeta(commit: Response, pull: { head: string; merge: string }, files: number): Promise<CommitMeta> {
+  if (!commit.ok || commit.headers.has("link")) { await commit.body?.cancel(); return { status: "unread" }; }
+  const commitText = await readBoundedText(commit, COMMIT_BYTE_LIMIT);
+  if (commitText === undefined) return { status: "unread" };
+  const body = asRecord(JSON.parse(commitText) as unknown);
+  const parents: unknown[] = Array.isArray(body?.parents) ? body.parents : [];
+  const firstParent = githubMergeShaSchema.safeParse(asRecord(parents[0])?.sha);
+  if (body?.sha !== pull.merge || !firstParent.success || parents.length === 0 || parents.length > 2 || !Array.isArray(body.files)) return { status: "unread" };
+  if (parents.length === 2) {
+    const secondParent = githubMergeShaSchema.safeParse(asRecord(parents[1])?.sha);
+    if (!secondParent.success) return { status: "unread" };
+    if (secondParent.data !== pull.head) return { status: "mismatch" };
+  }
+  if (body.files.length >= GITHUB_COMPARE_FILE_LIMIT) return { status: "unread" };
+  return body.files.length === files ? { status: "ok", parent: firstParent.data } : { status: "mismatch" };
+}
+
+/**
+ * Verifies that a merged commit delivered the reviewed PR changes at the exact mapped hunk locations,
+ * content, and file modes, using a host GitHub App token scoped to `DELIVERY_APP_PERMISSIONS` (`contents: read`).
+ *
+ * GitHub API request cost per call (excluding App token minting in `createRepositoryToken`):
+ * - 3 GETs when `base === parent`: `commits/{merge}`, `compare/{base}...{head}`, `compare/{parent}...{merge}`
+ * - 4 GETs when `base !== parent`: adds `compare/{base}...{parent}` to map hunk coordinates across base advancement
+ *
+ * Returns `true` when verified, `false` on complete unambiguous mismatch, or `undefined` when unread or ambiguous.
+ */
+export function readDeliveredDecision(
+  tokenFor: (repository: string) => Promise<RepositoryToken>,
+  fetchRequest: typeof fetch = fetch,
+  diagnostics: (error: unknown) => void = () => undefined,
+) {
+  return async (repository: string, pull: { head: string; merge: string }, base: string, files: number, signal: AbortSignal): Promise<boolean | undefined> => {
+    const repo = normalizeRepositoryKey(repository);
+    if (signal.aborted || repo === undefined || !Number.isSafeInteger(files) || files <= 0 || files >= GITHUB_COMPARE_FILE_LIMIT) return undefined;
+    if (!githubMergeShaSchema.safeParse(pull.head).success || !githubMergeShaSchema.safeParse(pull.merge).success || !githubMergeShaSchema.safeParse(base).success) return undefined;
+    try {
+      const token = await tokenFor(repository);
+      if (signal.aborted || token.kind !== "token") return undefined;
+      const get = (path: string, accept: string) => fetchRequest(new URL(`/repos/${repo}/${path}`, GITHUB_API_ORIGIN),
+        { headers: { accept, authorization: `Bearer ${token.token}` }, signal, redirect: "error" });
+      const meta = await readCommitMeta(await get(`commits/${pull.merge}?per_page=100`, MEDIA.json), pull, files);
+      if (meta.status !== "ok") return meta.status === "mismatch" ? false : undefined;
+      const responses = await Promise.all([
+        get(`compare/${base}...${pull.head}`, MEDIA.diff),
+        get(`compare/${meta.parent}...${pull.merge}`, MEDIA.diff),
+        base === meta.parent ? Promise.resolve(undefined) : get(`compare/${base}...${meta.parent}`, MEDIA.diff),
+      ]);
+      if (responses.some(reply => reply !== undefined && (!reply.ok || reply.headers.has("link")))) {
+        await Promise.all(responses.map(reply => reply?.body?.cancel()));
+        return undefined;
+      }
+      const [reviewedText, deliveredText, betweenText] = await Promise.all(
+        responses.map(reply => reply === undefined ? Promise.resolve(undefined) : readBoundedText(reply, DIFF_BYTE_LIMIT)),
+      );
+      if (reviewedText === undefined || deliveredText === undefined || (base !== meta.parent && betweenText === undefined)) return undefined;
+      const reviewed = parseDiff(reviewedText, false), delivered = parseDiff(deliveredText, false);
+      const between = betweenText === undefined ? [] : parseDiff(betweenText, true);
+      if (reviewed === undefined || delivered === undefined || between === undefined || reviewed.length !== files || delivered.length !== files) return undefined;
+      return compareSections(reviewed, between, delivered);
+    } catch (error: unknown) {
+      diagnostics(error);
+      return undefined;
+    }
+  };
+}
