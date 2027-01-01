@@ -143,34 +143,50 @@ void test("blocked mapped tickets link their key and retain task access", () => 
     walk(element.props.children);
   };
   walk((sections.BlockedBy as (props: SectionProps) => unknown)(props));
-  assert.deepEqual(opened, [{ kind: "task", task: "1.1" }]);
+  assert.deepEqual(opened, [{ kind: "task", task: "1.1" }, { kind: "task", task: "1.1" }]);
 });
 
 void test("asks name a mapped ticket by its key", () => {
   const tracker = selected(trackedWorkSamplePage("tracker"));
   const member = tracker.members![1]!;
   const issueRef = { connectionId: "linear", externalId: "test-id" };
-  const detail = { ...tracker, members: [{ ...member, identifier: "TEST-1", issueRef }], taskMapping: [{ task: "1.1", issueRef }], asks: [{ ...tracker.asks[0]!, issueRef }] };
-  assert.match(text(sections.BlockedBy, { detail }), /Approve the rail layout\? TEST-1/u);
+  const ticket = { ...member, identifier: "TEST-1", issueRef, url: `${new URL(member.url).origin}/issue/TEST-1` };
+  const detail = { ...tracker, members: [ticket], taskMapping: [{ task: "1.1", issueRef }], asks: [{ ...tracker.asks[0]!, issueRef }] };
+  const markup = renderToStaticMarkup(createElement(sections.BlockedBy, { detail, onOpenTask: () => undefined }));
+  assert.ok(markup.includes(`href="${ticket.url}"`));
+  assert.match(markup, /<a [^>]*><code>TEST-1<\/code><\/a>.*?Task <button[^>]*>1\.1<\/button>/u);
+  assert.match(text(sections.BlockedBy, { detail }), /Approve the rail layout\? TEST-1 · Task 1\.1/u);
 });
 
 void test("earlier tasks show ticket keys first and link known addresses", () => {
   const tracker = selected(trackedWorkSamplePage("tracker"));
   const member = tracker.members![0]!;
-  const earlier = { ...member, identifier: "TEST-2", url: `${new URL(member.url).origin}/issue/TEST-2`, category: "unstarted" as const, blockedBy: [] };
+  const earlier = { ...member, issueRef: { connectionId: "linear", externalId: "earlier-id" }, identifier: "TEST-2", url: `${new URL(member.url).origin}/issue/TEST-2`, category: "unstarted" as const, blockedBy: [] };
   const blocked = { ...member, identifier: "TEST-1", category: "unstarted" as const, blockedBy: [], earlierTasks: [{ task: "1.1", ticket: "TEST-2" }, { task: "1.2", ticket: "TEST-3" }, { task: "1.3" }] };
   const detail = { ...tracker, assignments: [], taskMapping: [], members: [blocked, earlier] };
   const markup = renderToStaticMarkup(createElement(sections.BlockedBy, { detail }));
   assert.ok(markup.includes(`href="${earlier.url}"`));
   assert.match(markup, /<a [^>]*><code>TEST-2<\/code><\/a>.*?Task 1\.1/u);
   assert.match(text(sections.BlockedBy, { detail }), /waits for TEST-2 · Task 1\.1 TEST-3 · Task 1\.2 Task 1\.3/u);
+  const worst = selected(webV1WorstCasePage);
+  const task = { ...worst.keel!.tasks[0]!, task: "1.1", ticket: { where: "here" as const, identifier: "TEST-2" } };
+  const renamed = { ...detail, keel: { ...worst.keel!, tasks: [task] }, taskMapping: [{ task: "1.1", issueRef: earlier.issueRef }],
+    members: [{ ...blocked, earlierTasks: [{ task: "1.1", ticket: "TEST-OLD" }] }, earlier] };
+  const renamedMarkup = renderToStaticMarkup(createElement(sections.BlockedBy, { detail: renamed, onOpenTask: () => undefined }));
+  const blocker = { ...tracker.members![1]!.blockedBy[0]!, identifier: "TEST-2", issueRef: earlier.issueRef, url: earlier.url, title: earlier.title };
+  const duplicate = { ...renamed, members: [{ ...renamed.members[0]!, blockedBy: [blocker] }, earlier] };
+  const duplicateText = text(sections.BlockedBy, { detail: duplicate });
+  assert.deepEqual([renamedMarkup.includes(`href="${earlier.url}"`), renamedMarkup.includes("TEST-OLD"), duplicateText.includes("TEST-OLD"),
+    duplicateText.split("TEST-2").length - 1], [true, false, false, 1]);
+  assert.match(renamedMarkup, /<a [^>]*><code>TEST-2<\/code><\/a>.*?Task <button[^>]*><code>1\.1<\/code><\/button>/u);
 });
 
 void test("waiting tasks name and link open prerequisites by ticket key", () => {
   const worst = selected(webV1WorstCasePage);
   const base = worst.keel!.tasks[0]!;
   const origin = new URL(worst.members![0]!.url).origin;
-  const member = { ...worst.members![0]!, identifier: "TEST-4", url: `${origin}/issue/TEST-4` };
+  const member = { ...worst.members![0]!, identifier: "TEST-4", url: `${origin}/issue/TEST-4`, blockedBy: [], earlierTasks: undefined };
+  const collision = { ...member, identifier: "TEST-2", url: `${origin}/issue/TEST-OTHER`, issueRef: { ...member.issueRef, connectionId: "another-linear" } };
   const tasks = [
     { ...base, task: "1.1", state: "ready" as const, dependsOn: [], ticket: { where: "external" as const, identifier: "TEST-2", url: `${origin}/issue/TEST-2` } },
     { ...base, task: "1.2", state: "ready" as const, dependsOn: [], ticket: { where: "external" as const, identifier: "TEST-3" } },
@@ -178,13 +194,13 @@ void test("waiting tasks name and link open prerequisites by ticket key", () => 
     { ...base, task: "1.4", state: "ready" as const, dependsOn: [], ticket: { where: "here" as const, identifier: "TEST-4" } },
     { ...base, task: "1.5", state: "waiting" as const, dependsOn: ["1.1", "1.2", "1.3", "1.4"], ticket: null },
   ];
-  const detail = { ...worst, members: [member], taskMapping: [{ task: "1.4", issueRef: member.issueRef }], assignments: [], keel: { ...worst.keel!, tasks } };
+  const detail = { ...worst, members: [member, collision], taskMapping: [{ task: "1.4", issueRef: member.issueRef }], assignments: [], keel: { ...worst.keel!, tasks } };
   const markup = renderToStaticMarkup(createElement(sections.BlockedBy, { detail }));
   assert.ok(markup.includes(`href="${origin}/issue/TEST-2"`));
   assert.ok(markup.includes(`href="${member.url}"`));
-  assert.match(markup, /<a [^>]*><code>TEST-2<\/code><\/a>/u);
-  assert.match(markup, /<a [^>]*><code>TEST-4<\/code><\/a>/u);
-  assert.match(text(sections.BlockedBy, { detail }), /waits for TEST-2 , TEST-3 , Task 1\.3, TEST-4/u);
+  const linkedTickets = [...markup.matchAll(/<a href="([^"]+)"[^>]*><code>([^<]+)<\/code><\/a>/gu)].map((match) => [match[2], match[1]]);
+  assert.deepEqual(linkedTickets, [["TEST-2", `${origin}/issue/TEST-2`], ["TEST-4", member.url]]);
+  assert.match(text(sections.BlockedBy, { detail }), /waits for TEST-2 · Task 1\.1 , TEST-3 · Task 1\.2 , Task 1\.3, TEST-4 · Task 1\.4/u);
 });
 
 void test("CAI-5413: a waiting task lists only its unfinished prerequisites", () => {
