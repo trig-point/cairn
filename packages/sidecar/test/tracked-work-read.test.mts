@@ -1822,7 +1822,8 @@ void test("the director and host command read and change a project's workflow se
   assert.equal(added.kind, "registered");
   const itemId = added.itemId;
   const value = { kind: "repository", repository: "example/repo" } as const;
-  const command = (body: object, current: () => boolean = () => true) => call("tracked-work.workflow-setting.request", JSON.stringify({ itemId, ...body }), { setupHostCurrent: current });
+  const command = (body: object, current: () => boolean = () => true) => call("tracked-work.workflow-setting.request", JSON.stringify({ itemId, ...body }),
+    { setupHostCurrent: current });
   assert.deepEqual(direct({ action: "workflow-setting", itemId, value }), { kind: "workflow-setting", current: value, previous: null });
   assert.partialDeepStrictEqual(command({}), { current: value, previous: null });
   assert.partialDeepStrictEqual(command({ value: null }), { current: null, previous: value });
