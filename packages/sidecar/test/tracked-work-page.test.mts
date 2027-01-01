@@ -721,6 +721,10 @@ const newerStatusRead = (own: Member, statusName: string) => {
 
 const workflowForWarning = (configured: boolean, name: string) => configured ? [row({ role: "workflow", repository: KEEL_SOURCE.repository },
   { version: 1, postMerge: { ...name.startsWith("merge-only") ? {} : { statuses: ["Waiting"] }, onMerge: name.startsWith("list-only") ? "Done" : "Waiting" } })] : [];
+const projectForWarning = (name: string): TrackedItem => name === "project override and merged"
+  ? { ...keeled, workflowOverride: { kind: "statuses", postMerge: { statuses: ["Other"], onMerge: "Override" } } } : keeled;
+const groupingForWarning = (name: string, statusName: string, state: string, configured: boolean) =>
+  name === "project override and merged" ? "Override" : expectedPostMerge(statusName, state, configured);
 
 function assertOverrideNewest(name: string, built: TrackedWorkPage, input: PageInput, own: Member): void {
   if (name !== "project override and merged") return;
@@ -760,14 +764,14 @@ void test("a declared post-merge status needs a confirmed merged pull request to
     const reads = [{ prRef, row: prStatus }];
     const startedPrReads = new Map(name === "declared and merged through reader" ? [] : [[refKey(issueRef), reads]]);
     const pullRequestsOf = name === "declared and merged through reader" ? (asked: ExternalRef) => refKey(asked) === refKey(issueRef) ? reads : [] : undefined;
-    const project = name === "project override and merged" ? { ...keeled, workflowOverride: { kind: "statuses" as const, postMerge: { statuses: ["Other"], onMerge: "Override" } } } : keeled;
+    const project = projectForWarning(name);
     const input: PageInput = { request: ALL, evaluatedAt: Date.parse(iso(1)), items: [{ item: project, evidence: { ...withKeel([own], keel), workflow } },
       ...(newerStatus === undefined ? [] : [newerStatusRead(own, newerStatus)])],
       policyFor: () => policy, neglectWindowMs: new Map(), claims: [], fleetReporting: true, startedPrReads, ...(pullRequestsOf === undefined ? {} : { pullRequestsOf }) };
     const built = buildTrackedWorkPage(input);
     const shown = detail(built).keel?.tasks.find((entry) => entry.task === "1.2");
     assert.deepEqual([shown?.state, shown?.warning], ["in-flight", warns ? { reason: "no-lane-or-pr" } : undefined], name);
-    assert.equal(detail(built).members?.[0]?.postMergeStatus, name === "project override and merged" ? "Override" : expectedPostMerge(statusName, state, configured), name);
+    assert.equal(detail(built).members?.[0]?.postMergeStatus, groupingForWarning(name, statusName, state, configured), name);
     assertOverrideNewest(name, built, input, own);
   }
 });
