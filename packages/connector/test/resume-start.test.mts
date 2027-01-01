@@ -4611,8 +4611,8 @@ void test("the daemon admission guard holds an automatic resume and leaves a man
       return await request(...args);
     });
     const tried = harness.resume({ ...target, ...(unasked ? { unasked: true as const } : {}) }, 0);
-    if (mode === "held") await assert.rejects(tried, (error: unknown) => error instanceof LocalResumeRefusal && error.code === "source-held");
+    if (unasked) await assert.rejects(tried, (error: unknown) => error instanceof LocalResumeRefusal && error.code === "source-held");
     else await tried;
-    assert.equal(harness.daemon.starts.length, mode === "held" ? 0 : 1, harness.diagnostics.join("\n"));
+    assert.equal(harness.daemon.starts.length, unasked ? 0 : 1, harness.diagnostics.join("\n"));
   }
 });
