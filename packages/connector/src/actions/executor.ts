@@ -518,7 +518,7 @@ export type ActionExecutorOptions = Readonly<{
   /** Windows only: every agy but the connector's own, to see whether one may hold a switched conversation. */
   agyProcesses?: () => Promise<readonly ProcessLine[] | undefined>;
   switchGeminiRoute?: (() => ManagedRoute | undefined) | undefined;
-  switchRoute?: (() => Readonly<{ managed: ManagedRoutes["claude"]; current: LaunchRoutes["claude"] }>) | undefined;
+  switchRoute?: ((kind: "claude" | "codex") => Readonly<{ managed: ManagedRoutes["claude" | "codex"]; current: LaunchRoutes["claude" | "codex"] }>) | undefined;
   readSwitchProcessEnvironment?: typeof readProcessEnvironment;
   switchGatewayReady?: ((waitMs: number) => Promise<boolean>) | undefined;
   /** agy's own model list, read in the last ten minutes; a connector without it switches no model on agy's login. */
@@ -6011,7 +6011,7 @@ export class ActionExecutor {
     if (conversation !== "held") throw switchRefusal(conversation === "profile-unverified" ? "profile"
       : conversation === "saved-twice" ? "twice" : conversation === "unreadable" ? "conversationUnreadable" : "conversationUnavailable");
     const account = this.switchPaidAccount(saved);
-    const route = await this.switchCheck("signIn", () => Promise.resolve(this.switchRoute?.()));
+    const route = await this.switchCheck("signIn", () => Promise.resolve(this.switchRoute?.("claude")));
     if (route?.current?.route === "unusable") throw switchRefusal("signIn");
     if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameWayIn(route?.managed, expectedRoute)) {
       throw switchRefusal("routeChanged");
@@ -6029,6 +6029,10 @@ export class ActionExecutor {
   private async checkCodexSwitch(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string,
     owner: AgentIdentityRecord): Promise<void> {
     const { sessionId, permissionMode, home: { paneId } } = saved;
+    if (saved.codexSpeed !== undefined) {
+      if (this.ownSignIn?.() !== true) throw switchRefusal("routeChanged");
+      requireSavedOwnLogin("codex", this.switchRoute);
+    }
     const resume = { kind: "codex" as const, sessionId };
     const held = await this.switchCheck("conversationUnreadable", () => this.checkResume(entry,
       { ...resume, workingDirectory: cwd, gatewayRoute: undefined }));
@@ -6049,7 +6053,8 @@ export class ActionExecutor {
       const args = await this.codexSwitchLaunchArgs(entry, payload, account, route, owner);
       if (saved.codexSpeed !== undefined && route.managedRoute !== undefined) throw switchRefusal("routeChanged");
       await this.requirePaidModel(entry, account, payload, true);
-      await this.checkCodexSwitchHooks(entry, saved, cwd, [...args, ...codexSpeedFlags(saved.codexSpeed ?? owner.launchSettings?.codexSpeed)]);
+      const speed = resumedCodexSpeed(saved.codexSpeed, owner.launchSettings, changed, sinceMs);
+      await this.checkCodexSwitchHooks(entry, saved, cwd, [...args, ...codexSpeedFlags(speed)]);
     } finally {
       route.release?.();
     }
@@ -7122,7 +7127,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${corpusMcpFlags.reason}`);
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
-    requireSavedOwnLogin(local, this.switchRoute);
+    if (local?.ownLogin === true && (kind === "claude" || kind === "codex")) requireSavedOwnLogin(kind, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, early, unstartedPane)
@@ -7625,14 +7630,14 @@ export class ActionExecutor {
     // A member upgrade saves its own settings: the record may describe an earlier launch.
     const upgrade = start.local?.duringUpgrade === true ? this.localResumes.get(request.requestId) : undefined;
     const saved = start.local?.duringUpgrade === true ? upgrade?.settings : record?.launchSettings;
-    if (resume.kind === "codex" && start.pinned?.launch.resumeFlags === undefined) {
-      const speed = start.local?.codexSpeed ?? saved?.codexSpeed;
-      if (speed !== undefined) entry.codexSpeed = speed;
-    }
     const launchedAtMs = currentLaunchAtMs(upgrade, record);
     // A pinned session's flags are compared in full, so nothing may change them.
     const changed = start.pinned?.launch.resumeFlags === undefined
       ? await this.sessionChange(entry, resume, launchedAtMs) : {};
+    if (resume.kind === "codex" && start.pinned?.launch.resumeFlags === undefined) {
+      const speed = resumedCodexSpeed(start.local?.codexSpeed, saved, changed, launchedAtMs);
+      if (speed !== undefined) entry.codexSpeed = speed;
+    }
     const { effortAuto, ...launched } = resumedModelAndEffort(resume.kind, request.payload, saved,
       { ...changed, newer: launchedAtMs !== undefined });
     entry.effortAuto = effortAuto;
@@ -11563,6 +11568,11 @@ function codexSpeedFlags(speed: CodexSpeed | undefined): readonly string[] {
   return speed === undefined ? [] : ["-c", `service_tier=${speed === "priority" ? "fast" : speed}`];
 }
 
+function resumedCodexSpeed(selected: CodexSpeed | undefined, saved: SavedLaunchSettings | undefined,
+  changed: SessionSettings, launchedAtMs: number | undefined): CodexSpeed | undefined {
+  return selected ?? (launchedAtMs === undefined ? undefined : changed.codexSpeed) ?? saved?.codexSpeed ?? changed.codexSpeed;
+}
+
 function lookRefusal(look: string): keyof typeof SWITCH_WORDS {
   if (look === "busy" || look === "question") return look;
   return look === "draft" || look === "queued" ? "draft" : "input";
@@ -11573,8 +11583,8 @@ function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {
 }
 
 // Only for such a switch does a missing route mean the machine's own login, never a route configured since its save.
-function requireSavedOwnLogin(local: LocalResume | undefined, switchRoute: ActionExecutorOptions["switchRoute"]): void {
-  if (local?.ownLogin === true && switchRoute?.().current?.route === "configured") throw switchRefusal("routeChanged");
+function requireSavedOwnLogin(kind: "claude" | "codex", switchRoute: ActionExecutorOptions["switchRoute"]): void {
+  if (switchRoute?.(kind).current?.route === "configured") throw switchRefusal("routeChanged");
 }
 
 // A paid key always runs through the gateway, whatever the switch was saved on.

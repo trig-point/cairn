@@ -12,6 +12,7 @@ import { codexSessionFile } from "./sessions/tokens.ts";
 import { isKnownErrorCode, maskedTurn, turnFromCodexRecord, withWork, workFromCodexRecord, type LastTurn, type LiveReading } from "./last-turn.ts";
 import { codexRolloutPath, scanCodexRollout, SESSION_READ_LIMIT_MS } from "./session-settings.ts";
 import { SessionLocks } from "./transcript/indexed-paging.ts";
+import type { ProcessReadings } from "./agent-identity-binder.ts";
 import { transcriptMask, type OpenMask } from "./transcript/mask.ts";
 
 type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
@@ -141,9 +142,9 @@ export class CodexPermissionModeReader {
     this.#offersFast = offersFast;
   }
 
-  public speed(sessionId: string, sinceMs?: number): CodexSpeed | undefined {
+  public speed(sessionId: string, sinceMs: number): CodexSpeed | undefined {
     const reading = this.#states.get(sessionId)?.speed;
-    return reading !== undefined && (sinceMs === undefined || reading.atMs >= sinceMs) && this.#offersFast(reading.model)
+    return reading !== undefined && reading.atMs >= sinceMs && this.#offersFast(reading.model)
       ? reading.speed : undefined;
   }
 
@@ -280,10 +281,12 @@ async function readGeminiMode(readProcessInfo: (paneId: string) => Promise<unkno
   return pid === undefined || record === undefined || !leaderIsAgy ? undefined : geminiProcessPermissionMode(paneProcessInfoFrom(record), pid);
 }
 
-function withCodexLaunch(agent: RawAgentSnapshot, codex: CodexPermissionModeReader | undefined): RawAgentSnapshot {
+function withCodexLaunch(agent: RawAgentSnapshot, codex: CodexPermissionModeReader | undefined, processes: ProcessReadings): RawAgentSnapshot {
   const session = agent.agent_session;
   const launch = agent.agent === "codex" && session?.kind === "id" ? codex?.launch(session.value) : undefined;
-  const speed = session?.agent === "codex" && session.kind === "id" ? codex?.speed(session.value) : undefined;
+  const reading = session?.agent === "codex" && session.kind === "id" ? processes(agent.terminal_id) : undefined;
+  const speed = reading !== undefined && session !== null && session !== undefined && reading.listedSession === session.value
+    ? codex?.speed(session.value, reading.process.startedAtMs) : undefined;
   return { ...agent, ...(speed === undefined ? {} : { codex_speed: speed }),
     ...(launch === undefined ? {} : { live_launch: { ...launch, ...(agent.live_launch?.switching === true ? { switching: true as const } : {}) } }) };
 }
@@ -311,7 +314,7 @@ export class LivePermissionModeReader {
 
   public get readsMuse(): boolean { return this.#options.readMuse !== undefined; }
 
-  public apply(event: RawFeedEvent): RawFeedEvent {
+  public apply(event: RawFeedEvent, processes: ProcessReadings = () => undefined): RawFeedEvent {
     // A turn can begin and end between two lists, so only this event shows it.
     if (event.event === "pane.agent_status_changed" && event.data.agent_status === "working") {
       const key = this.#paneKeys.get(event.data.pane_id);
@@ -352,7 +355,7 @@ export class LivePermissionModeReader {
       const working = agent.agent_status === "working";
       if (working) this.#dropTurn(key);
       this.#startReading(key, read, working);
-      return withReading(withCodexLaunch(withoutReading, codex), this.#readings.get(key));
+      return withReading(withCodexLaunch(withoutReading, codex, processes), this.#readings.get(key));
     });
     for (const key of this.#readings.keys()) if (!keys.has(key)) this.#readings.delete(key);
     for (const key of this.#pending.keys()) if (!keys.has(key)) this.#pending.delete(key);

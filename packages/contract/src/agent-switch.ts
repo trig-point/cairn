@@ -127,6 +127,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   sameMode: "Already runs that permission mode",
   sameModel: "Already runs that model",
   sameSpeed: "Already runs at that speed",
+  otherSpeed: "Codex started at another speed",
   speedUnread: "Codex speed unread",
   modelNotServed: "That model is not served here",
   modelsUnread: "Model list unread",

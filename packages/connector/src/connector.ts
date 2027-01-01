@@ -896,7 +896,7 @@ export class FleetConnector {
           ...(process.platform === "linux" ? { readLaunchProcessClockMs: readLinuxProcessClockMs } : {}),
           ...agentPresenceOptions(options),
           switchClaudeSessions: async () => await options.claudeSessionStatus?.sessionsByProcess(),
-          switchRoute: () => ({ managed: options.managedRoutes?.().claude, current: options.launchRoutes?.().claude }),
+          switchRoute: (kind) => ({ managed: options.managedRoutes?.()[kind], current: options.launchRoutes?.()[kind] }),
           switchGatewayReady: options.switchGatewayReady,
           geminiModels: options.geminiModels,
           geminiAnswer: options.geminiAnswer,
@@ -2719,6 +2719,7 @@ export class FleetConnector {
     const detector = this.unroutedGemini;
     const generation = this.daemonGeneration;
     const tickets = this.laneTickets;
+    const { livePermissionMode } = this.options;
     const stamped = stampAgentReadings(event, {
       unroutedGemini: detector === undefined || generation === undefined ? undefined
         : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
@@ -2730,7 +2731,10 @@ export class FleetConnector {
       parentLinks: this.options.parentLinks,
       launchReadback: this.options.launchReadback,
       claudeSessionStatus: this.options.claudeSessionStatus,
-      livePermissionMode: this.options.livePermissionMode,
+      livePermissionMode: livePermissionMode === undefined ? undefined : {
+        apply: (list) => livePermissionMode.apply(list,
+          terminalId => this.options.agentIdentities?.processes?.reader.readingFor(terminalId)),
+      },
       slashCommands: this.options.slashCommands,
       activeRuns: this.options.activeRuns,
     });

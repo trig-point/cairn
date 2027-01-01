@@ -394,7 +394,7 @@ export class SwitchStarts {
           return false;
         }
         if (speed !== saved.codexSpeed) {
-          await this.end(saved, "closed", "start-refused", "Codex started at another speed");
+          await this.end(saved, "closed", "start-refused", AGENT_SWITCH_REFUSALS.otherSpeed);
           return false;
         }
       }

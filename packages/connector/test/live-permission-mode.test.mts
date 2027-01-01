@@ -546,3 +546,29 @@ void test("Codex speed comes from the latest supported rollout settings before a
   await writeFile(path, "");
   assert.equal(await reader.readSpeed(sessionId, 0), undefined);
 });
+
+void test("a Codex fleet row hides a tier from before the current process", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "codex-speed-process-")));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const sessionId = "01a2cf65-1a9d-7a83-be06-17be2e807c42";
+  await mkdir(join(home, "sessions"));
+  const path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  const line = '{"timestamp":"2027-01-01T03:57:33.623Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6.2-sol","model_provider_id":"openai","service_tier":"priority"}}}';
+  await writeFile(path, line + "\n");
+  const codex = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) },
+    home, undefined, model => model === "gpt-6.2-sol");
+  await codex.readLive(sessionId);
+  const reader = new LivePermissionModeReader({ readClaude: () => Promise.resolve({}), codex, onDiagnostic: () => {} });
+  const event = { event: "agent.list", agents: [{ agent: "codex", terminal_id: "term", pane_id: "pane",
+    agent_status: "idle", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }] } as RawFeedEvent;
+  let startedAtMs = Date.parse("2027-01-01T03:57:33.000Z");
+  const reading = () => ({ process: { pid: 41, startedAtMs }, listedSession: sessionId });
+  const shown = () => {
+    const result = reader.apply(event, reading);
+    return result.event === "agent.list" ? result.agents[0]?.codex_speed : undefined;
+  };
+  assert.equal(shown(), "priority");
+  startedAtMs = Date.parse("2027-01-01T03:57:34.000Z");
+  assert.equal(shown(), undefined);
+  await reader.settled();
+});

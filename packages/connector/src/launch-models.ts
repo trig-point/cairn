@@ -849,21 +849,22 @@ export class LaunchModelProbe {
 
   async #probe(): Promise<void> {
     const run = await this.#runCodex();
-    this.#codexFastModels = new Set((run.kind === "output" ? catalogModels(run.stdout) ?? [] : []).flatMap(model => {
-      const { slug, service_tiers: tiers } = (model ?? {}) as { slug?: unknown; service_tiers?: unknown };
-      return typeof slug === "string" && /^gpt-6(?:[.-]|$)/u.test(slug)
-        && Array.isArray(tiers) && tiers.some((tier: unknown) => typeof tier === "object" && tier !== null
-          && "id" in tier && tier.id === "priority") ? [slug] : [];
-    }));
-    const codex = run.kind === "output" ? parseCodexCatalog(run.stdout) : undefined;
-    if (codex !== undefined) {
-      this.#codex = codex;
-      this.#takeCodexEfforts(run.kind === "output" ? parseCodexEfforts(run.stdout) : undefined);
+    const listed = run.kind === "output" ? parseCodexCatalog(run.stdout) : undefined;
+    if (run.kind === "output" && listed !== undefined) {
+      this.#codexFastModels = new Set((catalogModels(run.stdout) ?? []).flatMap(model => {
+        const { slug, service_tiers: tiers } = (model ?? {}) as { slug?: unknown; service_tiers?: unknown };
+        return typeof slug === "string" && /^gpt-6(?:[.-]|$)/u.test(slug)
+          && Array.isArray(tiers) && tiers.some((tier: unknown) => typeof tier === "object" && tier !== null
+            && "id" in tier && tier.id === "priority") ? [slug] : [];
+      }));
+      this.#codex = listed;
+      this.#takeCodexEfforts(parseCodexEfforts(run.stdout));
       return;
     }
     if (run.kind === "missing") {
       this.#codex = undefined;
       this.#codexEfforts = undefined;
+      this.#codexFastModels.clear();
       this.#onDiagnostic(`codex not found (${run.reason}); codex launch list absent`);
       return;
     }

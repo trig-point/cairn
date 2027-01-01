@@ -51,7 +51,7 @@ export class AgentProcessReader {
     const listed = new Set<string>();
     const read = this.#observePass(refresh);
     for (const agent of event.agents) {
-      if (!terminals.has(agent.terminal_id)) {
+      if (agent.agent !== "codex" && !terminals.has(agent.terminal_id)) {
         continue;
       }
       listed.add(agent.terminal_id);

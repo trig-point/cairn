@@ -40,7 +40,7 @@ export type SavedLaunchSettings = Readonly<{
 }>;
 
 /** What the person changed inside a session. An absent value means no change; "auto" means no effort flag. */
-export type SessionSettings = Readonly<{ model?: string; effort?: AgentEffortLevel | "auto" }>;
+export type SessionSettings = Readonly<{ model?: string; effort?: AgentEffortLevel | "auto"; codexSpeed?: CodexSpeed }>;
 
 /**
  * One Cairn agent ID and the provider conversation it names. Herdr listings update its display hints.

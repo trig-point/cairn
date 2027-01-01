@@ -5,6 +5,7 @@ import type { AgentRow, RowSwitch } from "../../shared/fleet/model.ts";
 /** The machine's own words that may reach a row, and how a person reads them. */
 const DETAIL_WORDS: ReadonlyMap<string, string> = new Map([
   ["Pane busy", "terminal busy"],
+  [AGENT_SWITCH_REFUSALS.otherSpeed, "Codex started at another speed"],
   ["Prompt not proved", "terminal not ready, start it in a new pane"],
   ["Pane taken", "terminal in use"],
   ["another session", "terminal in use"],
@@ -85,9 +86,15 @@ export const runsOnRow = ({ away }: Pick<AgentRow, "away">): boolean => away !==
 export const isOpenSwitch = (saved: RowSwitch | undefined): boolean =>
   saved !== undefined && saved.state !== "closed" && saved.state !== "switched";
 
+export function showsCodexSpeed({ agentKind, agentSwitch, codexSpeed, paidKey, paidRecord }:
+  Pick<AgentRow, "agentKind" | "agentSwitch" | "codexSpeed" | "paidKey" | "paidRecord">): boolean {
+  return agentKind === "codex" && paidKey === undefined && paidRecord === undefined
+    && (codexSpeed !== undefined || (agentSwitch?.codexSpeed !== undefined && isOpenSwitch(agentSwitch)));
+}
+
 /** What a switch ends besides the turn, said before the click. */
 export function restartCosts({ agentKind, assignment }: Pick<AgentRow, "agentKind" | "assignment">): string[] {
-  if (agentKind !== "claude" && agentKind !== "gemini" && agentKind !== "muse") return [];
+  if (agentKind !== "claude" && agentKind !== "gemini" && agentKind !== "muse" && agentKind !== "codex") return [];
   const costs = ["Background commands and scheduled tasks will stop."];
   // Only Claude's question is declined; a Gemini one refuses the switch.
   return agentKind === "claude" && (assignment === "question" || assignment === "blocked") ? [...costs, "The open question will be declined"] : costs;

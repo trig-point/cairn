@@ -1043,3 +1043,29 @@ void test("a Codex speed switch saves its target with the running permission mod
   assert.ok(completed.kind === "ok");
   assert.deepEqual(completed.records[0]?.launchSettings, { codexSpeed: "priority", permissionMode: "bypass" });
 });
+
+void test("Codex speed save refuses unsafe input and unread, unchanged or already switching sessions", async (context) => {
+  const { permissionMode, ...target } = save;
+  void permissionMode;
+  const cases = [
+    ["default", "busy", AGENT_SWITCH_REFUSALS.busy],
+    ["default", "draft", AGENT_SWITCH_REFUSALS.draft],
+    ["default", "question", AGENT_SWITCH_REFUSALS.question],
+    ["default", "queued", AGENT_SWITCH_REFUSALS.queued],
+    ["priority", undefined, AGENT_SWITCH_REFUSALS.sameSpeed],
+    [undefined, undefined, AGENT_SWITCH_REFUSALS.speedUnread],
+  ] as const;
+  for (const [speed, screen, words] of cases) {
+    const { path, deps } = await scratch(context, codexRunning({
+      codexSpeed: { read: () => Promise.resolve(speed), refusal: () => Promise.resolve(screen) },
+    }));
+    await assert.rejects(runAgentSwitch({ ...target, codexSpeed: "priority" }, deps), { message: new RegExp(words, "u") });
+    assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
+  }
+  const { deps } = await scratch(context, codexRunning({
+    codexSpeed: { read: () => Promise.resolve("default"), refusal: () => Promise.resolve(undefined) },
+  }));
+  await runAgentSwitch({ ...target, codexSpeed: "priority" }, deps);
+  await assert.rejects(runAgentSwitch({ ...target, switchId: "other-switch", codexSpeed: "priority" }, deps),
+    { message: new RegExp(AGENT_SWITCH_REFUSALS.open, "u") });
+});

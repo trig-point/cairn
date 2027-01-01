@@ -4556,3 +4556,29 @@ void test("Codex resume sends the saved speed with the same conversation, model,
     assert.equal((await harness.records())[0]?.launchSettings?.codexSpeed, speed);
   }
 });
+
+void test("a Codex speed restart on its own login ignores the configured Claude route", async (context) => {
+  const harness = await world(context, { ownLogins: true, trustWorkspace: true,
+    codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }),
+    switchRoute: (kind?: string) => ({ managed: undefined, current: kind === "codex"
+      ? { route: "none" } : { route: "configured", label: "Claude route" } }) });
+  harness.daemon.cwd = harness.directory;
+  const reads = harness.executor as unknown as Record<"checkCodexVersion" | "resolvePaneExecutable" | "paneReadingTarget", () => Promise<unknown>>;
+  const read = { executable: "codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } };
+  context.mock.method(reads, "checkCodexVersion", () => Promise.resolve(undefined));
+  context.mock.method(reads, "resolvePaneExecutable", () => Promise.resolve(read));
+  context.mock.method(reads, "paneReadingTarget", () => Promise.resolve(read));
+  await harness.resume({ ...restoreTarget(harness.directory), unasked: true, ownLogin: true, codexSpeed: "priority" }, 0);
+  assert.ok((harness.daemon.starts[0]?.args as string[]).includes("service_tier=fast"));
+});
+
+void test("a later Codex speed change takes precedence over the saved launch", async (context) => {
+  const harness = await world(context, { sessionSettings: () => Promise.resolve({ codexSpeed: "default" } as const) });
+  await recordAgentIdentity(harness.path, keptIdentity("codex", { launchedAtMs: 1,
+    launchSettings: { permissionMode: "default", codexSpeed: "priority" } }), []);
+  harness.receive(resumePayload("codex"));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  const args = harness.daemon.starts[0]?.args as string[];
+  assert.deepEqual(args.filter(argument => argument.startsWith("service_tier=")), ["service_tier=default"]);
+});

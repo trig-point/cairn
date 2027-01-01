@@ -240,6 +240,12 @@ function offeredRoute(label: string | undefined) {
   return { switchRoute: () => ({ managed: { label, revision: "f".repeat(64) }, current: { route: "configured" as const, label } }) };
 }
 
+function codexRouteOption(route: "configured" | undefined) {
+  return route === undefined ? {} : { switchRoute: (kind: "claude" | "codex") => ({
+    managed: undefined, current: kind === "codex" ? { route, label: "New Codex route" } : undefined,
+  }) };
+}
+
 /** agy's screen: the box holds what was sent, and its slash menu may stand under it. */
 function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: true; asking?: true; busyAfterSave?: "task" | "working" }>,
   sent: readonly string[], keys: readonly string[], saved: boolean): string {
@@ -261,20 +267,22 @@ function readAgent<Listed extends Readonly<{ agent_session: object }>>(listed: L
 }
 
 /** Codex's ruled box as 0.179.0 paints it: a grey example in the empty line, plain text once typed. */
-function codexScreen({ box, asking }: Readonly<{ box?: string; asking?: true }>, sent: readonly string[]): string {
+function codexScreen({ box, asking, queued }: Readonly<{ box?: string; asking?: true; queued?: boolean }>, sent: readonly string[]): string {
   if (asking === true) return "  Allow command?\n› 1. Yes, proceed\n  Press enter to confirm or esc to cancel";
   const line = sent[0] ?? box ?? "\x1b[2mAsk Codex to do anything\x1b[0m";
   // A typed command opens its menu above the box.
   const menu = line === "/exit" ? ["› /exit  exit Codex"] : [];
-  return [...menu, "─".repeat(60), `\x1b[1m› \x1b[0m${line}`, "─".repeat(60), "  GPT-6-Luna low · /work"].join("\n");
+  const queue = queued === true ? ["• Queued follow-up inputs", "  ↳ Next message", ""] : [];
+  return [...menu, ...queue, "─".repeat(60), `\x1b[1m› \x1b[0m${line}`, "─".repeat(60), "  GPT-6-Luna low · /work"].join("\n");
 }
 
 /** The screen of an agent that is asked to leave by typing; a Claude's is scripted by its own reads. */
 function typedScreen({ agy, codex }: Readonly<{ agy?: Parameters<typeof agyScreen>[0] | undefined;
-  codex?: Parameters<typeof codexScreen>[0] & { speed?: { draftAfterSave?: string } } }>,
+  codex?: Parameters<typeof codexScreen>[0] & { speed?: { draftAfterSave?: string; queueAfterSave?: true } } }>,
   sent: readonly string[], keys: readonly string[], saved: boolean): string | undefined {
   if (agy !== undefined) return agyScreen(agy, sent, keys, saved);
   const draft = saved ? codex?.speed?.draftAfterSave : undefined;
+  if (saved && codex?.speed?.queueAfterSave === true) return codexScreen({ queued: true }, sent);
   return codex === undefined ? undefined : codexScreen(draft === undefined ? codex : { box: draft }, sent);
 }
 
@@ -307,6 +315,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   replaced?: boolean;
   /** The route the switch was saved on, and the label the connector offers at the End. */
   offered?: string;
+  codexRoute?: "configured";
   extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
   /** What the look after the keys meets, and a Claude that dies of the first key. */
   after?: "background work" | "another option" | "quoted" | "quoted above" | "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
@@ -323,7 +332,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     model?: string; savedModel?: string; forRole?: true; listedModels?: readonly string[]; busyAfterSave?: "task" | "working" };
   /** A Codex in the pane: the line its box holds instead of being empty, and a question over it. */
   codex?: { box?: string; asking?: true; stays?: true; bareProgram?: true; realTrust?: true;
-    speed?: { draftAfterSave?: string }; refusal?: "review" | "unread" | "gateway" | "cmd" };
+    speed?: { draftAfterSave?: string; queueAfterSave?: true }; refusal?: "review" | "unread" | "gateway" | "cmd" };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -426,7 +435,8 @@ async function switchEndFixture(context: test.TestContext, options: {
     geminiModels: () => Promise.resolve(options.agy?.listedModels),
     ...(options.agy?.gateway !== true || (options.agy.model === undefined && options.agy.savedModel === undefined) ? {}
       : { launchRoute: (() => ({ accepted: true, flags: [], childEnv: {}, verify: () => Promise.resolve(undefined) })) as never }),
-    ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present", codex: "present" }),
+    ownSignIn: () => true, ...offeredRoute(options.offered), ...codexRouteOption(options.codexRoute),
+    agentCliPresence: () => ({ claude: "present", gemini: "present", codex: "present" }),
     ...(options.codex === undefined ? {} : {
       environment: { USERPROFILE: folder, CODEX_HOME: folder },
       readSwitchProcessEnvironment: () => Promise.resolve([`HOME=${folder}`, `CODEX_HOME=${folder}`, `PATH=${folder}`]),
@@ -2594,6 +2604,22 @@ void test("a Codex speed switch checks for a draft again before writing exit", a
   const reply = await fixture.end();
   assert.deepEqual(reply.outcome === "refused" && reply.reason,
     { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.draft });
+  assert.deepEqual([fixture.sent, fixture.keys], [[], []]);
+});
+
+void test("a Codex speed switch refuses a queued follow-up even with an empty composer", async (context) => {
+  const fixture = await switchEndFixture(context, { platform: "darwin", codex: { speed: { queueAfterSave: true } } });
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.queued });
+  assert.deepEqual([fixture.sent, fixture.keys], [[], []]);
+});
+
+void test("a Codex speed switch refuses a newly configured Codex route before typing exit", async (context) => {
+  const fixture = await switchEndFixture(context, { platform: "darwin", codex: { speed: {} }, codexRoute: "configured" });
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.routeChanged });
   assert.deepEqual([fixture.sent, fixture.keys], [[], []]);
 });
 
