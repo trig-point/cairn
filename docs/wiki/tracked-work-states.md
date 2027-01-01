@@ -9,6 +9,10 @@ Web files named without a folder are under `apps/web/src/features/tracked-work/`
 A project can set its own post-merge statuses or choose a repository and use its workflow file. Clear the setting to use the default repository workflow again.
 On the host, use `cairn tracked-work workflow-setting <item id> --value <JSON or null>`; the director can use the `tracked_work_workflow_setting` tool. For statuses, pass `'{"kind":"statuses","postMerge":{"statuses":["Ready to deploy"],"onMerge":"Ready to deploy"}}'`; for a repository, pass `'{"kind":"repository","repository":"example/project"}'`.
 
+With a readable repository `.cairn/workflow.json`, Cairn can move tickets after GitHub's Linear integration sets their completed status at merge. Set `onMerge` in the file or the project setting to a completed status in the ticket's own team. The project setting takes precedence. The rule applies to merges after Cairn first sees `onMerge` for the project.
+
+Cairn reads the ticket just before updating it, so a status somebody sets at the same moment can be replaced. If the move fails, the project page and `cairn tracked-work show` list the affected tickets and Cairn retries.
+
 ## Read this first
 
 - Nine row states can appear today: **Needs you** (from a lane asking a question, or an open ask that names the ticket), **Working**, **Waiting on run**, **Idle** and **Unknown** (from a lane, `rowStateOf` in `packages/sidecar/src/tracked-work-owners.ts`), **Blocked** (from Linear blockers, `issuesModel.ts`), **CI failed** and **In CI** (from the checks of the ticket's ready pull requests, `ciPullRequest`, `issuesModel.ts`) and **In review** (from Linear's In Review status, `isInReview`, `issuesModel.ts`). The web alone sets CI failed and In CI; the host never sends them as a row state. In review comes only from Linear's status. Its chip links nowhere. The last review round of each open pull request shows on its own line under the row, and does not change the row state.

@@ -898,8 +898,8 @@
       "kind": "part",
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
-      "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks. Records pull request verification packets.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, set orchestrators and adjust board and project workflow settings. Checks tickets against decisions with local review seats. Batches linked ticket reads and tells the director when every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
+      "description": "Builds the Tracked Work page, moves tickets after merges and records pull request verification packets.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames and records PR evidence and board steps. Records each eligible ticket move before updating its Linear status and checks the result. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, set orchestrators and adjust board and project workflow settings. Checks tickets against decisions. Tells the director when every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -2014,11 +2014,15 @@
       "from": "sidecar-tracked-work",
       "to": "linear",
       "kind": "http",
-      "label": "Reads tickets and team statuses, manages webhooks",
+      "label": "Reads and moves tickets, manages webhooks",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-linear.ts",
           "symbol": "response = await transport.fetch("
+        },
+        {
+          "path": "packages/sidecar/src/tracked-work-linear.ts",
+          "symbol": "writeMoveTicket(issueId:"
         },
         {
           "path": "packages/sidecar/src/linear-webhook-setup.ts",
