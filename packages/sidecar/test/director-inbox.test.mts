@@ -185,7 +185,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   };
   const endpoints = (operation: DirectorGatewayRequestMessage["operation"] | { op: "remove" }, node = member) =>
     laneRequest(node, { type: "director.gateway.request", operation });
-  return { feed, inbox, endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
+  return { feed, inbox, endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, hostFeed, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
     hostInbox: () => inbox.hostInbox,
     onInboxChange: inbox.onChange,
     advance: (ms: number) => { at = new Date(at.getTime() + ms); },
@@ -205,6 +205,20 @@ void test("agent list crosses the authenticated lane socket", { timeout }, async
   const refused = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-missing" });
   assert.equal(refused.type, "fleet-agents-result");
   assert.equal(refused.result.kind, "error");
+});
+
+void test("agent list marks a pending feed replacement unknown", { timeout }, async context => {
+  const { laneRequest, feed, hostFeed } = await fixture(context);
+  hostFeed.emit(agentList([rawAgent("orch"), rawAgent("director"), rawAgent("sessionless", { agent_session: null })]));
+  assert.ok(feed.listedAgents(host)?.some(agent => agent.snapshot.terminal_id === "terminal-sessionless"));
+  feed.evictSessionlessRecords(host);
+  assert.equal(feed.getRoster({ completedOnly: true }).some(agent => agent.message.agentId === "terminal-sessionless"), false);
+  assert.equal(feed.listedAgents(host), undefined);
+  const reply = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(reply.type, "fleet-agents-result");
+  assert.equal(reply.result.kind, "fleet");
+  assert.deepEqual(reply.result.unknownMachines, [host]);
+  assert.equal(reply.result.unplaced, null);
 });
 
 void test("host notice delivery honors receipts and director-first routing", { timeout }, async context => {

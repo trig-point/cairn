@@ -2691,7 +2691,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Work, PRs, inbox, urgent sends, actions and review settings",
+      "label": "Work, PRs, inbox, fleet_agents_read, urgent sends, actions and review settings",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2700,6 +2700,10 @@
         {
           "path": "packages/mcp/src/director-tools.ts",
           "symbol": "registrar.registerTool(\"agent_inbox_read\""
+        },
+        {
+          "path": "packages/mcp/src/director-tools.ts",
+          "symbol": "registrar.registerTool(\"fleet_agents_read\""
         },
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2894,11 +2898,15 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn agent inbox: read urgent reasons and ack entries",
+      "label": "cairn agent list and inbox: read agents and urgent reasons, ack entries",
       "pointers": [
         {
           "path": "packages/cli/src/agent-inbox.ts",
           "symbol": "type: \"agent.inbox.request\""
+        },
+        {
+          "path": "packages/cli/src/agent-inbox.ts",
+          "symbol": "type: \"fleet-agents-request\""
         },
         {
           "path": "packages/cli/src/agent-inbox.ts",

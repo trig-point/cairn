@@ -386,7 +386,7 @@ type MachineState = {
 };
 
 export type ListedAgent = Pick<InternalAgentRecord, "snapshot" | "message" | "screenMessage" | "mappedFromList" | "mappedWithSessionStatus">;
-type UnlistedAgent = FleetGroupableAgent & Readonly<{ herdrName: string | undefined; linksUnreadable: boolean }>;
+type UnlistedAgent = FleetGroupableAgent & Readonly<{ herdrName: string | undefined; linksUnreadable: boolean; paneId: string }>;
 
 export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly options: FeedConsumerOptions;
@@ -1001,7 +1001,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         const linksUnreadable = snapshot.parent_links_unavailable === true || snapshot.dispatch_roster_unavailable === true;
         const herdrName = snapshot.name?.trim() ? snapshot.name : snapshot.restored_name?.trim() ? snapshot.restored_name : undefined;
         agents.push({
-          nodeId, agentId: snapshot.terminal_id, name: displayNameForSnapshot(snapshot), herdrName,
+          nodeId, paneId: snapshot.pane_id, agentId: snapshot.terminal_id, name: displayNameForSnapshot(snapshot), herdrName,
           agentKind: agentKindForSnapshot(snapshot), sessionId, cairnAgentId: snapshot.cairn_agent_id,
           cairnAgentIdStatus: snapshot.cairn_agent_id_status, linksUnreadable,
           ...roleField(snapshot, sessionId ?? null, context),

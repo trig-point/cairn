@@ -60,7 +60,7 @@ function host(context: TestContext) {
       .map(agent => ({ kind: "cairn" as const, node: agent.node, value: `c-${agent.name}` })),
     savedRole: (ref: { value: string }) => {
       if (world.roleUnread.has(ref.value)) throw new Error("role unavailable");
-      return ref.value === '["claude","s-a-orch"]' ? world.sessionRole : world.agents.find((agent) => `c-${agent.name}` === ref.value)?.role;
+      return (ref.value === '["claude","s-a-orch"]' || ref.value === '["claude","s-first-orch"]') ? world.sessionRole : world.agents.find((agent) => `c-${agent.name}` === ref.value)?.role;
     },
     hidden: (_node: string, pane: string) => (world.recordUnreadable || world.hiddenUnread.has(pane) ? undefined : world.hidden.has(pane)) };
   const hostInbox = hostInboxStorage(() => {
@@ -144,7 +144,8 @@ function fleetListFixture(context: TestContext) {
   } })) as never;
   const options = { ...fleet, machines: () => ["node-a", "node-b", "node-c"], director: () => ({ ref: designation, label: "director" }),
     feed: { ...fleet.feed, getFeedStatuses: () => world.staleStatuses ? [] as never : statuses(), readFeedStatuses: statuses,
-      getUnlistedAgents: () => [...world.unlisted].map(nodeId => ({ nodeId })) as never },
+      listedAgents: (node: string) => world.incomplete.has(node) || world.unproven.has(node) ? undefined : [],
+      getUnlistedAgents: () => [...world.unlisted].map(nodeId => ({ nodeId, paneId: "pane-unlisted", agentId: "unlisted" })) as never },
     identities: { resolvePaneIdentity: (node: string, pane: string) => {
       const agent = world.agents.find(item => item.node === node && `pane-${item.name}` === pane && !world.away.has(node));
       return agent === undefined ? undefined : { ref: ref(agent.name), matches: (candidate: { value: string }) => candidate.value === `c-${agent.name}` };
@@ -249,9 +250,10 @@ void test("fleet list handles review scenarios", async context => {
       const answer = list("first-orch");
       assert.equal(answer.kind, "fleet");
       assert.ok(answer.agents.some(agent => agent.name === "first-lane" && agent.detail === "full"));
-      assert.ok(answer.agents.some(agent => agent.name === "second-orch" && agent.detail === "summary"));
+      assert.ok(answer.agents.some(agent => agent.name === "second-orch" && agent.detail === "summary" && agent.laneCount === 1));
+      assert.equal(answer.unplaced, 0);
     }],
-    ...(["unproven", "unlisted"] as const).map(kind => [`marks counts unknown for ${kind} snapshots`, ({ world, list }: ReturnType<typeof fleetListFixture>) => {
+    ...(["unlisted"] as const).map(kind => [`marks counts unknown for ${kind} snapshots`, ({ world, list }: ReturnType<typeof fleetListFixture>) => {
       world[kind].add("node-c");
       const answer = list("first-orch");
       assert.equal(answer.kind, "fleet");
@@ -262,6 +264,48 @@ void test("fleet list handles review scenarios", async context => {
       assert.equal(answer.unplaced, null);
       assert.deepEqual(answer.unknownMachines, ["node-c"]);
     }] as [string, (fixture: ReturnType<typeof fleetListFixture>) => void]),
+    ["excludes hidden unlisted agents and marks unreadable ones unknown", ({ world, list }) => {
+      world.unlisted.add("node-c");
+      world.hidden.add("pane-unlisted");
+      const hidden = list("first-orch");
+      assert.equal(hidden.kind, "fleet");
+      assert.deepEqual(hidden.unknownMachines, []);
+      assert.equal(hidden.agents.find(agent => agent.name === "second-orch")?.laneCount, 1);
+      world.hidden.delete("pane-unlisted");
+      world.hiddenUnread.add("pane-unlisted");
+      const unknown = list("first-orch");
+      assert.equal(unknown.kind, "fleet");
+      assert.deepEqual(unknown.unknownMachines, ["node-c"]);
+      assert.equal(unknown.agents.find(agent => agent.name === "second-orch")?.laneCount, null);
+    }],
+    ["does not inherit a role from a shared conversation", ({ world, list }) => {
+      const lane = world.agents.find(agent => agent.name === "first-lane")!;
+      lane.node = "node-a";
+      lane.session = "s-first-orch";
+      delete lane.role;
+      world.sessionRole = "orchestrator";
+      const answer = list("first-lane");
+      assert.equal(answer.kind, "fleet");
+      assert.deepEqual(answer.agents.map(agent => agent.name), ["first-lane"]);
+      assert.equal(answer.agents[0]!.role, "lane");
+    }],
+    ["hides another crew lane as a director parent", ({ world, list }) => {
+      world.agents.find(agent => agent.name === "second-orch")!.parent = "first-orch";
+      world.agents.push({ name: "other-director", node: "node-c", parent: "secret-lane", role: "director" });
+      const answer = list("first-orch");
+      assert.equal(answer.kind, "fleet");
+      assert.deepEqual(answer.agents.find(agent => agent.name === "other-director")?.parent, { kind: "unknown" });
+      assert.doesNotMatch(JSON.stringify(answer), /secret-lane/u);
+    }],
+    ["counts lanes below an unknown role as unplaced", ({ world, list }) => {
+      const intermediate = world.agents.find(agent => agent.name === "first-lane")!;
+      intermediate.unnamed = true;
+      delete intermediate.role;
+      const answer = list("first-orch");
+      assert.equal(answer.kind, "fleet");
+      assert.equal(answer.unplaced, 2);
+      assert.doesNotMatch(JSON.stringify(answer), /child-lane/u);
+    }],
     ["keeps a lane with a child in its own view", ({ world, list }) => {
       delete world.agents.find(agent => agent.name === "first-lane")!.role;
       const answer = list("first-lane");
