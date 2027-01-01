@@ -4,11 +4,12 @@ import { withCurrentFenceReadiness } from "../connector-uplink/fence-readiness.t
 import type { AuthorityOutcome } from "../connector-uplink/machine-authority.ts";
 import { afterTakeover, occurrenceLeaseKey, type LeaseKey, type LeaseTakeover } from "../lease/index.ts";
 import { refusalCode, type RenameHandlerOptions } from "../rename/index.ts";
+import type { HarnessSuccessor } from "../harness-successors.ts";
 
 export type ParentAgentRecord = FleetGroupableAgent;
 type Outcome = AgentParentSetResultMessage["outcome"];
 export type PageTakeover = Readonly<{ isLive(): boolean; claim: LeaseTakeover }>;
-type Options = RenameHandlerOptions & Readonly<{ roster: () => readonly ParentAgentRecord[] }>;
+type Options = RenameHandlerOptions & Readonly<{ roster: () => readonly ParentAgentRecord[]; successor?: HarnessSuccessor }>;
 type Selection = Readonly<{ parent: AgentParentLink | null }> | Readonly<{ refusal: Outcome }>;
 type Ready = Readonly<{ reply: ServerMessage }> | Readonly<{ dispatched: AuthorityOutcome<"agent.parent.set"> }>;
 type Pending = Readonly<{ nodeId: string; agentId: string; occurrenceId: string; sessionId: string | undefined; parent: AgentParentLink | null; before: ReturnType<typeof fleetParentRefToWire> | null; uncertain: boolean }>;
@@ -60,6 +61,7 @@ export class AgentParentHandler {
     if (!isGroupLeader(parent.role)) return { refusal: "not-orchestrator" };
     const ref = stableAgentRef(parent);
     if (ref === undefined) return { refusal: "agent-starting" };
+    if (this.options.successor?.(ref) !== undefined) return { refusal: "parent-not-found" };
     if (resolveFleetParentRef(roster, fleetParentRefFromWire(ref)) !== parent) return { refusal: "parent-not-found" };
     const ancestry = walkFleetGroupingParent(roster, parent.nodeId, parent.agentId, child);
     if (ancestry.kind === "cycle") return { refusal: "cycle" };
