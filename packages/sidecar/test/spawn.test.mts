@@ -25,6 +25,7 @@ import { FeedConsumer } from "../src/feed/consumer.ts";
 import { ScriptedFeedSource, agentList, rawAgent } from "./feed-question-harness.mts";
 import { openFastStore } from "./support/tracked-work-fast-store.mts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import {
   NOT_DISPATCHED,
   START_STOP_WAIT_MS,
@@ -2038,9 +2039,9 @@ void test("decision start notices follow the starting crew and its tracked proje
   assert.equal(store.setOrchestratorName(registered.itemId, "crew-one").kind, "saved");
   const at = new Date(0).toISOString();
   for (const [scope, snapshot] of [
-    [{ role: "project" }, { name: "Project", url: "https://example.invalid/project" }],
+    [{ role: "project" }, { name: "Project", url: new URL("/project", LINEAR_GRAPHQL_ENDPOINT).href }],
     [{ role: "membership" }, { members: [{ issueRef: { connectionId: "tracker", externalId: "issue" }, presence: "present", identifier: "FOX-1",
-      title: "Ticket", url: "https://example.invalid/issue", teamId: "team", workflowStateId: "todo", workflowStateName: "Todo", category: "unstarted",
+      title: "Ticket", url: new URL("/issue", LINEAR_GRAPHQL_ENDPOINT).href, teamId: "team", workflowStateId: "todo", workflowStateName: "Todo", category: "unstarted",
       priorityRank: 2, transitions: [], blockedBy: [], descriptionWait: null, sourceChangedAt: at, completedAt: null }] }],
   ] as const) {
     const begun = store.beginRefresh(projectRef, scope, at);
@@ -2056,7 +2057,7 @@ void test("decision start notices follow the starting crew and its tracked proje
   try {
     source.open(1); manager.open(1);
     manager.emit(agentList([director]));
-    for (const scenario of [
+    const scenarios = [
       { name: "directed lane, refused", subject: "lane", directed: true, late: false, expected: ["session-crew", "session-director"] },
       { name: "foreign lane, late", subject: "lane", directed: false, late: true, expected: ["session-crew"] },
       { name: "directed orchestrator", subject: "crew", directed: true, late: true, expected: ["session-crew", "session-director"] },
@@ -2070,7 +2071,8 @@ void test("decision start notices follow the starting crew and its tracked proje
       { name: "unreadable director", subject: "crew", directed: true, late: false, expected: ["session-crew"], unreadDirector: true },
       { name: "ambiguous crew", subject: "duplicate", directed: true, late: false, expected: ["session-director"], unknown: true },
       { name: "no receiver", subject: "unknown", directed: false, late: false, expected: [], noReceiver: true },
-    ] as const) {
+    ] as const;
+    function verifyScenario(scenario: typeof scenarios[number]) {
       assert.equal(store.setOrchestratorName(registered.itemId, scenario.subject === "web-missing" ? "missing-crew" : "crew-one").kind, "saved");
       source.emit(agentList([crew, lane, ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
       manager.emit(agentList("noReceiver" in scenario ? [] : [director]));
@@ -2097,5 +2099,6 @@ void test("decision start notices follow the starting crew and its tracked proje
       if ("unread" in scenario || "unreadDirector" in scenario) assert.ok(errors.length > 0, scenario.name);
       if ("noReceiver" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
     }
+    for (const scenario of scenarios) verifyScenario(scenario);
   } finally { feed.close(); store.close(); }
 });

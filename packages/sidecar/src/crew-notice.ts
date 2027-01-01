@@ -1,4 +1,4 @@
-import { isDirectedCrew, listedAgents, parentChain, roleOf } from "./agent-chain.ts";
+import { isDirectedCrew, listedAgents, parentChain, roleOf, type ListedAgent } from "./agent-chain.ts";
 import { directorNoticeTarget } from "./operator-ask-delivery.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import { displayNameOf } from "./sender-identity.ts";
@@ -21,6 +21,37 @@ export type CrewNoticeResult = Readonly<{
 }>;
 
 type Feed = Parameters<typeof directorNoticeTarget>[0];
+type Roster = ReturnType<Feed["getRoster"]>;
+
+function noticeSource(roster: Roster, subject: CrewNoticeSubject): Readonly<{ index: number | undefined; ambiguous: boolean }> {
+  const named = subject.name === undefined ? [] : roster.filter(row => displayNameOf(row.message) === subject.name);
+  const matches = roster.flatMap((row, index) => (subject.node === undefined || row.nodeId === subject.node)
+    && (subject.agentId !== undefined ? row.message.agentId === subject.agentId
+      : subject.name !== undefined && displayNameOf(row.message) === subject.name) ? [index] : []);
+  const ambiguous = subject.agentId === undefined && named.length > 1;
+  return { index: matches.length === 1 && !ambiguous ? matches[0] : undefined, ambiguous };
+}
+
+function projectCrew(agents: readonly ListedAgent[], store: TrackedWorkStore, ticket: string): number | undefined {
+  const items = store.listItems().map(item => ({ item, evidence: loadItemEvidence(store, item) }));
+  const issue = ticketIndex(items)(ticket);
+  const projects = issue === undefined ? [] : items.filter(({ evidence }) => confirmedMembers(evidence)?.some(member => refKey(member.issueRef) === refKey(issue)));
+  const candidates = agents.flatMap((agent, index) => agent.herdrName !== undefined && roleOf(agent) === "orchestrator"
+    && agents.filter(other => other.herdrName === agent.herdrName).length === 1
+    && projects.some(({ item, evidence }) => directedProject(store, item, evidence, undefined, [agent.herdrName!], {})) ? [index] : []);
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+function noticeCrew(agents: readonly ListedAgent[], source: ReturnType<typeof noticeSource>, subject: CrewNoticeSubject,
+  store: TrackedWorkStore | undefined): number | undefined {
+  const chain = source.index === undefined ? [] : parentChain(agents, source.index);
+  const index = chain.find(candidate => roleOf(agents[candidate]!) === "orchestrator");
+  if (index !== undefined) {
+    const name = agents[index]!.herdrName;
+    return name !== undefined && agents.filter(agent => agent.herdrName === name).length === 1 ? index : undefined;
+  }
+  return !source.ambiguous && subject.ticket !== undefined && store !== undefined ? projectCrew(agents, store, subject.ticket) : undefined;
+}
 
 export function crewNoticeTargets(feed: Feed, subject: CrewNoticeSubject, readDirector: () => DirectorDesignation | null,
   readCrews: () => readonly string[], store: TrackedWorkStore | undefined, diagnostics: (error: unknown) => void): CrewNoticeResult {
@@ -29,29 +60,10 @@ export function crewNoticeTargets(feed: Feed, subject: CrewNoticeSubject, readDi
   let director: ReturnType<typeof directorNoticeTarget>, directorUnread = false;
   try { director = directorNoticeTarget(feed, readDirector()); }
   catch (error) { diagnostics(error); diagnostics("Director notice not sent: designation could not be read"); directorUnread = true; }
-  const named = subject.name === undefined ? [] : roster.filter(row => displayNameOf(row.message) === subject.name);
-  const matches = roster.flatMap((row, index) => (subject.node === undefined || row.nodeId === subject.node)
-    && (subject.agentId !== undefined ? row.message.agentId === subject.agentId
-      : subject.name !== undefined && displayNameOf(row.message) === subject.name) ? [index] : []);
-  let ambiguous = subject.agentId === undefined && named.length > 1;
-  const source = matches.length === 1 && !ambiguous ? matches[0] : undefined;
-  if (source !== undefined && director !== undefined && roster[source]!.nodeId === director.nodeId
-    && roster[source]!.message.sessionId === director.sessionId) return { director, directed: true, unknown: false, unread: false };
-  const chain = source === undefined ? [] : parentChain(agents, source);
-  let crewIndex = chain.find(index => roleOf(agents[index]!) === "orchestrator");
-  if (crewIndex !== undefined) {
-    const name = agents[crewIndex]!.herdrName;
-    if (name === undefined || agents.filter(agent => agent.herdrName === name).length !== 1) { ambiguous = true; crewIndex = undefined; }
-  }
-  if (!ambiguous && crewIndex === undefined && subject.ticket !== undefined && store !== undefined) {
-    const items = store.listItems().map(item => ({ item, evidence: loadItemEvidence(store, item) }));
-    const issue = ticketIndex(items)(subject.ticket);
-    const projects = issue === undefined ? [] : items.filter(({ evidence }) => confirmedMembers(evidence)?.some(member => refKey(member.issueRef) === refKey(issue)));
-    const candidates = agents.flatMap((agent, index) => agent.herdrName !== undefined && roleOf(agent) === "orchestrator"
-      && agents.filter(other => other.herdrName === agent.herdrName).length === 1
-      && projects.some(({ item, evidence }) => directedProject(store, item, evidence, undefined, [agent.herdrName!], {})) ? [index] : []);
-    if (candidates.length === 1) crewIndex = candidates[0];
-  }
+  const source = noticeSource(roster, subject);
+  if (source.index !== undefined && director !== undefined && roster[source.index]!.nodeId === director.nodeId
+    && roster[source.index]!.message.sessionId === director.sessionId) return { director, directed: true, unknown: false, unread: false };
+  const crewIndex = noticeCrew(agents, source, subject, store);
   const row = crewIndex === undefined ? undefined : roster[crewIndex];
   const crew = row?.message.sessionId == null ? undefined : { nodeId: row.nodeId, sessionId: row.message.sessionId, occurrenceId: row.message.occurrenceId };
   if (directorUnread) return { crew, directed: false, unknown: crewIndex === undefined, unread: true };
