@@ -1447,26 +1447,27 @@ export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry
   };
   const terminal = await readTerminal();
   if (terminal === undefined) return "unknown";
-  if (terminal.movedTo !== undefined) return "live";
-  if (terminal.state !== "live") return "missing";
+  const currentPaneId = terminal.movedTo?.paneId ?? pane.paneId;
+  if (terminal.movedTo === undefined && terminal.state !== "live") return "missing";
 
   // An empty shell can still have a start waiting at the daemon.
   authority.flushUnresolvedMutations(nodeId, "launch-recovery");
-  const empty = await withCurrentFenceReadiness<boolean | Promise<boolean>>({
-    authority, nodeId, deadline, timer, onTimedOut: () => false, onWaitRejected: () => false,
+  const occupancy = await withCurrentFenceReadiness<PaneOccupancy["status"] | Promise<PaneOccupancy["status"]>>({
+    authority, nodeId, deadline, timer, onTimedOut: () => "unknown", onWaitRejected: () => "unknown",
     runReady: async () => {
       const { acknowledgedFence } = authority.controlReadiness(nodeId);
-      if (acknowledgedFence === undefined || !authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)) return false;
-      const read = authority.dispatch(nodeId, caller, "pane.occupancy", { paneId: pane.paneId }, { deadline, mutation: false });
-      if (read.kind === "refused") return false;
+      if (acknowledgedFence === undefined || !authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)) return "unknown";
+      const read = authority.dispatch(nodeId, caller, "pane.occupancy", { paneId: currentPaneId }, { deadline, mutation: false });
+      if (read.kind === "refused") return "unknown";
       const { settlement } = await read.settled;
-      return settlement.outcome === "ok" && settlement.result.status === "empty"
-        && authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration);
+      return settlement.outcome === "ok" && authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)
+        ? settlement.result.status : "unknown";
     },
   });
-  if (!empty) return "unknown";
+  if (occupancy === "occupied") return "live";
+  if (occupancy !== "empty") return "unknown";
   const after = await readTerminal();
-  return after === undefined ? "unknown" : after.movedTo === undefined ? "missing" : "live";
+  return after === undefined || (after.movedTo?.paneId ?? pane.paneId) !== currentPaneId ? "unknown" : "missing";
 }
 
 // A member below 61 would drop the field and start in whatever the folder holds.

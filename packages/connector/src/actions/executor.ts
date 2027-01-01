@@ -8079,7 +8079,7 @@ export class ActionExecutor {
       throw new ActionRefusalError("invalid-payload", launchArgs.reason);
     }
     if (request.payload.waitingStart !== undefined && permissionMode === "default") {
-      if (request.payload.kind === "codex") return ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"];
+      if (request.payload.kind === "codex") return ["--sandbox", "read-only", "--ask-for-approval", "on-request"];
       if (request.payload.kind === "claude") return ["--permission-mode", "manual"];
       if (request.payload.kind === "muse") return ["--permission-profile", ":ask-me"];
     }
@@ -8498,6 +8498,7 @@ export class ActionExecutor {
     const beforeWrite = request.payload.waitingStart === undefined ? verifyRoute : async () => {
       await verifyRoute?.();
       await this.checkWaitingTrust(entry, request);
+      if (kind === "codex") await this.checkWaitingHookTrust(entry, probe, args, launchArgs);
     };
     const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, beforeWrite);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
@@ -8739,7 +8740,7 @@ export class ActionExecutor {
   }
 
   private async checkWaitingHookTrust(entry: PendingAction, probe: Awaited<ReturnType<ActionExecutor["checkCodexVersion"]>>,
-    args: readonly string[]): Promise<readonly string[]> {
+    args: readonly string[], expected?: readonly string[]): Promise<readonly string[]> {
     const target = this.platform === "win32" ? await this.paneReadingTarget(probe)
       : entry.request.action === "agent.start" ? await this.resolvePaneExecutable(entry, entry.request.payload.paneId, "codex") : undefined;
     const check = this.identities?.codexHookTrust;
@@ -8748,7 +8749,9 @@ export class ActionExecutor {
       entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
     if (decision.reviewNotNeeded !== true || decision.flags.includes(CODEX_HOOK_TRUST_BYPASS_FLAG)
       || this.shimStripsQuotes(probe?.reading.path, decision.flags, args)) throw switchRefusal("codexHooksReview");
-    return [...args, ...decision.flags];
+    const launchArgs = [...args, ...decision.flags];
+    if (expected !== undefined && (expected.length !== launchArgs.length || expected.some((flag, index) => flag !== launchArgs[index]))) throw switchRefusal("codexHooksReview");
+    return launchArgs;
   }
 
   private async checkLaunchHookTrust(

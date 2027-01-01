@@ -3747,7 +3747,8 @@ function composeLaunchRecovery(reservations: LaneReservations | undefined, consu
       const waiting = (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart;
       if (waiting !== undefined && launch.terminalId === null) continue;
       const terminalId = waiting === undefined ? null : launch.terminalId;
-      if (inventory.agents.some(agent => terminalId === null ? agent.paneId === launch.paneId : agent.agentId === terminalId)) continue;
+      if (inventory.agents.some(agent => terminalId === null ? agent.paneId === launch.paneId : agent.agentId === terminalId
+        || (launch.cairnAgentId !== null && agent.cairnAgentIdStatus === "bound" && agent.cairnAgentId === launch.cairnAgentId))) continue;
       if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", launch.generation, terminalId) === "missing"
         && acceptingUsage() && generationFor(nodeId) === launch.generation) {
         reservations?.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));

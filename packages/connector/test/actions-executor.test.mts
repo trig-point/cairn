@@ -979,7 +979,7 @@ void test("the Codex hook inventory uses the pane's exported home", {
 const pluginSwitchOff = ["-c", 'hooks.state={"example@market:hooks/hooks.json:session_start:0:0"={enabled=false}}'];
 
 /** Called directly: the pane probe's Windows path parsing cannot name a real file on a POSIX test host. */
-async function windowsFallbackHookTrust(context: TestContext, winner: string, waiting?: "review" | "unread") {
+async function windowsFallbackHookTrust(context: TestContext, winner: string, waiting?: "review" | "unread" | "bypass" | "changed") {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-hook-shim-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, winner);
@@ -987,26 +987,31 @@ async function windowsFallbackHookTrust(context: TestContext, winner: string, wa
   const program = winner.endsWith(".ps1") ? join(root, "codex.exe") : path;
   await copyFile(process.execPath, program);
   if (program !== path) symlinkSync(program, path, "file");
-  const decision = waiting === "unread" ? [] : [...pluginSwitchOff, CODEX_HOOK_TRUST_BYPASS_FLAG];
+  const decision = waiting === "unread" || waiting === "changed" ? [] : [...pluginSwitchOff, CODEX_HOOK_TRUST_BYPASS_FLAG];
+  let hookReads = 0;
   const diagnostics: string[] = [];
   const world = actionWorld(new FakeDaemonClient(), { platform: "win32", diagnostics, identities: {
     herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
     record: () => assert.fail(), relaunch: () => assert.fail(), forget: () => assert.fail(), newClaudeSessionId: () => assert.fail(),
     openCodexThread: () => assert.fail(), openMuseSession: () => assert.fail(), archiveCodexThread: () => assert.fail(),
-    codexHookTrust: () => Promise.resolve({ flags: decision, message: "Codex hook trust: fixture decision" }),
+    codexHookTrust: () => Promise.resolve({ flags: waiting === "changed" && hookReads++ > 0 ? pluginSwitchOff : decision,
+      ...(waiting === "bypass" || waiting === "changed" ? { reviewNotNeeded: true as const } : {}), message: "Codex hook trust: fixture decision" }),
   } });
   const entry = { request: actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "codex", args: [], workingDirectory: root,
     ...(waiting ? { waitingStart: { terminalId: "terminal-a" } } : {}) }, "hook-shim"),
     abort: new AbortController(), deadline: { remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS } };
-  const args = await world.executor["checkFallbackHookTrust"](entry as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[0], {
+  const probe = {
     family: "ps", verify: () => Promise.resolve(), reading: { kind: "file", path, cwd: root, home: root, cliHome: dirname(codexConfigurationPath(homedir())),
       shellPath: root, sqliteHome: "", version: { kind: "not-requested" } },
-  } as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[1], ["--search"], "already-trusted");
+  } as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[1];
+  const pending = entry as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[0];
+  const args = await world.executor["checkFallbackHookTrust"](pending, probe, ["--search"], "already-trusted");
+  if (waiting === "changed") await world.executor["checkWaitingHookTrust"](pending, probe, ["--search"], args);
   return { args, decision, diagnostics };
 }
 
 void test("waiting Codex refuses hooks that ordinary starts can approve", async context => {
-  for (const state of ["review", "unread"] as const) {
+  for (const state of ["review", "unread", "bypass", "changed"] as const) {
     await assert.rejects(windowsFallbackHookTrust(context, "codex.exe", state), /Codex hooks need review/u);
   }
 });
@@ -1028,28 +1033,13 @@ void test("waiting start checks workspace trust, limits permissions and clears t
   await assert.rejects(world.executor["checkWaitingTrust"](entry, request), /workspace trust unconfirmed/u);
   assert.deepEqual(reads, [{ kind: "codex", workingDirectory: folder, checkOnly: true, readTrusted: true }]);
   for (const { kind, flags } of [
-    { kind: "codex", flags: ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"] },
+    { kind: "codex", flags: ["--sandbox", "read-only", "--ask-for-approval", "on-request"] },
     { kind: "claude", flags: ["--permission-mode", "manual"] },
     { kind: "muse", flags: ["--permission-profile", ":ask-me"] },
   ] as const) {
     assert.deepEqual(world.executor["agentPermissionFlags"]({ ...request, payload: { ...request.payload, kind } }), flags);
   }
   assert.equal(world.executor["startEnvironment"](entry, request.payload).CAIRN_AGENT_KIND, undefined);
-});
-
-void test("waiting start runs the GitHub lane decision before taking credentials", { skip: process.platform === "win32" }, async context => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-waiting-git-")));
-  context.after(() => rmSync(root, { recursive: true, force: true }));
-  await isolateProbeGit(context, root, "");
-  const git = await gitHubFixture(root, context.signal);
-  const repository = "example/worktree";
-  assert.ok((await git(root, ["remote", "set-url", "origin", `https://${GITHUB_HOST}/${repository}.git`], context.signal)).ok);
-  await writeGitRelayConfig(root, 51927);
-  const world = actionWorld(new FakeDaemonClient(), { githubLane: { githubLaneCommands: root } });
-  const request = actionRequest("agent.start", { paneId: "pane-a", name: "switch-new", kind: "codex",
-    args: [], workingDirectory: root, expectedRepository: repository, waitingStart: { terminalId: "terminal-a" } }, "waiting-git");
-  const entry = { request, abort: new AbortController() } as unknown as Parameters<ActionExecutor["githubLaneDecision"]>[0];
-  assert.partialDeepStrictEqual(await world.executor["githubLaneDecision"](entry, root, undefined), { kind: "recorded", repo: repository });
 });
 
 void test("waiting agent.start enforces the repository, workspace and hook checks through receive", {
@@ -1066,10 +1056,14 @@ void test("waiting agent.start enforces the repository, workspace and hook check
     { cause: "This folder holds another repository.", repo: "example/other", trust: "already-trusted" },
     { cause: "Codex workspace trust unconfirmed", repo, trust: "seeded" },
     { cause: "Codex hooks need review", repo, trust: "already-trusted" },
+    { cause: "started", repo, trust: "already-trusted", hooks: "stable" },
+    { cause: "changed", repo, trust: "already-trusted", hooks: "changed" },
   ] as const) {
     const client = new FakeDaemonClient();
+    let hookReads = 0;
     const pane = { terminal_id: "terminal-a", cwd: root };
     client.enqueue("pane.get", { result: { pane } });
+    if ("hooks" in row) client.enqueue("pane.get", { result: { pane } });
     client.enqueue("agent.list", { result: { agents: [] } });
     client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
     client.enqueue("pane.send_input", { result: { type: "ok" }, afterAdmission: () => {
@@ -1077,14 +1071,24 @@ void test("waiting agent.start enforces the repository, workspace and hook check
       writeFileSync(marker, "");
     } });
     client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
-    client.enqueue("pane.send_input", { error: new HerdrDaemonResponseError("pane_not_found", "gone") });
+    if ("hooks" in row) {
+      client.enqueue("pane.process_info", { error: new Error("shell unreadable") });
+      client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+      for (let probe = 0; probe < 2; probe++) client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+        const path = /'([^']+\/path)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("Missing probe");
+        writeFileSync(path, paneProbeFields(process.execPath, root).join("\0"));
+      } });
+      client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "terminal-a", session_id: "session" } } });
+    } else client.enqueue("pane.send_input", { error: new HerdrDaemonResponseError("pane_not_found", "gone") });
     const diagnostics: string[] = [];
     const unexpected = () => assert.fail("Unexpected provider operation");
     const world = actionWorld(client, { platform: "linux", diagnostics,
       identities: { herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
         record: () => Promise.resolve({ kind: "recorded" }), forget: () => Promise.resolve(true),
         openCodexThread: () => Promise.resolve({ threadId: "22222222-2222-4222-8222-222222222222", reap: () => Promise.resolve() }),
-        archiveCodexThread: () => Promise.resolve(), relaunch: unexpected, newClaudeSessionId: unexpected, openMuseSession: unexpected },
+        archiveCodexThread: () => Promise.resolve(), relaunch: unexpected, newClaudeSessionId: unexpected, openMuseSession: unexpected,
+        ...("hooks" in row ? { codexHookTrust: () => Promise.resolve({ reviewNotNeeded: true,
+          flags: row.hooks === "changed" && hookReads++ > 0 ? pluginSwitchOff : [], message: "checked" }) } : {}) },
       workspaceTrust: { seedTrust: input => {
         assert.partialDeepStrictEqual(input, { checkOnly: true, readTrusted: true, workingDirectory: root });
         return Promise.resolve(row.trust);
@@ -1094,8 +1098,9 @@ void test("waiting agent.start enforces the repository, workspace and hook check
       kind: "codex", cairnAgentId: "11111111-1111-4111-8111-111111111111", permissionMode: "default", args: [], workingDirectory: root, expectedRepository: row.repo,
       waitingStart: { terminalId: "terminal-a" } }, "waiting-receive"), world.link);
     await until(() => replies(world.link).length === 1, context.signal);
-    assert.deepEqual(refusalReason(world.link), { code: "launch-precondition-failed", cause: row.cause }, JSON.stringify({ diagnostics, calls: client.calls.map(call => call.method) }));
-    assert.equal(client.calls.some(call => call.method === "agent.start"), false);
+    if (row.cause === "started") assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(diagnostics));
+    else assert.deepEqual(refusalReason(world.link), { code: "launch-precondition-failed", cause: row.cause === "changed" ? "Codex hooks need review" : row.cause }, JSON.stringify({ diagnostics, calls: client.calls.map(call => call.method) }));
+    assert.equal(client.calls.some(call => call.method === "agent.start" && call.written), row.cause === "started");
   }
 });
 

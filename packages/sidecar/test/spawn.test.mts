@@ -832,7 +832,7 @@ void test("disconnected machine returns a specific error before touching the dae
 void test("herdr v0.9.1 agent-name vectors are checked before directory resolution or pane creation", async () => {
   const vectors = [
     { valid: true, names: ["a", "reviewer-one", "reviewer_2", "a".repeat(32)] },
-    { valid: false, names: ["", " reviewer", "reviewer ", "reviewer one", "Reviewer", "1reviewer", "reviewer.one", "a".repeat(33)] },
+    { valid: false, names: ["", " reviewer", "reviewer ", "reviewer one", "Reviewer", "1reviewer", "reviewer.one", "a".repeat(33), "switch-0123456789abcdefghijklmno"] },
   ];
   for (const vector of vectors) {
     for (const name of vector.names) {

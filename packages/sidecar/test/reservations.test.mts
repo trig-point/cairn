@@ -222,6 +222,7 @@ void test("waiting launch shares a slot only with its exact live source", () => 
     { name: "terminal", source: { terminalId: "other" }, allowed: false },
     { name: "identity", source: { cairnAgentId: "other" }, allowed: false },
     { name: "generation", source: {}, generation: 8, allowed: false },
+    { name: "not live", source: {}, live: false, allowed: false },
   ]) {
     const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
     try {
@@ -231,7 +232,7 @@ void test("waiting launch shares a slot only with its exact live source", () => 
       assert.ok(old);
       assert.ok(pool.launches.bind(old, binding.paneId, binding.terminalId));
       assert.ok(pool.launches.arm(old, binding.paneId, "source-id"));
-      pool.launches.live(old, binding.paneId, binding.terminalId, "source-id");
+      if (row.live !== false) pool.launches.live(old, binding.paneId, binding.terminalId, "source-id");
       const startWaiting = () => pool.beginLaunch({ ...target, generation: row.generation ?? 7 },
         { agentName: "replacement", harness: "codex" }, { id: "replacement", source });
       if (row.allowed) assert.ok(startWaiting(), row.name);
