@@ -3773,14 +3773,15 @@ function composeLaunchRecovery(reservations: LaneReservations | undefined, consu
     const inventory = consumer.liveFleetInventory(nodeId);
     if (inventory === undefined || inventory === "stale") return;
     for (const launch of reservations?.withLaunchStore(false, launches => launches.recoverable(nodeId)) ?? []) {
-      if (launch.paneId === null || generationFor(nodeId) !== launch.generation) continue;
+      const generation = generationFor(nodeId);
+      if (launch.paneId === null || generation === undefined) continue;
       const waiting = (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart;
-      if (waiting !== undefined && launch.terminalId === null) continue;
+      if (waiting === undefined ? generation !== launch.generation : launch.terminalId === null) continue;
       const terminalId = waiting === undefined ? null : launch.terminalId;
       if (inventory.agents.some(agent => terminalId === null ? agent.paneId === launch.paneId : agent.agentId === terminalId
         || (launch.cairnAgentId !== null && agent.cairnAgentIdStatus === "bound" && agent.cairnAgentId === launch.cairnAgentId))) continue;
-      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", launch.generation, terminalId) === "missing"
-        && acceptingUsage() && generationFor(nodeId) === launch.generation) {
+      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", generation, terminalId, "sweep") === "missing"
+        && acceptingUsage() && generationFor(nodeId) === generation) {
         reservations?.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
       }
     }
@@ -3801,11 +3802,14 @@ function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFo
     return () => clearTimeout(timeout);
   },
 ) {
-  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null): Promise<"live" | "missing" | "unknown"> => {
+  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null, purpose: "sweep" | "release" = "release"): Promise<"live" | "missing" | "unknown"> => {
     if (generation !== undefined && generationFor(nodeId) !== generation) return "unknown";
     const deadline = Deadline.after(budget, clock);
-    if (terminalId !== null) return await checkWaitingLaunchPane(authority, nodeId,
-      { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer);
+    if (terminalId !== null) {
+      const result = await checkWaitingLaunchPane(authority, nodeId,
+        { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer, purpose);
+      return generation !== undefined && generationFor(nodeId) !== generation ? "unknown" : result;
+    }
     const readPane = async () => {
       const { leg, acknowledgedFence, daemonGeneration } = authority.controlReadiness(nodeId);
       if (leg === undefined || acknowledgedFence === undefined || daemonGeneration === undefined) return "unknown" as const;
