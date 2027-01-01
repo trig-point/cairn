@@ -282,6 +282,7 @@ import { ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
 import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
+import { harnessSuccessors, type HarnessSuccessor } from "./harness-successors.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import {
@@ -1667,6 +1668,8 @@ async function composeStartedSidecar(
   });
   const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`, Date.now, { onDiagnostic: diagnostics });
   const asksPath = `${statePath}.operator-asks`;
+  let readSwitchDatabase: ReturnType<typeof operatorAskDisposition>["openDatabase"] = () => undefined;
+  const successors = harnessSuccessors(() => readSwitchDatabase());
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
     readDesignatedDirector = () => designation;
@@ -1674,6 +1677,7 @@ async function composeStartedSidecar(
   };
   const senderIdentity = new SenderIdentityStore({
     path: `${statePath}.sender-identity.sqlite`,
+    successors,
     readDesignatedDirector: () => readDesignatedDirector(),
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
@@ -1712,6 +1716,7 @@ async function composeStartedSidecar(
   const { corpusApprovalEpochFor, localApproval } = composedCorpusApproval(config, hostNodeId, sidecarIncarnation,
     uplink, options.stateEnvironment ?? process.env, diagnostics);
   const consumer = new FeedConsumer([source, ...(options.feedSources ?? [])], {
+    successor: successors.successor,
     roleForRef: (ref) => {
       try {
         return senderIdentity.roleForRef(ref);
@@ -2068,6 +2073,7 @@ async function composeStartedSidecar(
     clock: options.fenceReadinessClock,
   });
   const parentHandler = new AgentParentHandler({ authority: machineAuthority, feed: consumer, leases,
+    successor: successors.successor,
     roster: () => parentCandidates(consumer, readParentRoles),
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     callDeadlineMs: config.input.deliveryTimeoutMilliseconds, feedDueMs: config.kill.deadlineMilliseconds,
@@ -2159,6 +2165,7 @@ async function composeStartedSidecar(
     config,
     consumer,
     readParentRoles,
+    successor: successors.successor,
     senderIdentity,
     launchRecords,
     diagnostics,
@@ -2266,6 +2273,7 @@ async function composeStartedSidecar(
   const inboxAttempts = new ReportAttemptSource(diagnostics);
   const inbox: ReturnType<typeof directorInboxDisposition> = directorInboxDisposition({
     path: statePath + DIRECTOR_INBOX_SUFFIX,
+    inboxPredecessors: successors.inboxPredecessors,
     hosted: configuredUplink !== undefined, feed: consumer,
     identities: senderIdentity, asks: { readDirectorDesignation: () => asks.readDirectorDesignation(),
       postInboxAsk: (...args) => asks.postInboxAsk(...args) }, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
@@ -2273,6 +2281,7 @@ async function composeStartedSidecar(
   });
   void afterOpen(() => { inbox.open(); });
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
+    successor: successors.successor,
     savedCairnRefs: () => senderIdentity.listRoles().map(row => row.ref),
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
@@ -2282,6 +2291,7 @@ async function composeStartedSidecar(
   const noticesInbox = reportInbox(messageRouting);
   const agentMessageMachines = messageFleet.machines;
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
+    successor: successors.successor,
     routeHeld: message => routeHeldMessage(messageRouting, message),
     mayWrite: (message, target) => mayStillType(messageFleet, message, target),
     feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
@@ -2397,7 +2407,7 @@ async function composeStartedSidecar(
   const trackedStore: { current?: () => TrackedWorkStore | undefined } = {};
   const asks = operatorAskDisposition(asksPath, { origin: pageOrigin, hostNodeId }, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
-      diagnostics, () => asks.readDirectedCrews()),
+      diagnostics, () => asks.readDirectedCrews(), successors.successor),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed"),
       { readHostReview: readReviewHistory, reviewMembers }),
@@ -2526,6 +2536,8 @@ async function composeStartedSidecar(
     onError: error => diagnostics(error),
   });
   readDesignatedDirector = () => asks.readDirectorDesignation();
+  readSwitchDatabase = asks.openDatabase;
+  defer(() => consumer.restateSuccessorParents());
   const stopDirectorRoleGuide = asks.onDirectorChange((change) => {
     roleGuideNotifier.current?.onDirectorChanged(change);
   });
@@ -2613,6 +2625,7 @@ async function composeStartedSidecar(
     path: `${statePath}${PULL_REQUEST_AGENTS_SUFFIX}`, afterOpen: defer, hosted: configuredUplink !== undefined, feed: consumer,
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
+    successor: successors.successor,
   });
   boardAgents.current = agentsForBoard(pullRequestAgents, configuredUplink);
   // One for Settings and the director's tool.
@@ -3042,6 +3055,7 @@ async function composeStartedSidecar(
   }));
   defer(() => { wake.current = directorInboxWake({
     inbox, asks, feed: consumer,
+    predecessors: successors.predecessors,
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
       recipients: () => orchestratorWakeRecipients(messageRouting, senderIdentity),
@@ -3880,6 +3894,7 @@ function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHa
   config: CairnConfig;
   consumer: FeedConsumer;
   readParentRoles: () => ReadonlyMap<string, AgentRole>;
+  successor: HarnessSuccessor;
   senderIdentity: SenderIdentityStore;
   diagnostics: (message: unknown) => void;
   uplink: ConnectorUplinkServer | undefined;
@@ -3982,7 +3997,10 @@ function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHa
     forgetLaunch: (nodeId, paneId) => {
       options.launchRecords.forget(nodeId, paneId);
     },
-    parentRoster: () => parentCandidates(options.consumer, options.readParentRoles),
+    parentRoster: () => parentCandidates(options.consumer, options.readParentRoles).filter(agent => {
+      const ref = stableAgentRef(agent);
+      return ref === undefined || options.successor(ref) === undefined;
+    }),
     supportsQualifiedGrouping: (nodeId) => uplink?.supportsQualifiedGrouping(nodeId) === true,
     launchRouteFor: (nodeId, name) => {
       const kind = supportedAgentKindFor(name);

@@ -486,7 +486,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
-      "details": "Host identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions and notices, readings, PRs, readiness answers, lifts, rulings and receipt checks. Host inboxes keep director entries, two boxes per orchestrator, send receipts, turn notices, live fault reasons and prompt attempts. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, device keys, history, latch and recovery permit.",
+      "details": "Keeps host identity, fleet membership and revocations, stops, moves, tracked work, lane and session records, operator asks, decisions, PRs, reviews, readiness, and device credentials. The asks database holds harness switch records. The sidecar looks up a committed successor when it displays a parent, delivers an ask or waiting message, reads an inbox, or checks crew and PR records. Host inboxes keep director entries, two boxes per orchestrator, notices, send receipts and urgent prompt attempts. Stores also hold terminal and chat state, images, usage readings, builds and recovery permits.",
       "parent": "cairn",
       "pointers": [
         {

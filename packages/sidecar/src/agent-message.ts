@@ -3,7 +3,8 @@ import { AGENT_MESSAGE_ID_CONFLICT, checkAgentMessageText, fleetParentRefFromWir
   liveFaultSchema, stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type PromptSender } from "@cairn/contract";
 
 import { listedAgents, mayBeAgent, messageRole, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
-import { agentMessageTargetKey, type AgentMessageDelivery, type HeldRoute, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
+import { agentMessageTargetKey, messageAgentRef as refOf, type AgentMessageDelivery, type HeldRoute, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
+import type { HarnessSuccessor } from "./harness-successors.ts";
 import type { AgentMessageRequest, AgentMessageStore, NewAgentMessage, SavedAgentMessage } from "./agent-message-store.ts";
 import { announceStored, DIRECTOR_MESSAGE_QUESTION_PREFIX, type directorInboxDisposition, type HostInboxSend } from "./director-inbox.ts";
 import type { directorInboxWake } from "./director-inbox-wake.ts";
@@ -25,6 +26,7 @@ type Fleet = Readonly<{
   /** A role somebody saved. The role on a listed row may be only what the agent's name says. */
   savedRole: (ref: AgentRoleRef) => AgentRole | undefined;
   savedCairnRefs?: () => readonly AgentRoleRef[];
+  successor?: HarnessSuccessor;
   /** A plain terminal and what runs in it are the operator's: an agent never reaches one. Undefined while the host can't tell. */
   hidden: (nodeId: string, paneId: string, agentId: string) => boolean | undefined;
   machines: () => readonly string[];
@@ -336,9 +338,6 @@ function recordInbox(send: Send, message: NewAgentMessage, destination: AgentMes
 type AgentMessageInbox = Readonly<{ kind: "director" | "orchestrator"; ref: AgentRoleRef }>;
 type InboxRouting = Omit<AgentMessageOptions, "messages"> & { hosted?: boolean };
 
-const refOf = (agent: MessageAgent): AgentRoleRef | undefined =>
-  stableAgentRef({ ...agent, nodeId: agent.node, cairnAgentIdStatus: "bound" });
-
 function offlineDestination(options: InboxRouting, target: MessageAgent): AgentMessageInbox | undefined {
   const ref = refOf(target);
   if (ref === undefined || target.byParent !== true) return undefined;
@@ -382,10 +381,12 @@ export function orchestratorWakeRecipients(options: InboxRouting, identities: Pi
     const destination = liveDestination(options, agents, index);
     if (typeof destination !== "object" || destination.kind !== "orchestrator") return [];
     const { ref } = destination;
+    if (options.successor?.(ref) !== undefined) return [];
     const reference = fleetParentRefFromWire(ref);
     if (resolveFleetParentRef(agents, reference) !== agent) return [];
     const provenAlias = identities.alternateRef(ref, roster);
     return [{ ref, ...(provenAlias === undefined ? {} : { provenAlias }), target: () => {
+      if (options.successor?.(ref) !== undefined) return undefined;
       const current = readRoster();
       const live = resolveFleetParentRef(current.agents, reference);
       if (live === undefined) return undefined;

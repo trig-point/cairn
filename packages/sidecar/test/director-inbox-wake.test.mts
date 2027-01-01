@@ -12,6 +12,7 @@ import {
 import { directorInboxDisposition, type HostInboxOwner } from "../src/director-inbox.ts";
 import { directorInboxWake, GATHER_MS, REMIND_MS, WAKE_INTERVAL_MS, WAKE_TEXT } from "../src/director-inbox-wake.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
+import { harnessSuccessors } from "../src/harness-successors.ts";
 import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { directorNoticeTarget } from "../src/operator-ask-delivery.ts";
@@ -46,6 +47,7 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   };
   status("idle");
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
+  const successors = harnessSuccessors(asks.openDatabase);
   asks.openDatabase()!.prepare("INSERT INTO director_designation VALUES (1, ?)")
     .run(JSON.stringify({ ref: director, label: null, updatedAt: new Date(start).toISOString() }));
   const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: asks.readDirectorDesignation });
@@ -114,8 +116,10 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       deliveryTimeoutMs: timeout, pollIntervalMs: 1, observationLines: 40,
     });
     const inbox = directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities, asks,
+      inboxPredecessors: successors.inboxPredecessors,
       crewFor: () => undefined, now: () => new Date(clock), onError: error => { failures.push(error); } });
     const wake = directorInboxWake({
+      predecessors: successors.predecessors,
       ...(enableOrchestrator ? { orchestrators: {
         inbox: { ...inbox.hostInbox, openEntriesForWake: (owner: HostInboxOwner) => {
           if (orchestrator.fault) throw new Error("corrupt inbox");
@@ -124,7 +128,7 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
         recipients: () => {
           if (orchestrator.discoveryFault) throw new Error("Recipient discovery failed");
           return [poster, successor].flatMap(ref => {
-            if (ref === poster && orchestrator.hidden) return [];
+            if (ref === poster && (orchestrator.hidden || successors.successor(poster) !== undefined)) return [];
             const owner = ref === poster && orchestrator.cairnRef ? { ref: cairnPoster, provenAlias: poster } : { ref };
             return [{ ...owner, target: () => directorNoticeTarget(feed, { ref, label: null, updatedAt: new Date(start).toISOString() }) }];
           });
@@ -153,7 +157,8 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       isConnected: () => port.connected, holdsOperatorView: () => false,
       leases: { claim: (...args) => { claims += 1; return registry.claim(...args); }, release: (...args) => registry.release(...args) },
       input: { handleClientMessage: input.handleClientMessage.bind(input), occupiedLine: (target, guard) => {
-        if (target.sessionId !== "session-orch") return input.occupiedLine(target, guard);
+        const isReplacement = target.sessionId === "session-other" && successors.successor(poster) !== undefined;
+        if (target.sessionId !== "session-orch" && !isReplacement) return input.occupiedLine(target, guard);
         orchestrator.checks.push(guard);
         const meanwhile = port.onScreenRead;
         port.onScreenRead = undefined;
@@ -208,8 +213,14 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
     orchestrator.changed();
   };
   const readBox = (box: HostInboxBox) => { assert.equal(host().read(owner, box).kind, "page"); orchestrator.changed(); };
+  const switchOrchestrator = () => {
+    asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("test-switch", cairnPoster.value,
+      JSON.stringify({ predecessor: { ref: cairnPoster, sessionRef: poster }, children: [] }),
+      JSON.stringify({ ref: successor, sessionRef: successor }));
+    orchestrator.changed();
+  };
   return { tryUrgent: (id: string) => instance.wake.tryUrgent(poster, id), advance, status, port, typed, post, read, request, stored, failures, inboxPath, orchestrator, mail, notice, readBox, host,
-    claims: () => claims, wakeReads: () => wakeReads, designate, restart: () => { instance.close(); instance = open(); } };
+    claims: () => claims, wakeReads: () => wakeReads, designate, switchOrchestrator, restart: () => { instance.close(); instance = open(); } };
 }
 
 const times = (typed: readonly { at: number }[]) => typed.map(prompt => prompt.at);
@@ -659,6 +670,30 @@ void test("acknowledging the last item after a refused wake frees the next Lanes
 });
 
 const fault = { kind: "live-fault", reason: "Service stopped" } as const;
+
+for (const state of ["waiting", "acknowledged", "urgent already attempted", "ordinary wake already sent"] as const) {
+  void test(`a successor inbox keeps one entry and its wake state when it is ${state}`, { timeout }, async context => {
+    const fake = await fixture(context, true);
+    assert.equal(fake.host().bindAlias({ ref: cairnPoster, provenAlias: poster }).kind, "bound");
+    const urgent = state === "urgent already attempted";
+    const id = fake.mail(urgent ? "orchestrators" : "lanes", false, urgent ? fault : undefined);
+    if (state === "acknowledged") assert.equal(fake.host().ack({ ref: poster }, [{ store: "orchestrator", id }]).kind, "acks");
+    if (urgent) assert.deepEqual(fake.host().urgentAttempt(id, "attempt", "one-attempt"), { kind: "updated", changed: true });
+    if (state === "ordinary wake already sent") {
+      await fake.advance(15_000);
+      assert.equal(fake.typed.length, 1);
+    }
+    fake.switchOrchestrator();
+    const open = fake.host().openEntries({ ref: successor }, urgent ? "orchestrators" : "lanes");
+    assert.equal(open.kind, "open");
+    assert.deepEqual(open.entries.map(({ entry }) => entry.id), state === "acknowledged" ? [] : [id]);
+    if (state === "acknowledged") assert.deepEqual(fake.host().ack({ ref: successor }, [{ store: "orchestrator", id }]),
+      { kind: "acks", results: [{ kind: "acked", target: { store: "orchestrator", id } }] });
+    if (urgent) assert.partialDeepStrictEqual(open.entries[0]?.entry, { urgentAttempt: { status: "unconfirmed" } });
+    await fake.advance(15_000);
+    assert.equal(fake.typed.length, state === "waiting" || state === "ordinary wake already sent" ? 1 : 0);
+  });
+}
 
 void test("unread urgent mail wakes a busy orchestrator once when it becomes idle", { timeout }, async context => {
   const { advance, mail, status, typed, orchestrator, host, port } = await fixture(context, true);

@@ -19,6 +19,7 @@ import { completionHeadline, type HostInboxNoticeKey, type QueuedReport, type Re
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { AgentRoleRef, SenderIdentityStore } from "./sender-identity.ts";
 import { existingDatabaseUri } from "./sqlite-uri.ts";
+import type { harnessSuccessors } from "./harness-successors.ts";
 
 type AgentInboxResult = AgentInboxResultMessage["result"];
 type Operation = DirectorInboxRequestMessage["operation"];
@@ -39,6 +40,7 @@ type Options = {
   /** Told of every message stored here, as of any other delivered report. */
   attempts?: ReportAttemptSource | undefined;
   now?: () => Date;
+  inboxPredecessors?: ReturnType<typeof harnessSuccessors>["inboxPredecessors"];
 };
 
 export const DIRECTOR_MESSAGE_QUESTION_PREFIX = "Answer needed.\n";
@@ -236,7 +238,19 @@ function neighbors(db: DatabaseSync, key: string): string[] {
     .all(key, key).map(row => String(row.key));
 }
 
+const inboxPredecessors = new WeakMap<DatabaseSync, NonNullable<Options["inboxPredecessors"]>>();
+
 function inboxKeys(db: DatabaseSync, key: string, onError?: (error: unknown) => void): DirectorKeys {
+  const keys = aliasKeys(db, key, onError);
+  const predecessors = inboxPredecessors.get(db)?.(keys) ?? [];
+  const inherited = predecessors.flatMap(ref => {
+    const aliases = aliasKeys(db, ref, onError);
+    return aliases.some(alias => cairnKey(alias) && !predecessors.includes(alias)) ? [] : aliases;
+  });
+  return [key, ...new Set([...keys.slice(1), ...inherited].filter(ref => ref !== key))];
+}
+
+function aliasKeys(db: DatabaseSync, key: string, onError?: (error: unknown) => void): DirectorKeys {
   const component = aliasComponent(db, key, false);
   const owners = component.filter(cairnKey);
   if (owners.length <= 1) return [key, ...component.filter(alias => alias !== key)];
@@ -265,7 +279,7 @@ function bindInboxKeys(db: DatabaseSync, key: string, proven: string, collapseNo
   const owners = new Set([...aliasComponent(db, key, true), ...aliasComponent(db, proven, true)].filter(cairnKey));
   if (owners.size > 1) return false;
   const changed = db.prepare("INSERT INTO aliases VALUES (?, ?), (?, ?) ON CONFLICT DO NOTHING").run(key, proven, proven, key);
-  if (changed.changes !== 0 && collapseNotices) mergeNoticeAliases(db, inboxKeys(db, key));
+  if (changed.changes !== 0 && collapseNotices) mergeNoticeAliases(db, aliasKeys(db, key));
   return true;
 }
 
@@ -492,7 +506,7 @@ function receiptFor(db: DatabaseSync, request: ReceiptRequest, text: string | un
   const saved = db.prepare("SELECT sender, request, entry_id, box, created_at FROM inbox_receipts WHERE id = ?").get(request.id);
   if (saved === undefined) return undefined;
   if (request.senderRef === undefined) return inboxRefusal("sender-unavailable", "Sender pane unavailable");
-  if (text === undefined || saved.request !== requestIdentity(request, text) || !inboxKeys(db, refKey(request.senderRef)).includes(String(saved.sender))) {
+  if (text === undefined || saved.request !== requestIdentity(request, text) || !aliasKeys(db, refKey(request.senderRef)).includes(String(saved.sender))) {
     return inboxRefusal("conflict", "Message ID already used");
   }
   const receipt = { id: request.id, entryId: String(saved.entry_id), box: saved.box as HostInboxBox, createdAt: String(saved.created_at) };
@@ -545,7 +559,7 @@ type NoticeState = Readonly<{
 }>;
 const compareCompletion = (left: TurnCompletionIdentity, right: TurnCompletionIdentity): number =>
   left.generation - right.generation || left.sequence - right.sequence;
-const canonicalKey = (db: DatabaseSync, key: string): string => inboxKeys(db, key).toSorted()[0]!;
+const canonicalKey = (db: DatabaseSync, key: string): string => aliasKeys(db, key).toSorted()[0]!;
 const canonicalSubject = (db: DatabaseSync, subject: AgentRoleRef) => canonicalKey(db, refKey(subject));
 
 function noticeState(row: SqlRow): NoticeState {
@@ -613,7 +627,7 @@ export function readInboxNoticeSnapshot(live: DatabaseSync) {
   const aliases = new Map<string, DirectorKeys>();
   const keys = turns.notices.flatMap(({ recipient, subject }) => [recipient, subject]);
   keys.push(...[...turns.pending.values()].map(({ recipient }) => recipient), ...resets.map(row => String(row.director)));
-  for (const key of new Set(keys)) aliases.set(key, inboxKeys(live, key));
+  for (const key of new Set(keys)) aliases.set(key, aliasKeys(live, key));
   return { ...turns, aliases, resets, resetKeys, resetEntries };
 }
 
@@ -757,11 +771,13 @@ function writeNotice(db: DatabaseSync, owner: HostInboxOwner, keys: DirectorKeys
   if (notice.noticeKind.length === 0 || !Number.isSafeInteger(generation) || generation < 0 || !Number.isSafeInteger(sequence) || sequence < 0) {
     return inboxRefusal("invalid", "Invalid turn notice identity");
   }
-  const next = noticeKeyFor(db, keys[0], notice);
+  let next = noticeKeyFor(db, keys[0], notice);
   if (append && db.prepare("SELECT 1 FROM inbox_entries WHERE id = ?").get(append.id)) return { kind: "replayed" };
-  const found = append ? undefined : db.prepare("SELECT * FROM inbox_notices WHERE recipient = ? AND subject = ? AND kind = ?")
-    .get(next.recipient, next.subject, next.kind);
+  const found = append ? undefined : db.prepare(`SELECT * FROM inbox_notices WHERE recipient IN (SELECT value FROM json_each(?))
+    AND subject = ? AND kind = ? ORDER BY generation DESC, sequence DESC, entry_id IS NULL DESC LIMIT 1`)
+    .get(JSON.stringify(keys), next.subject, next.kind);
   const previous = found === undefined ? undefined : noticeState(found);
+  if (previous !== undefined) next = { ...next, recipient: previous.recipient };
   const order = previous === undefined ? 1 : compareCompletion(next.completion, previous.completion);
   if (order < 0 || (order === 0 && (text !== undefined || previous?.entryId === null))) return { kind: "replayed" };
   const lastId = previous?.entryId ?? null;
@@ -812,7 +828,7 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
       return { kind: "bound" } as const;
     }),
     boundRecipient: (ref: AgentRoleRef, saved: readonly AgentRoleRef[]) => run(db => {
-      const keys = inboxKeys(db, refKey(ref), onError);
+      const keys = aliasKeys(db, refKey(ref), onError);
       const owner = saved.find(candidate => candidate.kind === "cairn" && keys.includes(refKey(candidate)));
       return { kind: "recipient" as const, ref: owner ?? (keys.some(cairnKey) ? ref : undefined) };
     }),
@@ -1026,6 +1042,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
   const store = () => {
     if (closed) throw new Error("The host inbox is closed");
     const database = db ??= openInbox(options.path);
+    if (options.inboxPredecessors !== undefined) inboxPredecessors.set(database, options.inboxPredecessors);
     const at = now();
     if (at.getTime() - lastPurge >= 24 * 60 * 60_000) {
       try {

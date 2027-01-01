@@ -22,6 +22,7 @@ import { memberReviewRoundPort, reviewRoundTarget, selectReviewMembers, sendRevi
 import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { createRailGroupsDisposition } from "../src/rail-groups.ts";
 import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
+import { harnessSuccessors } from "../src/harness-successors.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
 import { RemoteInputPort } from "../src/input/remote-port.ts";
@@ -98,7 +99,8 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   const sends: Promise<unknown>[] = [];
   const listedCrews = ["build"];
   const createAnswerDelivery = () =>
-    askAnswerDelivery(feed, leases, input, currentOwner, error => assert.fail(error.message), () => asks.readDirectedCrews());
+    askAnswerDelivery(feed, leases, input, currentOwner, error => assert.fail(error.message), () => asks.readDirectedCrews(),
+      harnessSuccessors(() => asks.openDatabase()).successor);
   let configuredCrews = listedCrews;
   const imageErrors: string[] = [];
   const answerDelivery = createAnswerDelivery();
@@ -659,6 +661,50 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     await sends.at(-1);
     assert.equal(await delivered(ask.id), "delivered");
   });
+
+  for (const timing of ["before planning", "before dispatch", "before a safe retry"] as const) {
+    await context.test(`an answer follows the successor once when the switch happens ${timing}`, async () => {
+      const first = { kind: "cairn", node: "member", value: randomUUID() } as const;
+      const originalSession = { kind: "session", node: first.node, value: JSON.stringify(["claude", "session-poster"]) };
+      const directorSession = { kind: "session", node: directorRef.node, value: JSON.stringify(["claude", "session-other"]) };
+      const after = { ref: directorRef, sessionRef: directorSession, agentId: designated.terminal_id, name: designated.name };
+      const saveSwitch = () => asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)")
+        .run(first.value, first.value, JSON.stringify({ predecessor: { ref: first, sessionRef: originalSession }, children: [] }), JSON.stringify(after));
+      const previousDirector = asks.openDatabase()!.prepare("SELECT record FROM director_designation WHERE id = 1").get()?.record;
+      source.emit(agentList([rawAgent("poster", { cairn_agent_id: first.value, cairn_agent_id_status: "bound" })]));
+      directorSource.emit(agentList([designated]));
+      await setDirector();
+      const { ask } = await detail(member, { ...post, crew: timing === "before a safe retry" ? "solo" : "build", id: randomUUID(), pane: "pane-poster", options: [] });
+      const before = writes.length;
+      const pending = sends.length;
+      if (timing === "before planning") saveSwitch();
+      if (timing === "before dispatch") beforeSend = () => { beforeSend = () => {}; saveSwitch(); };
+      if (timing === "before a safe retry") source.close("unavailable");
+      try {
+        await detail(operator, { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Proceed" });
+        await Promise.all(sends.slice(pending));
+        if (timing === "before a safe retry") {
+          assert.equal(writes.length, before);
+          saveSwitch();
+          reopen();
+          await detail(operator, { action: "retry", id: ask.id });
+          await sends.at(-1);
+        }
+        assert.deepEqual(writes.slice(before).map(({ machine, paneId }) => ({ machine, paneId })),
+          [{ machine: directorRef.node, paneId: "pane-other" }]);
+        assert.equal(await delivered(ask.id), "delivered");
+      } finally {
+        beforeSend = () => {};
+        const database = asks.openDatabase()!;
+        database.prepare("DELETE FROM harness_switches WHERE id = ?").run(first.value);
+        if (previousDirector === undefined) database.prepare("DELETE FROM director_designation WHERE id = 1").run();
+        else database.prepare("UPDATE director_designation SET record = ? WHERE id = 1").run(previousDirector);
+        if (timing === "before a safe retry") source.open(1);
+        directorSource.emit(agentList([]));
+        source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+      }
+    });
+  }
 
   await context.test("a reused name cannot receive an answer for the original agent", async () => {
     const before = writes.length;

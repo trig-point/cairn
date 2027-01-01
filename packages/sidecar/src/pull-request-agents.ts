@@ -8,6 +8,7 @@ import {
 import type { ExternalRef } from "@cairn/contract/tracked-work";
 import { inTransaction, openWalStore } from "./director-inbox.ts";
 import type { AttributedAgentStateMessage, FeedConsumer } from "./feed/index.ts";
+import type { HarnessSuccessor } from "./harness-successors.ts";
 import type { LookUpPullRequest } from "./github-pull-request-lookup.ts";
 import { isCurrentLane } from "./operator-asks.ts";
 import { filedAddress, storedRepositoryNames, type RepositoryNames } from "./repository-names.ts";
@@ -46,6 +47,7 @@ type PullRequestAgentsOptions = Readonly<{
   lookUp: LookUpPullRequest;
   now?: () => number;
   onError: (error: unknown) => void;
+  successor?: HarnessSuccessor;
 }>;
 
 const schema = `CREATE TABLE IF NOT EXISTS pull_request_agents (
@@ -141,7 +143,15 @@ export class PullRequestAgents {
     const names = this.#names(), kept = keptUnder(pull, names), entry = this.#entry(kept);
     const saved = this.#store().prepare("SELECT family FROM pull_request_author_families WHERE repository IN (SELECT value FROM json_each(?)) AND number = ?")
       .all(JSON.stringify((names.linkOf(pull.repository)?.names ?? [kept.repository]).map(oneCase)), kept.number).map(row => String(row.family));
-    return [...new Set([...saved, ...entry ? authorFamilies(entry, listed(entry, this.#options.fleet().roster)?.message) : []])];
+    return [...new Set([...saved, ...entry ? authorFamilies(entry, listed(this.#currentEntry(entry), this.#options.fleet().roster)?.message) : []])];
+  }
+
+  #currentEntry(entry: Entry): Entry {
+    const ref = entry.cairnId !== null ? { kind: "cairn" as const, node: entry.node, value: entry.cairnId }
+      : entry.session === null ? undefined : { kind: "session" as const, node: entry.node, value: entry.session };
+    const target = ref === undefined ? undefined : this.#options.successor?.(ref);
+    return target === undefined ? entry : { ...entry, node: target.ref.node, name: target.name,
+      cairnId: target.ref.kind === "cairn" ? target.ref.value : null, session: target.sessionRef.value };
   }
 
   readonly disposition: RouterDispositionTable["pull-request-agent.request"] = {
@@ -188,9 +198,10 @@ export class PullRequestAgents {
       if (entry !== undefined) this.#forgetIfNewer(kept, entry, github);
       return answer("not-open");
     }
-    const named = entry === undefined ? undefined : listed(entry, fleet.roster);
-    if (named !== undefined) this.#remember(kept, seenAs(entry!, named), named.message);
-    const { state, agents, reason } = this.#whoWorks({ entry, named, keys, fleet, unread: github.outcome === "refused" ? github.reason : undefined });
+    const current = entry === undefined ? undefined : this.#currentEntry(entry);
+    const named = current === undefined ? undefined : listed(current, fleet.roster);
+    if (named !== undefined && current === entry) this.#remember(kept, seenAs(entry!, named), named.message);
+    const { state, agents, reason } = this.#whoWorks({ entry: current, named, keys, fleet, unread: github.outcome === "refused" ? github.reason : undefined });
     return answer(state, agents, reason);
   }
 
@@ -201,7 +212,8 @@ export class PullRequestAgents {
     this.#moveRenamed(names);
     let links: ReadonlyMap<string, Tickets> | undefined;
     return (pull) => {
-      const entry = this.#entry(keptUnder(pull, names));
+      const stored = this.#entry(keptUnder(pull, names));
+      const entry = stored === undefined ? undefined : this.#currentEntry(stored);
       const named = entry === undefined ? undefined : listed(entry, fleet.roster);
       links ??= this.#links(names);
       const keys = links.get(oneCase(filedAddress(`${pull.repository}#${pull.number}`, names)))?.keys ?? new Set<string>();
@@ -292,7 +304,7 @@ export class PullRequestAgents {
     this.#moveRenamed(names);
     const kept = keptUnder(pull, names);
     const entry = this.#entry(kept);
-    const current = entry === undefined ? undefined : listed(entry, roster);
+    const current = entry === undefined ? undefined : listed(this.#currentEntry(entry), roster);
     const same = current !== undefined && sameAgent(current, target);
     // A late report from gh never undoes a handover.
     if (operation.action === "opened" && entry !== undefined && !same) return refuse("already-named", `${entry.name} is already named for this pull request`);
@@ -363,13 +375,14 @@ export class PullRequestAgents {
       for (const row of this.#database.prepare("SELECT * FROM pull_request_agents").all()) {
         const pull = { repository: String(row.repository), number: Number(row.number) };
         const entry = entryOf(row);
-        const agent = listed(entry, roster);
+        const current = this.#currentEntry(entry);
+        const agent = listed(current, roster);
         if (agent === undefined) {
           // A list the fleet reading doesn't have yet proves nobody gone.
-          if (entry.node === nodeId && !notReporting.has(nodeId)) gone.push([pull, entry]);
+          if (current.node === nodeId && !notReporting.has(nodeId)) gone.push([pull, entry]);
           continue;
         }
-        if (agent.nodeId !== nodeId) continue;
+        if (current !== entry || agent.nodeId !== nodeId) continue;
         const next = seenAs(entry, agent);
         if (!isDeepStrictEqual(next, entry)) changed.push([pull, next]);
       }

@@ -26,14 +26,15 @@ import { ASK_IMAGE_SCHEMA, askImageStore, reconcileAskImages } from "./sent-imag
 import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
 import { reviewRoundTarget, sendReviewReceipt, type ReviewRoundPort } from "./operator-review-round.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { HARNESS_SWITCH_SCHEMA } from "./harness-successors.ts";
+import { HARNESS_SWITCH_SCHEMA, harnessSuccessors } from "./harness-successors.ts";
 
 const askSchema = operatorAskResultSchema.shape.result.options[1].shape.ask;
 const targetSchema = askSchema.pick({}).extend({ paneId: askSchema.shape.machine, sessionId: askSchema.shape.machine,
   occurrenceId: askSchema.shape.machine.optional(), name: askSchema.shape.deliveryAgent, agentId: askSchema.shape.deliveryAgent,
-  cairnAgentId: askSchema.shape.deliveryAgent });
+  cairnAgentId: askSchema.shape.deliveryAgent, agentKind: askSchema.shape.deliveryAgent });
+const attemptDestination = askSchema.shape.machine.optional();
 const directorSchema = askSchema.shape.directorDelivery.unwrap().extend({
-  target: targetSchema.optional(), updatedAt: askSchema.shape.updatedAt,
+  target: targetSchema.optional(), updatedAt: askSchema.shape.updatedAt, attemptDestination,
 });
 const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postHash: askSchema.shape.title.regex(/^[0-9a-f]{64}$/u),
   reviewMachine: askSchema.shape.machine.optional(),
@@ -59,7 +60,7 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   reviewClaimConflict: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
   reviewAnsweredAt: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
   reviewDestination: askSchema.shape.machine.regex(/^[0-9a-f]{64}$/u).optional(),
-  target: targetSchema.optional(), directorDelivery: directorSchema.optional() });
+  target: targetSchema.optional(), directorDelivery: directorSchema.optional(), attemptDestination });
 type StoredAsk = ReturnType<typeof storedAskSchema.parse>;
 export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
@@ -103,7 +104,7 @@ export type AskDelivery = {
   /** "starting" names a pane whose agent has no session yet. */
   resolve: (machine: string, pane: string) => { target: AskTarget; githubRepo?: string | undefined } | "starting" | undefined;
   send(ask: StoredAsk & { recipientTarget: AskTarget; answer: string; recipientMachine: string; director: boolean; attachments?: EncodedPromptAttachment[] }, signal: AbortSignal, manualRetry: boolean,
-    saveRetryState: (phase: "sending" | "not-delivered" | "unconfirmed") => boolean,
+    saveRetryState: (phase: "sending" | "not-delivered" | "unconfirmed", destination?: string) => boolean,
     onLateDelivery: (result: DeliveryResult) => void, rebind: (owner: string | undefined) => boolean): Promise<DeliveryResult>;
   onError(error: Error): void;
 };
@@ -173,7 +174,11 @@ function migrateReviewClaims(db: DatabaseSync): void {
 
 function readDesignation(db: DatabaseSync): DirectorDesignation | null {
   const row = db.prepare("SELECT record FROM director_designation WHERE id = 1").get();
-  return row === undefined ? null : designationSchema.parse(JSON.parse(String(row.record)));
+  if (row === undefined) return null;
+  const designation = designationSchema.parse(JSON.parse(String(row.record)));
+  if (designation === null) return null;
+  const successor = harnessSuccessors(() => db).successor(designation.ref);
+  return successor === undefined ? designation : { ...designation, ref: successor.ref, label: successor.name };
 }
 
 export function readStoredDirectorDesignation(path: string): DirectorDesignation | null {
@@ -409,12 +414,13 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
   let db: DatabaseSync | undefined;
   let closed = !hosted;
   const store = () => db ??= openAsks(path);
+  const { successor } = harnessSuccessors(store);
   const configured = crews.configured ?? [];
   const holders: CrewHolders = name => crews.holders?.(name) ?? [];
-  const readDirectedCrews = () => countingCrews(store(), configured, holders);
+  const readDirectedCrews = () => countingCrews(store(), configured, holders, successor);
   const directorCrews = (): DirectorCrewStore | undefined => closed ? undefined : {
     repositories: () => readCrewRepositories(store()),
-    add: (name, by, refs) => addCrewByDirector(store(), configured, name, by, refs),
+    add: (name, by, refs) => addCrewByDirector(store(), configured, name, by, refs, successor),
     remove: name => removeCrewByDirector(store(), configured, name),
   };
   const images = askImageStore(path, imageOptions.limit);
@@ -476,7 +482,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
       recipientMachine: recipient.machine, director, ...(attachments === undefined ? {} : { attachments }) };
     const key = deliveryKey(ask.id, director);
     sending.add(key);
-    const settle = (result: DeliveryResult | { delivery: "sending" }, final = true): boolean => {
+    const settle = (result: DeliveryResult | { delivery: "sending" }, final = true, destination?: string): boolean => {
       // An in-flight receipt can outlive the sidecar connection.
       const store = !closed && db !== undefined ? db : result.delivery === "delivered" || result.delivery === "not-delivered" ? openAsks(path) : undefined;
       if (store === undefined) return false;
@@ -484,12 +490,16 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
         return askTransaction(store, () => {
           const latest = readAsk(store.prepare("SELECT record FROM asks WHERE id = ?").get(ask.id)?.record);
           const current = director ? latest.directorDelivery : latest;
+          const other = director ? latest : latest.directorDelivery;
           if (current?.updatedAt !== recipient.updatedAt || (current.delivery !== "unconfirmed" && current.delivery !== "sending"
             && (current.delivery !== "not-delivered" || current.deliveryCheckedAt !== undefined))) return false;
           if (!final && current.delivery === result.delivery) return true;
+          if (destination !== undefined && other?.attemptDestination === destination
+            && (other.delivery === "unconfirmed" || other.delivery === "delivered")) return false;
           const deliveryReason = result.delivery === "not-delivered" && final ? result.deliveryReason ?? "Delivery failed"
             : result.delivery === "unconfirmed" ? ("deliveryReason" in result ? result.deliveryReason : undefined) ?? (attachments && "Image submission unconfirmed") : undefined;
           const updated = { ...current, ...result, deliveryReason, deliveryCheckedAt: final ? new Date().toISOString() : undefined,
+            attemptDestination: destination ?? current.attemptDestination,
             deliveryInputLine: "deliveryInputLine" in result ? result.deliveryInputLine : undefined };
           const record = director ? { ...latest, directorDelivery: updated } : updated;
           store.prepare("UPDATE asks SET record = ? WHERE id = ?").run(JSON.stringify(record), ask.id);
@@ -517,7 +527,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     };
     void (async () => {
       try {
-        settle(await delivery.send(message, lifetime.signal, manualRetry, phase => settle({ delivery: phase }, false), result => {
+        settle(await delivery.send(message, lifetime.signal, manualRetry, (phase, destination) => settle({ delivery: phase }, false, destination), result => {
           try { settle(result); } catch (error) { reportError(error); }
         }, rebind));
       } catch (error) { reportError(error); }
@@ -529,7 +539,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
 
   /** Why the operator's change to the crew lists was refused, if it was. */
   function applyCrewChange(database: DatabaseSync, operation: DirectorOperation): string | undefined {
-    if (operation.action === "set-directed") setCrewByOperator(database, configured, operation.crew, operation.directed, holders);
+    if (operation.action === "set-directed") setCrewByOperator(database, configured, operation.crew, operation.directed, holders, successor);
     if (operation.action !== "set-crew-repositories") return undefined;
     const repositories = operation.repositories.map(normalizeRepositoryKey).filter(repository => repository !== undefined);
     if (repositories.length !== operation.repositories.length) return "Not a GitHub repository";
@@ -538,7 +548,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
   }
 
   function readCrewState(database: DatabaseSync) {
-    const directed = countingCrews(database, configured, holders);
+    const directed = countingCrews(database, configured, holders, successor);
     const crewAdds = directorAddedCrews(database, configured);
     const added = new Set(crewAdds.map(({ crew }) => crew));
     let known: string[] | undefined;
@@ -835,7 +845,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     onDirectorChange: listener => { directorListeners.add(listener); return () => { directorListeners.delete(listener); }; },
     crewTakenOff: agents => {
       if (closed) throw new Error("the operator asks store is closed");
-      return crewTakenOff(store(), agents);
+      return crewTakenOff(store(), agents, successor);
     },
     disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;

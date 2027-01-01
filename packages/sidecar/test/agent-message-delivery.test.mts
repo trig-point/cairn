@@ -9,6 +9,8 @@ import {
 import { routeHeldMessage } from "../src/agent-message.ts";
 import { hostInboxStorage, openInbox } from "../src/director-inbox.ts";
 import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-store.ts";
+import { harnessSuccessors } from "../src/harness-successors.ts";
+import { openAsks } from "../src/operator-asks.ts";
 import { OCCUPIED_LINE_RETRY_MS, SessionInputHandler } from "../src/input/index.ts";
 import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { occupiedLineReason } from "../src/input/occupied-line.ts";
@@ -25,6 +27,7 @@ type Typed = { node: string; sessionId: string; prompt: string; delivery: string
 function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<SessionInputHandler, "occupiedLine" | "handleClientMessage">, inboxRouting = false) {
   const folder = mkdtempSync(join(tmpdir(), "agent-delivery-"));
   const path = join(folder, "messages.sqlite");
+  const asks = openAsks(join(folder, "asks.sqlite"));
   const world = {
     role: undefined as "orchestrator" | "lane" | undefined, now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon", "um870"]), holder: undefined as string | undefined, duringRead: () => undefined as void, may: "yes" as MayWrite, waits: new Set<string>(), screen: undefined as string | undefined,
     answers: [] as Answer[], typed: [] as Typed[], events: [] as string[], reads: 0, errors: [] as unknown[], late: () => undefined as void, beforeWrite: () => undefined as void, targets: [] as unknown[],
@@ -50,6 +53,7 @@ function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<
     const store = new AgentMessageStore(path, () => world.now);
     const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined });
     const delivery = new AgentMessageDelivery({
+      successor: harnessSuccessors(() => asks).successor,
       store, now: () => world.now, diagnostics: (error) => { world.errors.push(error); },
       timer: (callback) => { ticks.push(callback); return () => { ticks = ticks.filter((each) => each !== callback); }; },
       feed: {
@@ -104,7 +108,7 @@ function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<
     delivery.start();
     return open;
   };
-  context.after(() => { stop(); closeInbox(); rmSync(folder, { recursive: true, force: true }); });
+  context.after(() => { stop(); closeInbox(); asks.close(); rmSync(folder, { recursive: true, force: true }); });
   /** One round of the host looking again. */
   const tick = async (after = OCCUPIED_LINE_RETRY_MS, notify = true) => {
     world.now += after;
@@ -112,7 +116,7 @@ function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<
     if (notify) wake();
     await drainMicrotasks();
   };
-  return { world, agent, start, stop, tick, path, inboxPath, hostInbox, closeInbox };
+  return { world, agent, start, stop, tick, path, inboxPath, hostInbox, closeInbox, asks };
 }
 
 const message = (id: string, more: Partial<NewAgentMessage> = {}, target: Record<string, unknown> = {}): NewAgentMessage => ({
@@ -122,6 +126,30 @@ const message = (id: string, more: Partial<NewAgentMessage> = {}, target: Record
 });
 const DONE_TEXT = `DONE ${"a".repeat(40)} none\nrest`;
 const lane = { node: "m5", occurrenceId: "lane-o", sessionId: "lane-session", cairnAgentId: "lane", name: "lane-1" };
+
+for (const state of ["waiting", "unconfirmed"] as const) {
+  void test(`a saved message to a replaced agent is routed safely when ${state}`, async context => {
+    const { world, agent, start, tick, asks } = host(context);
+    const old = agent();
+    const replacement = agent({ occurrenceId: "new-occurrence", sessionId: "new-session", cairnAgentId: "new-cairn" });
+    const identity = ({ node, cairnAgentId, kind, sessionId, name }: Agent) => ({
+      ref: { kind: "cairn", node, value: cairnAgentId }, sessionRef: { kind: "session", node, value: JSON.stringify([kind, sessionId]) }, name,
+    });
+    const { delivery } = start();
+    const request = message("switch-message");
+    if (state === "waiting") world.screen = "draft";
+    else world.answers.push("unknown");
+    assert.equal((await delivery.submit(request)).state, state === "waiting" ? "pending" : "unconfirmed");
+    const predecessor = identity(old);
+    asks.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", old.cairnAgentId,
+      JSON.stringify({ predecessor, children: [] }), JSON.stringify(identity(replacement)));
+    world.screen = undefined;
+    const restarted = start();
+    await tick();
+    assert.deepEqual(world.typed.map(({ sessionId }) => sessionId), [state === "waiting" ? replacement.sessionId : old.sessionId]);
+    assert.equal((await restarted.delivery.submit(request)).state, state === "waiting" ? "delivered" : "unconfirmed");
+  });
+}
 
 void test("a message is typed once, queued, into the terminal of its agent, wherever that is now", async (context) => {
   const { world, agent, start, tick } = host(context);

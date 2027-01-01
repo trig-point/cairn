@@ -3,6 +3,7 @@ import test from "node:test";
 import type { AgentParentSetMessage } from "@cairn/contract";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { AgentParentHandler, type ParentAgentRecord } from "../src/parent/index.ts";
+import type { HarnessSuccessor } from "../src/harness-successors.ts";
 import { spawnHarness, type SpawnHarness } from "./fleet-spawn-harness.mts";
 
 const child: ParentAgentRecord = { nodeId: "child-node", agentId: "term-1", name: "child", role: "lane", agentKind: "codex", sessionId: "child-session" };
@@ -11,7 +12,7 @@ const message = { type: "agent.parent.set", requestId: "set-1", nodeId: "child-n
 
 
 
-function world(roster: readonly ParentAgentRecord[] = [child, parent], ownLease = true, reply: Parameters<SpawnHarness["dispatcher"]["queue"]>[1] = { outcome: "ok", result: {} }) {
+function world(roster: readonly ParentAgentRecord[] = [child, parent], ownLease = true, reply: Parameters<SpawnHarness["dispatcher"]["queue"]>[1] = { outcome: "ok", result: {} }, successor?: HarnessSuccessor) {
   const state = { roster, occurrenceId: "run-1", childSessionId: "child-session" };
   const harness = spawnHarness("child-node");
   const leases = new LeaseRegistry({ ttlMs: 20000, onListenerError: () => undefined, schedule: () => () => undefined });
@@ -20,6 +21,7 @@ function world(roster: readonly ParentAgentRecord[] = [child, parent], ownLease 
   harness.replaceLeg();
   harness.dispatcher.queue("agent.parent.set", reply);
   const handler = new AgentParentHandler({ authority: harness.authority, leases, roster: () => state.roster,
+    ...(successor === undefined ? {} : { successor }),
     feed: { lookupKillTarget: (nodeId) => ({ occurrenceId: state.occurrenceId, paneId: "pane-1", sessionId: nodeId === "child-node" ? state.childSessionId : "parent-session", terminalId: "term-1", generation: 1, announced: true, agentStatus: "idle" }) },
     capabilitiesFor: () => ["agent.parent.set"], isConnectedFor: () => true, callDeadlineMs: 5000, feedDueMs: 30000 });
   return { handler, harness, leases, state };
@@ -74,7 +76,8 @@ void test("opposing parent assignments cannot both succeed before the feed confi
 });
 
 void test("parent assignment refuses unknown starting self cyclic and unauthorized targets without dispatch", async () => {
-  const cases: ReadonlyArray<readonly [readonly ParentAgentRecord[], Partial<AgentParentSetMessage>, string, boolean, string?]> = [
+  const replacement = { kind: "session", node: "parent-node", value: '["codex","next-session"]' } as const;
+  const cases: ReadonlyArray<readonly [readonly ParentAgentRecord[], Partial<AgentParentSetMessage>, string, boolean, string?, HarnessSuccessor?]> = [
     [[child], {}, "parent-not-found", true],
     [[child, { ...parent, parentRef: { kind: "name", node: "ancestor-node", name: "offline-orch" } }], {}, "parent-not-found", true, "unresolved ancestor above group leader"],
     [[{ ...child, sessionId: null }, parent], {}, "agent-starting", true],
@@ -83,9 +86,10 @@ void test("parent assignment refuses unknown starting self cyclic and unauthoriz
     [[child, parent], { occurrenceId: "stale" }, "target-not-found", true],
     [[child, parent], {}, "no-lease", false],
     [[child, { ...parent, name: "" }], {}, "parent-not-found", true, "blank-parent"],
+    [[child, parent], {}, "parent-not-found", true, "replaced-parent", () => ({ ref: replacement, sessionRef: replacement, name: "next", agentId: "next-terminal" })],
   ];
-  for (const [roster, changes, expected, ownLease, name] of cases) {
-    const target = world(roster, ownLease);
+  for (const [roster, changes, expected, ownLease, name, successor] of cases) {
+    const target = world(roster, ownLease, undefined, successor);
     const response = await target.handler.handle({ ...message, ...changes }, "owner");
     assert.equal(response.type === "agent.parent.set.result" ? response.outcome : response.type === "error" ? response.code : response.type, expected, name);
     assert.deepEqual(target.harness.dispatcher.actions, [], name);

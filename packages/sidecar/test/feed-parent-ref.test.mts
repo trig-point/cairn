@@ -6,10 +6,12 @@ import test from "node:test";
 
 import { MuseSessions } from "@cairn/connector";
 
-import type { AgentStateMessage } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, type AgentStateMessage, type FleetParentRefWire } from "@cairn/contract";
 
 import { FeedConsumer } from "../src/feed/index.ts";
 import { parentRefForSnapshot } from "../src/feed/mapping.ts";
+import { harnessSuccessors } from "../src/harness-successors.ts";
+import { openAsks } from "../src/operator-asks.ts";
 import type {
   DaemonFeedSource,
   FeedEventListener,
@@ -74,6 +76,75 @@ function contextWith(namesByTerminalId: Readonly<Record<string, string>>) {
 }
 
 const emptyContext = contextWith({});
+
+const switchRef = (value: string) => ({ kind: "cairn" as const, node: "parent-node", value });
+const firstParent = switchRef("first-parent");
+const secondParent = switchRef("second-parent");
+const lastParent = switchRef("last-parent");
+const chosenParent = switchRef("chosen-parent");
+const firstSession = { kind: "session", node: firstParent.node, value: JSON.stringify(["codex", `session-${firstParent.value}`]) } as const;
+const nameRef = { kind: "name", node: firstParent.node, value: firstParent.value } as const;
+const childRef = { kind: "session", node: CHILD_NODE, value: JSON.stringify(["codex", "session-lane"]) } as const;
+const asParent = (ref: NonNullable<RawAgentSnapshot["parent_link"]>["ref"]) => ({ parent_link: { ref, label: ref.value } });
+const namedParent = { parent_node: nameRef.node, parent_name: nameRef.value };
+const cases: readonly { name: string; raw: Partial<RawAgentSnapshot>; before: FleetParentRefWire; after: FleetParentRefWire;
+  childProven?: boolean; offline?: boolean; reassign?: boolean; chain?: boolean }[] = [
+  { name: "the operator previously set the parent", raw: asParent(firstSession), before: firstSession, after: secondParent },
+  { name: "the lane holds the Cairn ID", raw: asParent(firstParent), before: firstParent, after: secondParent },
+  { name: "the lane holds only the proven name", raw: namedParent, before: nameRef, after: secondParent, childProven: true },
+  { name: "the lane holds an unproven matching name", raw: namedParent, before: nameRef, after: nameRef },
+  { name: "the lane machine is offline during the switch", raw: asParent(firstParent), before: firstParent, after: secondParent, offline: true },
+  { name: "the operator gives the lane to another parent", raw: asParent(firstParent), before: firstParent, after: chosenParent, reassign: true },
+  { name: "a successor has its own successor", raw: asParent(firstParent), before: firstParent, after: lastParent, chain: true },
+];
+
+for (const scenario of cases) {
+  void test(`a saved harness successor is applied when ${scenario.name}`, async context => {
+    const folder = await mkdtemp(join(tmpdir(), "harness-parent-"));
+    context.after(() => rm(folder, { recursive: true, force: true }));
+    const path = join(folder, "asks.sqlite");
+    const identity = (ref: typeof firstParent) => ({ ref, name: ref.value, agentId: `term-${ref.value}`,
+      sessionRef: { kind: "session", node: ref.node, value: JSON.stringify(["codex", `session-${ref.value}`]) } });
+    const save = (from: typeof firstParent, to?: typeof secondParent) => {
+      const database = openAsks(path);
+      try {
+        const predecessor = { ...identity(from), folder, role: "orchestrator", roleSetter: "operator", parent: null, ticket: null, operatorOnly: false };
+        database.prepare(`INSERT INTO harness_switches VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET successor_link = excluded.successor_link`)
+          .run(from.value, fleetParentRefKey(fleetParentRefFromWire(from)), JSON.stringify({ predecessor, children: scenario.childProven ? [childRef] : [] }),
+            to === undefined ? null : JSON.stringify(identity(to)));
+      } finally { database.close(); }
+    };
+    const inspect = (raw: Partial<RawAgentSnapshot>, expected: FleetParentRefWire, change?: () => void) => {
+      const database = openAsks(path);
+      const source = new ScriptedSource(CHILD_NODE);
+      const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 200, successor: harnessSuccessors(() => database).successor });
+      const published: AgentStateMessage[] = [];
+      consumer.subscribe(({ message }) => { if (message.type === "agent.state") published.push(message); });
+      try {
+        if (scenario.offline && change !== undefined) {
+          change();
+          consumer.restateSuccessorParents();
+          assert.deepEqual(consumer.getRoster(), []);
+        }
+        source.open();
+        source.emit({ event: "agent.list", agents: [snapshot(raw)] });
+        if (!scenario.offline && change !== undefined) {
+          change();
+          consumer.restateSuccessorParents();
+        }
+        assert.deepEqual(published.at(-1)?.parentRef, expected);
+        assert.deepEqual(consumer.getRoster()[0]?.message.parentRef, expected);
+      } finally { consumer.close(); database.close(); }
+    };
+    const raw = scenario.reassign ? { ...namedParent, ...asParent(chosenParent) } : scenario.raw;
+    inspect(scenario.raw, scenario.before);
+    save(firstParent);
+    inspect(scenario.raw, scenario.before);
+    inspect(raw, scenario.chain ? secondParent : scenario.after, () => save(firstParent, secondParent));
+    if (scenario.chain) inspect(raw, lastParent, () => save(secondParent, lastParent));
+    inspect(raw, scenario.after);
+  });
+}
 
 void test("a qualified snapshot keeps the machine the connector recorded", () => {
   assert.deepEqual(

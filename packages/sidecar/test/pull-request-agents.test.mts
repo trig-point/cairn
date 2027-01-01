@@ -8,6 +8,8 @@ import type { GitHubPullRequestResponse, PullRequestAgentRequestMessage } from "
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { REVIEWS_SUBJECT, type ExternalRef, type RefreshScope } from "@cairn/contract/tracked-work";
 import type { AttributedAgentStateMessage } from "../src/feed/index.ts";
+import { harnessSuccessors } from "../src/harness-successors.ts";
+import { openAsks } from "../src/operator-asks.ts";
 import { PullRequestAgents } from "../src/pull-request-agents.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
@@ -34,6 +36,7 @@ const open = (state: "open" | "closed" = "open", { title = "t", headBranch = "wo
 /** Tickets CAI-1 (pull requests 1 and 2) and CAI-2 (pull request 3), all links read now. */
 function host(context: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "pull-request-agents-"));
+  const asks = openAsks(join(directory, "asks.sqlite"));
   const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"), { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform });
   assert.ok(opened.kind === "opened");
   const { store } = opened;
@@ -57,6 +60,7 @@ function host(context: TestContext) {
   const fleet = (): FleetReading => ({ roster: world.roster.filter(({ nodeId }) => !world.off.includes(nodeId)), stamping: new Set([NODE, "m5"].filter((node) => !world.off.includes(node))),
     notReporting: new Map(world.off.map((node) => [node, { machine: node, reason: "offline" as const }])) });
   const build = () => new PullRequestAgents({ path: join(directory, "named"), hosted: true, fleet,
+    successor: harnessSuccessors(() => asks).successor,
     feed: { getRoster: () => world.roster, onRosterComplete: (listener) => { world.listed = listener; return () => undefined; } },
     tracked: () => ({ store: () => store }), sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
     lookUp: ({ number }) => { world.asked.push(number); return Promise.resolve(() => world.github); }, now: () => world.now, onError: assert.ifError });
@@ -67,7 +71,7 @@ function host(context: TestContext) {
   startedEarlier();
   const watched: DatabaseSync[] = [];
   // Windows cannot delete a folder while a file in it is open.
-  context.after(() => { for (const database of watched) database.close(); agents.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  context.after(() => { for (const database of watched) database.close(); agents.close(); asks.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
   const ask = async (number: number, operation: PullRequestAgentRequestMessage["operation"], caller?: string, repository = REPOSITORY) => {
     const found = world.roster.find(({ message }) => message.name === caller);
     return agents.dispatch({ type: "pull-request-agent.request", requestId: "r", repository, number, operation,
@@ -105,8 +109,32 @@ function host(context: TestContext) {
   /** What the next read of CAI-1's links stores. */
   const linked = (repository: string) => commit({ connectionId: "linear", externalId: "id-CAI-1" }, { role: "open-links" },
     { outcome: "read", snapshot: { links: [{ prRef: { connectionId: "github", externalId: `${repository}#1` } }] } });
-  return { stored, world, ask, read, name, restart, watch, emptyProject, stop, completed, renamed, linked, authors: () => agents.authorFamilies({ repository: REPOSITORY, number: 40 }) };
+  return { stored, world, ask, read, name, restart, watch, emptyProject, stop, completed, renamed, linked, asks, authors: () => agents.authorFamilies({ repository: REPOSITORY, number: 40 }) };
 }
+
+void test("a pull request follows a harness successor and keeps both author families", async context => {
+  const { world, ask, authors, stored, read, restart, watch, asks } = host(context);
+  const first = agent("first");
+  const second = agent("second", { node: "next-node" });
+  second.message.agentKind = "codex";
+  const identity = ({ nodeId, message }: AttributedAgentStateMessage) => ({
+    ref: { kind: "cairn", node: nodeId, value: message.cairnAgentId }, name: message.name, agentId: message.agentId,
+    sessionRef: { kind: "session", node: nodeId, value: JSON.stringify([message.agentKind, message.sessionId]) },
+  });
+  world.roster = [first];
+  assert.equal((await ask(40, { action: "opened" }, "first")).kind, "named");
+  const dataVersion = watch();
+  const before = dataVersion();
+  const predecessor = identity(first);
+  asks.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", predecessor.ref.value ?? "missing",
+    JSON.stringify({ predecessor, children: [] }), JSON.stringify(identity(second)));
+  world.roster = [second];
+  restart();
+  assert.deepEqual(stored(40), ["worker", "second:named"]);
+  assert.deepEqual(await read(40), ["worker", "second:named"]);
+  assert.deepEqual(authors().sort(), ["anthropic", "openai"]);
+  assert.equal(dataVersion(), before);
+});
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {
   const { world, read, name } = host(context);
