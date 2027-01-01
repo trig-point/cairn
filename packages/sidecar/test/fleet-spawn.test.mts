@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
 import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { readLaneAttemptPage } from "@cairn/connector";
-import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type AgentSpawnedMessage, type AgentStateMessage, type PaneRecentMessage, type ServerMessage } from "@cairn/contract";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN,
   type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { FeedConsumer, type FeedSourceLifecycle } from "../src/feed/index.ts";
@@ -1782,7 +1782,7 @@ void test("setup router allows occurrence.keys for its own target and refuses an
   } };
   let setupCurrent = true;
   let revokeDuringKill = false;
-  const paneReply = Promise.withResolvers<Extract<ServerMessage, { type: "pane.recent" }>>();
+  const paneReply = Promise.withResolvers<PaneRecentMessage>();
   const killStub = { close: () => undefined, ackSent: () => undefined, ackNotSent: () => undefined,
     handleClientMessage: (message: { requestId: string }, _owner: string, _stalled: unknown,
       reports: { onUnconfirmed?: (cause: string) => void }) => {
