@@ -96,6 +96,37 @@ void test("Gemini accepts whitespace around its initial READY answer", SOCKET_TE
   });
 });
 
+for (const kind of ["claude", "codex", "gemini"] as const) {
+  void test(`${kind} ends its own unanswered check at its limit`, SOCKET_TEST, async () => {
+    const polling = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const clock = new SteppedClock();
+    await withPlane({ briefTranscript: { items: [] }, onRequest: message => {
+      if (message.type === "transcript.read") polling.resolve();
+    } }, async ({ runtime }) => {
+      const pending = checkPlaneAgent({ ...INPUT, kind }, {}, { ...runtime, signal: controller.signal, agentClock: clock,
+        pause: signal => new Promise((_, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }) });
+      try {
+        await Promise.race([polling.promise, pending.then(result => assert.fail(`Check ended early: ${result.reason}`))]);
+        assert.equal(clock.callbacks.size, 1, "The agent's deadline was not armed");
+        clock.step();
+        const result = await pending;
+        assert.equal(result.ok, false);
+        assert.equal(result.fault, "uncertain");
+        assert.equal(result.code, "agent-time-limit");
+        assert.match(result.reason ?? "", /started but didn't answer/u);
+        assert.equal(result.cleanup, "gone");
+      } finally {
+        controller.abort();
+        await pending;
+      }
+    });
+  });
+}
+
 void test("Gemini releases its brief lease under the transferred session and epoch", SOCKET_TEST, async () => {
   await withPlane({}, async ({ plane, runtime }) => {
     const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);

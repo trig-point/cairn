@@ -5,7 +5,7 @@ import { SETUP_CHECK_CORPUS_TOOL, setupCheckAgentNamePrefix, type AgentSpawnedMe
 
 import { limitResetTime } from "@cairn/critic-harness";
 import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
-import { SETUP_FINAL_AGENTS, type SetupFinalAgent } from "./setup-final-types.ts";
+import { SETUP_FINAL_AGENTS, SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOL_REPORT_WAIT_MS, type SetupFinalAgent } from "./setup-final-types.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { requireToolAnswer, SetupCheckFailure, startRefusalFault, type SetupCheckFault } from "./setup-check-fault.ts";
 import { startSetupPlaneAgent, promptSetupPlaneAgent, readSetupPlaneAgent, trackTransferredLease, type TrackedLease } from "./lane-start.ts";
@@ -19,6 +19,8 @@ type Stage = "start" | "brief" | "prompt" | "reply" | "kill" | "gone";
 type Target = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
 type KillProgress = { request?: { id: string; fromIndex: number; sessionId: string; occurrenceOnly: boolean }; accepted: boolean; retried?: boolean };
 type BriefSubmission = { fromIndex: number; sessionId: string | null };
+const CLEANUP_GRACE_MS = 30_000;
+const AGENT_CHECK_LIMIT_MS = Math.floor((SETUP_FINAL_CHECK_TIMEOUT_MS - 3 * SETUP_TOOL_REPORT_WAIT_MS) / SETUP_FINAL_AGENTS.length) - CLEANUP_GRACE_MS;
 export type PlaneAgentCheckInput = Readonly<{ machine: string; kind: SetupFinalAgent; workingDirectory: string;
   /** Ask the agent for one call of Cairn's tool, and pass only on its answer. */
   tool?: boolean }>;
@@ -45,6 +47,7 @@ type Runtime = Readonly<{
   inputWaitSignal?: () => AbortSignal;
   promptStallClock?: ToolClock;
   blockedClock?: ToolClock;
+  agentClock?: ToolClock;
 }>;
 
 function sameTarget(message: ServerMessage, target: Target): boolean {
@@ -479,7 +482,11 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
   const nonce = (runtime.nonce ?? randomUUID)();
   const name = planeAgentCheckName(nonce);
   const marker = `CAIRN_CHECK_${nonce}`;
-  const signal = runtime.signal ?? AbortSignal.timeout(300_000);
+  const parentSignal = runtime.signal ?? AbortSignal.timeout(SETUP_FINAL_CHECK_TIMEOUT_MS);
+  const deadline = new AbortController();
+  const agentClock = runtime.agentClock ?? SYSTEM_TOOL_CLOCK;
+  const deadlineTimer = agentClock.set(() => deadline.abort(), AGENT_CHECK_LIMIT_MS);
+  const signal = AbortSignal.any([parentSignal, deadline.signal]);
   const setStage = (value: Stage): void => { stage = value; };
   let block: ReturnType<typeof watchForBlock> | undefined;
   try {
@@ -522,15 +529,22 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
     await killAndObserve(connection, target, kill, signal, setStage, evidence, noteCleanup);
     cleanup = "gone";
   } catch (error) {
-    reason = error instanceof Error ? error.message : "Plane check failed.";
-    thrown = error;
+    if (deadline.signal.aborted && !parentSignal.aborted) {
+      const label = input.kind === "claude" ? "Claude Code" : input.kind === "codex" ? "Codex" : "Gemini";
+      reason = stage === "brief" ? `${label} started but didn't answer` : `${label} did not finish ${stage} in time`;
+      thrown = new SetupCheckFailure("uncertain", "agent-time-limit", reason);
+    } else {
+      reason = error instanceof Error ? error.message : "Plane check failed.";
+      thrown = error;
+    }
   }
   finally {
+    agentClock.clear(deadlineTimer);
     block?.stop();
     const blocked = reason !== undefined && block?.signal.aborted === true;
     // One limit for the late answer and the kill: the caller ends this program soon after.
     let limit: AbortSignal | undefined;
-    const cleanupSignal = (): AbortSignal => limit ??= (runtime.cleanupSignal ?? (() => AbortSignal.timeout(30_000)))();
+    const cleanupSignal = (): AbortSignal => limit ??= (runtime.cleanupSignal ?? (() => AbortSignal.timeout(CLEANUP_GRACE_MS)))();
     if (plane !== undefined) target ??= await lateSpawnedTarget(plane, spawnRequestId, input, name, spawned && signal.aborted, cleanupSignal);
     if (plane !== undefined && target !== undefined && reason !== undefined) {
       ({ reason, screenReadReason } = await gatherFailure(plane, target, stage, input.kind, blocked, reason, evidence));
