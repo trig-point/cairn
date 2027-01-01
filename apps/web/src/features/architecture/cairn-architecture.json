@@ -89,7 +89,7 @@
       "name": "Linear",
       "technology": "GraphQL API, webhooks",
       "description": "Tickets shown on the Tracked Work page, kept fresh by webhooks.",
-      "details": "Harborwall reads tickets, their blockers, descriptions and review states from Linear's GraphQL API for the Tracked Work page, plus team keys, single tickets and batches of plan ticket names on request. There is one connection per workspace, each with its own API key in a file or the host's vault. Each read has a request and cost budget; one Linear user's connections share an hourly ledger. Linear can also post signed webhooks to a route on the sidecar, which accepts only bodies signed with the webhook's signing secret from the configured workspace and records the project reads they ask for.",
+      "details": "Harborwall reads tickets, blockers, descriptions and review states for Tracked Work, and team keys, single tickets and plan ticket batches on request. Each workspace has a connection with a key in a file or the host's vault. Reads have request and cost budgets; one Linear user's connections share an hourly ledger with 1,000 poll requests and 250 individual requests, and the same split for points. Linear can post signed webhooks to the sidecar; it accepts only signatures from the configured workspace and records the requested project reads.",
       "parent": null,
       "pointers": [
         {
@@ -167,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "The host serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can serve the move record alone. It checks origin and Access or tokens, tracks machines and revocations, routes starts, input and model retries, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update the connector opens a terminal and closes it after the command. The host stores redacted app-agent events before delivery, schedules director wakes and hourly checks, and supports guarded orchestrator wakes.",
+      "details": "The host serves the web build, /healthz, browser WebSockets and connector uplinks. In a host switch the old sidecar can serve just the move record. It checks origin and Access or a token, tracks machines and revocations, routes spawns, input and model retries, owns typing leases and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it afterward. It saves redacted app-agent events before delivery, runs hourly checks and schedules director and guarded orchestrator wakes. Mail and wakes follow harness successors.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -788,7 +788,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "Publishes agent states, departures and feed status. Rows survive a lost link or feed for one recovery window. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. Gemini's start time marks the old model as changing until its next answer. It reads Claude and Codex turn endings. The router updates browsers. Input and spawn find session panes, and lane count uses the roster.",
+      "details": "The sidecar sends states and holds rows after feed or link loss. Chat says reconnecting when the connector is away. Fleet Health follows the list. Confirmed idle panes stay idle after one bad read or reconnect to that agent. Automated input waits for a fresh read. The feed reads model, effort and permission mode for host Claude, Codex and Gemini, and Muse on macOS and Windows. It reads Claude and Codex turn endings. Gemini's start time marks the old model as changing until its next answer. Input and spawn find panes. Lane count uses the roster.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -899,7 +899,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds Tracked Work from Linear and GitHub reads and webhooks, moves merged tickets and records PR verification.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, end reasons, order and commits. Records eligible moves before updating Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and director if directed, or the director if the crew is unknown. Notifies orchestrators, marks lane progress.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, author companies, end reasons, order and commits. Records eligible moves, updates Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and its director, if any, or the director if unknown. Notifies orchestrators, marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -925,6 +925,10 @@
         {
           "path": "packages/sidecar/src/named-director.ts",
           "symbol": "export function checkNamedDirector("
+        },
+        {
+          "path": "packages/sidecar/src/pull-request-agents.ts",
+          "symbol": "export class PullRequestAgents"
         }
       ]
     },
@@ -3238,7 +3242,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Review panel: who works on the pull request?",
+      "label": "Reads pull request workers and author companies",
       "pointers": [
         {
           "path": "packages/host-service/src/pull-request-agent-client.ts",

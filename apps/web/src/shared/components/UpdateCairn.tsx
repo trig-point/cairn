@@ -207,7 +207,7 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
   if (standing === undefined) return null;
   // The host has no update button yet, so its row only says what stands.
   if (standing.kind === "host") return <span className="text-step--1 text-ink-2">{standing.text}</span>;
-  if (standing.kind === "checking") return <span role="status">{view?.problem ?? "Checking"}</span>;
+  if (standing.kind === "checking") return <span role="status">{view?.problem ?? run?.check?.reason ?? "Checking"}</span>;
   if (standing.kind === "updating") {
     return (
       <span className="inline-flex flex-wrap items-center gap-2">

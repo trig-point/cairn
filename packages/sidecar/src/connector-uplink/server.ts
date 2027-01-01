@@ -2950,6 +2950,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         }
       },
     });
+    if (replaced !== undefined && replaced.leg !== leg) this.feedConsumer?.evictSessionlessRecords(nodeId);
     if (!this.updateHeld?.() && leg.report !== undefined) this.saveMachineReport?.(nodeId, leg.credentialGeneration, leg.report);
     if (leg.roles !== undefined) this.onRoleReports?.(nodeId, leg.roles);
     this.providerUsage?.controlOpened(leg);
@@ -2959,7 +2960,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (leg.memberLaunch !== undefined) leg.memberLaunch.promotedFence = promotedFence;
     if (replaced !== undefined && replaced.leg !== leg) {
       this.actionDispatcher.legGone(replaced.leg, "replaced");
-      this.feedConsumer?.evictSessionlessRecords(nodeId);
       // Close the predecessor before it can deliver another frame to the still-live feed.
       this.closeLeg(replaced.leg, CLOSE_NORMAL, `control connection replaced by a newer dial`);
     }

@@ -5,6 +5,7 @@ import { normalizeTicketKey, type SourceSnapshot } from "@cairn/contract/tracked
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { LinearTeamKeys } from "./linear-team-keys.ts";
 import { createOperatorLookupHandler, type KeptReads, type KeptScope } from "./operator-lookup.ts";
+import type { LinearQuotaKind } from "./tracked-work-linear-quota.ts";
 
 export type KeelLink = Pick<SourceSnapshot<"project">, "keelSource" | "keelLinkUnreadable">;
 /** The ticket's project as the board finds it: Linear's UUID, or the slug a pasted project URL gives. */
@@ -19,16 +20,21 @@ export type TicketRead =
   | Readonly<{ kind: "not-found" }>
   | Readonly<{ kind: "quota" | "failed"; reason: string }>;
 
-type TicketReader = Readonly<{ readTicket(key: string, signal: AbortSignal, withStart?: boolean | "text"): Promise<TicketRead> }>;
+type TicketReader = Readonly<{ readTicket(key: string, signal: AbortSignal, withStart?: boolean | "text", kind?: LinearQuotaKind): Promise<TicketRead> }>;
 
 export const readsTickets = <Driver extends object>(driver: Driver): driver is Driver & TicketReader => "readTicket" in driver;
 
-type TicketChoice = Readonly<{ refusal: LinearTicketRefusal }> | Readonly<{ scope: KeptScope; reader: TicketReader }>;
+type TicketChoice = Readonly<{ refusal: LinearTicketRefusal; reason?: string }> | Readonly<{ scope: KeptScope; reader: TicketReader }>;
 
 /** The connection that may read a team's ticket, decided from memory with no call. `connections` is in registry order. */
 export function chooseTicketConnection(connections: readonly (readonly [string, object])[], settled: boolean, teamKeys: LinearTeamKeys, teamKey: string): TicketChoice {
-  const { teams, unread } = teamKeys.list(connections.map(([connectionId]) => connectionId));
-  if (!settled || unread) return { refusal: "not-ready" };
+  const ids = connections.map(([connectionId]) => connectionId);
+  const { teams, unread } = teamKeys.list(ids);
+  if (!settled) return { refusal: "not-ready" };
+  if (unread) {
+    const reason = teamKeys.unreadFailure(ids);
+    return reason === undefined ? { refusal: "not-ready" } : { refusal: "quota", reason };
+  }
   const held = teams.filter((team) => team.key === teamKey);
   if (held.length > 1) return { refusal: "shared-team" };
   const [team] = held;

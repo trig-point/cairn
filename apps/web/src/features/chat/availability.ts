@@ -30,7 +30,7 @@ export function chatAvailability(
   if (machineFeed.actionCapabilities?.includes(TRANSCRIPT_READ_CAPABILITY) !== true) {
     return {
       kind: "unavailable",
-      reason: `Chat unavailable: the connector on ${machine} does not serve conversations yet. Use Terminal.`,
+      reason: machineFeed.reason ?? `Chat unavailable: the connector on ${machine} does not serve conversations yet. Use Terminal.`,
     };
   }
   if (agent.agentKind === undefined) {
