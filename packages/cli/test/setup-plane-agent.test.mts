@@ -40,7 +40,8 @@ function reply(overrides: Partial<Extract<Item, { kind: "agent" | "you" }>> = {}
 }
 type World = Readonly<{ plane: FakePlane; runtime: Parameters<typeof checkPlaneAgent>[2] }>;
 async function withPlane(options: Partial<FakePlaneOptions>, body: (world: World) => Promise<void>): Promise<void> {
-  const plane = await startFakePlane({ statuses: [{ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-available" }],
+  const plane = await startFakePlane({ statuses: [{ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-available",
+    launchModels: { claude: ["claude-haiku-5-5"], codex: ["gpt-6-luna"], gemini: ["gemini-3.8-flash"] } }],
     transcript: { items: [reply()] }, ...options });
   try { await body({ plane, runtime: { nonce: () => NONCE, signal: AbortSignal.timeout(BACKUP_TEST_HANG_CEILING_MILLISECONDS),
       loadEndpoint: () => Promise.resolve(plane.endpoint), pause: () => Promise.reject(new Error("No exact assistant reply")) } });
@@ -53,6 +54,28 @@ function failure(result: Awaited<ReturnType<typeof checkPlaneAgent>>, stage: str
 function kills(plane: FakePlane): Extract<ClientMessage, { type: "agent.kill" }>[] { return plane.received.filter(message => message.type === "agent.kill"); }
 function releases(plane: FakePlane): ClientMessage[] { return plane.received.filter(message => message.type === "lease.release" && message.requestId.startsWith("check-release")); }
 function markers(plane: FakePlane): ClientMessage[] { return plane.received.filter(message => message.type === "session.prompt" && message.requestId === "setup-check-prompt"); }
+
+void test("setup checks pin each cheap model and effort", SOCKET_TEST, async context => {
+  for (const [kind, model] of [["claude", "claude-haiku-5-5"], ["codex", "gpt-6-luna"], ["gemini", "gemini-3.8-flash"]] as const) {
+    await context.test(kind, async () => withPlane({}, async ({ plane, runtime }) => {
+      await checkPlaneAgent({ ...INPUT, kind }, {}, runtime);
+      const spawn = plane.received.find(message => message.type === "agent.spawn");
+      assert.ok(spawn?.type === "agent.spawn");
+      assert.deepEqual([spawn.model, spawn.effort], [model, "low"]);
+    }));
+  }
+});
+
+void test("setup checks refuse an unoffered or unreported cheap model", SOCKET_TEST, async context => {
+  for (const launchModels of [{ codex: ["gpt-6.1-terra"] }, undefined]) {
+    await context.test(launchModels === undefined ? "unreported" : "unavailable", async () => withPlane({ statuses: [{ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-available",
+      ...(launchModels === undefined ? {} : { launchModels }) }] }, async ({ plane, runtime }) => {
+      const result = await checkPlaneAgent(INPUT, {}, runtime);
+      assert.equal(result.code, launchModels === undefined ? "check-model-unreported" : "check-model-unavailable");
+      assert.equal(plane.received.some(message => message.type === "agent.spawn"), false);
+    }));
+  }
+});
 function observeClaimRefusal(refused: PromiseWithResolvers<void>): OpenPlaneConnection {
   return async (endpoint, signal) => {
     const connection = await openPlaneConnection(endpoint, signal);
