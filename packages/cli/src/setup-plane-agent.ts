@@ -291,24 +291,9 @@ async function lateSpawnedTarget(plane: PlaneConnection, requestId: string | und
 }
 
 type CleanupResult = { kind: "gone" | "not-needed" } | { kind: "unconfirmed"; error?: unknown };
-type DepartureWatch = Promise<{ kind: "reported"; message: ServerMessage } | { kind: "watch-failed"; error: unknown }>;
 
 function recordDeparture(evidence: ServerMessage[], message: ServerMessage): void {
   if (!evidence.includes(message)) evidence.push(message);
-}
-
-async function waitForDeparture(watching: DepartureWatch, wait: Wait, signal: AbortSignal, nodeId: string): Promise<ServerMessage | undefined> {
-  for (;;) {
-    const progress = wait(signal, nodeId)
-      .then(() => ({ kind: "tick" as const }), (error: unknown) => ({ kind: "wait-failed" as const, error }));
-    const outcome = await Promise.race([watching, progress]);
-    if (outcome.kind === "reported") return outcome.message;
-    if (outcome.kind === "wait-failed") {
-      const observed = await watching;
-      return observed.kind === "reported" ? observed.message : undefined;
-    }
-    if (outcome.kind !== "tick") return undefined;
-  }
 }
 
 function cleanupFailure(result: CleanupResult, prior: unknown): unknown {
@@ -350,20 +335,20 @@ async function cleanupFailedCheck(plane: PlaneConnection | undefined, target: Ta
     (error: unknown) => ({ kind: "watch-failed" as const, error }));
   try {
     const first = await Promise.race([watching, killing]);
-    const outcome = first.kind === "watch-failed" ? await killing : first;
+    let outcome = first.kind === "watch-failed" ? await killing : first;
     if (outcome.kind === "reported") {
-      stop.abort();
-      await killing;
-      recordDeparture(evidence, outcome.message);
+      if (kill.request === undefined) {
+        stop.abort();
+        await killing;
+        recordDeparture(evidence, outcome.message);
+        return { kind: "gone" };
+      }
+      outcome = await killing;
     }
     if (outcome.kind === "failed") throw outcome.error;
     return { kind: "gone" };
   } catch (error) {
-    let gone = departure();
-    if (gone === undefined && error instanceof SetupCheckFailure && kill.request === undefined
-      && error.message.startsWith("Kill lease not granted:") && (error.code === "not-found" || error.code === "no-lease")) {
-      gone = await waitForDeparture(watching, wait, cleanupSignal, target.nodeId);
-    }
+    const gone = departure();
     if (gone !== undefined) {
       stop.abort();
       await killing;
