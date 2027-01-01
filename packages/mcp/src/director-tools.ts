@@ -741,20 +741,25 @@ async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link) 
 	return {...(causes.size === 0 ? {} : {failedReads: [...causes]}), ...(notRead ? {failedReadsNotRead: true} : {})};
 }
 
+type ReadyScope = {kind: "all" | "unknown"} | {kind: "director"; crews: string[]};
+
+async function allProjectsAnswer(board: TrackedWorkSummary, link: Link, scope: ReadyScope) {
+	const filtered = scope.kind === "director" ? filterDirectedProjects(board.rail, scope.crews) : undefined;
+	const rail = filtered?.projects ?? board.rail;
+	return line(JSON.stringify({sources: {linear: board.sources.linear.state, github: board.sources.github.state}, numbers: board.numbers,
+		projects: rail.map(entry => projectFields(entry, board.notReporting)),
+		...(filtered === undefined ? {} : {omitted: filtered.omitted}), ...(scope.kind === "unknown" ? {notice: "List is not filtered."} : {}),
+		...await causesOf({...board, rail}, link)}));
+}
+
 /** The host gives the tickets of one project per read and meters lane reads, so only a named project's are read. */
-async function readyAnswer(first: ServerMessage, link: Link, name: string | undefined, scope: {kind: "all" | "unknown"} | {kind: "director"; crews: string[]}) {
+async function readyAnswer(first: ServerMessage, link: Link, name: string | undefined, scope: ReadyScope) {
 	const {connection, signal} = link;
 	const board = boardOf(first);
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
 	const {numbers} = board;
-	if (name === undefined) {
-		const filtered = scope.kind === "director" ? filterDirectedProjects(board.rail, scope.crews) : undefined;
-		const rail = filtered?.projects ?? board.rail;
-		return line(JSON.stringify({sources, numbers, projects: rail.map(entry => projectFields(entry, board.notReporting)),
-			...(filtered === undefined ? scope.kind === "unknown" ? {notice: "List is not filtered."} : {} : {omitted: filtered.omitted}),
-			...await causesOf({...board, rail}, link)}));
-	}
+	if (name === undefined) return allProjectsAnswer(board, link, scope);
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
 	const projects: ReturnType<typeof ticketsOf>[] = [];
@@ -774,7 +779,7 @@ async function readyAnswer(first: ServerMessage, link: Link, name: string | unde
 }
 
 async function readReady(options: SessionToolOptions, name: string | undefined, all: boolean | undefined) {
-	let scope: {kind: "all" | "unknown"} | {kind: "director"; crews: string[]} = {kind: "all"};
+	let scope: ReadyScope = {kind: "all"};
 	if (name === undefined && all !== true) {
 		const answer = await askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation: {action: "directed-crews"}}), reply => {
 			if (reply.type === "tracked-work.director.result" && reply.result.kind === "directed-crews") return line(JSON.stringify(reply.result.crews));

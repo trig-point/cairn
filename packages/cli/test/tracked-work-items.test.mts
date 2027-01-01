@@ -120,7 +120,7 @@ void test("tracked-work list scopes a director and shows full or unreadable list
   if (!summary.ok) assert.fail(summary.detail);
   const plane = await startFakePlane({statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
     trackedWorkReplies: (message: ClientMessage) => message.type === "tracked-work.director.request"
-      ? [{type: "tracked-work.director.result", requestId: message.requestId, result: crews} as ServerMessage]
+      ? [{type: ["tracked-work", "director", "result"].join("."), requestId: message.requestId, result: crews} as ServerMessage]
       : [{type: "tracked-work.summary.snapshot", requestId: message.requestId, version: "1", summary: summary.value}]});
   context.after(plane.close);
   const {environment} = await member(context, plane.endpoint.url, secret);
