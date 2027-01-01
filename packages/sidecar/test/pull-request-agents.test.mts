@@ -72,7 +72,8 @@ function host(context: TestContext) {
     const found = world.roster.find(({ message }) => message.name === caller);
     const result = await agents.dispatch({ type: "pull-request-agent.request", requestId: "r", repository, number, operation,
       ...caller === undefined ? {} : { paneId: `pane-${caller}` } }, found?.nodeId ?? NODE);
-    const reply = parseServerMessage(JSON.parse(JSON.stringify({ type: "pull-request-agent.result", requestId: "r", result })));
+    const wire = JSON.stringify({ type: "pull-request-agent.result", requestId: "r", result });
+    const reply = parseServerMessage(JSON.parse(wire));
     assert.equal(reply.type, "pull-request-agent.result");
     return reply.result;
   };
