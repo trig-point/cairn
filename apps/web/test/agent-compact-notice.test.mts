@@ -61,7 +61,7 @@ async function withCommands(body: (parts: {
 }) => Promise<void>): Promise<void> {
   const browser = await chromium.launch({ headless: true });
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ hasTouch: true });
     page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
     await page.clock.install();
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
@@ -83,6 +83,105 @@ async function withCommands(body: (parts: {
     await browser.close();
   }
 }
+
+void test("Header controls explain why they are off and keep their existing availability", async () => {
+  await withCommands(async ({ page, story }) => {
+    const controls = [page.getByRole("combobox", { name: "Model" }), page.getByRole("button", { name: "Compact", exact: true }),
+      page.getByRole("button", { name: "New conversation", exact: true })];
+    const labels = ["Model", "Compact", "New conversation"];
+    const rows = [
+      ["rest", false, undefined], ["work", true, "Agent is working"], ["background", true, "Background work running"],
+      ["ask", true, "Question open"], ["disconnect", true, "feed dropped"],
+    ] as const;
+    for (const [change, disabled, reason] of rows) {
+      await story.evaluate((mounted) => mounted.rest());
+      await story.evaluate((mounted, method) => mounted[method](), change);
+      for (const [index, control] of controls.entries()) {
+        if (disabled) await control.and(page.locator(":disabled")).waitFor();
+        else await control.and(page.locator(":enabled")).waitFor();
+        assert.equal(await control.isDisabled(), disabled, `${change}: ${labels[index]}`);
+        if (reason === undefined) continue;
+        await control.and(page.locator(`[aria-description="${reason}"]`)).waitFor();
+        assert.equal(await control.getAttribute("aria-description"), reason);
+        const explanation = page.getByRole("button", { name: "Why unavailable" }).nth(index);
+        if (index === 0) await explanation.press("Enter");
+        else if (index === 1) await explanation.tap();
+        else await explanation.click();
+        const details = page.getByRole("dialog");
+        await details.waitFor();
+        assert.equal(await details.textContent(), reason);
+        await page.keyboard.press("Escape");
+      }
+    }
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), []);
+    await story.evaluate((mounted) => { mounted.rest(); mounted.emptyModels(); });
+    await controls[0]!.and(page.locator('[aria-description="Feature unavailable"]')).waitFor();
+    assert.equal(await controls[0]!.getAttribute("aria-description"), "Feature unavailable");
+  });
+});
+
+void test("A message box draft leaves the header controls on", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    const story = await page.evaluateHandle(async (origin) => {
+      const harness = await import(`${origin}/test/agent-compact-notice-harness.mts`) as typeof import("./agent-compact-notice-harness.mts");
+      return harness.mountDraftSurface();
+    }, sharedWebTestServerUrl());
+    await page.locator("#agent-send-prompt").fill("A draft");
+    await story.evaluate((mounted) => mounted.refresh());
+    for (const control of [page.getByRole("combobox", { name: "Model" }), page.getByRole("button", { name: "Compact", exact: true }),
+      page.getByRole("button", { name: "New conversation", exact: true })]) assert.equal(await control.isEnabled(), true);
+  } finally {
+    await browser.close();
+  }
+});
+
+void test("Fixed size explains its dimensions at the switch", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/test/agent-compact-notice-harness.mts`) as typeof import("./agent-compact-notice-harness.mts");
+      harness.mountFixedSize();
+    }, sharedWebTestServerUrl());
+    const description = "Keeps this terminal 120x40 on every device";
+    assert.equal(await page.getByRole("checkbox", { name: "Fixed size" }).getAttribute("aria-description"), description);
+    await page.getByRole("button", { name: "About fixed size" }).press("Enter");
+    await page.getByText(description, { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
+void test("Model shows the reported value through a switch and a refusal", async () => {
+  await withCommands(async ({ page, story }) => {
+    const model = page.getByRole("combobox", { name: "Model" });
+    assert.equal(await model.inputValue(), "sonnet");
+    assert.deepEqual(await model.locator("option").allTextContents(), ["Model unknown", "sonnet", "opus", "haiku"]);
+    await model.selectOption("opus");
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["/session-model opus"]);
+    assert.equal(await model.inputValue(), "opus");
+    await story.evaluate((mounted) => mounted.deliver());
+    await model.and(page.locator(":enabled")).waitFor();
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
+    await story.evaluate((mounted) => mounted.reportModel("sonnet", "unconfirmed"));
+    assert.equal(await model.inputValue(), "opus");
+    await story.evaluate((mounted) => mounted.reportModel("haiku", "live"));
+    await page.getByText("Changing model", { exact: true }).waitFor({ state: "detached" });
+    assert.equal(await model.inputValue(), "haiku");
+    await model.selectOption("opus");
+    await story.evaluate((mounted) => mounted.refuse("Not in the model menu"));
+    await page.getByText("Not in the model menu", { exact: true }).waitFor();
+    assert.equal(await model.inputValue(), "haiku");
+  });
+});
 
 void test("The New conversation question does not come back with the commands", async () => {
   await withCommands(async ({ story, button, dialog }) => {

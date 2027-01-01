@@ -1,8 +1,9 @@
 import { useContext, useState } from "react";
 import { createPortal } from "react-dom";
+import { PINNED_PANE_SIZE } from "@cairn/contract";
 import type { AgentRow } from "../../../shared/fleet/model.ts";
 import { fixedSizeNotice, keepsSize, PaneSizeContext } from "../../../shared/paneSize.ts";
-import { cn, Tabs, TabsList, TabsTrigger } from "../../../shared/ui/index.ts";
+import { cn, Popover, PopoverContent, PopoverTrigger, Tabs, TabsList, TabsTrigger } from "../../../shared/ui/index.ts";
 
 export type AgentView = "terminal" | "chat";
 
@@ -94,13 +95,15 @@ function FixedSizeSwitch({ agent, noticeTarget }: { agent: AgentRow; noticeTarge
   if (send === null || paneSize === undefined) return null;
   const key = JSON.stringify([agent.machine, cairnAgentId ?? agent.id]);
   const notice = fixedSizeNotice(paneSize, notSavedFor, key);
+  const description = `Keeps this terminal ${PINNED_PANE_SIZE.columns}x${PINNED_PANE_SIZE.rows} on every device`;
   return (
     <>
       <label
         className="flex h-7 shrink-0 items-center gap-1 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)]"
-        title="120x40 on every device"
+        title={description}
       >
         <input
+          aria-description={description}
           checked={keepsSize(paneSize)}
           className="size-4 shrink-0"
           data-fixed-size-toggle
@@ -115,8 +118,12 @@ function FixedSizeSwitch({ agent, noticeTarget }: { agent: AgentRow; noticeTarge
           }}
           type="checkbox"
         />
-        Fixed size
+        <span className="sr-only">Fixed size</span>
       </label>
+      <Popover>
+        <PopoverTrigger aria-label="About fixed size" className="-ms-1 cursor-pointer underline text-step--1" type="button">Fixed size</PopoverTrigger>
+        <PopoverContent align="start" className="w-auto p-2 text-step--1">{description}</PopoverContent>
+      </Popover>
       {notice === undefined || noticeTarget === null ? null : createPortal(
         <span
           className="whitespace-nowrap text-step--1 text-ink"

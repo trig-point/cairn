@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { AgentActionConfirmation } from "../../../shared/components/AgentActionConfirmation.tsx";
-import { Button } from "../../../shared/ui/index.ts";
+import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
 import type { AgentCompactRequestMessage, AgentStateMessage } from "@cairn/contract";
 import { startNewConversation, type CommandActions, type CompactControl } from "../commandRun.ts";
 
@@ -61,22 +61,31 @@ function compactPresentation(press: PressReading, request: RequestState | undefi
 }
 
 /** The command buttons of the agent header. Key them by the agent's session, so nothing carries over. */
-export function AgentCommandControls({ actions, compact, press, disabled, asking, noticeTarget }: {
+export function CommandReason({ label, reason }: { label: string; reason: string | undefined }): React.JSX.Element | null {
+  if (reason === undefined) return null;
+  return <Popover>
+    <PopoverTrigger aria-label="Why unavailable" aria-description={label} title={reason}
+      className="absolute inset-0 cursor-help bg-transparent text-transparent focus-visible:outline-2 focus-visible:outline-accent" type="button">?</PopoverTrigger>
+    <PopoverContent align="start" className="w-auto p-2 text-step--1">{reason}</PopoverContent>
+  </Popover>;
+}
+
+export function AgentCommandControls({ actions, compact, press, reason, asking, noticeTarget }: {
   /** Absent where the agent takes no session command; a run and its notice outlast that. */
   actions: CommandActions | undefined;
-  disabled: boolean;
+  reason: string | undefined;
   compact: CompactControl | undefined;
   press: Press | undefined;
   asking: boolean;
   noticeTarget: HTMLElement | null;
 }): React.JSX.Element | null {
   const [state, setState] = useState<{ notice: string; running: boolean } | null>(null);
-  const off = disabled || actions === undefined;
+  const off = reason !== undefined || actions === undefined;
   const [request, setRequest] = useState<RequestState>();
-  const { step, reason, detail } = press ?? {};
-  const reading = useMemo(() => ({ step, reason, detail }), [step, reason, detail]);
+  const { step, reason: pressReason, detail } = press ?? {};
+  const reading = useMemo(() => ({ step, reason: pressReason, detail }), [step, pressReason, detail]);
   const { compactPending, compactRunning, unavailable, compactOff, retry, notice } =
-    compactPresentation(reading, request, compact, state?.running === true, disabled || asking);
+    compactPresentation(reading, request, compact, state?.running === true, reason !== undefined || asking);
   const [confirming, setConfirming] = useState(false);
   const latest = useRef({ actions, off });
   latest.current = { actions: actions ?? latest.current.actions, off };
@@ -109,14 +118,18 @@ export function AgentCommandControls({ actions, compact, press, disabled, asking
 
   if (actions === undefined && compact === undefined && state === null) return null;
   const blocked = off || state?.running === true;
+  const compactReason = !compactOff ? undefined : unavailable ?? (compactPending ? "Compact pending"
+    : state?.running === true ? "Starting" : reason ?? (asking ? "Question open" : "Compact unavailable"));
+  const conversationReason = !(blocked || compactRunning || compactPending) ? undefined
+    : reason ?? (state?.running === true ? "Starting" : compactRunning || compactPending ? "Compact in progress" : "Feature unavailable");
   return (
     <div className="ms-1 flex shrink-0 items-center gap-1 in-data-[agent-header-compact]:hidden" ref={row} tabIndex={-1}>
       {compact === undefined ? null : (
-        <Button data-touch-exempt="agent-header" disabled={compactOff} title={unavailable} aria-description={unavailable}
+        <div className="relative"><Button data-touch-exempt="agent-header" disabled={compactReason !== undefined} title={compactReason} aria-description={compactReason}
           className="disabled:pointer-events-auto"
           onClick={() => { void requestCompact(compactRunning ? "cancel" : "start"); }} type="button" variant="outline">
           {compactRunning ? "Cancel Compact" : "Compact"}
-        </Button>
+        </Button><CommandReason label="Compact" reason={compactReason} /></div>
       )}
       {retry && compact?.kind === "available" ? (
         <Button data-touch-exempt="agent-header" disabled={compactOff}
@@ -125,9 +138,9 @@ export function AgentCommandControls({ actions, compact, press, disabled, asking
         </Button>
       ) : null}
       {actions === undefined && state === null ? null : (
-        <Button data-touch-exempt="agent-header" disabled={blocked || compactRunning || compactPending} onClick={() => setConfirming(true)} type="button" variant="outline">
+        <div className="relative"><Button data-touch-exempt="agent-header" disabled={conversationReason !== undefined} title={conversationReason} aria-description={conversationReason} onClick={() => setConfirming(true)} type="button" variant="outline">
           New conversation
-        </Button>
+        </Button><CommandReason label="New conversation" reason={conversationReason} /></div>
       )}
       {!confirming ? null : (
         <AgentActionConfirmation title="Start a new conversation?" label="New conversation confirmation" modal confirmText="Start"

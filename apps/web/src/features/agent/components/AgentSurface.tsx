@@ -53,6 +53,7 @@ import {
   formatTerminalAge,
   keyboardDisabledHint,
   promptComposerState,
+  promptComposerDisabledReason,
   shouldRenderDidNotTake,
   type AgentQuestion,
   type KillEvidence,
@@ -96,7 +97,7 @@ import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentCommandControls } from "./AgentCommandControls.tsx";
 import { AgentModelControl } from "./AgentModelControl.tsx";
 import { restartSubjectOf, useAgentRestart } from "../../restart/index.ts";
-import { agentIsIdle, type CommandActions, type CompactControl } from "../commandRun.ts";
+import { commandDisabledReason, type CommandActions, type CompactControl } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { InputLineNotice } from "./InputLineNotice.tsx";
@@ -1673,6 +1674,10 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const composerDraft = useComposerDraft(agent);
   const killState: KillState = props.killState ?? "idle";
   const effectiveFeedState = agent.feed;
+  const headerInputReason = promptComposerDisabledReason({
+    feed: effectiveFeedState, leaseOwner, currentUser, leaseState,
+    unavailableReason: controlsUnavailableReason ?? promptUnavailableReason, takeoverAvailable,
+  });
   const keyboardDisabledReason = keyboardDisabledHint({
     feed: effectiveFeedState,
     leaseOwner,
@@ -1810,14 +1815,8 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                 modelSwitch={modelSwitch}
                 asking={question !== null}
                 // The message box's own reading: sending takes control, so nobody need hold the agent first.
-                canSend={question === null && !promptComposerState({
-                  feed: effectiveFeedState,
-                  leaseOwner,
-                  currentUser,
-                  leaseState,
-                  unavailableReason: controlsUnavailableReason ?? promptUnavailableReason,
-                  takeoverAvailable,
-                }).inputDisabled}
+                inputReason={headerInputReason}
+                canSend={question === null && headerInputReason === null}
                 noticeTarget={noticeTarget}
                 stop={headerStop(boxHidden, stopIsVisible, keyboardPendingCount, onStop)}
               />
@@ -1910,18 +1909,21 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, asking, noticeTarget, stop }: {
+export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, asking, inputReason = null, noticeTarget, stop }: {
   agent: AgentSurfaceProps["agent"];
   actions: CommandActions | undefined;
   compact?: CompactControl | undefined;
   modelSwitch?: AgentSurfaceProps["modelSwitch"];
   canSend: boolean;
   asking: boolean;
+  inputReason?: string | null;
   noticeTarget: HTMLElement | null;
   /** Stop for a view that has no message box to hold it. */
   stop?: Readonly<{ visible: boolean; pending: boolean; press: (() => boolean) | undefined }> | undefined;
 }): React.JSX.Element | null {
-  const idle = agentIsIdle(agent);
+  const reason = commandDisabledReason(agent, canSend, asking, inputReason);
+  const buttonsOff = commandDisabledReason(agent, canSend, false, inputReason);
+  const buttonsReason = buttonsOff === undefined ? undefined : reason;
   const session = JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId]);
   return (
     <>
@@ -1933,9 +1935,9 @@ export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, 
         </Button>
       )}
       <AgentModelControl key={`model ${session}`} offer={modelSwitch}
-        disabled={!canSend || !idle || asking || agent.questionId !== null} noticeTarget={noticeTarget} />
+        reason={reason} model={agent.model} modelSource={agent.modelSource} noticeTarget={noticeTarget} />
       {showsCodexSpeed(agent) ? (
-          <CodexSpeedControl agent={agent} disabled={!canSend || !idle || asking || agent.questionId !== null} />
+          <CodexSpeedControl agent={agent} disabled={reason !== undefined} />
         ) : null}
       {agent.agentKind !== "claude" ? null : (
         <AgentCommandControls
@@ -1943,7 +1945,7 @@ export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, 
           actions={actions}
           compact={compact}
           press={agent.compactPress}
-          disabled={!canSend || !idle}
+          reason={buttonsReason}
           asking={asking || agent.questionId !== null}
           noticeTarget={noticeTarget}
         />

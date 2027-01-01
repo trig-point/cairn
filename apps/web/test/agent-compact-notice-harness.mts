@@ -1,8 +1,12 @@
 import type { AgentStateMessage } from "@cairn/contract";
 import { createElement } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
-import { HeaderCommands } from "../src/features/agent/components/AgentSurface.tsx";
+import { AgentSurface, HeaderCommands } from "../src/features/agent/components/AgentSurface.tsx";
+import { LeaseYours } from "../src/features/agent/components/AgentSurface.stories.tsx";
+import { AgentViewRow } from "../src/features/agent/components/AgentViewRow.tsx";
+import { PaneSizeContext } from "../src/shared/paneSize.ts";
 import type { CommandActions, CompactControl } from "../src/features/agent/commandRun.ts";
 
 export interface CompactNoticeStory {
@@ -28,6 +32,10 @@ export interface CompactNoticeStory {
   deliver(): void;
   /** The machine refuses the send with this reason. */
   refuse(reason: string): void;
+  background(): void;
+  disconnect(): void;
+  reportModel(model: string, source: "unconfirmed" | "live"): void;
+  emptyModels(): void;
 }
 
 export function mountCompactNotice(): CompactNoticeStory {
@@ -41,14 +49,18 @@ export function mountCompactNotice(): CompactNoticeStory {
     send: (command) => new Promise((resolve) => { sent.push(command); answer = resolve; }),
   };
   const idle = { agentKind: "claude", machine: "machine-a", sessionId: "session-1", occurrenceId: "occurrence-a",
-    assignment: "waiting", liveness: "idle", questionId: null as string | null, background: false };
+    assignment: "waiting", liveness: "idle", questionId: null as string | null, background: false,
+    model: "sonnet", modelSource: "live" as "unconfirmed" | "live" };
   let agent: typeof idle & Pick<AgentStateMessage, "compactPress"> = idle;
   let reply: Awaited<ReturnType<Extract<CompactControl, { kind: "available" }>["request"]>> = { outcome: "accepted" };
   let compact: CompactControl = { kind: "available", request: (step) => { sent.push(step); return Promise.resolve(reply); } };
   let sessions = 1;
   let offered: CommandActions | undefined = actions;
-  const show = (): void => root.render(createElement(HeaderCommands,
-    { agent: agent as never, actions: offered, compact, modelSwitch: { send: actions.send, models: ["opus", "haiku"] }, canSend: true, asking: false, noticeTarget: notices }));
+  let canSend = true;
+  let models: readonly string[] = ["opus", "haiku"];
+  const show = (): void => flushSync(() => root.render(createElement(HeaderCommands,
+    { agent: agent as never, actions: offered, compact, modelSwitch: { send: actions.send, models }, canSend,
+      inputReason: canSend ? null : "feed dropped", asking: false, noticeTarget: notices })));
   show();
   return {
     readPress: (compactPress) => { agent = { ...agent, compactPress }; show(); },
@@ -57,12 +69,39 @@ export function mountCompactNotice(): CompactNoticeStory {
     withdrawCompact: () => { compact = { kind: "unavailable", reason: "Update Cairn on that machine" }; show(); },
     withdraw: () => { offered = undefined; show(); },
     offer: () => { offered = actions; show(); },
-    work: () => { agent = { ...agent, liveness: "working" }; show(); },
+    work: () => { agent = { ...agent, assignment: "working", liveness: "live" }; show(); },
     ask: () => { agent = { ...agent, questionId: "question-1" }; show(); },
-    rest: () => { agent = { ...agent, liveness: "idle", questionId: null }; show(); },
+    rest: () => { agent = { ...agent, assignment: "waiting", liveness: "idle", questionId: null, background: false }; canSend = true; show(); },
+    background: () => { agent = { ...agent, assignment: "working", liveness: "live", background: true }; show(); },
+    disconnect: () => { canSend = false; show(); },
+    reportModel: (model, modelSource) => { agent = { ...agent, model, modelSource }; show(); },
+    emptyModels: () => { models = []; show(); },
     nextSession: () => { sessions += 1; agent = { ...idle, sessionId: `session-${sessions}` }; show(); },
     sent: () => sent,
     deliver: () => answer?.({ outcome: "delivered" }),
     refuse: (reason) => answer?.({ outcome: "refused", reason }),
   };
+}
+
+export function mountDraftSurface(): { refresh(): void } {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const send: CommandActions["send"] = () => Promise.resolve({ outcome: "delivered" });
+  const agent = { ...LeaseYours.args.agent, agentKind: "claude" as const, assignment: "waiting" as const,
+    liveness: "idle" as const, questionId: null, background: undefined };
+  const root = createRoot(host);
+  const refresh = (): void => root.render(createElement(AgentSurface, { ...LeaseYours.args, agent, question: null,
+    onCommand: { send }, compact: { kind: "available", request: () => Promise.resolve({ outcome: "accepted" }) },
+    modelSwitch: { send, models: ["opus", "haiku"] } }));
+  refresh();
+  return { refresh };
+}
+
+export function mountFixedSize(): void {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const agent = { ...LeaseYours.args.agent, paneSize: "kept" as const, cairnAgentId: "agent-a" };
+  createRoot(host).render(createElement(PaneSizeContext.Provider, { value: () => Promise.resolve(true) },
+    createElement(AgentViewRow, { agent, switcherId: "view", view: "chat", onSelect: () => undefined,
+      chatTabLabel: "Chat", toolCalls: false, onToolCallsChange: () => undefined })));
 }
