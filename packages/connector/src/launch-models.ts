@@ -637,7 +637,7 @@ export class AgentCliPresenceProbe {
   public async refresh(): Promise<void> {
     const optional = ["muse", "gemini"] as const;
     this.#inFlight ??= Promise.all([...new Set([...this.#installed, ...optional])]
-      .filter((kind) => this.#readings[kind] === undefined || (this.#installed.includes(kind) && this.#readings[kind] === "missing"
+      .filter((kind) => this.#readings[kind] === undefined || ((this.#installed as readonly SupportedAgentKind[]).includes(kind) && this.#readings[kind] === "missing"
         && (this.#options.now ?? (() => performance.now()))() - (this.#missingAt[kind] ?? 0) >= MISSING_CLI_RETRY_MS))
       .map((kind) => this.#probe(kind, { ...this.#options, shareLookup: true })))
       .then(() => undefined).finally(() => { this.#inFlight = undefined; });
