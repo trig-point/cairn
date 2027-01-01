@@ -106,6 +106,7 @@ const machineSlashCommandsField = {
 } as const;
 
 const requiredIdentifier = { kind: "string", minLength: 1 } as const;
+export const AGENT_COMPACT_CAPABILITY = "agent.compact";
 export const RAIL_GROUPS_CAPABILITY = "fleet.rail-groups";
 /**
  * The sidecar answers tracked-work summary and slice reads. Without it, a browser reads the full page; a lane reads no
@@ -1036,6 +1037,7 @@ const nullableCountField = { kind: "integer", min: 0, nullable: true } as const;
 const durationField = { kind: "integer", min: 0 } as const;
 
 const boardProjectsField = { kind: "array", items: nonEmptyStringField } as const;
+const workflowOverrideField = { kind: "schema", module: "../tracked-work.ts", schema: "workflowOverrideSchema", type: "WorkflowOverride", nullable: true } as const;
 // No bounds here, so a bad value gets its named refusal, after the sender check.
 const boardSettingChangeFields = {
   projects: { ...boardProjectsField, optional: true },
@@ -2710,6 +2712,7 @@ export const wireMessageTable = {
           "move-status": {},
           "board-setting": {},
           "set-board-setting": boardSettingChangeFields,
+          "workflow-setting": { itemId: nonEmptyStringField, value: { ...workflowOverrideField, optional: true } },
         },
       },
     },
@@ -2740,6 +2743,7 @@ export const wireMessageTable = {
             paidRecord: { kind: "enum", values: ["unreadable", "unmatched"], optional: true },
           } } } },
           "board-setting": { setting: boardSettingField },
+          "workflow-setting": { current: workflowOverrideField, previous: workflowOverrideField },
           "move-status": { reading: { kind: "union", discriminator: "kind", variants: {
             journal: { id: nonEmptyStringField, direction: { kind: "enum", values: ["forward", "back"] },
               end: { kind: "enum", values: ["completed", "went-back"], nullable: true },
@@ -2784,6 +2788,18 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "tracked-work.board-setting.result" },
       requestId: usageRequestIdField,
       setting: boardSettingField,
+    },
+  },
+  "tracked-work.workflow-setting.request": {
+    direction: "client-to-server", unknownKeys: "strict", fields: {
+      type: { kind: "literal", value: "tracked-work.workflow-setting.request" }, requestId: usageRequestIdField,
+      itemId: nonEmptyStringField, value: { ...workflowOverrideField, optional: true },
+    },
+  },
+  "tracked-work.workflow-setting.result": {
+    direction: "server-to-client", unknownKeys: "strict", fields: {
+      type: { kind: "literal", value: "tracked-work.workflow-setting.result" }, requestId: usageRequestIdField,
+      current: workflowOverrideField, previous: workflowOverrideField,
     },
   },
   "glossary.define": {

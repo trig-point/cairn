@@ -659,8 +659,9 @@ There is no local telemetry spool.
 If a host update left a Windows host broken, follow [Go back after a Windows host update](go-back.md).
 Each Windows host update writes a journal under `%USERPROFILE%\.local\cairn-deploy-runner\private\runs\<digest>\journal.json`.
 The runner picks up an interrupted update at sign-in or on the next minute tick. It can repeat
-preparation, task stop, backup, installation or startup while the full step fits. An interrupted
-check or a refused repeat takes the existing way back. If recovery cannot settle the run, follow
+preparation. After stopping tasks, it can repeat a step within the same Windows boot when the
+remaining steps fit. A canary dispatch without confirmed cleanup sends the update back. If recovery
+cannot settle the run, follow
 [Go back after a Windows host update](go-back.md) before starting another update.
 
 Downgrade the members before the host. A newer connector may not connect to an older host.
@@ -772,6 +773,8 @@ board after the backup is lost.
 A release that reads which checks a branch requires moves the store to version 19, and an older release refuses it.
 Take the backup above before upgrading, and restore it to roll back. The check lists read since the backup, earlier
 ones included, are lost: GitHub cannot give old lists again.
+
+A release that lets a tracked project choose its post-merge workflow moves the store to version 20, and an older release refuses it. Take the backup above before upgrading, and restore it to roll back. Tracked work changes made after the backup are lost.
 
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with

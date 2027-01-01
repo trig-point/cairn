@@ -1338,7 +1338,7 @@ export type PromptInputActionPayload = Readonly<{
    * input line. A `refused` reply means nothing was typed; `unknown` means it may have been.
    */
   requireFailedTurn?: Readonly<{ sessionId: string; turnId: string }>;
-  /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
+  /** Check Claude Code text submission and confirm image answers where the agent can prove submission. */
   verifySubmission?: true;
   /** Optional mid-turn delivery choice; absent keeps the historical plain-Enter send. */
   delivery?: PromptDeliveryWay;

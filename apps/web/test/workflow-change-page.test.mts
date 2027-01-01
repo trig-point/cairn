@@ -37,7 +37,7 @@ void test("the change page compares each file with both branches, shows other di
   const shown = words(render());
   const lines = ["on-the-branch", "on-main", "sent", "older-branch", "newer-main", "Send can run the workflow with repository keys, before review.",
     "Agents can reuse any workflow text already in the repository.",
-    "Other differences from the default branch under .github/workflows and .github/actions", "A program controlling your browser could press Send."];
+    "Other differences from the default branch under .github/workflows and .github/actions", "Without a device key, your sign-in alone can allow sending."];
   assert.deepEqual(lines.filter((line) => !shown.includes(line)), []);
 });
 

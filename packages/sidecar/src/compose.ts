@@ -2906,6 +2906,7 @@ async function composeStartedSidecar(
       },
       personWebOrigin: publicPageOrigin,
       sessionCommandsHosted: true,
+      compactHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ hostMode: hostInstallMode(config), origin: pageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       liftedStops: createLiftedStopsRoute({

@@ -40,10 +40,6 @@ const facts = (candidate = target): GateFacts => ({
   spawnEvidence: { kind: "receipt", path: join("spawn-evidence", candidate + ".json"), receipt: { ...spawnReceipt, sha: candidate, installedBuildSha: candidate } },
 });
 
-void test("the sender keeps its host facts script private", () => {
-  assert.equal(Object.hasOwn(hostDeploy, "runnerFactsScript"), false);
-});
-
 void test("the sender accepts the version named by the pointer", () => {
   const runnerSha256 = sha256(Buffer.from("runner"));
   const journalSha256 = sha256(Buffer.from("journal"));

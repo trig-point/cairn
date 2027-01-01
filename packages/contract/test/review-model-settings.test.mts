@@ -145,7 +145,6 @@ void test("reviewer IDs round-trip their parts and keep a pinned model name acro
   const derived = parse("review.claude.max.claude-sonnet-5-6") as typeof pinned;
   assert.deepEqual([pinned.provider, pinned.model, pinned.effort, pinned.name], ["claude", "claude-sonnet-5-6", "high", "sonnet"]);
   assert.deepEqual([derived.provider, derived.model, derived.effort, derived.name], ["claude", "claude-sonnet-5-6", "max", "sonnet"]);
-  assert.equal(parse("review.claude.high.claude-sonnet-5-6"), undefined);
   assert.equal(parse("review.gateway.high.ember_x_bad"), undefined);
   const added = reviewSeatIdentity("review", "gateway", "vendor/model_1", "high");
   const otherEffort = reviewSeatIdentity("review", "gateway", "vendor/model_1", "max");
@@ -171,14 +170,61 @@ void test("reviewer IDs round-trip their parts and keep a pinned model name acro
   if (oldGateway?.kind === "legacy") assert.equal(oldGateway.provider, null);
 });
 
+void test("a stored derived ID remains readable when its model and effort become pinned", () => {
+  const model = "claude-sonnet-5-6";
+  const effort = "high";
+  assert.deepEqual(contract.parseReviewSeatId(`review.claude.${effort}.${model}`),
+    { kind: "reviewer", family: "review", provider: "claude", model, effort, name: "sonnet",
+      company: "anthropic", readsFolder: false, whenAlone: false, pool: "claude-cap" });
+});
+
+void test("every pinned model has an established name for stored derived IDs", () => {
+  const { full, approach } = defaultReviewModelSettings();
+  const history = [
+    ["codex", "codex", ["gpt-6.2-sol", "gpt-6.0-astra", "gpt-6.1-sol"]],
+    ["codex", "codex-terra", ["gpt-6.1-terra"], true],
+    ["claude", "sonnet", ["claude-sonnet-5-6"]],
+    ["claude", "opus", ["claude-opus-5-6"], true],
+    ["gemini", "gemini-neon", ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"]],
+    ["gemini", "gemini-hydrogen", ["gemini-4-hydrogen"]],
+    ["gemini", "gemini-helium", ["gemini-helium"], true],
+    ["gateway", "glm", ["glm-5.3", "glm-5.4"]],
+    ["gateway", "deepseek", ["deepseek-v4-flash-0731", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214"]],
+    ["gateway", "kimi", ["kimi-k3:native-moonshot", "kimi-k3.1-pro"]],
+    ["gateway", "minimax", ["minimax-m3.1-flash"]],
+    ["gateway", "ember", ["ember-1", "ergo-1.0"]],
+    ["gateway", "qwen", ["qwen3.8-2.4t-a95b"]],
+    ["gateway", "grok", ["grok-4.6", "grok-4.7"]],
+    ["gateway", "mimo", ["mimo-v2.6-pro-rl"]],
+    ["muse", "muse", ["muse-wonder-1.0", "muse-wonder-full-1.0", "muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.3", "muse-spark-1.3-contributor"]],
+    ["muse", "muse-ember", ["muse-ember-1.1"]],
+  ] satisfies readonly (readonly [contract.ReviewModelProvider, string, readonly string[], boolean?])[];
+  assert.equal(new Set(history.map(([, name]) => name)).size, history.length);
+  for (const { provider, model } of [...full, ...approach]) {
+    assert.ok(history.some(([owner, , models]) => owner === provider && models.includes(model)), model);
+  }
+  for (const [provider, name, models, whenAlone = false] of history) for (const model of models) {
+    for (const family of ["review", "approach"] as const) {
+      const id = reviewSeatIdentity(family, provider, model, "low").id;
+      const read = contract.parseReviewSeatId(id, family);
+      assert.equal(read?.kind, "reviewer", id);
+      assert.deepEqual([read.name, read.whenAlone], [name, family === "review" && whenAlone], id);
+    }
+  }
+});
+
 void test("the retired paid Gemini reviewer remains readable but cannot be enabled", () => {
   const defaults = defaultReviewModelSettings();
   const paid = { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true };
-  assert.deepEqual(defaults.full.find((row) => row.provider === paid.provider && row.model === paid.model && row.effort === paid.effort),
-    { ...paid, on: false });
   const full = defaults.full.filter((row) => row.provider !== paid.provider || row.model !== paid.model);
-  assert.equal(reviewModelSettingsSchema.safeParse({ ...defaults, full: [...full, paid] }).success, true);
-  assert.equal(contract.reviewModelSettingsSaveSchema.safeParse({ revision: "unset", document: { ...defaults, full: [...full, paid] } }).success, false);
+  for (const on of [true, false]) {
+    const document = { ...defaults, full: [...full, { ...paid, on }] };
+    const snapshot = { document, savedBy: "director", savedAt: "2026-12-31T16:00:00.000Z" };
+    const file = { ...snapshot, previous: snapshot, saveId: "687bb8ba-f588-4f75-bf7a-d883016afe53" };
+    assert.deepEqual(reviewModelSettingsFileSchema.parse(JSON.parse(JSON.stringify(file))), file);
+    assert.equal(contract.reviewModelSettingsSaveSchema.safeParse({ revision: "unset", document }).success, !on);
+  }
+  assert.equal(defaults.full.some(row => row.provider === paid.provider && row.model === paid.model && row.effort === paid.effort), false);
   assert.ok(contract.parseReviewSeatId("gemini-4-neon"));
 });
 
