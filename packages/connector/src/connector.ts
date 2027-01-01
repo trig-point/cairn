@@ -30,7 +30,7 @@ import { isMarkedGeminiAgent, WINDOWS_GEMINI_PROOF_MS, type StarterRecordPrivacy
 import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
-import type { CurrentSignInPair } from "@cairn/contract/fleet";
+import type { CurrentSignInPair, PromptDeliveryAgentKind } from "@cairn/contract/fleet";
 import { githubOwnerSchema, type GitHubTokenResult, type MergedPullRequestsReplyFrame, type MergedPullRequestsResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
@@ -660,7 +660,7 @@ function refuseSubscriptionRequest(tagged: boolean, link: OwnedSocket | null): v
 
 export class FleetConnector {
   private readonly checkedTerminals = new Map<string, string>();
-  private readonly panesWithImageDrafts = new Set<string>();
+  private readonly panesWithImageDrafts = new Map<string, PromptDeliveryAgentKind>();
   private readonly options: FleetConnectorOptions;
   private readonly socketFactory: UplinkSocketFactory | undefined;
   private readonly onDiagnostic: (message: string, error?: unknown) => void;
