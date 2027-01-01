@@ -895,7 +895,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, set orchestrators and adjust board settings. Checks tickets against decisions with local review seats. Batches linked ticket reads and tells the director when every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, set orchestrators and adjust board and project workflow settings. Checks tickets against decisions with local review seats. Batches linked ticket reads and tells the director when every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {

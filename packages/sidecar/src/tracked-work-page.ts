@@ -1375,7 +1375,6 @@ export type SliceInput = Readonly<{
   reviews?: Observation<"reviews">;
   /** The stored status read of any pull request: a merge it saw outranks an older merge read. */
   prStatusOf?: (prRef: ExternalRef) => Observation<"pr-status">;
-  startedPrReads?: StartedPrReads;
   /** Every tracked item and Linear's answers, so that the list resolves the plan as the page does. */
   items?: PageInput["items"];
   outsideTickets?: PageInput["outsideTickets"];
@@ -1387,14 +1386,14 @@ export type SliceDraft = Readonly<{ available: number; slice: (take: number) => 
  * One slice of a list. The cursor binds the project, director scope, list, revision and last row emitted, so a cursor
  * for another view, a changed list or a moved row is answered `stale` rather than skipping or repeating rows.
  */
-export function buildTrackedWorkSlice({ request, evaluatedAt, found, reviews, prStatusOf, startedPrReads, items = [], outsideTickets }: SliceInput): SliceDraft {
+export function buildTrackedWorkSlice({ request, evaluatedAt, found, reviews, prStatusOf, items = [], outsideTickets }: SliceInput): SliceDraft {
   const readAt = new Date(evaluatedAt).toISOString();
   const fixed = (result: TrackedWorkSlice["result"]): SliceDraft => ({ available: 0, slice: () => ({ request, readAt, result }) });
   // As on the page, a named director has no items yet.
   if (found === undefined || request.directors.scope === "director") return fixed({ kind: "missing" });
   const newest = newestReads(railOrder(items), found.item.itemId);
   const selection = selectProject(found.item, found.evidence, planResolver(items.length === 0 ? [found] : items, outsideTickets)(found.item), undefined, null, reviewRounds(reviews, evaluatedAt, prStatusOf), namesOfReviews(reviews),
-    undefined, { evaluatedAt, ...(startedPrReads === undefined ? {} : { startedPrReads }) }, undefined, undefined, newest, blockerLookupOf(items, newest, outsideTickets, found.item));
+    undefined, undefined, undefined, undefined, newest, blockerLookupOf(items, newest, outsideTickets, found.item));
   const rows = listRows(selection, request.list, selection.taskMapping);
   if (revisionOf(selection, rows) !== request.revision) return fixed({ kind: "stale" });
   const binding = (index: number) => digest([found.item.itemId, request.directors, request.list, request.revision, rows[index]!.key]);

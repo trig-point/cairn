@@ -1114,10 +1114,11 @@ export class TrackedWorkRefresher {
     const workflow = this.#begin(item.projectRef, { role: "workflow", repository: source.repository }, this.#now().toISOString(), item.itemId);
     if (begun.kind !== "begun" && workflow.kind !== "begun") return;
     const { result, workflow: workflowResult, record } = await reader.readKeelAndWorkflow(source, signal);
-    if (signal.aborted || !record) return;
-    if (begun.kind === "begun") this.#commit(begun.ticket, result);
-    if (workflow.kind === "begun" && workflowResult !== undefined) this.#commit(workflow.ticket, workflowResult);
-    this.#ready = undefined;
+    if (signal.aborted) return;
+    if (record && begun.kind === "begun") this.#commit(begun.ticket, result);
+    if ((record || (item.workflowOverride?.kind === "repository" && item.workflowOverride.repository.toLowerCase() === source.repository.toLowerCase()))
+      && workflow.kind === "begun" && workflowResult !== undefined) this.#commit(workflow.ticket, workflowResult);
+    if (record) this.#ready = undefined;
   }
 
   async #readWorkflowWithoutPlan(item: TrackedItem, signal: AbortSignal): Promise<void> {

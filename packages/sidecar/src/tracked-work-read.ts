@@ -777,7 +777,6 @@ export function createTrackedWorkDispositions(
       const item = store.item(request.project);
       const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
         reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
-        startedPrReads: loadStartedPrReads(store, item === undefined ? [] : [item.projectRef]),
         prStatusOf: storedPrStatus(store), items: store.listItems().map((tracked) => ({ item: tracked, evidence: loadItemEvidence(store, tracked) })),
         outsideTickets: readOncePerConnection((connectionId) => store.outsideTickets(connectionId)) });
       return fitSlice(requestId, draft, encodeTrackedWorkSlice);

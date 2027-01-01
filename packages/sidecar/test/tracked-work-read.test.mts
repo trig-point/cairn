@@ -724,6 +724,25 @@ void test("CAI-5521: a cursor survives an unchanged refresh, and a reopened tick
   }
 });
 
+void test("a slice does not reread started ticket pull requests", (context) => {
+  const { register, call, store } = harness(context, SEEDED);
+  const registered = register(registration());
+  assert.equal(registered.type, "tracked-work.registered");
+  seed(store, [{ id: "TEST-1", title: "Started", open: true, started: true, minute: 1 }, { id: "TEST-2", title: "Done", open: false, minute: 1 }], new Map([["TEST-2", ["example/repo#7"]]]));
+  writeStartedPrs(store, { connectionId: "linear", externalId: "TEST-1" }, "example/repo", ["pending"]);
+  const request = { directors: { scope: "all" }, project: registered.itemId } as const;
+  const summary = summaryOf(call("tracked-work.summary.get", JSON.stringify(request)));
+  assert.equal(summary.selection.kind, "project");
+  const reads: string[] = [];
+  const read = store.readObservation.bind(store);
+  store.readObservation = (subject, scope) => { if (scope.role === "open-links") reads.push(subject.externalId); return read(subject, scope); };
+  for (const [list, revision] of [["completed", summary.selection.detail.completed!.list.revision], ["pull-requests", summary.selection.detail.pullRequests!.list.revision]] as const) {
+    const result = sliceOf(call("tracked-work.slice.get", JSON.stringify({ ...request, list, revision })));
+    assert.equal(result.kind, list);
+  }
+  assert.deepEqual(reads, []);
+});
+
 void test("CAI-5521: quote-heavy rows shrink a slice to fit its frame, and a row too large alone is refused without a cursor that asks for it again", (t) => {
   const { register, call, store } = harness(t, SEEDED);
   const registered = register(registration());
