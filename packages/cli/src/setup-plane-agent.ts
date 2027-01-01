@@ -312,8 +312,10 @@ async function cleanupFailedCheck(plane: PlaneConnection | undefined, target: Ta
     note("No kill attempted: spawned identity is unavailable.");
     return { kind: "unconfirmed" };
   }
-  const ended = (message: ServerMessage) => message.type === "agent.gone" && message.replacedBy === undefined
-    && message.switched === undefined && sameTarget(message, currentTarget(plane, target));
+  const ended = (message: ServerMessage): boolean => {
+    if (message.type !== "agent.gone") return false;
+    return message.replacedBy === undefined && message.switched === undefined && sameTarget(message, currentTarget(plane, target));
+  };
   const departure = () => plane.history().find(ended);
   const alreadyGone = departure();
   if (alreadyGone !== undefined) {
