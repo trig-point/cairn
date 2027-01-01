@@ -102,7 +102,7 @@ function resolveSeatIdentity(family: ReviewListFamily, provider: ReviewModelProv
   const pool = pin?.pool ?? providerPools[provider];
   return {
     id, callerName: pin?.callerName ?? id, company, pool, isMuse: provider === "muse",
-    readsFolder: provider === "gateway" || (provider === "gemini" && pool === "dollars"),
+    readsFolder: provider === "gateway" || (provider === "gemini" && (pin === undefined || pool === "dollars")),
     whenAlone: roster.some(seat => matchesModel(seat) && seat.whenAlone),
     temperature: provider === "gateway" && company !== undefined && warmCompanies.has(company) ? 1 : undefined,
   };
@@ -241,7 +241,7 @@ function parseDerivedSeat(id: string, family?: ReviewListFamily): ParsedReviewSe
   if (!modelPattern.test(model) || !seatIdPattern.test(id) || derivedSeatId(rawFamily, rawProvider, model, effort) !== id) return undefined;
   const known = storedModel(rawProvider, model);
   return { kind: "reviewer", family: rawFamily, provider: rawProvider, model, effort, company: reviewerCompany(rawProvider, model),
-    name: known?.[2] ?? derivedReviewerName(rawProvider, model), readsFolder: rawProvider === "gateway",
+    name: known?.[2] ?? derivedReviewerName(rawProvider, model), readsFolder: rawProvider === "gateway" || rawProvider === "gemini",
     whenAlone: rawFamily === "review" && known?.[3] === true, pool: providerPools[rawProvider] };
 }
 

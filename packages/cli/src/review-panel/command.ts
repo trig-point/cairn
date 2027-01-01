@@ -305,7 +305,7 @@ function providerRoutes(): ApiRoutes {
   };
 }
 
-function panelProfile(options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, login: SeatLogin) {
+export function panelProfile(options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, login: SeatLogin) {
   let repo: string | undefined;
   try { repo = realpathSync.native(options.repo); } catch { repo = undefined; }
   const paths = repo === undefined ? [] : trustedSeatPath(repo, process.env.PATH);
@@ -321,7 +321,7 @@ function panelProfile(options: PanelOptions, billing: Billing["requested"] | und
     claude: repo !== undefined && options.seats.some(seat => seat.kind === "sonnet" || seat.kind === "conventions")
       ? resolveReviewExecutable(repo, paths, "claude") : undefined,
     ...(museRepo !== undefined && { muse: resolveQualifiedMuse(museRepo, paths), museContributorMode: readMuseContributorMode(museRepo) }),
-  }, seats);
+  }, options.roster.map(row => row.seat));
 }
 
 function eligibleRows(options: PanelOptions) {
@@ -444,7 +444,7 @@ function availableQuickSeats(ids: readonly string[], options: PanelOptions, bill
   const login = readSeatLogin(seats, config);
   if (login.kind === "unreadable") return login.reason;
   const profile = panelProfile({ ...options, seats }, billing, routes, login);
-  const missing = seats.find(seat => seatNotSetUp(seat, login, options.codexCommand) !== undefined ||
+  const missing = seats.find(seat => reviewSeatUnavailable(seat, routes, login, options.codexCommand) !== undefined ||
     (seat.kind !== "gateway" && seat.kind !== "direct" && seat.kind !== "gemini" && seat.kind !== "neon" && profile[seat.kind] === null));
   return missing ? `quick reviewer ${missing.id} is not set up here` : seats;
 }
@@ -810,7 +810,7 @@ async function preparePanelRequest(options: StartOptions, prompt: string, admiss
   if (plan?.result) return { result: plan.result };
   if (plan?.refusal) return replayOrRefuse(admission, options, autoFingerprint, signal, plan.refusal);
   if (plan?.round !== undefined) {
-    const missing = missingCredentialHandoff(plan.round.seats, routes, readSeatLogin(plan.round.seats, config), { auto: true });
+    const missing = noAvailableReviewers(plan.round, routes, config);
     if (missing !== undefined) return replayOrRefuse(admission, options, autoFingerprint, signal, missing);
   }
   const start = await prepareStart(plan?.round ?? options, prompt, billing, routes, execution, config, setUpAt, plan?.auto);
@@ -947,11 +947,11 @@ async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], 
 
 async function draftStoredRun(options: PanelOptions, context: { repo: string; head: string; baseRef: string; prompt: string },
   cleanBefore: boolean, filesNotInPatch: readonly string[], results: readonly LaunchedSeat[], reviewerSetup: ReviewerSetup, pullRequestAgent: PullRequestAgentRecord | undefined) {
-  const signedOutMuseSeats = new Set(results
-    .filter(result => result.outcome.status === "signed_out")
+  const unavailableSeats = new Set(results
+    .filter(result => result.notSetUp)
     .map(result => result.seat.id));
-  const setUp = signedOutMuseSeats.size > 0
-    ? reviewerSetup.setUp.map(entry => entry.state !== "unknown" && signedOutMuseSeats.has(entry.seatId)
+  const setUp = unavailableSeats.size > 0
+    ? reviewerSetup.setUp.map(entry => entry.state !== "unknown" && unavailableSeats.has(entry.seatId)
       ? { ...entry, state: "not-set-up" as const } : entry)
     : reviewerSetup.setUp;
   try {
@@ -1033,9 +1033,8 @@ function preparationFailure(checkoutRead: boolean, baseRead: boolean, checkoutEr
 
 // A signed-out refusal still marks the seat not set up when an old config folder let it start; a used-up limit keeps its vote.
 function seatIsNotSetUp(seat: Seat, notSetUp: ReadonlyMap<string, string | undefined>, outcome: SeatOutcome,
-  login: SeatLoginRoute, gatewayModels: ReadonlySet<string> | undefined): boolean {
-  return login.cannotRunHere === true || (gatewayModels !== undefined && !gatewayModels.has(seat.model))
-    || notSetUp.get(seat.id) !== undefined || (seat.kind === "muse" && outcome.status === "signed_out");
+  login: SeatLoginRoute): boolean {
+  return login.cannotRunHere === true || notSetUp.get(seat.id) !== undefined || (seat.kind === "muse" && outcome.status === "signed_out");
 }
 
 async function runReservedPanel(options: PanelOptions, prompt: string,
@@ -1129,10 +1128,9 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       const seatStart = performance.now();
       let result: PanelLaunchResult;
       let unverified = false;
-      let gatewayModels: ReadonlySet<string> | undefined;
       let seatLogin: SeatLoginRoute = {};
       try {
-        gatewayModels = seat.kind === "gateway" ? await listing : undefined;
+        const gatewayModels = seat.kind === "gateway" ? await listing : undefined;
         const absent = notSetUp.get(seat.id);
         seatLogin = absent === undefined ? await logins.for(seat) : {};
         const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
@@ -1156,7 +1154,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
       const { discarded, ...launched } = { ...result, outcome: exit.stopped(result.outcome, signal) };
-      const absent = seatIsNotSetUp(seat, notSetUp, launched.outcome, seatLogin, gatewayModels);
+      const absent = seatIsNotSetUp(seat, notSetUp, launched.outcome, seatLogin);
       const outcome: LaunchedSeat = { seat: absent ? { ...seat, voteWeight: 0 as const } : seat, ...(absent && { notSetUp: true as const }), route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
         durationSource: "measured", ...launched, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
       try { writeSeatSidecar(sidecarDir, outcome); }
@@ -1210,11 +1208,11 @@ function headerFileState(route: SeatProviderRoute | undefined): { present: boole
 }
 
 export function reviewSeatUnavailable(seat: Seat, routes: ApiRoutes, login: SeatLogin, codexCommand?: string,
-  env: NodeJS.ProcessEnv = process.env, platform = process.platform): string | undefined {
+  env: NodeJS.ProcessEnv = process.env, platform = process.platform, auto = false): string | undefined {
   if (seat.unavailableReason !== undefined) return seat.unavailableReason;
   if (seat.kind === "gateway" || seat.kind === "direct") {
     if (headerFileState(routes[seat.kind]).present) return undefined;
-    return missingCredentialHandoff([seat], routes, login, { env, platform }) ?? seatNotSetUp(seat, login, codexCommand, env);
+    return missingCredentialHandoff([seat], routes, login, { env, platform, auto }) ?? seatNotSetUp(seat, login, codexCommand, env);
   }
   return seatNotSetUp(seat, login, codexCommand, env);
 }
@@ -1257,9 +1255,19 @@ export function missingCredentialHandoff(
     + `Launch through ${owner} ${flags} -- ${consumer}, ${excludeHint}.`;
 }
 
+function noAvailableReviewers(options: PanelOptions, routes: ApiRoutes, config: ReviewConfig): string | undefined {
+  const { seats } = joinAloneSeats(options, config);
+  const login = readSeatLogin(seats, config);
+  const reasons = seats.flatMap(seat => {
+    const reason = reviewSeatUnavailable(seat, routes, login, options.codexCommand, process.env, process.platform, options.panel === "auto");
+    return reason === undefined ? [] : [seat.id + ": " + reason];
+  });
+  return reasons.length === seats.length ? "No review seat can run. " + reasons.join("\n") : undefined;
+}
+
 async function runPullRequestPanel(options: PanelOptions, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
   if (options.panel !== "auto") {
-    const missing = missingCredentialHandoff(options.seats, providerRoutes(), readSeatLogin(options.seats, readReviewConfig()));
+    const missing = noAvailableReviewers(options, providerRoutes(), readReviewConfig());
     if (missing !== undefined) {
       removeEndedSeatScratch(reviewSeatScratchRoot());
       return refuseStart(missing, execution);

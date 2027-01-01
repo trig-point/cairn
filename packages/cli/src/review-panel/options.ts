@@ -95,9 +95,9 @@ function namedRows(roster: readonly ResolvedReviewRow[], id: string, callerFirst
   if (callers.length) return callers;
   if (retired.has(id)) return [];
   const parsed = parseReviewSeatId(id, "review");
-  if (parsed?.kind === "reviewer") return roster.filter(row => row.seat.model === parsed.model &&
+  if (parsed?.kind === "reviewer") return roster.filter(row => row.seat.kind !== "conventions" && row.seat.model === parsed.model &&
     row.provider === parsed.provider && row.effort === parsed.effort);
-  return roster.filter(row => row.names.includes(id) || (parsed !== undefined && row.names.includes(parsed.name)));
+  return roster.filter(row => row.names.includes(id));
 }
 
 function seatFilters(roster: readonly ResolvedReviewRow[], options: readonly string[] | undefined, name: "include" | "exclude"): Set<ResolvedReviewRow> {
@@ -108,7 +108,7 @@ function seatFilters(roster: readonly ResolvedReviewRow[], options: readonly str
       if (matches.every(row => row.selection === "off") && matches.length > 0) throw new Error(`Review seat ${id} is off`);
       if (matches.some(row => row.selection === "paused")) throw new Error(`Seat ${id} is paused; remove it from --include`);
     }
-    if (!matches.length && !(name === "exclude" && (retired.has(id) || parseReviewSeatId(id, "review") !== undefined))) {
+    if (!matches.length && !(name === "exclude" && retired.has(id))) {
       throw new Error(`Unknown or retired seat in --${name}: ${id || "(empty)"}`);
     }
     for (const row of matches) filters.add(row);

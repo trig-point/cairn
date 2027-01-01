@@ -126,3 +126,12 @@ void test("conventions votes in the fallback and in a supplied roster", () => {
   assert.equal(fallback.voteWeight, undefined, "built-in conventions");
   assert.equal(supplied.voteWeight, undefined, "supplied conventions");
 });
+
+void test("full, cheap and fast defaults resolve to the existing reviewers", () => {
+  const defaults = defaultReviewModelSettings();
+  for (const list of ["full", "cheap", "fast"] as const) {
+    const resolved = resolveReviewRoster(defaults[list], defaults.conventions);
+    for (const { seat } of resolved) assert.deepEqual(seat, reviewPanelRoster.find(known => known.id === seat.id), seat.id);
+    assert.equal(resolved.find(row => row.seat.kind === "conventions")?.selection, "default");
+  }
+});

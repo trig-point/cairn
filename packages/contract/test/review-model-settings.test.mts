@@ -111,7 +111,7 @@ void test("gateway models have stable companies and new row IDs retain provider,
   ] satisfies { provider: contract.ReviewModelProvider; company: string; pool: string | null }[];
   for (const { provider, company, pool } of providers) {
     const metadata = reviewSeatIdentity("review", provider, "glm-5.3", "high");
-    assert.deepEqual([metadata.company, metadata.pool, metadata.readsFolder, metadata.isMuse], [company, pool, provider === "gateway", provider === "muse"]);
+    assert.deepEqual([metadata.company, metadata.pool, metadata.readsFolder, metadata.isMuse], [company, pool, provider === "gateway" || provider === "gemini", provider === "muse"]);
   }
 });
 
@@ -277,4 +277,11 @@ void test("historical reviewer IDs retain their names, companies and reading rol
     assert.ok(parsed, id);
     assert.deepEqual([parsed.name, parsed.company, parsed.kind === "conventions" ? false : parsed.readsFolder], [name, company, readsFolder], id);
   }
+});
+
+void test("a Gemini reviewer added in Settings reads files from the checkout", () => {
+  const seat = reviewSeatIdentity("review", "gemini", "gemini-5-neon", "high");
+  assert.equal(seat.readsFolder, true);
+  assert.equal((contract.parseReviewSeatId(seat.id) as { readsFolder?: boolean })?.readsFolder, true);
+  assert.equal((contract.parseReviewSeatId("neon-agy") as { readsFolder?: boolean })?.readsFolder, false);
 });

@@ -116,7 +116,7 @@ export type ResolvedReviewRow = Readonly<{
 
 function resolvedRow(seat: ReviewPanelSeat, selection: ResolvedReviewRow["selection"], modelNames = false): ResolvedReviewRow {
   const parsed = parseReviewSeatId(seat.id, "review");
-  const names = [seat.id, seat.callerId, ...(parsed ? [parsed.name] : []), ...(modelNames ? [seat.model] : [])];
+  const names = [seat.id, seat.callerId, ...(modelNames ? [seat.model] : [])];
   return { seat, selection, company: parsed?.company, provider: parsed?.provider ?? null,
     effort: seat.kind === "neon" ? neonReviewEffort : seat.effort, names };
 }
@@ -137,6 +137,10 @@ export function resolveReviewRoster(rows: ReviewModelSettings["full"], conventio
     const { id, callerName, temperature, whenAlone } = identity;
     const paused = isRetiredPaidGeminiReview(row);
     const selection = paused ? "paused" : !on ? "off" : whenAlone ? "alone" : "default";
+    const pinned = reviewPanelRoster.find(seat => seat.id === id);
+    if (pinned !== undefined && pinned.model === model && (pinned.kind === "neon" ? neonReviewEffort : pinned.effort) === effort) {
+      return resolvedRow(pinned, selection, pinned.kind === "gateway");
+    }
     const alone = whenAlone ? { whenAlone: true as const } : {};
     const choices = { model, effort, callerId: callerName, ...alone };
     let seat: ReviewPanelSeat;
@@ -206,7 +210,9 @@ function profileRoute(kind: ApiRoute, value: string | undefined): string | undef
   return credentialEndpoint(kind, url.href).href;
 }
 
-export function reviewPanelProfile(input: ReviewProfileInput, seats = reviewPanelRoster.filter(seat => input.seatIds.includes(seat.id)) as readonly ReviewPanelSeat[]) {
+export function reviewPanelProfile(input: ReviewProfileInput, roster: readonly ReviewPanelSeat[] = reviewPanelRoster) {
+  const chosen = new Set(input.seatIds);
+  const seats = roster.filter(seat => chosen.has(seat.id));
   if (!seats.length || seats.length !== input.seatIds.length ||
     (input.billing !== undefined && input.billing !== "work" && input.billing !== "personal")) {
     throw new Error("Invalid review profile");

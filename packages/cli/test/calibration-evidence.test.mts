@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { reviewSeatIdentity } from "@cairn/contract";
 import { evaluateCalibration, type PanelResult } from "../src/review-panel/calibration-evidence.ts";
 import type { CalibrationLaunch } from "@cairn/critic-harness";
 import { buildPanelEnvelope } from "../src/review-panel/panel-envelope.ts";
 
 const head = "e".repeat(40);
-const host = { id: "codex-fixture", route: "host" } as const;
+const host = { id: reviewSeatIdentity("review", "codex", "test-model", "max").id, route: "host" } as const;
 const gateway = { id: "gateway-fixture", route: "gateway" } as const;
 
 function panel(run: string, durationMs: number, id = host.id as string, error?: string): PanelResult {
@@ -51,6 +52,8 @@ void test("scores safety stops and provider errors independently of slot count",
   const result = evaluateCalibration({ ...stopped, concurrency: 1, stoppedBy: "safety" });
   assert.deepEqual(result.reasons, ["safety", "seat failed or exceeded solo p99"]);
   assert.deepEqual(result.errors, { gateway: 1, direct: 0, codexLoadBalancer: 0 });
+  const derived = measurements([panel("first", 90, host.id, "Codex load balancer unavailable")], 1);
+  assert.equal(evaluateCalibration({ ...derived, concurrency: 1 }).errors.codexLoadBalancer, 1);
 });
 
 void test("counts a gateway's error answer as a gateway error and its rejected request as none", () => {
