@@ -6,14 +6,14 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { nodeConfigWriteOperations, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { CLEANUP_GATEWAYS, DISCARD_GATEWAY_ROLE_PLAN, GATEWAY_ROLE_CLEANUP_COMMAND } from "@cairn/contract/gateway-move-state";
-import { isMoveReplaced, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveView, removeMoveYes } from "@cairn/contract/host-move";
+import { isMoveReplaced, readGatewayRestart, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveView, removeMoveYes } from "@cairn/contract/host-move";
 import { configuredNodeId, isSameMove, moveRecordHolder, readMoveRefusal, readRecordEntries, readRunningMove, recordGuide, recordLostMove, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { archiveDamagedProgramRun, canStillStartASide, endMoveByHand, journalMatchesMove, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, readRoleMoveDecision, removeProgramRun, removeRoleMoveDecision, ROLE_MOVE_RUN, roleMoveStarted, saveRoleMoveDecision, type ProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
 import {
   createLaunchdServiceManager, createWindowsTaskServiceManager, DEFAULT_ROLE_MOVE_STEPS, describeLockRefusal,
   GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_CANCEL, GATEWAY_RESTART_INSPECT, GATEWAY_RESTART_REGISTER, GATEWAY_RESTART_SERVICE_NAME, GATEWAY_RESTART_WORKER, withMoveInstallLocks, roleMoveServiceSpec,
-  protectInstallLock, readRunLockHolder, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME, roleMoveId, roleMoveServiceTarget,
+  MoveInstallBusy, protectInstallLock, readRunLockHolder, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME, roleMoveId, roleMoveServiceTarget,
   runRoleMove, tryTakeRunLock, type LockRefusal, type RoleMoveStepRegistry, type ServiceManager, type ServiceTarget,
 } from "@cairn/host-service";
 import type { AdmissionClock } from "./admission-probe.ts";
@@ -27,8 +27,8 @@ import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { removeGatewayCheckHelpers } from "./gateway-move-check-helpers.ts";
 import { hostWriteOperations } from "./install-host.ts";
 import type { GatewayRoleRestart } from "./gateway-role-restart.ts";
-import { cleanEndedGatewayRolePlan, gatewayRoleErrorKind } from "./gateway-move-role-step.ts";
-import { RoleRefusal } from "./gateway-role-files.ts";
+import { cleanEndedGatewayRolePlan } from "./gateway-move-role-step.ts";
+import { gatewayRoleErrorKind, RoleRefusal } from "./gateway-role-files.ts";
 import { MemberHandoffPending } from "./member-handoff-guard.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 
@@ -66,6 +66,7 @@ type Context = Output & Readonly<{
   emitTelemetry?: typeof emitCommandRun;
   exit?: (code: number) => void;
   checkDocker?: ModelGatewayDockerAdapter;
+  isTaskRunning?: Parameters<typeof withMoveInstallLocks>[4];
   restartGateways?: () => Promise<GatewayRoleRestart>;
 }>;
 
@@ -747,9 +748,14 @@ async function removeMoveServiceForEnd(
   return { ok: true, removed: removal.removed };
 }
 
-async function removeRestartJobForEnd(context: Context, manager: ServiceManager | undefined): Promise<boolean> {
+async function removeRestartJobForEnd(context: Context, manager: ServiceManager | undefined, entry?: HostRecordEntry): Promise<boolean> {
   if (manager === undefined) return false;
   const { environment, platform = process.platform } = context;
+  if (entry !== undefined) {
+    const queued = (await readGatewayRestart(environment))?.attempt.request;
+    if (queued !== undefined && (queued.number !== entry.number || queued.recordAt !== entry.at
+      || queued.old !== entry.previousMachine || queued.destination !== entry.machine)) return false;
+  }
   const target = roleMoveServiceTarget(platform, GATEWAY_RESTART_SERVICE_NAME);
   const launchers = context.launchersDirectory ?? join(resolveHostInstallPaths(environment, "").cairnState, "launchers");
   const waiting = { print: context.print, elapsed: true, heartbeat: true,
@@ -758,7 +764,7 @@ async function removeRestartJobForEnd(context: Context, manager: ServiceManager 
     () => removeOwnedMoveJob(manager, target, launchers), result => result.ok);
   if (!restart.ok) throw new Error(restart.message);
   const writes = hostWriteOperations({ platform, ...(context.writeOperations === undefined ? {} : { writeOperations: context.writeOperations }) });
-  return await markGatewayRestartEnded(environment, writes) || restart.removed;
+  return await markGatewayRestartEnded(environment, writes, entry?.number) || restart.removed;
 }
 
 async function cleanupGatewayMove(context: Context, discard: boolean): Promise<number> {
@@ -767,21 +773,24 @@ async function cleanupGatewayMove(context: Context, discard: boolean): Promise<n
   if (held === undefined) return 1;
   try {
     await protectInstallLock(held.lockPath);
-    return await finishMoveEnd(context, async () => {
+    return await withMoveInstallLocks(environment, GATEWAY_ROLE_CLEANUP_COMMAND, async () => {
       const writes = hostWriteOperations({ ...context, platform }) ?? nodeConfigWriteOperations;
       const restart = context.restartGateways;
-      try {
-        await cleanEndedGatewayRolePlan({ environment, platform, writes, discard, print,
-          restart: restart === undefined ? undefined : () => installWait({ ...context, elapsed: true, heartbeat: true },
-            "restarting gateway role services", context.progressClock ?? installProgressClock, restart),
-        });
-        return 0;
-      } catch (error) {
-        warn(error instanceof RoleRefusal || error instanceof MemberHandoffPending ? error.message
-          : `Gateway role cleanup did not finish (${gatewayRoleErrorKind(error)}). Run cleanup again.`);
-        return 1;
-      }
-    });
+      const manager = hasServiceManager(context) ? serviceManagerFor(context) : undefined;
+      await cleanEndedGatewayRolePlan({ environment, platform, writes, discard, print,
+        removeRestartJob: async entry => {
+          try { await removeRestartJobForEnd(context, manager, entry); }
+          catch (error) { throw new RoleRefusal(`Could not remove the gateway restart job (${gatewayRoleErrorKind(error)}). Run cleanup again.`, { cause: error }); }
+        },
+        restart: restart === undefined ? undefined : () => installWait({ ...context, elapsed: true, heartbeat: true },
+          "restarting gateway role services", context.progressClock ?? installProgressClock, restart),
+      });
+      return 0;
+    }, platform, context.isTaskRunning);
+  } catch (error) {
+    warn(error instanceof RoleRefusal || error instanceof MemberHandoffPending || error instanceof MoveInstallBusy ? error.message
+      : `Gateway role cleanup did not finish (${gatewayRoleErrorKind(error)}). Run cleanup again.`);
+    return 1;
   } finally { held.lock.release(); }
 }
 
@@ -826,9 +835,10 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
       if (!lost && own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
       const cleared = await clearEndedMove(context, lost ? undefined : run, damaged);
       const ended = cleared || serviceRemoval.removed || restartRemoved || recovery !== undefined;
-      if (giveUp !== undefined && own?.role === "gateways") {
-        const host = moveRecordHolder(own, entries) ?? "the host";
-        const machines = [...new Set([host, own.previousMachine, own.machine].filter(machine => machine !== null))];
+      const cleanup = recovery?.recorded ?? (giveUp === undefined ? undefined : own ?? entries.findLast(entry => entry.role === "gateways"));
+      if (cleanup?.role === "gateways") {
+        const host = moveRecordHolder(cleanup, entries) ?? "the host";
+        const machines = [...new Set([host, cleanup.previousMachine, cleanup.machine].filter(machine => machine !== null))];
         context.print(`Run ${GATEWAY_ROLE_CLEANUP_COMMAND} on ${machines.join(", ")} once each has the ended record.`);
       }
       if (ended) context.print("Ended.");

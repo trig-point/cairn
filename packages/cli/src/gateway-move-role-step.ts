@@ -3,7 +3,7 @@ import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/co
 import { GATEWAY_ROLE_DISCARD_COMMAND } from "@cairn/contract/gateway-move-state";
 import { isSameMove, readRecordEntries, resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { journalMatchesMove, readProgramRun, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
-import { applyGatewayRoleFiles, confirmGatewayRoleRollback, discardGatewayRolePlan, forgetGatewayRoleChange, planGatewayRoleChange, readGatewayRolePlan, RoleRefusal, undoGatewayRoleFiles,
+import { applyGatewayRoleFiles, checkRestoredGatewayRoleFiles, confirmGatewayRoleRollback, discardGatewayRolePlan, forgetGatewayRoleChange, gatewayRoleErrorKind, planGatewayRoleChange, readGatewayRolePlan, RoleRefusal, undoGatewayRoleFiles,
   type GatewayRoleRequest } from "./gateway-role-files.ts";
 import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import { MoveProblem, withGatewayRecord } from "./model-gateway-update.ts";
@@ -14,30 +14,29 @@ type RoleStepContext = GatewayRoleRequest & Pick<Parameters<typeof withGatewayRe
   operations: ConfigWriteOperations;
 }>;
 
-export function gatewayRoleErrorKind(error: unknown): string {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  return typeof code === "string" && /^(?:E[A-Z0-9]+|ERR_[A-Z0-9_]+)$/u.test(code) ? code
-    : error instanceof Error ? error.constructor.name : typeof error;
-}
-
-async function refuseOpenCleanup(environment: NodeJS.ProcessEnv): Promise<never> {
+async function checkCleanupRecordAndJournal(environment: NodeJS.ProcessEnv, entry: HostRecordEntry, entries: readonly HostRecordEntry[], discard: boolean): Promise<void> {
   const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
-  if (journal.kind === "unreadable" || (journal.kind === "run" && journal.run.end === null)) {
-    throw new RoleRefusal("This machine still shows the move as open, so check cairn role-move status for the cairn role-move end command for its local journal.");
+  const open = entry.outcome === "open";
+  const message = open ? "This machine still shows the move as open." : "This move has ended in the record.";
+  if (journal.kind === "unreadable" || (journal.kind === "run" && journalMatchesMove(journal.run, entry) && journal.run.end === null)) {
+    throw new RoleRefusal(`${message} Check cairn role-move status for the local journal's cairn role-move end command.`);
   }
-  throw new RoleRefusal("This machine still shows the move as open. Connect it to the host, wait a minute, then run this again.");
+  if (open) throw new RoleRefusal(`${message} Connect it to the host, wait a minute, then run this again.`);
+  if (!discard && entry.outcome === "done" && entries.findLast(candidate => candidate.outcome === "started" || candidate.outcome === "done")?.machine !== entry.machine) {
+    throw new RoleRefusal(`The gateway role now belongs to another machine. To keep the files as they are, run ${GATEWAY_ROLE_DISCARD_COMMAND}.`);
+  }
 }
 
 async function restartCleanedGatewayRole(restart: (() => Promise<GatewayRoleRestart>) | undefined): Promise<void> {
   if (restart === undefined) throw new RoleRefusal("Gateway role restart is unavailable.");
   const result = await restart();
-  if (result.status === "refused") throw new RoleRefusal(`Gateway role services did not restart: ${stepReason(result.reason)}`);
+  if (result.status === "refused") throw new RoleRefusal(`Gateway role services did not restart. Services may be down. Run cleanup again. Reason: ${stepReason(result.reason)}`);
 }
 
 /** Runs with the move-run and install locks held by the local end command. */
-export async function cleanEndedGatewayRolePlan({ environment, platform, writes, discard, restart, print }: Readonly<{
+export async function cleanEndedGatewayRolePlan({ environment, platform, writes, discard, removeRestartJob, restart, print }: Readonly<{
   environment: NodeJS.ProcessEnv; platform: NodeJS.Platform; writes: ConfigWriteOperations; discard: boolean;
-  restart: (() => Promise<GatewayRoleRestart>) | undefined; print: (line: string) => void;
+  removeRestartJob: (entry: HostRecordEntry) => Promise<void>; restart: (() => Promise<GatewayRoleRestart>) | undefined; print: (line: string) => void;
 }>): Promise<void> {
   const plan = await readGatewayRolePlan(environment);
   if (plan === undefined) { print("No saved gateway role plan."); return; }
@@ -46,20 +45,23 @@ export async function cleanEndedGatewayRolePlan({ environment, platform, writes,
   const entries = (await readRecordEntries(environment)).filter(entry => entry.role === "gateways");
   const entry = entries.find(({ number, at, machine, previousMachine }) =>
     number === move.number && at === move.recordAt && machine === move.to && previousMachine === move.from);
-  if (entry?.outcome === "open") await refuseOpenCleanup(environment);
+  if (entry !== undefined) await checkCleanupRecordAndJournal(environment, entry, entries, discard);
   if (entry?.outcome !== "went-back" && entry?.outcome !== "done") throw new RoleRefusal("The local record does not show this gateway move has ended.");
   await confirmConfigFileSurvives(resolveHostRecordPaths(environment).recordPath, writes);
   const scope = entries.at(-1) === entry ? "current" : "older";
+  await removeRestartJob(entry);
   if (discard) {
     const files = await discardGatewayRolePlan(environment, move, writes);
     print("Discarded the gateway role plan. Files left as they are:");
     for (const file of files) print(file);
+    if (plan.rollback === "restart-pending") print("The gateway role services still need a restart.");
     return;
   }
   if (entry.outcome === "went-back") {
     let restored;
     try {
       restored = await undoGatewayRoleFiles(environment, move, platform, writes, scope);
+      if (plan.rollback === "restart-pending") await checkRestoredGatewayRoleFiles(plan, environment, writes);
     } catch (error) {
       if (error instanceof RoleRefusal) throw new RoleRefusal(`${error.message} To keep the files as they are, run ${GATEWAY_ROLE_DISCARD_COMMAND}.`);
       throw error;

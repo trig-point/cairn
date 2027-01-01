@@ -8,10 +8,11 @@ import test from "node:test";
 import { configSchema } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
-import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
-import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { recordFirstHost, recordLostMove, recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
+import { resolveHostInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { followEndedMove, openProgramRun, removeProgramRun, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
-import { tryTakeRunLock } from "@cairn/host-service";
+import { gatewayRestartPath, readGatewayRestartFile } from "@cairn/contract/host-move";
+import { GATEWAY_RESTART_SERVICE_NAME, roleMoveServiceSpec, roleMoveServiceTarget, tryTakeRunLock } from "@cairn/host-service";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { fakeContainerId, fakeDocker } from "./support/uninstall-fixture.mts";
 import { prepareGatewayMachine } from "../src/gateway-move-prepare.ts";
@@ -101,11 +102,11 @@ async function openRoleMove(request: GatewayRoleRequest) {
 
 void test("gateway cleanup resumes a given-up move and lets the next move apply", skip, () => clientMember(async (fixture) => {
   const output: string[] = [];
-  let interrupt = true;
+  let interrupt = true, restarts = 0;
   const { environment } = fixture.context;
   const command = (...args: string[]) => runRoleMoveCommand(args, {
     environment, platform: "darwin", manager: fixture.launchctl.manager, checkDocker: ABSENT_DOCKER,
-    restartGateways: () => interrupt ? Promise.resolve({ status: "refused", reason: "The connector did not start." }) : restartGatewayRoleServices(fixture.context),
+    restartGateways: () => { restarts++; return interrupt ? Promise.resolve({ status: "refused", reason: "The connector did not start." }) : restartGatewayRoleServices(fixture.context); },
     print: line => output.push(line), warn: line => output.push(line), emitTelemetry: () => Promise.resolve(),
   });
   const first = await openRoleMove(toNewGateway(fixture));
@@ -122,7 +123,7 @@ void test("gateway cleanup resumes a given-up move and lets the next move apply"
   assert.equal(await command("end", "--cleanup-gateways"), 1);
   assert.deepEqual(await bytes(plan), before);
   assert.equal((await json(plan.savedPath) as GatewayRolePlan).rollback, "restart-pending");
-  assert.match(output.at(-1)!, /The connector did not start\./u);
+  assert.match(output.at(-1)!, /Services may be down.*Run cleanup again.*The connector did not start/u);
   interrupt = false;
   assert.equal(await command("end", "--cleanup-gateways"), 0, output.join("\n"));
   assert.equal(existsSync(plan.savedPath), false);
@@ -134,6 +135,7 @@ void test("gateway cleanup resumes a given-up move and lets the next move apply"
   await recordMoveOutcome(next.entry, "done", environment);
   assert.equal(await command("end", "--cleanup-gateways"), 0);
   assert.equal(existsSync(plan.savedPath), false);
+  assert.equal(restarts, 2);
 }));
 
 void test("gateway prepare refuses saved and unreadable plans on both peers", skip, () => clientMember(async (fixture) => {
@@ -156,27 +158,37 @@ void test("gateway cleanup names foreign files and discard preserves every role 
   const { request, entry } = await openRoleMove(toNewGateway(fixture));
   const plan = await planned(request);
   const warnings: string[] = [], lines: string[] = [];
-  let failWrite = false;
-  const writeOperations = { ...nodeConfigWriteOperations, commitReplacing: async (temporary: string, path: string) => {
-    if (failWrite) throw Object.assign(new Error("private write error"), { code: "ENOSPC" });
-    await nodeConfigWriteOperations.commitReplacing(temporary, path);
+  let failWrite = false, raceWrite = false;
+  const writeOperations = { ...nodeConfigWriteOperations, commitReplacing: async (...args: Parameters<typeof nodeConfigWriteOperations.commitReplacing>) => {
+    if (failWrite && args[1] === fixture.paths.configPath) throw Object.assign(new Error("private write error"), { code: "EBUSY" });
+    if (raceWrite && args[1] === fixture.paths.configPath) await writeFile(args[1], "private racing file contents");
+    await nodeConfigWriteOperations.commitReplacing(...args);
   } };
   const command = (flag: string) => runRoleMoveCommand(["end", flag], { ...request,
-    writeOperations, warn: line => warnings.push(line), print: line => lines.push(line), emitTelemetry: () => Promise.resolve(),
+    manager: fixture.launchctl.manager, writeOperations, warn: line => warnings.push(line), print: line => lines.push(line), emitTelemetry: () => Promise.resolve(),
   });
   const step = gatewayMoveRoleStep({ ...request, operations: nodeConfigWriteOperations });
   assert.equal((await step.apply()).status, "written");
   assert.equal(await command("--discard-gateway-role-plan"), 1);
   assert.match(warnings.at(-1)!, /shows the move as open.*Connect it to the host/u);
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-1", steps: ["open"] }, request.environment);
   assert.equal(await command("--cleanup-gateways"), 1);
   assert.match(warnings.at(-1)!, /shows the move as open.*Connect it to the host/u);
+  await removeProgramRun(ROLE_MOVE_RUN, request.environment);
   assert.ok(existsSync(plan.savedPath));
   assert.equal(await followEndedMove({ role: entry.role, at: entry.at, number: entry.number, machine: entry.machine, outcome: "went-back" },
     request.environment), true);
   failWrite = true;
   assert.equal(await command("--cleanup-gateways"), 1);
-  assert.equal(warnings.at(-1), "Gateway role cleanup did not finish (ENOSPC). Run cleanup again.");
+  assert.match(warnings.at(-1)!, /EBUSY/u);
+  assert.ok(warnings.at(-1)!.includes(fixture.paths.configPath));
   failWrite = false;
+  raceWrite = true;
+  assert.equal(await command("--cleanup-gateways"), 1);
+  assert.equal(await readFile(fixture.paths.configPath, "utf8"), "private racing file contents");
+  raceWrite = false;
+  await writeFile(fixture.paths.configPath, plan.files.find(file => file.path === fixture.paths.configPath)!.after!);
+  assert.equal((await step.undo()).status, "restart-pending");
   await writeFile(fixture.paths.configPath, "private foreign file contents");
   const changed = await bytes(plan);
   assert.equal(await command("--cleanup-gateways"), 1);
@@ -194,6 +206,7 @@ void test("gateway cleanup names foreign files and discard preserves every role 
   await writeFile(plan.savedPath, saved);
   assert.equal(await command("--discard-gateway-role-plan"), 0);
   assert.ok(plan.files.every(file => lines.some(line => line.includes(file.path))));
+  assert.ok(lines.includes("The gateway role services still need a restart."));
   assert.deepEqual(await bytes(plan), changed);
   assert.equal(existsSync(plan.savedPath), false);
 }));
@@ -209,19 +222,102 @@ void test("gateway cleanup restarts a plan restored before give-up", skip, () =>
   await saveProgramRun({ ...journal, recordAt: entry.at, direction: "back", reason: "Going back." }, environment);
   assert.equal((await step.undo()).status, "restart-pending");
   let restarts = 0;
+  const warnings: string[] = [];
+  const { manager, removalFailureLabels } = fixture.launchctl;
+  const target = roleMoveServiceTarget("darwin", GATEWAY_RESTART_SERVICE_NAME);
   const command = (...args: string[]) => runRoleMoveCommand(args, {
-    environment, platform: "darwin", manager: fixture.launchctl.manager, checkDocker: ABSENT_DOCKER,
-    restartGateways: async () => { restarts += 1; return restartGatewayRoleServices(fixture.context); },
-    print: () => undefined, warn: line => assert.fail(line), emitTelemetry: () => Promise.resolve(),
+    environment, platform: "darwin", manager, checkDocker: ABSENT_DOCKER,
+    restartGateways: async () => {
+      assert.equal((await manager.inspect(target)).status, "absent");
+      restarts += 1;
+      return restartGatewayRoleServices(fixture.context);
+    },
+    print: () => undefined, warn: line => warnings.push(line), emitTelemetry: () => Promise.resolve(),
   });
-  assert.equal(await command("end", "--give-up", journal.id), 0);
+  await recordMoveOutcome(entry, "went-back", environment);
+  assert.equal(await command("end", "--cleanup-gateways"), 1);
+  assert.match(warnings.at(-1)!, /local journal.*role-move end/u);
+  assert.equal(await command("end", "--give-up", journal.id), 0, warnings.join("\n"));
+  const saved = await readFile(plan.savedPath, "utf8");
+  const restartPath = gatewayRestartPath(environment);
+  const attempt = {
+    connector: "7c812a83-3f63-4a7a-8345-1b91fe430e67", expiresAt: Date.parse("2099-01-01T00:00:00Z"),
+    request: { number: entry.number, recordAt: entry.at, old: request.move.from, destination: request.move.to,
+      step: "restart", phase: "went-back", attempt: 1, runStartedAt: entry.at },
+  };
+  await writeFile(restartPath, JSON.stringify({ version: 1, result: { status: "running" }, attempt }));
+  assert.equal((await manager.register(roleMoveServiceSpec({ target, nodeProgram: process.execPath, cliPath: join(fixture.root, "cli.js"),
+    homeDirectory: fixture.root, restartPayload: Buffer.from(JSON.stringify(attempt)).toString("base64url") }))).outcome, "registered");
+  removalFailureLabels.add(GATEWAY_RESTART_SERVICE_NAME);
+  assert.equal(await command("end", "--cleanup-gateways"), 1);
+  assert.match(warnings.at(-1)!, /remove the gateway restart job/u);
+  removalFailureLabels.delete(GATEWAY_RESTART_SERVICE_NAME);
+  const config = fixture.paths.configPath;
+  const restored = await readFile(config, "utf8");
+  await writeFile(config, "private edit after restore");
+  assert.equal(await command("end", "--cleanup-gateways"), 1);
+  assert.match(warnings.at(-1)!, /changed after the check/u);
+  assert.ok(warnings.at(-1)!.includes(config));
+  assert.equal(await readFile(plan.savedPath, "utf8"), saved);
   assert.equal(restarts, 0);
-  assert.equal(await command("end", "--cleanup-gateways"), 0);
+  await writeFile(config, restored);
+  assert.equal(await command("end", "--cleanup-gateways"), 0, warnings.join("\n"));
+  assert.deepEqual(await readGatewayRestartFile(environment), { version: 1, endedThrough: entry.number });
   assert.equal(restarts, 1);
   assert.deepEqual(await bytes(plan), before);
   assert.equal(existsSync(plan.savedPath), false);
   const next = await openRoleMove(request);
   assert.equal((await gatewayMoveRoleStep({ ...next.request, operations: nodeConfigWriteOperations }).apply()).status, "written");
+}));
+
+void test("gateway cleanup waits for setup and a Windows host update", skip, () => clientMember(async (fixture) => {
+  const { request, entry } = await openRoleMove(toNewGateway(fixture));
+  const { environment } = request;
+  const plan = await planned(request);
+  assert.equal((await gatewayMoveRoleStep({ ...request, operations: nodeConfigWriteOperations }).apply()).status, "written");
+  await recordMoveOutcome(entry, "went-back", environment);
+  const applied = await bytes(plan);
+  const saved = await readFile(plan.savedPath, "utf8");
+  const warnings: string[] = [];
+  let updating = true;
+  const command = (platform: NodeJS.Platform) => runRoleMoveCommand(["end", "--cleanup-gateways"], {
+    environment, platform, writeOperations: nodeConfigWriteOperations,
+    manager: { ...fixture.launchctl.manager, inspect: () => Promise.resolve({ status: "absent", name: "absent" }) },
+    isTaskRunning: prefix => { assert.equal(prefix, "Cairn-deploy-"); return Promise.resolve(updating); },
+    restartGateways: () => Promise.resolve({ status: "running", services: [] }),
+    print: () => undefined, warn: line => warnings.push(line), emitTelemetry: () => Promise.resolve(),
+  });
+  const lock = await tryTakeRunLock(resolveSetupLockPath(environment), "cairn setup");
+  assert.equal(lock.kind, "held");
+  try {
+    assert.equal(await command("darwin"), 1);
+    assert.match(warnings.at(-1)!, /cairn setup is running/u);
+  } finally { lock.lock.release(); }
+  assert.equal(await command("win32"), 1);
+  assert.match(warnings.at(-1)!, /host update.*running/u);
+  assert.deepEqual(await bytes(plan), applied);
+  assert.equal(await readFile(plan.savedPath, "utf8"), saved);
+  updating = false;
+  assert.equal(await command("win32"), 0, warnings.join("\n"));
+  assert.equal(existsSync(plan.savedPath), false);
+}));
+
+void test("gateway cleanup keeps a completed plan after the destination is lost", skip, () => clientMember(async (fixture) => {
+  const { environment } = fixture.context;
+  await recordFirstHost(NODE, environment);
+  const { request, entry } = await openRoleMove(toNewGateway(fixture));
+  const plan = await planned(request);
+  const step = gatewayMoveRoleStep({ ...request, operations: nodeConfigWriteOperations });
+  assert.equal((await step.apply()).status, "written");
+  await recordMoveOutcome(entry, "started", environment);
+  await recordLostMove({ ...entry, outcome: "started" }, environment);
+  const warnings: string[] = [];
+  const command = (flag: string) => runRoleMoveCommand(["end", flag], { ...request, manager: fixture.launchctl.manager,
+    print: () => undefined, warn: line => warnings.push(line), emitTelemetry: () => Promise.resolve() });
+  assert.equal(await command("--cleanup-gateways"), 1);
+  assert.match(warnings.at(-1)!, /--discard-gateway-role-plan/u);
+  assert.ok(existsSync(plan.savedPath));
+  assert.equal(await command("--discard-gateway-role-plan"), 0);
 }));
 
 void test("the local role step resumes after saving the plan and between files", skip, () => clientMember(async (fixture) => {

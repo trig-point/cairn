@@ -590,17 +590,21 @@ void test("end reports success when the journal disappears after open recovery w
 });
 
 void test("end explains how to update the old gateway machine after a lost destination", async (context) => {
-  const { command, environment, lines, journal, programSeen } = await machine(context);
-  const config = resolveConfigFilePath(environment);
-  await mkdir(dirname(config), { recursive: true });
-  await writeFile(config, JSON.stringify({ daemon: { nodeId: "host" } }), { mode: 0o600 });
-  await recordFirstHost("host", environment);
-  const opened = await recordOpenMove(MOVE, environment);
-  await recordMoveOutcome(MOVE, "started", environment);
-  await writeFile(journal, "{");
-  await programSeen(60);
-  assert.equal(await command("end", "--new-lost", `gateways-7@${opened.at}`), 0);
-  assert.match(lines.join("\n"), /Copy gateway entries 7 and 8 to old/u);
+  for (const flag of ["--recover-open", "--new-lost", "--give-up"]) {
+    const { command, environment, lines, journal, programSeen } = await machine(context);
+    const config = resolveConfigFilePath(environment);
+    await mkdir(dirname(config), { recursive: true });
+    await writeFile(config, JSON.stringify({ daemon: { nodeId: "host" } }), { mode: 0o600 });
+    await recordFirstHost("host", environment);
+    const opened = await recordOpenMove(MOVE, environment);
+    if (flag === "--new-lost") await recordMoveOutcome(MOVE, "started", environment);
+    if (flag === "--give-up") await recordMoveOutcome(MOVE, "went-back", environment);
+    await writeFile(journal, "{");
+    await programSeen(60);
+    assert.equal(await command("end", flag, flag === "--give-up" ? "gateways-7" : `gateways-7@${opened.at}`), 0);
+    assert.match(lines.join("\n"), /--cleanup-gateways on host, old, new/u);
+    if (flag === "--new-lost") assert.match(lines.join("\n"), /Copy gateway entries 7 and 8 to old/u);
+  }
 });
 
 void test("end checks the confirmed move again after removing its job", async (context) => {
