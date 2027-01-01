@@ -3686,6 +3686,18 @@ void test("a paid Codex agent starts and resumes on its key, listed before its p
   assert.equal(start.reply(1).outcome, "ok", start.diagnostics.join("\n"));
   assert.deepEqual(listedAtPane, ["work"]);
   for (const flag of PAID_FLAGS) assert.match(start.launched(), flag);
+  // Other paid keys keep their exact launch flags without Grok limits or feature overrides.
+  assert.deepEqual(start.daemon.starts[0]?.args, [
+    "resume", THREAD,
+    "-c", "model_providers.cairn-gateway-paid.name='openai'",
+    "-c", start.daemon.starts[0]!.args[5],
+    "-c", "model_providers.cairn-gateway-paid.wire_api='responses'",
+    "-c", "model_providers.cairn-gateway-paid.supports_websockets=false",
+    "-c", "model_provider='cairn-gateway-paid'",
+    "-c", "model='paid-work/gpt-5.5'",
+    "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false",
+    "-m", "paid-work/gpt-5.5",
+  ]);
 
   // A model sent with the prefix already on it is not prefixed twice.
   const resumed = await paidCodexWorld(context, "work");
@@ -3968,6 +3980,60 @@ void test("the restart sweep and an upgrade restore keep a paid Codex session on
     });
     assert.deepEqual(unrecorded.daemon.starts, []);
   }
+});
+
+void test("a Grok Codex agent enforces its model table, sets its limits and stays on Grok across resume and restart without paid-key refusals", async (context) => {
+  const grokModels = JSON.stringify({ data: [{ id: "paid-grok/grok-4.7" }, { id: "paid-grok/grok-5-beta" }] });
+  const start = await paidCodexWorld(context, undefined);
+  start.balancer.answer = { status: 200, body: grokModels };
+  const { route } = await start.question("grok", "grok-4.7");
+  assert.equal(route?.label, "paid-grok");
+  start.receive({ ...startPayload("codex", { paidKey: "grok", model: "grok-4.7", effort: "xhigh" }), expectedRoute: route });
+  await start.replied(2);
+  assert.equal(start.reply(1).outcome, "ok", start.diagnostics.join("\n"));
+  assert.deepEqual(await start.listedKeys(), ["grok"]);
+  for (const flag of [/\/paid\/grok\/v1/u, /stream_max_retries=0/u, /request_max_retries=0/u, /stream_idle_timeout_ms=900000/u,
+    /model_context_window=500000/u, /model_auto_compact_token_limit=180000/u, /web_search='disabled'/u,
+    /features\.apps=false/u, /agents\.enabled=false/u, /features\.multi_agent=false/u, /features\.multi_agent_v2=false/u,
+    /model='paid-grok\/grok-4\.7'/u, /model_reasoning_effort=xhigh/u]) {
+    assert.match(start.launched(), flag);
+  }
+  // Invalid model or level on start is refused with no paid-key wording.
+  for (const bad of [{ model: "gpt-5.5", effort: "high" }, { model: "grok-4.7", effort: "max" }, { model: "grok-5-beta", effort: "xhigh" }] as const) {
+    const refused = await paidCodexWorld(context, undefined);
+    refused.balancer.answer = { status: 200, body: grokModels };
+    const { route: grokRoute } = await refused.question("grok", "grok-4.7");
+    refused.receive({ ...startPayload("codex", { paidKey: "grok", ...bad }), expectedRoute: grokRoute });
+    await refused.replied(2);
+    assert.equal(refused.reply(1).outcome, "refused", JSON.stringify(bad));
+    assert.doesNotMatch(JSON.stringify(refused.reply(1).reason), /paid key/iu);
+    assert.deepEqual(refused.daemon.starts, []);
+  }
+  // Resume falls back an unknown effort level to the model's default.
+  const resumed = await paidCodexWorld(context, "grok");
+  resumed.balancer.answer = { status: 200, body: grokModels };
+  const { route: betaRoute } = await resumed.question("grok", "grok-5-beta");
+  resumed.receive(resumePayload("codex", { paidKey: "grok", model: "grok-5-beta", effort: "xhigh", expectedRoute: betaRoute }));
+  await resumed.replied(2);
+  assert.equal(resumed.reply(1).outcome, "ok", resumed.diagnostics.join("\n"));
+  assert.match(resumed.launched(), /model_context_window=576000/u);
+  assert.match(resumed.launched(), /model_auto_compact_token_limit=240000/u);
+  assert.match(resumed.launched(), /model_reasoning_effort=medium/u);
+  // Restart sweep keeps the Grok account and avoids paid-key wording when unserved.
+  const sweep = await paidCodexWorld(context, "grok", "ordinary", "configured", true);
+  sweep.balancer.answer = { status: 200, body: grokModels };
+  await recordAgentIdentity(sweep.path, keptIdentity("codex", { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID,
+    launchedAtMs: 1, launchProcess: { pid: 4242, startedAtMs: 1 }, attached: ATTACHED,
+    launchSettings: { permissionMode: "default", model: "grok-4.7", effort: "max", paidKey: "grok" } }), []);
+  await sweep.resume({ ...restoreTarget(sweep.directory), unasked: true, name: "lane" }, 0);
+  assert.match(sweep.launched(), /model='paid-grok\/grok-4\.7'/u);
+  assert.match(sweep.launched(), /model_reasoning_effort=high/u);
+  sweep.balancer.answer = { status: 200, body: "{\"data\":[]}" };
+  await assert.rejects(sweep.resume({ ...restoreTarget(sweep.directory), unasked: true, name: "lane" }, 0), (error: unknown) => {
+    assert.ok(error instanceof LocalResumeRefusal && error.paid);
+    assert.doesNotMatch(error.message, /paid key/iu);
+    return true;
+  });
 });
 
 void test("a saved switch's resume carries its own paid key and route, and asks before typing", async (context) => {

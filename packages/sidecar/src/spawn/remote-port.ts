@@ -1,5 +1,5 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
-import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
+import { herdrAgentKindFor, herdrSessionSourceFor, isGrokAccount, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { idleComposerReading } from "@cairn/connector";
 import { EXPECTED_REPOSITORY_REFUSALS, SIGN_IN_START_REFUSALS, maxPaneReadLines, supportsWaitingStart,
   type HarnessSwitchSource, type TerminalPaneRef, type WaitingHarness, type WaitingStartAnswer } from "@cairn/contract/fleet";
@@ -498,7 +498,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     // A paid route is not among those the machine reports, so its machine compares it.
     if (paidCodexKey !== undefined) {
       if (expected?.route.label === `${PAID_KEY_PREFIX}${paidCodexKey}`) return;
-      const line = expected === undefined ? "A paid Codex agent needs its launch route" : "Launch route changed";
+      const line = expected === undefined
+        ? (isGrokAccount(paidCodexKey) ? "A Grok agent needs its launch route" : "A paid Codex agent needs its launch route")
+        : "Launch route changed";
       throw new SpawnAdapterFailure(line, { agentPresent: false, dispatch: "not dispatched" });
     }
     if (expected !== undefined && !sameManagedRoute(this.#managedRouteFor?.(nodeId, expected.kind), expected.route)) {

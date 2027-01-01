@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { isResumeSessionId, paidKeyName, RESUME_SESSION_ID_PATTERN } from "@cairn/contract";
+import { isGrokAccount, isResumeSessionId, paidKeyName, RESUME_SESSION_ID_PATTERN } from "@cairn/contract";
 import { paidConversationCause, type StartRefusalCause } from "@cairn/contract/fleet";
 import { writeFileDurably } from "./durable-write.ts";
 import { SESSION_READ_LIMIT_MS } from "./session-settings.ts";
@@ -45,7 +45,9 @@ export class PaidStartRefusal extends Error {
 }
 
 const RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
+const GROK_RECORD_UNREADABLE = "The Grok account record for this conversation cannot be read.";
 const SESSION_UNRECORDED = "This Codex session ran on a paid key that has no record.";
+const GROK_SESSION_UNRECORDED = "This Codex session ran on the Grok account without a record.";
 
 /**
  * The account of a start, and the only way a record or a Codex session file becomes one: a resumed conversation's
@@ -59,15 +61,17 @@ export function paidStartAccount(folder: string | undefined, sessionId: string |
   try {
     recorded = recordedPaidKey(folder, sessionId);
   } catch (error: unknown) {
-    throw new PaidStartRefusal(RECORD_UNREADABLE, undefined, { cause: error });
+    throw new PaidStartRefusal(isGrokAccount(named) ? GROK_RECORD_UNREADABLE : RECORD_UNREADABLE, undefined, { cause: error });
   }
   const paidFile = codexFile === "paid" || typeof codexFile === "object";
   if (recorded === (named ?? null) && !(recorded === null && paidFile)) return recorded;
   if (recorded !== null) throw new PaidStartRefusal(paidConversationCause(recorded), recorded);
   // A session made inside a paid pane has no record: its own file has to name the same key.
   if (named !== undefined && (codexFile === "unread" || typeof codexFile === "object" && codexFile.paidKey === named)) return named;
-  if (named === undefined || codexFile === "paid") throw new PaidStartRefusal(SESSION_UNRECORDED, null);
-  throw new PaidStartRefusal(codexFile === "unreadable" ? "The Codex session file could not be read." : "This conversation does not run on that paid key.", null);
+  const grok = isGrokAccount(named) || (typeof codexFile === "object" && isGrokAccount(codexFile.paidKey));
+  if (named === undefined || codexFile === "paid") throw new PaidStartRefusal(grok ? GROK_SESSION_UNRECORDED : SESSION_UNRECORDED, null);
+  throw new PaidStartRefusal(codexFile === "unreadable" ? "The Codex session file could not be read."
+    : grok ? "This conversation does not run on the Grok account." : "This conversation does not run on that paid key.", null);
 }
 
 /** Codex has no hook: its session is put on the list before its pane starts. */

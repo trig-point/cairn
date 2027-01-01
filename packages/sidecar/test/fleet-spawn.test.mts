@@ -2393,6 +2393,46 @@ void test("a paid Codex start skips the machine's route comparison and sends its
   assert.partialDeepStrictEqual(harness.dispatcher.payloads[1], { paidKey: "work", expectedRoute: route });
 });
 
+void test("Grok spawn refusals reject unknown models and levels and never mention a paid key", async () => {
+  const route = { label: "Cairn gateway", revision: "b".repeat(64) };
+  const harness = spawnHarness(SPAWN_NODE_ID, { managedRouteFor: () => route });
+  await assert.rejects(harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, { ...SPAWN_REQUESTER, paidCodexKey: "grok" }),
+    (error: Error) => { assert.match(error.message, /A Grok agent needs its launch route/u); assert.doesNotMatch(error.message, /paid key/iu); return true; });
+  const pool = LaneReservations.open(":memory:", { ceilings: { [SPAWN_NODE_ID]: 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { [SPAWN_NODE_ID]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const handler = new SpawnHandler({
+    accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, reservations: pool,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+    placement: { nodes: () => [SPAWN_NODE_ID], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+    readPaidModel: () => Promise.resolve({ answer: "not-served" }),
+  });
+  try {
+    for (const [label, extra, requester] of [
+      ["non-operator", { kind: "codex", model: "grok-4.7" }, { ...SPAWN_REQUESTER, operator: false }],
+      ["non-codex", { kind: "claude", model: "grok-4.7" }, SPAWN_REQUESTER],
+      ["unplaced", { kind: "codex", model: "grok-4.7" }, SPAWN_REQUESTER],
+    ] as const) {
+      const reply = await handler.handleClientMessage({ ...spawnMessage(), ...extra, paidKey: "grok", parentAgentId: null }, requester);
+      assert.ok(reply?.type === "error", label);
+      assert.doesNotMatch(reply.message, /paid key|paid codex/iu, `${label}: ${reply.message}`);
+    }
+    const placement = { mode: "explicit", nodeId: SPAWN_NODE_ID, version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+    for (const [label, extra, expected] of [
+      ["unknown model", { model: "gpt-5.5" }, /does not support that model/u],
+      ["unknown effort", { model: "grok-4.7", effort: "max" as const }, /does not accept that reasoning effort/u],
+      ["not served", { model: "grok-4.7", effort: "high" as const }, /does not serve that model/u],
+    ] as const) {
+      const reply = await handler.handleManagedMessage({
+        type: "agent.spawn.managed", requestId: `grok-${label}`, name: "grok-lane", kind: "codex", paidKey: "grok",
+        workingDirectory: WORKING_DIRECTORY, parentAgentId: null, placement, ...extra,
+      }, { ...SPAWN_REQUESTER, admissionOwner: "operator", operator: true });
+      assert.ok(reply.type === "agent.spawn.placement" && reply.status === "reusable", label);
+      assert.match(reply.message ?? "", expected, label);
+      assert.doesNotMatch(reply.message ?? "", /paid key|paid codex/iu, `${label}: ${reply.message ?? ""}`);
+    }
+  } finally { pool.close(); }
+});
+
 const CLOSING_SESSION = "0d64dda8-17ab-4b62-85d7-726fb7ad7261";
 
 /** The real auto-close over the real store, told of one DONE; the feed, the pane close and the parent's prompt are the far side. */
