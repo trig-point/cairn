@@ -19,6 +19,7 @@ export type CrewNoticeResult = Readonly<{
   directed: boolean;
   unknown: boolean;
   unread: boolean;
+  missingCrew?: string | undefined;
 }>;
 
 type Feed = Parameters<typeof directorNoticeTarget>[0] & Pick<FeedConsumer, "absenceProvenFor" | "parentRefAbsent" | "parentRosterUnread" | "availability">;
@@ -32,7 +33,7 @@ function noticeSource(roster: Roster, subject: CrewNoticeSubject): Readonly<{ in
   return { index: matches.length === 1 && !ambiguous ? matches[0] : undefined, ambiguous };
 }
 
-type ProjectCrew = Readonly<{ kind: "found"; index: number | undefined; directed: boolean } | { kind: "none" | "unread" }>;
+type ProjectCrew = Readonly<{ kind: "found"; index: number | undefined; directed: boolean; name: string } | { kind: "none" | "unread" }>;
 type ProjectEntry = Readonly<{ item: ReturnType<TrackedWorkStore["listItems"]>[number]; evidence: ReturnType<typeof loadItemEvidence> }>;
 
 function projectCandidate(agents: readonly ListedAgent[], store: TrackedWorkStore, { item, evidence }: ProjectEntry,
@@ -42,13 +43,13 @@ function projectCandidate(agents: readonly ListedAgent[], store: TrackedWorkStor
   if (name === undefined) return undefined;
   const matches = agents.flatMap((agent, index) => agent.herdrName === name ? [index] : []);
   const index = matches.length === 1 && roleOf(agents[matches[0]!]!) === "orchestrator" ? matches[0] : undefined;
-  return { kind: "found", index, directed: directedProject(store, item, evidence, name, crews, {}) };
+  return { kind: "found", index, name, directed: directedProject(store, item, evidence, name, crews, {}) };
 }
 
 function projectCrew(agents: readonly ListedAgent[], store: TrackedWorkStore, tickets: readonly string[], crews: readonly string[]): ProjectCrew {
   const items = store.listItems().filter(item => item.abandonment === null).map(item => ({ item, evidence: loadItemEvidence(store, item) }));
-  if (items.some(({ evidence }) => confirmedMembers(evidence) === null && newestConfirmed(evidence.project)?.outcome !== "absent"
-    && newestConfirmed(evidence.membership)?.outcome !== "absent")) return { kind: "unread" };
+  const unread = items.some(({ evidence }) => confirmedMembers(evidence) === null && newestConfirmed(evidence.project)?.outcome !== "absent"
+    && newestConfirmed(evidence.membership)?.outcome !== "absent");
   const issueOf = ticketIndex(items), names = [...new Set(items.flatMap(({ item }) => item.orchestratorName === undefined ? [] : [item.orchestratorName]))];
   for (const ticket of tickets) {
     const issue = issueOf(ticket);
@@ -58,22 +59,23 @@ function projectCrew(agents: readonly ListedAgent[], store: TrackedWorkStore, ti
       if (found !== undefined) return found;
     }
   }
-  return { kind: "none" };
+  return { kind: unread ? "unread" : "none" };
 }
 
 function rosterUnread(feed: Feed, subject: CrewNoticeSubject, source: ReturnType<typeof noticeSource>,
   walk: ReturnType<typeof parentWalk> | undefined, agentIndex: number | undefined): boolean {
   if (agentIndex !== undefined) return false;
+  if (source.index !== undefined) return walk?.end === "unknown" || walk?.end === "circle";
+  if (subject.name === undefined && subject.agentId === undefined) return false;
+  if (subject.node !== undefined) return !feed.absenceProvenFor(subject.node);
   const machines = feed.availability();
-  return walk?.end === "unknown" || walk?.end === "circle" ||
-    (source.index === undefined && subject.node !== undefined && !feed.absenceProvenFor(subject.node)) ||
-    machines.size === 0 || [...machines.keys()].some(node => !feed.absenceProvenFor(node));
+  return machines.size === 0 || [...machines.keys()].some(node => !feed.absenceProvenFor(node));
 }
 
-function projectForNotice(agents: readonly ListedAgent[], subject: CrewNoticeSubject, source: ReturnType<typeof noticeSource>,
-  store: TrackedWorkStore | undefined, crews: readonly string[], agentIndex: number | undefined, missingRoster: boolean): ProjectCrew {
+function projectForNotice(agents: readonly ListedAgent[], subject: CrewNoticeSubject,
+  store: TrackedWorkStore | undefined, crews: readonly string[], agentIndex: number | undefined): ProjectCrew {
   const tickets = subject.tickets ?? (subject.ticket === undefined ? [] : [subject.ticket]);
-  if (tickets.length === 0 || agentIndex !== undefined || source.ambiguous || missingRoster) return { kind: "none" };
+  if (tickets.length === 0 || agentIndex !== undefined) return { kind: "none" };
   return store === undefined ? { kind: "unread" } : projectCrew(agents, store, tickets, crews);
 }
 
@@ -96,14 +98,15 @@ export function crewNoticeTargets(feed: Feed, subject: CrewNoticeSubject, readDi
     unread = true;
   }
   const missingRoster = rosterUnread(feed, subject, source, walk, agentIndex);
-  const project = projectForNotice(agents, subject, source, store, crews, agentIndex, missingRoster);
+  const project = projectForNotice(agents, subject, store, crews, agentIndex);
   const crewIndex = agentIndex ?? (project.kind === "found" ? project.index : undefined);
   const row = crewIndex === undefined ? undefined : roster[crewIndex];
   const crew = row?.message.sessionId == null ? undefined : { nodeId: row.nodeId, sessionId: row.message.sessionId, occurrenceId: row.message.occurrenceId };
   const unknown = agentIndex === undefined && project.kind !== "found";
-  if (unread || missingRoster || source.ambiguous || project.kind === "unread") return { crew, directed: false, unknown, unread: true };
+  const missingCrew = project.kind === "found" && crew === undefined ? project.name : undefined;
+  if (unread || (project.kind !== "found" && (missingRoster || source.ambiguous || project.kind === "unread"))) return { crew, directed: false, unknown, unread: true, missingCrew };
   const directed = project.kind === "found" ? project.directed : agentIndex !== undefined && isDirectedCrew([agents[agentIndex]!], [0], crews);
-  return { crew, director: unknown || directed ? director : undefined, directed, unknown, unread: false };
+  return { crew, director: unknown || directed ? director : undefined, directed, unknown, unread: false, missingCrew };
 }
 
 export function sendDecisionStartNotice(parent: Exclude<SpawnParentResolution, { kind: "refused" }>, source: StartSource | undefined,
@@ -128,5 +131,6 @@ export function sendDecisionStartNotice(parent: Exclude<SpawnParentResolution, {
     });
   }
   if (targets.crew === undefined && targets.director === undefined) diagnostics(`Decision start notice for ${key} not sent: ${targets.unread ? "crew information unreadable" : !targets.unknown && !targets.directed ? "foreign crew unavailable" : "no receiver available"}`);
+  else if (targets.missingCrew !== undefined && targets.director !== undefined) diagnostics(`Decision start notice for ${key} not sent to crew: receiver unavailable`);
   else if (targets.directed && targets.director === undefined) diagnostics(`Decision start notice for ${key} not sent to director: receiver unavailable`);
 }

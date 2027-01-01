@@ -108,8 +108,8 @@ void test("director notices batch linked tickets and rearm only after confirmed 
 void test("unbuilt decisions reach the writer's crew and only its director", async context => {
   const folder = mkdtempSync(join(tmpdir(), "decision-crew-"));
   context.after(() => rmSync(folder, { recursive: true, force: true }));
-  const source = new ScriptedFeedSource("node-crew"), manager = new ScriptedFeedSource("node-director");
-  const feed = new FeedConsumer([source, manager], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const source = new ScriptedFeedSource("node-crew"), manager = new ScriptedFeedSource("node-director"), away = new ScriptedFeedSource("node-away");
+  const feed = new FeedConsumer([source, manager, away], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
   const crew = rawAgent("crew", { name: "crew-one", role: "orchestrator", agent_status: "idle" });
   const lane = rawAgent("lane", { name: "writer", role: "lane", parent_agent_id: crew.terminal_id });
   const director = rawAgent("director", { name: "director", role: "director", agent_status: "idle" });
@@ -138,16 +138,26 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
   const sharedPlan = { repository: "sample/project", changeId: "change" };
   const reader = { readDecisionTicketStates: (keys: readonly string[]) => Promise.resolve({ reads: new Map(keys.map(key => [key, { kind: "read", state: "canceled" }])) }) };
   try {
-    source.open(1); manager.open(1); manager.emit(agentList([director]));
+    source.open(1); manager.open(1); manager.emit(agentList([director])); away.open(1); away.emit(agentList([]));
+    let awayGeneration = 1;
     const scenarios = [
       { name: "directed", crews: ["crew-one"], expected: ["session-crew", "session-director"] },
       { name: "foreign", crews: [], expected: ["session-crew"] },
+      { name: "foreign writer with another machine away", crews: [], expected: ["session-crew"], thirdAway: true },
+      { name: "unparented foreign writer with another machine away", crews: [], expected: ["session-crew"], unparented: true, thirdAway: true },
+      { name: "read foreign project beside unread project", crews: [], expected: ["session-crew"], gone: true, unreadMembership: true, knownProject: true },
+      { name: "read directed project beside unread project", crews: ["crew-one"], expected: ["session-crew", "session-director"], gone: true, unreadMembership: true, knownProject: true },
+      { name: "directed offline crew with another machine away", crews: ["crew-one"], expected: ["session-director"], gone: true, offline: true, thirdAway: true, returnCrew: true },
       { name: "listed writer without orchestrator", crews: [], expected: ["session-crew"], unparented: true },
       { name: "same names on another machine", crews: ["crew-one"], expected: ["session-crew", "session-director"], duplicateMachine: true },
-      { name: "same writer name on one machine", crews: [], expected: [], duplicateWriter: true },
+      { name: "same writer name on one machine", crews: [], expected: ["session-crew"], duplicateWriter: true },
+      { name: "ambiguous writer and no named project", crews: [], expected: [], duplicateWriter: true, noNamedProject: true },
       { name: "writer roster missing", crews: [], expected: [], missingRoster: true },
-      { name: "parent links unreadable", crews: [], expected: [], unreadParent: true },
-      { name: "parent roster unreadable with a saved link", crews: [], expected: [], unreadParentWithLink: true },
+      { name: "writer roster missing with directed project", crews: ["crew-one"], expected: ["session-director"], missingRoster: true, knownProject: true },
+      { name: "writer roster missing with foreign project", crews: [], expected: [], missingRoster: true, knownProject: true },
+      { name: "parent links unreadable", crews: [], expected: ["session-crew"], unreadParent: true },
+      { name: "parent roster unreadable with a saved link", crews: [], expected: ["session-crew"], unreadParentWithLink: true },
+      { name: "parent unreadable and no named project", crews: [], expected: [], unreadParent: true, noNamedProject: true },
       { name: "tracked store unreadable", crews: [], expected: [], gone: true, missingStore: true },
       { name: "several crews share a repository", crews: ["crew-one"], expected: ["session-director"], gone: true, shared: true, twoCrews: true, unknown: true },
       { name: "abandoned project", crews: [], expected: ["session-director"], gone: true, abandoned: true, unknown: true },
@@ -161,7 +171,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
       { name: "gone writer, unreadable crews", crews: ["crew-one"], expected: ["session-crew"], gone: true, unread: true },
       { name: "gone writer, project without crew", crews: ["crew-one"], expected: ["session-director"], gone: true, unnamed: true, unknown: true },
       { name: "unknown writer", crews: [], expected: ["session-director"], unknown: true },
-      { name: "duplicate crew", crews: ["crew-one"], expected: [], duplicate: true },
+      { name: "duplicate crew", crews: ["crew-one"], expected: [], duplicate: true, noNamedProject: true },
       { name: "unreadable crews", crews: ["crew-one"], expected: ["session-crew"], unread: true },
       { name: "project membership unreadable", crews: [], expected: [], gone: true, unreadMembership: true },
       { name: "project membership confirmed absent", crews: [], expected: ["session-director"], gone: true, membershipAbsent: true, unknown: true },
@@ -183,7 +193,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
       if ("earlier" in scenario) return ["FOX-2", "FOX-1"];
       if ("twoCrews" in scenario) return ["FOX-1", "FOX-2"];
       if ("unknown" in scenario && !("duplicate" in scenario) && !("unnamed" in scenario) && !("abandoned" in scenario) && !("membershipAbsent" in scenario)) return ["FOX-2"];
-      if ("missingRoster" in scenario || "missingStore" in scenario || "unreadMembership" in scenario) return ["FOX-2"];
+      if (("missingRoster" in scenario && !("knownProject" in scenario)) || "missingStore" in scenario || "noNamedProject" in scenario || ("unreadMembership" in scenario && !("knownProject" in scenario))) return ["FOX-2"];
       return ["FOX-1"];
     }
     function prepareScenario(scenario: typeof scenarios[number]): string | undefined {
@@ -198,7 +208,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
       }
       let unreadId: string | undefined;
       if ("unreadMembership" in scenario) {
-        const unreadProject = store.register({ projectRef: { connectionId: "tracker", externalId: "unread-project" }, words: "Other project", tier: "now", doneCheck: { kind: "merged-prs" } });
+        const unreadProject = store.register({ projectRef: { connectionId: "tracker", externalId: scenario.name }, words: "Other project", tier: "now", doneCheck: { kind: "merged-prs" } });
         assert.ok(unreadProject.kind === "registered"); unreadId = unreadProject.itemId;
       }
       if ("membershipAbsent" in scenario) {
@@ -207,6 +217,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
         assert.equal(store.commitRefresh(begun.ticket, { readAt: at, sourceChangedAt: null, outcome: "absent" }).kind, "accepted");
       }
       if ("missingRoster" in scenario) source.close("test feed lost");
+      if ("thirdAway" in scenario) away.close("test feed lost");
       return unreadId;
     }
     async function verifyScenario(scenario: typeof scenarios[number]) {
@@ -241,10 +252,14 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
       }
       if ("missingRoster" in scenario) {
         const database = new DatabaseSync(join(folder, scenario.name) + DESIGN_DECISION_NOTICES_SUFFIX);
-        try { assert.equal(database.prepare("SELECT count(*) AS total FROM notices").get()?.total, 0); } finally { database.close(); }
+        try { assert.equal(database.prepare("SELECT count(*) AS total FROM notices").get()?.total, scenario.expected.length); } finally { database.close(); }
         source.open(2); source.emit(agentList([crew, lane]));
         await poll();
-        assert.deepEqual(sent.map(notice => notice.sessionId), ["session-crew"]);
+        assert.deepEqual(sent.map(notice => notice.sessionId), [...scenario.expected, "session-crew"]);
+      }
+      if ("returnCrew" in scenario) {
+        source.emit(agentList([crew])); await poll();
+        assert.deepEqual(sent.map(notice => notice.sessionId), ["session-director", "session-crew"]);
       }
       if (unread) {
         assert.ok(errors.length > 0);
@@ -253,7 +268,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
         assert.deepEqual(sent.map(notice => notice.sessionId), ["session-crew", "session-director"]);
       }
       await poll();
-      assert.equal(sent.length, scenario.expected.length + ("unread" in scenario || "missingRoster" in scenario || scenario.name === "foreign" ? 1 : 0), scenario.name);
+      assert.equal(sent.length, scenario.expected.length + ("unread" in scenario || "missingRoster" in scenario || "returnCrew" in scenario || scenario.name === "foreign" ? 1 : 0), scenario.name);
       if ("offline" in scenario && scenario.crews.length === 0) {
         assert.equal(errors.filter(error => /not sent.*foreign/u.test(String(error))).length, 1);
         current = { ...entry, entry: { ...entry.entry, tickets: ["FOX-1", "FOX-2"] } };
@@ -261,6 +276,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
         assert.equal(errors.filter(error => /not sent.*foreign/u.test(String(error))).length, 2);
       }
       if (unreadId !== undefined) assert.equal(store.updateInputs(unreadId, store.item(unreadId)!.version, { abandoned: true }).kind, "updated");
+      if ("thirdAway" in scenario) { away.open(++awayGeneration); away.emit(agentList([])); }
     }
     for (const scenario of scenarios) await verifyScenario(scenario);
   } finally { feed.close(); store.close(); }

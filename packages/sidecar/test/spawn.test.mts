@@ -2026,8 +2026,8 @@ void test("long decision refusals keep both ways forward", async context => {
 });
 
 void test("decision start notices follow the starting crew and its tracked project", () => {
-  const source = new ScriptedFeedSource("node-crew"), manager = new ScriptedFeedSource("node-director");
-  const feed = new FeedConsumer([source, manager], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const source = new ScriptedFeedSource("node-crew"), manager = new ScriptedFeedSource("node-director"), away = new ScriptedFeedSource("node-away");
+  const feed = new FeedConsumer([source, manager, away], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
   const opened = openFastStore(":memory:");
   assert.equal(opened.kind, "opened");
   if (opened.kind !== "opened") return;
@@ -2056,8 +2056,9 @@ void test("decision start notices follow the starting crew and its tracked proje
   const designation = { ref: { kind: "session" as const, node: manager.nodeId, value: JSON.stringify(["claude", "session-director"]) },
     label: "director", updatedAt: at };
   try {
-    source.open(1); manager.open(1);
+    source.open(1); manager.open(1); away.open(1); away.emit(agentList([]));
     manager.emit(agentList([director]));
+    let awayGeneration = 1;
     const scenarios = [
       { name: "directed lane, refused", subject: "lane", directed: true, late: false, expected: ["session-crew", "session-director"] },
       { name: "foreign lane, late", subject: "lane", directed: false, late: true, expected: ["session-crew"] },
@@ -2065,6 +2066,12 @@ void test("decision start notices follow the starting crew and its tracked proje
       { name: "foreign orchestrator", subject: "crew", directed: false, late: false, expected: ["session-crew"] },
       { name: "web project directed", subject: "web", directed: true, late: false, expected: ["session-crew", "session-director"] },
       { name: "web project foreign", subject: "web", directed: false, late: true, expected: ["session-crew"] },
+      { name: "web foreign project with another machine away", subject: "web", directed: false, late: false, expected: ["session-crew"], thirdAway: true },
+      { name: "web directed project with another machine away", subject: "web", directed: true, late: false, expected: ["session-crew", "session-director"], thirdAway: true },
+      { name: "web directed offline crew with another machine away", subject: "web-missing", directed: true, late: false, expected: ["session-director"], thirdAway: true, missingCrew: true },
+      { name: "web without project and another machine away", subject: "web-untracked", directed: false, late: false, expected: ["session-director"], thirdAway: true, unknown: true },
+      { name: "named source absent with another machine away", subject: "gone-untracked", directed: false, late: false, expected: ["session-director"], thirdAway: true, unknown: true },
+      { name: "unscoped name with another machine away", subject: "unscoped", directed: false, late: false, expected: [], thirdAway: true, waiting: true },
       { name: "web project with unreadable list", subject: "web", directed: true, late: false, expected: ["session-crew"], unread: true },
       { name: "web project with offline foreign crew", subject: "web-missing", directed: false, late: false, expected: [], foreignOffline: true },
       { name: "web project with unlisted crew", subject: "web-missing", directed: true, late: false, expected: ["session-director"] },
@@ -2084,12 +2091,17 @@ void test("decision start notices follow the starting crew and its tracked proje
       if ("noReceiver" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
       if ("foreignOffline" in scenario) assert.ok(errors.some(error => /not sent.*foreign/u.test(String(error))), scenario.name);
       if ("missingStore" in scenario || "missingRoster" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
+      if ("waiting" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
       if ("missingRoster" in scenario) source.open(2);
+      if ("thirdAway" in scenario) { away.open(++awayGeneration); away.emit(agentList([])); }
+      if ("missingCrew" in scenario) assert.ok(errors.some(error => /not sent.*crew/u.test(String(error))), scenario.name);
     }
     function sourceForScenario(scenario: typeof scenarios[number]) {
       if (scenario.subject === "director") return { via: "command" as const, machine: manager.nodeId, agent: "director" };
       if (scenario.subject === "unknown" || scenario.subject === "gone" || scenario.subject === "lost")
         return { via: "command" as const, machine: source.nodeId, agent: "missing" };
+      if (scenario.subject === "gone-untracked") return { via: "command" as const, machine: source.nodeId, agent: "missing" };
+      if (scenario.subject === "unscoped") return { via: "command" as const, agent: "missing" };
       return undefined;
     }
     function verifyScenario(scenario: typeof scenarios[number]) {
@@ -2098,6 +2110,7 @@ void test("decision start notices follow the starting crew and its tracked proje
       source.emit(agentList([crew, lane, ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
       manager.emit(agentList("noReceiver" in scenario ? [] : [director]));
       if ("missingRoster" in scenario) source.close("test feed lost");
+      if ("thirdAway" in scenario) away.close("test feed lost");
       const writes: { sessionId: string; text: string }[] = [], errors: unknown[] = [];
       const recipients = (subject: Parameters<typeof crewNoticeTargets>[1]) => crewNoticeTargets(feed, subject, () => {
         if ("unreadDirector" in scenario) throw new Error("Director unreadable");
