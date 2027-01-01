@@ -14,3 +14,4 @@
 - 2026-12-28 | 3.6 | added | operator | The final name replaces the first one everywhere people see it.
 - 2027-01-01 | 3.7 | added | operator | The web app texts that name no command take the new name.
 - 2027-01-01 | 3.8 | added | operator | Host messages that name no command take the new name.
+- 2027-01-01 | 3.9 | added | review | Contract texts appear on pages; row 3.3 now covers messages that name a command.

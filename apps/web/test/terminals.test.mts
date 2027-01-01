@@ -144,7 +144,9 @@ void test("a machine without terminal support says to update Cairn there", () =>
 
 void test("a machine that has not said what it can do shows no update text and no usable button", () => {
   const unsaid = renderForm(feed({ actionCapabilities: [] }));
-  assert.ok(!unsaid.includes("Update Harborwall"));
+  const updateNotice = /Update .+ on .+/u;
+  assert.match("Update Cairn on m1", updateNotice);
+  assert.doesNotMatch(unsaid, updateNotice);
   assert.ok(submitOff(unsaid));
 });
 

@@ -29,12 +29,13 @@ Each task is one pull request and one Linear ticket, named at the start of the t
 
 - [x] 3.1 CAI-7480: The web app shows a new name: title, header, sign-in page, phone app
 - [ ] 3.2 CAI-7478: The commands harborwall and harw work on every computer, beside cairn
-- [ ] 3.3 CAI-7499: Messages and notifications in the web app and from the host say Harborwall
+- [ ] 3.3 CAI-7499: Messages and notifications in the web app and from the host that name a command say Harborwall
 - [ ] 3.4 CAI-7500: Output and help of the commands say Harborwall
 - [x] 3.5 CAI-7766: OPS (no PR): the final name, Harborwall, may be used in public
 - [x] 3.6 CAI-7803: The web app, the website and new GitHub apps say Harborwall
 - [x] 3.7 CAI-8239: The web app's texts that name no command say Harborwall
 - [ ] 3.8 CAI-8240: Messages and notifications from the host that name no command say Harborwall
+- [ ] 3.9 CAI-8248: The shared contract's texts that pages and notices show say Harborwall
 
 ## 4. Builds and new installs carry the new name
 
@@ -82,6 +83,7 @@ Each task is one pull request and one Linear ticket, named at the start of the t
     { "task": "3.6", "ticket": "CAI-7803", "noPr": null, "dependsOn": ["1.9", "3.1", "3.5"], "complexity": "standard", "gate": "mutation" },
     { "task": "3.7", "ticket": "CAI-8239", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "3.8", "ticket": "CAI-8240", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.9", "ticket": "CAI-8248", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "4.1", "ticket": "CAI-7479", "noPr": null, "dependsOn": ["1.5"], "complexity": "judgment", "gate": "mutation" },
     { "task": "4.2", "ticket": "CAI-7486", "noPr": null, "dependsOn": ["4.1"], "waitsFor": "Every computer of the fleet runs a release that finds a build under either file name.", "complexity": "standard", "gate": "mutation" },
     { "task": "4.3", "ticket": "CAI-7496", "noPr": null, "dependsOn": ["1.3", "1.4", "1.5"], "complexity": "judgment", "gate": "mutation" },

@@ -6,7 +6,7 @@
       "name": "Operator",
       "technology": "Browser and terminal",
       "description": "Watches and steers agents across the fleet from one browser page and the cairn command.",
-      "details": "The operator watches agents, types into sessions, starts new ones and approves machines that ask to join. Cairn setup offers this computer first and a web address for access from other devices. On this computer, cairn open signs the operator in with a one-time code. A first-setup permit printed in the terminal can set up a device key when Settings asks for one. With Cloudflare Access, the sidecar verifies the signed assertion and admits only the configured operator email. If that email is missing, /healthz reports an error.",
+      "details": "The operator watches agents, types into sessions, starts new ones and approves machines that ask to join. Harborwall's setup offers this computer first and a web address for access from other devices. On this computer, cairn open signs the operator in with a one-time code. A first-setup permit printed in the terminal can set up a device key when Settings asks for one. With Cloudflare Access, the sidecar verifies the signed assertion and admits only the configured operator email. If that email is missing, /healthz reports an error.",
       "parent": null,
       "pointers": [
         {
@@ -1241,7 +1241,7 @@
       "from": "operator",
       "to": "cli",
       "kind": "process",
-      "label": "Chooses where to use Cairn and runs cairn commands",
+      "label": "Chooses where to use Harborwall and runs cairn commands",
       "pointers": [
         {
           "path": "packages/cli/src/bin.ts",

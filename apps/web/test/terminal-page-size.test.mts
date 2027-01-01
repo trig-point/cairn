@@ -227,7 +227,8 @@ void test("a page that gets the focus sends its size once, and one without it se
 });
 
 void test("a terminal that cannot be attached says why, and loading says none of it", async () => {
-  const reasons = /Terminal is gone|still opening|is offline|Update Harborwall|Sign in again/u;
+  const reasons = /Terminal is gone|still opening|is offline|Update .+ on .+|Sign in again/u;
+  assert.match("Update Cairn on m1", reasons);
   const gone = await mountTerminalPage();
   await gone.getByRole("status").filter({ hasText: "Loading" }).waitFor();
   assert.equal(await gone.getByText(reasons).count(), 0);
