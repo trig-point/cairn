@@ -3847,8 +3847,8 @@
       "reason": "checkPrerequisites in checkSetupPrerequisites; createSetupCliResolver in checkPrerequisites; createSetupCommandRunner in checkSetupPrerequisites (2); createSetupCommandRunner in run; preflightLegacyCorpus in checkSetupPrerequisites; run in checkPrerequisites; run in runAgent; runResolvedAgentCli in runAgent; runToolPowerShell in checkPrerequisites (3)"
     },
     "packages/cli/src/setup-readiness-runtime.ts": {
-      "count": 19,
-      "reason": "capture in inspect (2); capture in openSsh; captureLoggedToolProcess in captureReadinessProgram; captureReadinessProgram in capture; captureReadinessProgram in createSetupReadinessRuntime; captureReadinessProgram in docker; createSetupCommandRunner in createWslHolderManager; createSetupCommandRunner in windowsHolder; createWindowsTaskServiceManager in createSetupReadinessRuntime; createWindowsTaskServiceManager in createWslHolderManager (2); createWindowsTaskServiceManager in windowsHolder; createWslHolderManager in windowsHolder; createWslHolderRuntime in windowsHolder; inspect in docker (3); legacyWindowsTaskDefinitions in holder"
+      "count": 20,
+      "reason": "capture in inspect (2); capture in openSsh; captureLoggedToolProcess in captureReadinessProgram; captureReadinessProgram in capture; captureReadinessProgram in createSetupReadinessRuntime; captureReadinessProgram in docker (2); createSetupCommandRunner in createWslHolderManager; createSetupCommandRunner in windowsHolder; createWindowsTaskServiceManager in createSetupReadinessRuntime; createWindowsTaskServiceManager in createWslHolderManager (2); createWindowsTaskServiceManager in windowsHolder; createWslHolderManager in windowsHolder; createWslHolderRuntime in windowsHolder; inspect in docker (3); legacyWindowsTaskDefinitions in holder"
     },
     "packages/cli/src/setup-readiness.ts": {
       "count": 6,

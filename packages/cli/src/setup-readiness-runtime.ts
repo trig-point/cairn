@@ -12,7 +12,7 @@ import type { SetupToolCheck, SetupToolContext } from "./setup-tool-spec.ts";
 import { SetupStepFailed } from "./setup-types.ts";
 import { createSetupCommandRunner } from "./setup-command-runner.ts";
 import { dockerGroupHint, findGatewayDocker, recordedGatewayContainerIds } from "./model-gateway-install.ts";
-import { wslDockerPermissionHint } from "./setup-prerequisites.ts";
+import { wslDockerPermissionHint, wslDockerPrerequisiteHint } from "./setup-prerequisites.ts";
 import { configuredGatewayDockerEndpoint, readGatewayDockerRecord } from "./gateway-docker-endpoint.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { withinGatewayReadiness } from "./model-gateway-dashboard.ts";
@@ -137,6 +137,8 @@ function localDockerAddress(address: string, windowsNative: boolean): boolean | 
   return target.protocol === "tcp:" && (target.hostname.toLowerCase() === "localhost" || (isIP(target.hostname) === 4 && target.hostname.startsWith("127.")) || target.hostname === "[::1]");
 }
 
+const DOCKER_CONTEXT = ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
+
 export function createSetupReadinessRuntime(context: SetupToolContext, createTaskManager: typeof createWindowsTaskServiceManager = createWindowsTaskServiceManager,
   gatewayEndpoint: () => string | undefined = () => configuredGatewayDockerEndpoint(context.environment),
   { captureProgram = captureReadinessProgram, clock = admissionClock }: { captureProgram?: typeof captureReadinessProgram; clock?: AdmissionClock } = {}): ReadinessRuntime {
@@ -150,7 +152,7 @@ export function createSetupReadinessRuntime(context: SetupToolContext, createTas
       const prefix = configured !== undefined ? ["--host", configured] : backend === "native" ? [] : ["--exec", "docker"];
       let unixSocket = false;
       if (configured === undefined) {
-        const endpoint = await capture(program, [...prefix, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]);
+        const endpoint = await capture(program, [...prefix, ...DOCKER_CONTEXT]);
         if (endpoint.exitCode !== 0) return dockerServerCheck(endpoint, backend);
         const address = endpoint.stdout.trim();
         unixSocket = address.startsWith("unix:///") && address.length > 8;
@@ -171,6 +173,14 @@ export function createSetupReadinessRuntime(context: SetupToolContext, createTas
           const located = await findGatewayDocker((program, args, _mode, signal) =>
             captureProgram({ ...context, signal: signal ?? context.signal }, program, args), ids, clock, context.signal);
           if (located.kind === "found") return await inspect(located.backend);
+          if (located.wsl === "unavailable") {
+            const probe = await withinGatewayReadiness(clock, clock.now() + WSL_HOLDER_START_MILLISECONDS,
+              signal => captureProgram({ ...context, signal }, "wsl.exe", ["--exec", "docker", ...DOCKER_CONTEXT]), false, context.signal);
+            const missing = wslDockerPrerequisiteHint({ code: probe.exitCode, output: `${probe.stdout}\n${probe.stderr}`, missing: probe.exitCode === 127 });
+            if (missing === undefined) return { state: "unknown" as const, reason: "Start Docker in WSL, then rerun setup" };
+          } else if (located.native === "unavailable") {
+            return { state: "unknown" as const, reason: "Cannot check native Docker server" };
+          }
         }
       }
       const native = await inspect("native", configured);

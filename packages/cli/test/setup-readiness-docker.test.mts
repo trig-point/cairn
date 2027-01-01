@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
-import test, { mock } from "node:test";
+import test, { after, mock } from "node:test";
 import type { ReadinessResult } from "../src/setup-readiness-spec.ts";
 import type { SetupToolContext } from "../src/setup-tool-spec.ts";
 
@@ -37,13 +37,15 @@ mock.module("../src/setup-tool-process.ts", { namedExports: {
     if (!wsl && fixture.fail === args[0]) return Promise.reject(new Error("fixture capture failed"));
     if (status === "missing" || status === "no-distro") return Promise.resolve(answer(wsl ? 1 : 127));
     if (status === "no-docker") return Promise.resolve(answer(127));
-    if (args[0] === "container") return Promise.resolve(answer(0, fixture.owns === (wsl ? "wsl" : "native") ? containerId : ""));
+    if (args[0] === "container") return Promise.resolve(answer(status === "stopped" ? 1 : 0, fixture.owns === (wsl ? "wsl" : "native") ? containerId : ""));
     return Promise.resolve(dockerAnswer(status, args, environment));
   },
 } });
-const { createSetupReadinessRuntime } = await import("../src/setup-readiness-runtime.ts");
+const { captureReadinessProgram, createSetupReadinessRuntime } = await import("../src/setup-readiness-runtime.ts");
 const { checkSetupReadiness, createSetupReadinessSteps } = await import("../src/setup-readiness.ts");
-const context: SetupToolContext = { platform: "win32", architecture: "x64", environment: { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME, SystemRoot: "C:\\Windows" }, signal: new AbortController().signal };
+const emptyHome = await mkdtemp(join(tmpdir(), "setup-readiness-empty-"));
+after(() => rm(emptyHome, { recursive: true, force: true }));
+const context: SetupToolContext = { platform: "win32", architecture: "x64", environment: { HOME: emptyHome, XDG_STATE_HOME: emptyHome, SystemRoot: "C:\\Windows" }, signal: new AbortController().signal };
 
 void test("Docker endpoint table covers all host/context combinations in native and WSL", { skip: process.platform === "win32" }, async (testContext) => {
   const hosts = [
@@ -111,8 +113,29 @@ void test("setup selects the Docker holding the recorded gateways and checks tha
   fixture.wsl = "malformed";
   assert.equal((await runtime.docker()).state, "unknown");
   delete fixture.owns;
-  fixture.wsl = "stopped";
+  fixture.wsl = "running";
   assert.equal((await runtime.docker()).backend, "native");
+  fixture.wsl = "stopped";
+  assert.deepEqual(await runtime.docker(), { state: "unknown", reason: "Start Docker in WSL, then rerun setup" });
+  assert.equal((await checkSetupReadiness("wsl-holder", context, runtime)).state, "unknown");
+  fixture.wsl = "no-docker";
+  assert.equal((await runtime.docker()).backend, "native");
+  const timedOut = createSetupReadinessRuntime({ ...context, environment }, undefined, undefined, {
+    captureProgram: async (local, program, args) => {
+      if (program === "wsl.exe" && args[2] === "context") {
+        await new Promise<void>(settle => local.signal.addEventListener("abort", () => settle(), { once: true }));
+        return answer(127);
+      }
+      return captureReadinessProgram(local, program, args);
+    },
+    clock: { now: () => 0, wait: () => assert.fail("Readiness does not poll"), schedule: expire => {
+      if (fixture.calls.at(-1) === "wsl:container") queueMicrotask(expire);
+      return () => undefined;
+    } },
+  });
+  fixture.calls.length = 0;
+  assert.equal((await timedOut.docker()).state, "unknown");
+  fixture.wsl = "running";
   fixture.owns = "wsl";
   fixture.calls.length = 0;
   for (const platform of ["darwin", "linux"] as const) {
@@ -127,8 +150,8 @@ void test("setup selects the Docker holding the recorded gateways and checks tha
   assert.deepEqual(fixture.calls, []);
   delete fixture.owns;
   fixture.fail = "container";
-  fixture.native = "stopped";
-  assert.equal((await runtime.docker()).state, "absent");
+  fixture.native = fixture.wsl = "stopped";
+  assert.equal((await runtime.docker()).state, "unknown");
   await rm(record);
   await mkdir(record);
   assert.equal((await runtime.docker()).state, "unknown");
