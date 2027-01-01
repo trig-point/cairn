@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { format, inspect } from "node:util";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, type CairnConfig } from "@cairn/contract/config";
+import { repairSeats } from "@cairn/connector/review-seat-login";
 import { BUILD_TOKENS_SUBJECT, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, ticketApproach, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { CredentialVault } from "../src/credential-vault.ts";
 import { readReadyOwners, type OwnerAccess } from "../src/github-access.ts";
@@ -21,6 +22,7 @@ import type { DescriptionReader } from "../src/tracked-work-ticket-requirements.
 import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type ReadCost, type TrackerDriver } from "../src/tracked-work-drivers.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
+import { designDecisionCompliance } from "../src/design-decision-compliance.ts";
 import { storedRepositoryNames } from "../src/repository-names.ts";
 import { readReviewTokens } from "../src/host-review-reads.ts";
 import { DIRECTOR_SWEEP_INTERVAL_MS, REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
@@ -122,7 +124,8 @@ void test("the director sweep waits for a pass before rearming and stopping", as
   assert.equal(clock.pending.filter(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS).length, 0);
 });
 
-function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota) {
+function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota,
+  decisionCompliance?: ReturnType<typeof designDecisionCompliance>) {
   const current = typeof source === "function" ? source : () => source;
   const calls: Call[] = [];
   const diagnostics: unknown[] = [];
@@ -136,10 +139,34 @@ function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source
     attachmentPageSize: 2,
     quota: quota ?? new LinearQuota(now),
   });
-  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota },
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota }, decisionCompliance,
     diagnostics: (message) => diagnostics.push(message) });
   return { refresher, driver, calls, diagnostics };
 }
+
+void test("a scheduled decision pre-read uses the poll share through the refresher", async () => {
+  const quota = new LinearQuota(() => NOW);
+  for (let count = 0; count < 250; count += 1) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  const store = openStore();
+  register(store);
+  const decision = { entry: { id: "decision", words: "Use the chosen route", covers: "route", proof: "fixture", node: "host",
+    receipt: { kind: "none" as const, reason: "fixture", conversation: "test" }, tickets: [], writtenAt: "date", saidAt: "date" }, check: { result: "found" as const } };
+  const compliance = designDecisionCompliance({ decisions: () => ({ kind: "read", decisions: [decision] }), cache: { get: () => undefined, put: () => true },
+    inventory: () => ({ seats: repairSeats.filter((seat) => seat.kind === "claude" || seat.kind === "codex"), multipleCompanies: true, login: { kind: "own" } }),
+    diagnostics: () => {}, run: ({ seat }) => Promise.resolve({ exitCode: 0, text: "[]", observedModel: seat.model }) });
+  const source: Source = { issues: [issue("issue-17", "started", { identifier: "FAKE-17" })], respond: (call) => call.name === "TicketByKey"
+    ? { data: { issue: { id: "issue-17", identifier: "FAKE-17", previousIdentifiers: [], title: "A ticket", description: "Use the chosen route",
+      updatedAt: NOW.toISOString(), trashed: null, state: { name: "Doing", type: "started" }, project: null } } } : undefined };
+  const run = linearRefresher(store, source, steppedSchedule().schedule, () => NOW, quota, compliance);
+  await run.refresher.start();
+  await run.refresher.idle();
+  assert.equal(run.calls.filter(({ name }) => name === "TicketByKey").length, 1);
+  await run.refresher.stop();
+});
 
 const membershipOf = (store: TrackedWorkStore, ref = projectRef()) => store.readObservation(ref, { role: "membership" });
 
@@ -1962,7 +1989,7 @@ const planOf = (run: ReturnType<typeof mergeSetup>, rows: Parameters<typeof task
 /** Takes a sweep's requests from the shared Linear hour, each at 2,000 points, and fails once the hour refuses one. */
 function spendLinear(quota: LinearQuota, requests: number): void {
   for (let request = 0; request < requests; request += 1) {
-    const admitted = quota.admit(true);
+    const admitted = quota.admit("poll");
     assert.ok("spend" in admitted, JSON.stringify(admitted));
     quota.settle(admitted.spend, 2_000);
   }
@@ -5002,12 +5029,14 @@ void test("a round over three projects with nothing changed reads the labels and
   const source: Source = { issues: [issue("a")], teamStates: { team: ["state-backlog"] } };
   await linearRefresher(store, source).refresher.start();
   const quota = new LinearQuota(() => NOW);
+  const single = quota.admit("single"); assert.ok("spend" in single);
+  quota.settle(single.spend, 7);
   const { refresher, calls, diagnostics } = linearRefresher(store, source, undefined, undefined, quota);
   await refresher.start();
   const asked = (name: string) => calls.filter((call) => call.name === name).length;
   assert.deepEqual([asked("ProjectIssues"), asked("ClassLabels"), asked("WorkspaceStates"), asked("IssueDetails")], [3, 1, 1, 0]);
   // Three project pages at 442 points; the labels, the states and three blocker batches at 100.
-  assert.ok(diagnostics.includes("Tracked work: Linear used 8 requests for polls (1826 points) and 0 for single reads and writes (0 points) in the last hour."), inspect(diagnostics));
+  assert.ok(diagnostics.includes("Tracked work: Linear used 8 requests for polls (1826 points) and 1 for single reads and writes (7 points) in the last hour."), inspect(diagnostics));
 });
 
 void test("sixty finished tickets due for their links make three link requests", async () => {
