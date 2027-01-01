@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
-import { agentInboxRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage, type DirectorInboxResultMessage } from "@cairn/contract";
+import { agentInboxRequestSchema, directorInboxRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage, type DirectorInboxResultMessage } from "@cairn/contract";
 import { createPaneCheck, type PaneCheck } from "@cairn/host-service/plane-client";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { resolveConfigFilePath } from "@cairn/contract/config";
@@ -259,7 +259,7 @@ void test("a timed-out parent lookup is retried before posting", { timeout }, as
   assert.equal(checks, 2);
   assert.equal(reads, 2);
   assert.equal(answers, 2);
-  assert.equal(host.received.filter(message => message.type === "director.inbox.request").length, 1);
+  assert.equal(host.received.filter(message => message.type === directorInboxRequestSchema.shape.type.value).length, 1);
 });
 
 void test("the director deadline stops retries without sending a post", { timeout }, async context => {
@@ -300,7 +300,7 @@ void test("the director deadline stops retries without sending a post", { timeou
   assert.equal(checks, 2);
   assert.match(stderr, /cairn director: Timed out waiting for the host/u);
   assert.partialDeepStrictEqual(JSON.parse(stdout), { ok: false, code: "host-unreachable", message: "Timed out waiting for the host" });
-  assert.equal(host.received.filter(message => message.type === "director.inbox.request").length, 0);
+  assert.equal(host.received.filter(message => message.type === directorInboxRequestSchema.shape.type.value).length, 0);
 });
 
 void test("missing config and a closed host have different exit codes", { timeout }, async context => {
