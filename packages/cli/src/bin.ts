@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { GATEWAY_PREPARE_CANCEL, GATEWAY_PREPARE_COMMAND } from "@cairn/contract/protocol";
 import { armReportWatchdog } from "./agent-report-budget.ts";
 
 const started = performance.now();
@@ -20,6 +21,18 @@ async function startAgentReport(): Promise<never> {
 if (isEntryPoint) {
   const command = process.argv[2];
   if (command === "agent" && process.argv[3] === "report") await startAgentReport();
+  else if (command === GATEWAY_PREPARE_COMMAND) {
+    // Keep the IPC listener installed while the prepare dependencies load.
+    const stop = new AbortController();
+    const incoming = Promise.withResolvers<unknown>();
+    process.on("message", message => {
+      if (message === GATEWAY_PREPARE_CANCEL) stop.abort();
+      else incoming.resolve(message);
+    });
+    process.once("disconnect", () => stop.abort());
+    const { serveGatewayPrepare } = await import("./gateway-move-prepare.ts");
+    await serveGatewayPrepare(incoming.promise, stop.signal);
+  }
   else if (command === "codex-gateway-check") {
     const { checkCodexGateway } = await import("@cairn/connector/codex-gateway-check");
     process.exitCode = await checkCodexGateway(process.argv[3]);

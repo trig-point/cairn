@@ -559,7 +559,7 @@ function leftBehind(run: ProgramRun, entries: Entries): string[] {
   const here = own?.role === "host" ? old : entries.findLast(({ role, outcome }) => role === "host" && outcome === "done")?.machine;
   const mayStillSay = (machine: string, effect: string, word: string) => machine === here ? [] : [`The record on ${machine} may still say ${word}. ${effect} The next move corrects that.`];
   const cannotStart = "It can't start then.";
-  if (own?.outcome === "done") return run.steps.some(({ name, state }) => name === "done" && state === "finished") ? [] : [...mayStillSay(next, "It runs with that.", "started"), ...mayStillSay(old, cannotStart, "open")];
+  if (own?.outcome === "done") return run.steps.some(({ name, state }) => name === "done" && state === "finished") ? [] : [...mayStillSay(next, "It runs with that.", "started"), ...mayStillSay(old, cannotStart, "open or started")];
   const correctOld = old === here ? "" : `If host-record.json on ${old} still says open, change it to went-back and remove receiverKey from that entry. `;
   return [
     ...run.direction === "back" && !canStillStartASide(run) ? [] : [`${correctOld}Check that ${next} doesn't run, then start ${old} if it isn't running.`],

@@ -88,10 +88,10 @@ If you updated by hand after the last update by the update tool, this page does 
 **Restoring puts back Cairn's settings, stores, tasks and release from before the update.** The corpus stays
 as it is.
 
-If Windows restarted, sign in and let automatic recovery finish. The runner repeats interrupted
-preparation while time remains. If the update stopped Cairn before installation began, the runner
-starts the old tasks. If it broke off during or after installation, the runner restores the saved
-state and checks the old release. Its receipt says what happened.
+If Windows restarted, sign in and let automatic recovery finish. The runner can repeat interrupted
+preparation, stop, save, installation or startup when the full step fits. If it cannot repeat, it
+starts the old tasks before installation, or restores the saved state and checks the old release
+after installation begins. Its receipt says what happened.
 
 No update task may be `Running`. An update can wait up to 62 minutes for a review judge. Let the
 update finish before stopping the tunnel or starting the restore:

@@ -2,9 +2,9 @@ import { isDeepStrictEqual } from "node:util";
 import { loadConfig, resolveFleetStatePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { systemRetryClock } from "@cairn/contract/connect-retry";
 import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
-import { isSameMove, readHostStanding, readRecordEntries, readRunningMove, UnreadableHostFile } from "@cairn/contract/host-record";
-import { heardRemoteMoveProgram, journalMatchesMove, moveProgramReportSchema, programRunSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
-import { isMoveReplaced, moveAnswerMessageSchema, movePlanDigest, permitsGatewayStep, readHostMove, readMoveAnswer, readMoveMachines,
+import { gatewayMoveSourceMachine, isSameMove, readHostStanding, readRecordEntries, readRunningMove, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
+import { heardRemoteMoveProgram, journalMatchesMove, moveProgramReportSchema, programRunSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN, saveReceivedMoveEnd, type ProgramRun } from "@cairn/contract/program-run";
+import { isGatewayPrepare, isMoveReplaced, moveAnswerMessageSchema, movePlanDigest, permitsGatewayStep, readHostMove, readMoveAnswer, readMoveMachines,
   readMoveQuestion, readMoveYes, readSavedMoveView, saveMoveAnswer, writeHostMove, type GatewayStepCall, type MoveQuestion } from "@cairn/contract/host-move";
 import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 import { machineSecretHash, RevocableMachineRegistry } from "./connector-uplink/registry.ts";
@@ -118,11 +118,21 @@ async function stepIsCurrent({ request, action }: GatewayStepCall, nodeId: strin
   if (request.phase === "went-back") return journal.run.direction === "back" && journal.run.recordAt === request.recordAt;
   if (goingBack && action !== "cancel") return false;
   if (request.phase !== "pre-open") return journal.run.recordAt === request.recordAt;
-  const [view, yes, shown] = await Promise.all([readSavedMoveView(environment), readMoveYes(environment), readHostMove(environment)]);
   const previous = entries.findLast(entry => entry.role === "gateways");
-  return request.number === (previous?.number ?? 0) + 1
-    && view?.accepted === true && view.runId === journal.run.id && view.at === request.recordAt && yes?.at === view.at
-    && Date.parse(view.at) >= Date.parse(journal.run.startedAt)
+  if (request.number !== (previous?.number ?? 0) + 1) return false;
+  return preOpenStepIsCurrent(request, action, journal.run, entries, goingBack, environment);
+}
+
+async function preOpenStepIsCurrent(request: GatewayStepCall["request"], action: GatewayStepCall["action"],
+  run: ProgramRun, entries: readonly HostRecordEntry[], goingBack: boolean, environment: ConfigEnvironment): Promise<boolean> {
+  if (isGatewayPrepare(request.step)) {
+    const pair = run.gatewayPair;
+    return (action === "cancel" || !goingBack) && request.recordAt === run.startedAt && pair?.old === request.old && pair.destination === request.destination
+      && await gatewayMoveSourceMachine(entries, environment) === pair.old;
+  }
+  const [view, yes, shown] = await Promise.all([readSavedMoveView(environment), readMoveYes(environment), readHostMove(environment)]);
+  return view?.accepted === true && view.runId === run.id && view.at === request.recordAt && yes?.at === view.at
+    && Date.parse(view.at) >= Date.parse(run.startedAt)
     && view.plan.role === "gateways" && view.plan.from.nodeId === request.old && view.plan.to.nodeId === request.destination
     && shown !== undefined && yes.digest === movePlanDigest(view.plan) && yes.digest === movePlanDigest(shown.plan);
 }
@@ -135,6 +145,12 @@ async function gatewayStepTurn(asked: MoveQuestion, nodeId: string, environment:
     const answer = moveAnswerMessageSchema.parse(JSON.parse(wire));
     if (answer.question !== question || (answer.stepResult === undefined && answer.failed === undefined)
       || (answer.stepResult?.status === "ready" && stepCall.action === "poll")) throw new Error("Invalid gateway step answer.");
+    const facts = answer.prepareFacts;
+    const expectsFacts = isGatewayPrepare(stepCall.request.step) && stepCall.action !== "cancel" && answer.stepResult?.status === "done";
+    if (expectsFacts !== (facts !== undefined)
+      || facts !== undefined && (facts.attempt !== stepCall.request.attempt || facts.facts.step !== stepCall.request.step)) {
+      throw new Error("Gateway prepare facts do not fit this step attempt.");
+    }
     if (answering.has(question)) throw new Error("The gateway step turn is already being answered.");
     answering.add(question);
     try {
@@ -216,6 +232,7 @@ export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeI
       async take(answer, stillAdmitted = () => true) {
         const parsed = moveAnswerMessageSchema.parse(JSON.parse(answer));
         if (parsed.question !== question) throw new Error("The answer is to another question.");
+        if (parsed.prepareFacts !== undefined) throw new Error("The question did not ask for prepare facts.");
         // A late answer must not replace the one to the question asked since.
         if ((await readMoveQuestion(environment))?.question !== question) return;
         if (!stillAdmitted()) throw new Error("The move sender is no longer admitted.");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
-import { classifyTransition, COUNTED_ROUND_RESULTS, REVIEW_COUNT_RESULTS, REVIEW_MISSING_LIMITS, pullRequestReview, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type ReviewRound, type RefreshScope, ticketApproach, type TicketApproach } from "../src/tracked-work.ts";
+import { classifyTransition, COUNTED_ROUND_RESULTS, REVIEW_COUNT_RESULTS, REVIEW_MISSING_LIMITS, pullRequestReview, repositoryWorkflowSchema, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type ReviewRound, type RefreshScope, ticketApproach, type TicketApproach } from "../src/tracked-work.ts";
 
 const ref = (externalId: string, connectionId = "linear-work") => ({ connectionId, externalId });
 const completion = { sourceChangedAt: "2026-12-05T10:00:00.000Z", sequence: 3, startedAt: "2026-12-05T10:01:00.000Z" };
@@ -12,6 +12,30 @@ const revisions = [
   { repositoryRef: ref("cairn", "github"), revision: "291b59b" },
   { repositoryRef: ref("tare", "github"), revision: "59dfba0" },
 ];
+
+void test("Repository workflow accepts ordered post-merge states and ignores other sections", () => {
+  const postMerge = { statuses: ["Awaiting deploy", "Awaiting proof"], onMerge: "Awaiting deploy", onDeploy: "Awaiting proof", onVerify: "Done" };
+  assert.equal(repositoryWorkflowSchema.safeParse({ version: 1, postMerge }).success, true);
+  assert.deepEqual(repositoryWorkflowSchema.parse({ version: 1, postMerge, verification: { any: "value" }, triggers: {} }), { version: 1, postMerge });
+  assert.deepEqual(repositoryWorkflowSchema.parse({ version: 1 }), { version: 1 });
+});
+
+void test("Repository workflow accepts a merge-only transition", () => {
+  assert.deepEqual(repositoryWorkflowSchema.safeParse({ version: 1, postMerge: { onMerge: "Done" } }).success, true);
+  assert.deepEqual(repositoryWorkflowSchema.parse({ version: 1, postMerge: { statuses: [], onMerge: "Done" } }),
+    { version: 1, postMerge: { statuses: [], onMerge: "Done" } });
+  assert.equal(repositoryWorkflowSchema.safeParse({ version: 1, postMerge: { onMerge: "Done", onDeploy: "Done" } }).success, true);
+  assert.equal(repositoryWorkflowSchema.safeParse({ version: 1, postMerge: { onMerge: "Done", onVerify: "Done" } }).success, true);
+});
+
+void test("Repository workflow rejects wrong versions and malformed post-merge settings", () => {
+  const postMerge = { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done" };
+  for (const value of [{ version: 2, postMerge }, { version: 1, postMerge: { ...postMerge, unknown: true } },
+    { version: 1, postMerge: { ...postMerge, statuses: [""] } }, { version: 1, postMerge: { ...postMerge, onMerge: 4 } },
+    { version: 1, postMerge: { ...postMerge, onDeploy: null } }, { version: 1, postMerge: { ...postMerge, onVerify: "" } }]) {
+    assert.equal(repositoryWorkflowSchema.safeParse(value).success, false);
+  }
+});
 
 void test("CAI-5369: equal scopes share one key whatever their key order or deploy revision order", () => {
   const reordered = { linkGeneration: 4, completion: { startedAt: completion.startedAt, sequence: 3, sourceChangedAt: completion.sourceChangedAt }, memberRef: { externalId: "ISSUE-1", connectionId: "linear-work" }, role: "merge" } as const;
@@ -122,13 +146,15 @@ void test("CAI-5369: both snapshot maps cover every role, with shared source lin
     merge: [{ repositoryRef: ref("cairn", "github"), state: "open" }, { repositoryRef: ref("cairn", "github"), state: "open" }],
     deploy: [{ targetKey: "host", coverage: [] }, { targetKey: "host", coverage: [] }],
     keel: [{ sections: [], tasks: [] }, { sections: [], tasks: [] }],
+    workflow: [{ version: 1 }, { version: 1 }],
+    "workflow-teams": [{ teams: [] }, { teams: [] }],
     "open-links": [{ links: [{ prRef }] }, { links: [{ prRef }] }],
     "pr-status": [prStatus, prStatus],
     reviews: [reviews, reviews],
     "review-tokens": [reviewTokens, reviewTokens],
     "build-tokens": [buildTokens, buildTokens],
   } as const;
-  const roles = ["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews", "review-tokens", "build-tokens"] as const;
+  const roles = ["project", "membership", "links", "merge", "deploy", "keel", "workflow", "workflow-teams", "open-links", "pr-status", "reviews", "review-tokens", "build-tokens"] as const;
   for (const [column, schemas] of [sourceSnapshotSchemas, storedSnapshotSchemas].entries()) {
     assert.deepEqual(Object.keys(schemas).sort(), [...roles].sort());
     for (const role of roles) {

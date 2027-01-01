@@ -150,7 +150,7 @@ export async function recordReceiverKey({ copies: { host, old, new: destination 
 /** The steps of one move in the order the record needs; the parts say what is moved. */
 export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): ProgramStep[] {
   const { copies, reference, entry, isOldGivenUp, prepare, isOldRunning, startOldAgain, move, start, forgetPlan } = parts;
-  const { host } = copies;
+  const { host, old, new: destination } = copies;
   const deferHostOutcome = reference.role === "host" && copies.new.deferHostOutcome;
   const checkGoingBack = async () => {
     if (await control?.decision() === "go-back") throw new Error(OPERATOR_GO_BACK_REASON);
@@ -193,12 +193,16 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
     }),
     async undo() {
       const back = await target("went-back");
-      if (await control?.decision() === "go-back") {
-        await askAll(parts, back);
-        for (const copy of once([copies.new, host, copies.old])) await follow(copy, back);
-        return;
+      const operatorBack = await control?.decision() === "go-back";
+      const asked = await askAll(parts, back, operatorBack || isAnyAhead ? undefined : destination);
+      if (operatorBack || reference.role === "gateways") {
+        for (const { machine } of once([destination, host, old])) {
+          const copy = asked.find((answer) => answer.machine === machine);
+          if (copy !== undefined) await follow(copy, back);
+        }
+      } else {
+        for (const copy of asked) await follow(copy, back);
       }
-      for (const copy of await askAll(parts, back, isAnyAhead ? undefined : copies.new)) await follow(copy, back);
     },
   };
 
@@ -256,7 +260,17 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
       undo: nothingToUndo,
       noWayBack: true,
     },
-    repeatable("started-new", async () => { await follow(copies.new, await target("started")); }),
+    repeatable("started-new", async () => {
+      const started = await target("started");
+      await follow(destination, started);
+      if (reference.role !== "gateways" || old.machine === host.machine || old.machine === destination.machine) return;
+      try {
+        await follow(old, started);
+      } catch (error) {
+        if (!(error instanceof MachineNotReached)) throw error;
+        parts.report(`Going on without ${old.machine}: ${error.message}`);
+      }
+    }),
     ...start,
     repeatable("done", async () => {
       const done = await target("done");
@@ -369,7 +383,9 @@ async function checkJournal(run: ProgramRun, parts: RoleMoveParts, operatorBack:
   const staysOff = run.direction === "back" && !strictBack ? copies.new : isPastStarted ? copies.old : undefined;
   // One that is known to be ahead may run by now, so its silence is no yes.
   const isKnownAhead = run.steps.some(({ ahead }) => ahead !== undefined && ahead.machine === staysOff?.machine);
-  const target = strictBack && own?.outcome === "open" ? entries.map((entry) => entry === own ? withOutcome(entry, "went-back") : entry) : entries;
+  // A gateway rollback can reach the destination before the host.
+  const closingBack = run.direction === "back" && (strictBack || reference.role === "gateways");
+  const target = closingBack && own?.outcome === "open" ? entries.map((entry) => entry === own ? withOutcome(entry, "went-back") : entry) : entries;
   await askAll(parts, target, isKnownAhead ? undefined : staysOff);
   return { wereAsked: true, recordAt };
 }

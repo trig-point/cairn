@@ -34,7 +34,7 @@ const leftBack = (old: string, next: string) => [`If host-record.json on ${old} 
   `The record on ${next} may still say open. It can't start then. The next move corrects that.`];
 const LEFT_BACK = leftBack("old", "new");
 const LEFT_DONE = ["The record on new may still say started. It runs with that. The next move corrects that.",
-  "The record on old may still say open. It can't start then. The next move corrects that."];
+  "The record on old may still say open or started. It can't start then. The next move corrects that."];
 const step = (name: string, state: ProgramRun["steps"][number]["state"], rest: Partial<ProgramRun["steps"][number]> = {}) => ({ name, state, at: at(60), reason: null, ...rest });
 
 /** A machine with an open run and its files. */

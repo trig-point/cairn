@@ -37,6 +37,7 @@ export type GatewayMoveContainer = Readonly<{
 
 export type GatewayMoveSource = Readonly<{
   engineId: string;
+  engineFreeBytes?: number;
   containers: readonly GatewayMoveContainer[];
   refusals: readonly GatewayMoveRefusal[];
 }>;

@@ -83,6 +83,18 @@ void test("CAI-6641: the header shows one line for each owner without access, ap
   assert.match(shown, /No access to acme on GitHub No access to example-org on GitHub Not read for this project PR other\/app#1 not read: rate-limited/u);
 });
 
+void test("the project view lists its workflow read problem", () => {
+  const problem = ".cairn/workflow.json not read: not valid JSON";
+  const missing = '.cairn/workflow.json: no status "Waiting" in any team';
+  const notes = projectNoteLines({ ...detail, workflow: { statuses: [], problems: [{ kind: "read", text: problem }, { kind: "status", text: missing }] } }, null);
+  assert.ok(notes.failedReads.includes(problem));
+  assert.ok(notes.notes.includes(missing));
+  assert.equal(notes.failedReads.includes(missing), false);
+  const access = projectNoteLines({ ...detail, noAccess: ["example"], workflow: { statuses: [], problems: [{ kind: "access", owner: "example", text: "no access" }] } }, null);
+  assert.deepEqual([access.noAccess, access.failedReads], [["No access to example on GitHub"], []]);
+  assert.equal(projectNoteLines({ ...detail, workflow: { statuses: [], problems: [] } }, null).failedReads.includes(problem), false);
+});
+
 void test("the header names only the recorded parts of who added the project and who set its orchestrator", () => {
   const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
   const director = { kind: "director", name: "example-director" } as const;

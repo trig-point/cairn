@@ -271,12 +271,13 @@ export async function archiveDamagedProgramRun(run: string, environment: ConfigE
 }
 
 /** Writes the journal of a new run with every step waiting. An open or unreadable run of the same kind refuses it. */
-export async function openProgramRun(request: Readonly<{ run: string; id: string; steps: readonly string[] }>, environment: ConfigEnvironment = process.env,
+export async function openProgramRun(request: Readonly<{ run: string; id: string; steps: readonly string[]; gatewayPair?: ProgramRun["gatewayPair"] }>, environment: ConfigEnvironment = process.env,
   operations?: ConfigWriteOperations): Promise<ProgramRun> {
   const current = await readProgramRun(request.run, environment);
   if (current.kind === "unreadable") throw new Error(`Can't read ${current.path}: ${current.cause}`);
   if (current.kind === "run" && current.run.end === null) throw new Error(`${current.run.id} is still running.`);
   const opened: ProgramRun = { version: 1, run: request.run, id: request.id, startedAt: new Date().toISOString(), direction: "forward", reason: null, end: null,
+    ...(request.gatewayPair === undefined ? {} : { gatewayPair: request.gatewayPair }),
     steps: request.steps.map((name) => ({ name, state: "waiting", at: null, reason: null })) };
   await saveProgramRun(opened, environment, operations);
   return opened;

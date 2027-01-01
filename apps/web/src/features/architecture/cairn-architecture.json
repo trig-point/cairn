@@ -410,7 +410,7 @@
       "name": "Host update runner",
       "technology": "Node.js, Task Scheduler",
       "description": "Updates the Windows host and rolls back on failure.",
-      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress and live time in the update journal outside the releases and stores. It repeats interrupted preparation within the remaining time. Before stopping services for a restore, it asks the saved target CLI whether the restore can begin. It keeps the minute task enabled while an update or sign-in restore is waiting to retry. Before stopping the host, it makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
+      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress and live time in the update journal outside the releases and stores. It repeats interrupted preparation, task stop, save, install and startup within their remaining time. Before stopping services for a restore, it asks the saved target CLI whether the restore can begin. It keeps the minute task enabled while an update or sign-in restore is waiting to retry. Before stopping the host, it makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
       "parent": "cairn",
       "pointers": [
         {
@@ -822,7 +822,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies and fenced app-agent events.",
-      "details": "Carries actions and feed. Scoped corpus search, get and list go only to the canonical host when its connector advertises section reads. Heartbeats prompt record confirmations. Connectors poll when control is down. The old sidecar can restart its move route. The new host confirms retries from its record. Authenticated turns grant, poll and cancel gateway steps. Live records drive gateway announcements. The pipe relays sealed data and approved pre-open Codex images. HPKE Base protects from passive eavesdropping. The host can inject items or swap receiver keys. Sender authentication is deferred.",
+      "details": "Carries actions, feed and scoped corpus reads to the canonical host. Heartbeats prompt record confirmations. Connectors poll when control is down. The old sidecar can restart its move route. The new host confirms retries from its record. Authenticated turns grant, poll and cancel gateway steps. Before yes, only the saved pair checks locally and returns bounded facts. Live records drive announcements. The pipe relays sealed data and approved pre-open Codex images. HPKE Base protects from passive eavesdropping. The host can swap keys or inject items. Sender authentication is deferred.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1852,7 +1852,7 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads open PRs, checks, branch rules and merge bases",
+      "label": "Reads PRs, checks, plans and repository workflows",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",
@@ -2006,7 +2006,7 @@
       "from": "sidecar-tracked-work",
       "to": "linear",
       "kind": "http",
-      "label": "Reads tickets, creates and deletes webhooks",
+      "label": "Reads tickets and team statuses, manages webhooks",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-linear.ts",
@@ -2121,7 +2121,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Confirm move records, gateway steps and reconnected restarts",
+      "label": "Confirm move records, prepare facts and gateway steps",
       "pointers": [
         {
           "path": "packages/connector/src/move-record-reporter.ts",
@@ -2130,6 +2130,19 @@
         {
           "path": "packages/sidecar/src/move-record-route.ts",
           "symbol": "export function createMoveRecordRoute("
+        }
+      ]
+    },
+    {
+      "id": "connector-starts-gateway-prepare",
+      "from": "connector-uplink",
+      "to": "cli",
+      "kind": "process",
+      "label": "Check gateway readiness and return bounded facts over IPC",
+      "pointers": [
+        {
+          "path": "packages/connector/src/gateway-prepare-child.ts",
+          "symbol": "export function runGatewayPrepareChild("
         }
       ]
     },

@@ -508,7 +508,7 @@ export class TrackedWorkStore {
     const item = this.item(itemId);
     if (item === undefined) return false;
     const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?");
-    for (const role of [evidenceRoleSchema.enum.project, evidenceRoleSchema.enum.membership, evidenceRoleSchema.enum.keel]) {
+    for (const role of [evidenceRoleSchema.enum.project, evidenceRoleSchema.enum.membership, evidenceRoleSchema.enum.keel, evidenceRoleSchema.enum.workflow, evidenceRoleSchema.enum["workflow-teams"]]) {
       if (drop.run(role, item.projectRef.connectionId, item.projectRef.externalId).changes === 0) continue;
       if (role !== evidenceRoleSchema.enum.keel) this.#membershipGeneration += 1;
       else this.#keelGenerations.set(refKey(item.projectRef), this.keelStamp(item.projectRef) + 1);

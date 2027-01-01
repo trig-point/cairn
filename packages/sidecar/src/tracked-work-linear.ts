@@ -75,7 +75,9 @@ const INITIATIVE_QUERY = `query InitiativeProjects($id: String!, $first: Int!, $
   initiative(id: $id) { id name projects(first: $first, after: $after, includeArchived: true, includeSubInitiatives: true) {
     nodes { id slugId archivedAt trashed status { type } } ${PAGE_INFO} } } }`;
 const WORKSPACE_STATES_QUERY = `query WorkspaceStates($after: String) {
-  workflowStates(first: ${MAX_PAGE_SIZE}, after: $after) { nodes { id team { id } } ${PAGE_INFO} } }`;
+  workflowStates(first: ${MAX_PAGE_SIZE}, after: $after) { nodes { id name team { id } } ${PAGE_INFO} } }`;
+const PROJECT_TEAMS_QUERY = `query ProjectWorkflowTeams($id: String!, $after: String) {
+  project(id: $id) { teams(first: ${MAX_PAGE_SIZE}, after: $after) { nodes { id name } ${PAGE_INFO} } } }`;
 const HISTORY_QUERY = `query IssueHistory($id: String!, $after: String) {
   issue(id: $id) { history(first: 50, after: $after) { ${HISTORY_PAGE} } } }`;
 const RELATIONS_QUERY = `query IssueBlockers($id: String!, $after: String) {
@@ -424,7 +426,7 @@ async function collectPages(readPage: (after: string | null) => Promise<unknown>
 export type RoundSharer = Readonly<{ openRound(): () => void }>;
 export const sharesRounds = <Driver extends object>(driver: Driver): driver is Driver & RoundSharer => "openRound" in driver;
 /** What a round holds. Only a list that was read in full is kept, so a failed read is asked again. */
-type Round = { open: number; classes?: ReadonlyMap<string, TicketClass>; teamOfState?: ReadonlyMap<string, string> };
+type Round = { open: number; classes?: ReadonlyMap<string, TicketClass>; teamOfState?: ReadonlyMap<string, Readonly<{ team: string; name: string }>> };
 
 export type LinearDriverOptions = Readonly<{
   connectionId: string;
@@ -508,6 +510,24 @@ export class LinearDriver implements TrackerDriver {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       const failed = { outcome: "failed", failure: reason, readAt: this.#readAt() } as const;
       return { project: project ?? failed, membership: failed, cost: costOf(opened), ...(project === undefined ? {} : canonical(projectUuid)) };
+    }
+  }
+
+  async readWorkflowTeams(projectId: string, signal: AbortSignal): Promise<Readonly<{ result: RefreshResult<"workflow-teams">; cost: ReadCost }>> {
+    let opened: Session | undefined;
+    try {
+      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null };
+      opened = session;
+      const teams = await collectPages(async (after) => {
+        const project = single(await this.#post(session, PROJECT_TEAMS_QUERY, { id: projectId, after }), "project", "Project");
+        if (project === MISSING) throw new RootMissing();
+        return project.teams;
+      });
+      const states = this.#round?.teamOfState ?? await this.#readStates(session);
+      return { result: { outcome: "read", snapshot: { teams: teams.map((team) => ({ id: text(team.id), name: text(team.name),
+        states: [...states.values()].filter((state) => state.team === team.id).map((state) => state.name) })) }, readAt: this.#readAt(), sourceChangedAt: null }, cost: costOf(session) };
+    } catch (error) {
+      return { result: { outcome: "failed", failure: signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error", readAt: this.#readAt() }, cost: costOf(opened) };
     }
   }
 
@@ -944,7 +964,7 @@ export class LinearDriver implements TrackerDriver {
   async #workspaceStates(session: Session, incremental: boolean): Promise<ReadonlySet<string>> {
     const review = Object.entries(this.#connection.reviewStates).filter(([, stateIds]) => stateIds.length > 0);
     if (!incremental && review.length === 0) return new Set();
-    const strayed = (teamOf: ReadonlyMap<string, string>) => review.some(([teamId, stateIds]) => stateIds.some((stateId) => teamOf.get(stateId) !== teamId));
+    const strayed = (teamOf: ReadonlyMap<string, Readonly<{ team: string; name: string }>>) => review.some(([teamId, stateIds]) => stateIds.some((stateId) => teamOf.get(stateId)?.team !== teamId));
     const held = this.#round?.teamOfState;
     // A held list may predate a review state, so only a fresh one may refuse the read.
     const teamOf = held !== undefined && !strayed(held) ? held : await this.#readStates(session);
@@ -952,9 +972,9 @@ export class LinearDriver implements TrackerDriver {
     return new Set(teamOf.keys());
   }
 
-  async #readStates(session: Session): Promise<ReadonlyMap<string, string>> {
+  async #readStates(session: Session): Promise<ReadonlyMap<string, Readonly<{ team: string; name: string }>>> {
     const states = await collectPages(async (after) => single(await this.#post(session, WORKSPACE_STATES_QUERY, { after }), "workflowStates", "WorkflowState"));
-    const teamOf = new Map(states.map((state) => [text(state.id), text(fields(state.team).id)]));
+    const teamOf = new Map(states.map((state) => [text(state.id), { team: text(fields(state.team).id), name: text(state.name) }]));
     if (this.#round !== null) this.#round.teamOfState = teamOf;
     return teamOf;
   }
