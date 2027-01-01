@@ -811,9 +811,9 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
 Cairn shows what you are confirming before asking for your device key.
 This applies to saving provider keys, changing agent document approval,
 lifting or taking back stops, switching start stops on or off, connecting
-or removing GitHub apps, and changing or ending design decisions. Returning from GitHub uses
-the confirmation you already gave. Keeping a design decision takes no
-device check.
+or removing GitHub apps, sending workflow changes to GitHub, and changing or
+ending design decisions. Returning from GitHub uses the confirmation you
+already gave. Keeping a design decision takes no device check.
 
 Local hosts use a key for their own page. On a host with a web address, its
 first key works at that host name 24 hours after registration. Until it

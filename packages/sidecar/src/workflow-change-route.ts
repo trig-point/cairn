@@ -115,7 +115,7 @@ export function createWorkflowChangeRoute({ origin, changes, presses, lookUp, di
     }, origin === undefined ? [] : [origin]);
     if (answer === undefined && !live()) return signIn(response);
     if (!personCheckCompleted(checked) || answer === undefined) {
-      return replyPress(response, { outcome: "refused", reason: "Confirm again to send." });
+      return replyPress(response, { outcome: "refused", reason: "message" in checked ? checked.message : "Confirm again to send." });
     }
     replyPress(response, answer);
   }

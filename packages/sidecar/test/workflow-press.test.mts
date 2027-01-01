@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test, { before, type TestContext } from "node:test";
 import {
   CHANGE_GITHUB_APP, GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER,
-  PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_PATH, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_WAIT_MS, PROTOCOL_VERSION_MAX,
+  PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_DAMAGED, PERSON_CHECK_FILE_NAME, PERSON_CHECK_PATH, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_WAIT_MS, PROTOCOL_VERSION_MAX,
   SEND_WORKFLOW_CHANGE, type AskOperation, type StoredWorkflowChange,
 } from "@cairn/contract";
 import {
@@ -96,9 +96,13 @@ async function host(context: TestContext, local = false, webPersonCheck = false)
   const hand = (next: StoredWorkflowChange) => changes.database()!.prepare(
     "INSERT INTO changes (id, owner, record) VALUES (?, 'owner', ?) ON CONFLICT(id) DO UPDATE SET record = excluded.record").run(next.id, JSON.stringify(next));
   hand(change);
-  const lookUp: LookUpWorkflowChange = (asked) => Promise.resolve(() => ({ outcome: "view", view: {
-    digest: `digest of ${asked.title}`, repositoryNumber: 9, commitMessage: asked.title,
-  } as never }));
+  const lookup = { wait: () => Promise.resolve() };
+  const lookUp: LookUpWorkflowChange = async asked => {
+    await lookup.wait();
+    return () => ({ outcome: "view", view: {
+      digest: `digest of ${asked.title}`, repositoryNumber: 9, commitMessage: asked.title,
+    } as never });
+  };
   const { played, dependencies } = github();
   const open = () => new WorkflowPresses({
     database: () => changes.database(), changes, lookUp, origin, dependencies, timeZone: "America/New_York",
@@ -113,6 +117,7 @@ async function host(context: TestContext, local = false, webPersonCheck = false)
   let presses = open();
   const config = sidecarConfig({ access: !local, authToken: VALID_TOKEN });
   const clock = { now: dependencies.now() };
+  const personCheckPath = join(directory, PERSON_CHECK_FILE_NAME);
   const route = () => createWorkflowChangeRoute({ origin, changes, presses, lookUp, diagnostics: message => { played.said.push(String(message)); } });
   let current = route();
   const workflowChanges: typeof current = (request, response, verifier) => current(request, response, verifier);
@@ -121,7 +126,7 @@ async function host(context: TestContext, local = false, webPersonCheck = false)
     ? await startLocalSignInTestSidecar(context, { workflowChanges }, { ...config, webBuildDirectory: directory })
     : await startHandshakeTestSidecar({ ...config, access: { ...config.access!, operatorEmail: OPERATOR } }, {
       accessKeySet: keySet, workflowChanges, ...(webPersonCheck ? { personWebOrigin: ALLOWED_ORIGIN,
-        localSignIns: { path: join(directory, "sign-ins.json"), personCheckPath: join(directory, "person-check.json"), now: () => clock.now } } : {}),
+        localSignIns: { path: join(directory, "sign-ins.json"), personCheckPath, now: () => clock.now } } : {}),
     });
   if (!local) context.after(() => closeTestSidecar(sidecar));
   const localPage = () => localPageCredentials(sidecar.address.port, VALID_TOKEN);
@@ -150,7 +155,7 @@ async function host(context: TestContext, local = false, webPersonCheck = false)
   const posted = () => asks.openDatabase()!.prepare("SELECT record FROM asks ORDER BY rowid").all()
     .map(row => JSON.parse(String(row.record)) as { id: string; title: string; body: string; status: string });
   const exchanges = () => played.calls.filter(key => key === "POST /login/oauth/access_token").length;
-  return { played, dependencies, changes, asks, hand, call, press, comeBack, records, posted, exchanges, seen, base, localPage, browserHeaders, clock, presses: () => presses,
+  return { played, dependencies, changes, asks, hand, call, press, comeBack, records, posted, exchanges, seen, base, localPage, browserHeaders, clock, lookup, personCheckPath, presses: () => presses,
     restart: () => { presses = open(); current = route(); presses.recover(); } };
 }
 
@@ -186,57 +191,67 @@ async function hostedConfirmation(context: TestContext) {
     const { outcome, reason } = JSON.parse(response.text) as { outcome: string; reason?: string };
     return reason === undefined ? { outcome } : { outcome, reason };
   };
-  const refuses = async (proof?: string, fields = pressFields) => {
-    assert.deepEqual(await send(proof, fields), confirmAgain);
-    assert.equal(begin.mock.callCount(), 0);
-    assert.equal(at.records().length, 0);
-    assert.deepEqual(at.played.calls, []);
-  };
-  return { at, begin, confirm, refuses, send };
+  return { at, begin, confirm, send };
 }
 
-void test("workflow send refuses a missing person confirmation", async context => {
-  const host = await hostedConfirmation(context);
-  await host.refuses();
+void test("workflow send refuses invalid person confirmation", async context => {
+  const cases: ReadonlyArray<readonly [string, (host: Awaited<ReturnType<typeof hostedConfirmation>>) => string | undefined | Promise<string>]> = [
+    ["missing proof", () => undefined],
+    ["expired proof", async ({ at, confirm }) => {
+      const proof = await confirm();
+      at.clock.now += PERSON_CHECK_CHALLENGE_MS;
+      return proof;
+    }],
+    ["missing user verification", ({ confirm }) => confirm(pressFields, SEND_WORKFLOW_CHANGE, false)],
+    ["malformed proof", () => "{"],
+    ["different action", ({ confirm }) => confirm(pressFields, CHANGE_GITHUB_APP)],
+    ["different change ID", ({ at, confirm }) => {
+      const other = { ...change, id: "change-2", branch: "agent/other" };
+      at.hand(other);
+      return confirm({ ...pressFields, id: other.id });
+    }],
+    ["different version", ({ confirm }) => confirm({ ...pressFields, version: change.version + 1 })],
+    ["different digest", ({ confirm }) => confirm({ ...pressFields, digest: "different digest" })],
+  ];
+  for (const [name, proof] of cases) {
+    await context.test(name, async row => {
+      const host = await hostedConfirmation(row);
+      assert.deepEqual(await host.send(await proof(host)), confirmAgain);
+      assert.equal(host.begin.mock.callCount(), 0);
+      assert.equal(host.at.records().length, 0);
+      assert.deepEqual(host.at.played.calls, []);
+    });
+  }
 });
 
-void test("workflow send refuses an expired person confirmation", async context => {
-  const host = await hostedConfirmation(context);
-  const proof = await host.confirm();
-  host.at.clock.now += PERSON_CHECK_CHALLENGE_MS;
-  await host.refuses(proof);
+void test("workflow send shows how to repair a damaged device key file", async context => {
+  const { at, begin, confirm, send } = await hostedConfirmation(context);
+  const proof = await confirm();
+  await writeFile(at.personCheckPath, "{");
+  assert.deepEqual(await send(proof), { outcome: "refused", reason: PERSON_CHECK_DAMAGED });
+  assert.equal(begin.mock.callCount(), 0);
+  assert.equal(at.records().length, 0);
 });
 
-void test("workflow send refuses a person confirmation without user verification", async context => {
-  const host = await hostedConfirmation(context);
-  await host.refuses(await host.confirm(pressFields, SEND_WORKFLOW_CHANGE, false));
-});
-
-void test("workflow send refuses a malformed person confirmation", async context => {
-  const host = await hostedConfirmation(context);
-  await host.refuses("{");
-});
-
-void test("workflow send refuses a person confirmation for a different action", async context => {
-  const host = await hostedConfirmation(context);
-  await host.refuses(await host.confirm(pressFields, CHANGE_GITHUB_APP));
-});
-
-void test("workflow send refuses a person confirmation for another change ID", async context => {
-  const host = await hostedConfirmation(context);
-  const other = { ...change, id: "change-2", branch: "agent/other" };
-  host.at.hand(other);
-  await host.refuses(await host.confirm({ ...pressFields, id: other.id }));
-});
-
-void test("workflow send refuses a person confirmation for another version", async context => {
-  const host = await hostedConfirmation(context);
-  await host.refuses(await host.confirm({ ...pressFields, version: change.version + 1 }));
-});
-
-void test("workflow send refuses a person confirmation for another digest", async context => {
-  const host = await hostedConfirmation(context);
-  await host.refuses(await host.confirm({ ...pressFields, digest: "different digest" }));
+void test("workflow send refuses confirmation that expires during the GitHub read", async context => {
+  const { at, begin, confirm, send } = await hostedConfirmation(context);
+  const proof = await confirm();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  context.after(() => release.resolve());
+  at.lookup.wait = () => {
+    entered.resolve();
+    return release.promise;
+  };
+  const sending = send(proof);
+  await Promise.race([entered.promise, sending.then(() => assert.fail("Send finished before the GitHub read"))]);
+  at.clock.now += PERSON_CHECK_CHALLENGE_MS;
+  release.resolve();
+  assert.deepEqual(await sending, confirmAgain);
+  assert.equal(begin.mock.callCount(), 1);
+  assert.equal(at.records().length, 0);
+  assert.equal(at.played.timers.size, 0);
+  assert.equal(at.posted().length, 0);
 });
 
 void test("workflow send begins once with a valid person confirmation", async context => {

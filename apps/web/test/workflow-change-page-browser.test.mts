@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   GITHUB_WEB_ORIGIN, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, PERSON_CHECK_PATH,
-  PERSON_CHECK_WEB_KEY_MISSING, SEND_WORKFLOW_CHANGE, personCheckContent,
+  PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_WEB_KEY_MISSING, SEND_WORKFLOW_CHANGE, personCheckContent,
 } from "@cairn/contract";
 import { createHash } from "node:crypto";
 import { WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH, WORKFLOW_CHANGE_RETURN_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH } from "@cairn/contract/workflow-change-view";
@@ -146,6 +146,27 @@ void test("a load and a reload send nothing, Send posts the shown digest once, a
   await confirm.getByRole("button", { name: "Discard" }).click();
   await page.getByRole("heading", { name: "Workflow changes" }).waitFor();
   assert.deepEqual(posts, [press, { path: WORKFLOW_CHANGE_DISCARD_API_PATH, body: { id: listed.id, version: 3 } }]);
+});
+
+void test("Send posts the device proof from its confirmation challenge", async context => {
+  const change = await openWorkflowChanges(answers, `/${listed.id}`);
+  context.after(change.close);
+  const { page } = change;
+  const answer = { id: "test-credential", type: "public-key" };
+  await page.evaluate(response => {
+    Object.defineProperty(navigator.credentials, "get", {
+      value: () => Promise.resolve(Object.create(PublicKeyCredential.prototype, { toJSON: { value: () => response } })),
+    });
+  }, answer);
+  const challengeId = "test-challenge";
+  await page.route(`**${PERSON_CHECK_PATH}`, route => route.fulfill({
+    json: { outcome: "challenge", id: challengeId, options: { challenge: "dGVzdA", userVerification: "required" } },
+  }));
+  const posted = page.waitForRequest(request => new URL(request.url()).pathname === WORKFLOW_CHANGE_PRESS_API_PATH);
+  await page.getByRole("button", { name: "Send to GitHub" }).click();
+  await page.getByRole("dialog", { name: "Confirm sending this workflow change." }).getByRole("button", { name: "Verify" }).click();
+  assert.equal(await (await posted).headerValue(PERSON_CHECK_PROOF_HEADER), JSON.stringify({ id: challengeId, response: answer }));
+  await page.getByText("The branch has moved.").waitFor();
 });
 
 void test("with no change left, the list page still clears the access it shows, by its press", async (context) => {
