@@ -93,6 +93,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "agent.spawn.managed",
   "usage.get",
   "fleet.health.get",
+  "fleet-agents-request",
   "operator.ask.request",
   "operator.ask.run",
   "operator.ask.output",

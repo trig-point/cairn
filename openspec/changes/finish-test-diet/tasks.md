@@ -31,7 +31,7 @@ CAI-3826 is tracked in the Setup, uninstall and deploys project for Installed pr
 - [x] 2.1 Fix the Windows lane-start test file timeout
   - CAI-4405. Measure the full existing file and attribute the excess to a case or fixture before editing. Keep its assertions and the 150-second ceiling. Record the affected candidate's Windows nightly proof and the Linux result.
 
-## 3. Other test failures
+## 3. Flaky tests of agent starts, connections and moves
 
 - [x] 3.1 Fix the Linux journey harness sidecar port collision
   - CAI-3861. Reuse CAI-3379's bind or ownership pattern. The existing real-sidecar harness case must keep both admitted members and a readable reply under contention. Prove it is independent of a released port, with no retry.
@@ -43,6 +43,12 @@ CAI-3826 is tracked in the Setup, uninstall and deploys project for Installed pr
   - CAI-3958. Use the native atomic-session harness to identify the unexpectedly closed pipe. The existing native case must still prove that cancellation passes blocked stdin and paused stdout and cannot become normal completion. CAI-3446 is Done.
 - [x] 3.5 Fix the macOS locked-swap extra owner generation
   - CAI-3984. Use the real-daemon restart fixture. Diagnose where the extra owner originates. Retain the locked-publication assertion and an observable control that catches an unexpected owner under the same native conditions.
+- [ ] 3.6 Fix the flaky sidecar test of a composed local connector
+  - CAI-8141. `packages/sidecar/test/compose-local-connector.test.mts` failed in three ways: one PowerShell start more than allowed, a start attempt missing from the recorded frames, and a timeout at the last free slot. Name the cause of each before changing it. The file must pass on a slow runner with every case and the start count kept.
+- [ ] 3.7 Fix the flaky cleanup after the connector finishes a move
+  - CAI-8112. On Windows the connector bin test deletes its folder while the move lock's database is still open (EBUSY). Name what holds the file. The fix releases it before the cleanup and adds no retry.
+- [ ] 3.8 Fix the refused pane check when Windows answers slowly
+  - CAI-7864. The look-up of a pane's parent processes runs out of its 5 seconds (`parents-timed-out`), seen in two tests. Say first whether a real `cairn director post` can be refused the same way. If so, repair the product, not only the test.
 
 ## 4. Test diet closeout
 
@@ -250,6 +256,9 @@ CAI-3545 remains a separate install rehearsal.
     { "task": "3.3", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.4", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.5", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "3.6", "ticket": "CAI-8141", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.7", "ticket": "CAI-8112", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.8", "ticket": "CAI-7864", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": null, "noPr": null, "dependsOn": ["2.1", "3.1", "3.2", "3.3", "3.4", "3.5"], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4460", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" }
   ]
