@@ -286,6 +286,8 @@ exit $code
     $snapshot = Get-ScheduledTask -TaskName $task
     $snapshotInfo = Get-ScheduledTaskInfo -TaskName $task
     Mark 2 "task state=$($snapshot.State) last result=$($snapshotInfo.LastTaskResult); trying a separate sign-in"
+    Disable-ScheduledTask -TaskName $task | Out-Null
+    Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
     $credential = New-Object System.Management.Automation.PSCredential ("$env:COMPUTERNAME\$user", $secure)
     Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\worker.ps1"' -f $root) -Credential $credential -LoadUserProfile | Out-Null
     Mark 2 'separate sign-in process started'
