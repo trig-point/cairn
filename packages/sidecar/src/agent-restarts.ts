@@ -1,6 +1,6 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import type { AgentRestartsResultMessage } from "@cairn/contract";
-import type { AgentSwitchActionPayload, UplinkActionName } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, type AgentSwitchActionPayload, type UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 
 import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
@@ -46,7 +46,11 @@ async function actOnSwitch(options: AgentRestartsOptions, nodeId: string, act: S
   const { settlement } = await outcome.settled;
   if (settlement.outcome === "ok") return {};
   if (settlement.outcome === "unknown") return { unconfirmed: true };
-  return { refused: settlement.outcome === "unsupported" ? "unsupported" : refusalWords(settlement.reason) };
+  if (settlement.outcome === "unsupported") return { refused: "unsupported" };
+  const { reason } = settlement;
+  const cause = typeof reason === "object" && reason !== null && "cause" in reason ? reason.cause : undefined;
+  const words = Object.values(AGENT_SWITCH_REFUSALS).find(line => line === cause);
+  return { refused: words ?? refusalWords(reason) };
 }
 
 async function askMachine(options: AgentRestartsOptions, nodeId: string, dismiss: string | undefined, act?: SwitchAct): Promise<MachineRestarts> {

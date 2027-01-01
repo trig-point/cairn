@@ -4628,5 +4628,6 @@ void test("returning to a previous Gemini model skips the gateway model list", a
     launch: { model: "gemini-previous", effort: null }, unasked: true, stillFree: () => Promise.resolve(true) } as const;
   await assert.rejects(harness.resume(target, 0), /Gemini is not served by the gateway/u);
   await harness.resume({ ...target, returningModel: true }, 0);
-  assert.ok(harness.daemon.starts[0]?.args.includes("gemini-previous"));
+  const args = harness.daemon.starts[0]?.args;
+  assert.ok(Array.isArray(args) && args.includes("gemini-previous"));
 });

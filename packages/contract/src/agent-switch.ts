@@ -43,9 +43,9 @@ export const SWITCH_ASKS_ABOUT_BACKGROUND_WORK = "Claude asks about background w
 /** `effort: null` says that the model runs without one. */
 export type ModelPair = Readonly<{ model: string; effort: AgentEffortLevel | null }>;
 
-/** A model switch's pair to start with, and the one it left. `from` is absent where that could not be read. */
 export const SWITCH_MODEL_CHOICES = ["to", "from"] as const;
 type SwitchModelChoice = (typeof SWITCH_MODEL_CHOICES)[number];
+/** A model switch's pair to start with, and the one it left. `from` is absent where that could not be read. */
 export type SwitchLaunch = Readonly<{ to: ModelPair; from?: ModelPair; next?: SwitchModelChoice }>;
 
 export function chosenSwitchModel(launch: SwitchLaunch): ModelPair {
@@ -158,6 +158,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   sameSpeed: "Already runs at that speed",
   otherSpeed: "Codex started at another speed",
   speedUnread: "Codex speed unread",
+  anotherModelQueued: "Another model is already queued",
   previousModelUnknown: "Previous model unknown",
   modelNotServed: "That model is not served here",
   modelsUnread: "Model list unread",

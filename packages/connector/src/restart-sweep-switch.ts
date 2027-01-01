@@ -488,7 +488,11 @@ export class SwitchStarts {
   private async refusedStart(saved: SavedSwitch, progress: Progress, error: unknown, held: string | undefined,
     agentKind: string): Promise<void> {
     // Anything that may have reached the pane is looked for, never typed again.
-    if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
+    if (!(error instanceof LocalResumeRefusal)) return;
+    if (saved.launch !== undefined && error.code === "gemini-model-mismatch") {
+      return await this.close({ ...saved, state: "starting" }, "other-model");
+    }
+    if (!error.unwritten) return;
     progress.failures = (progress.failures ?? 0) + 1;
     // A Gemini refusal that passes by itself is judged as for a restart.
     const verdict = agentKind === "muse" ? museRefusalVerdict(error.code, error.refusalCause)

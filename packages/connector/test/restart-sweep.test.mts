@@ -3028,3 +3028,22 @@ void test("Gemini confirmation leaves a newer choice for the next sweep", async 
   assert.equal((await made.stored()).switch?.reason, "other-model");
   assert.deepEqual(made.state.started, []);
 });
+
+void test("a Gemini start with a proved substitute stays closed as other model", async (context) => {
+  const tuple = { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) };
+  const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini", tuple });
+  const launch = { to: { model: "gemini-new", effort: null }, from: { model: "gemini-old", effort: null }, next: "from" } as const;
+  let appeared = false;
+  const made = await switchRig(context, goneSwitch({ launch, permissionMode: "default" }),
+    { geminiBack: () => Promise.resolve(appeared), geminiHeld: () => Promise.resolve(appeared) }, [gemini]);
+  made.state.answer = async () => {
+    appeared = true;
+    made.state.processes.set("w1:p1", { shell_pid: 10, foreground_process_group_id: 20,
+      foreground_processes: [{ pid: 20, argv: ["agy", "--conversation", sessionOf(1), "--model", launch.from.model] }] });
+    throw new LocalResumeRefusal("Gemini used a substitute", "gemini-model-mismatch", false);
+  };
+  await made.list([shellPane()]);
+  await made.list([shellPane()], [{ ...agent(1, "new-1"), agent: "agy", agent_session: tuple }]);
+  assert.deepEqual(await made.standing(), ["closed", "other-model", undefined]);
+  assert.equal(made.state.started.length, 1);
+});

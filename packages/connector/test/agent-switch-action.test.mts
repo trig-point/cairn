@@ -1277,6 +1277,9 @@ void test("Start selects a known old model and a plain Start clears the choice",
     const { switch: started } = await runAgentSwitch(start, deps);
     assert.equal(started.state, "starting");
     assert.deepEqual(started.launch, { ...saved.launch, next: "from" });
+    assert.deepEqual((await runAgentSwitch(start, deps)).switch, started);
+    await assert.rejects(runAgentSwitch({ step: "start", switchId: saved.id }, deps), /Another model is already queued/u);
+    assert.deepEqual((await runAgentSwitch(start, deps)).switch, started);
     await deps.identities.updateSwitch!(saved.id, current => ({ ...current, state: "stopped" }));
     assert.deepEqual((await runAgentSwitch({ step: "start", switchId: saved.id }, deps)).switch.launch, saved.launch);
   }

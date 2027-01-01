@@ -1227,6 +1227,7 @@ void test("every refused switch step has its fixed words", () => {
     sameSpeed: "Already runs at that speed",
     otherSpeed: "Codex started at another speed",
     speedUnread: "Codex speed unread",
+    anotherModelQueued: "Another model is already queued",
     previousModelUnknown: "Previous model unknown",
     modelNotServed: "That model is not served here",
     modelsUnread: "Model list unread",

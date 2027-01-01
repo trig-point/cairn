@@ -134,12 +134,15 @@ async function startAgain({ switchId, next }: Extract<AgentSwitchActionPayload, 
   owner: AgentIdentityRecord | undefined, deps: AgentSwitchDependencies): Promise<AgentSwitch> {
   const { refuse, identities } = deps;
   if (owner?.switch === undefined || identities.updateSwitch === undefined) throw refuse("not-found", WORDS.notFound);
-  let started = owner.switch;
+  let started: SavedSwitch | undefined;
   await identities.updateSwitch(switchId, (saved) => {
     // What the store holds now, so a second tap is not answered with the state it has left.
     started = saved;
     // Only a switch whose process is proved gone may wait for a start; nothing here proves it.
-    if (saved.state !== "stopped" || saved.goneAtMs === undefined) return undefined;
+    if (saved.state !== "stopped" || saved.goneAtMs === undefined) {
+      if ((saved.launch?.next ?? "to") !== (next ?? "to")) throw refuse("launch-precondition-failed", WORDS.anotherModelQueued);
+      return undefined;
+    }
     if (next === "from" && saved.launch?.from === undefined) throw refuse("launch-precondition-failed", WORDS.previousModelUnknown);
     deps.assertWanted?.();
     const launch = saved.launch === undefined ? {} : { launch: {
@@ -147,6 +150,7 @@ async function startAgain({ switchId, next }: Extract<AgentSwitchActionPayload, 
     } };
     return started = { ...without(saved, "written", "reason", "detail", "endSentAtMs", "endSettled"), ...launch, state: "waiting", byPerson: true };
   });
+  if (started === undefined) throw refuse("not-found", WORDS.notFound);
   return shownSwitch(started);
 }
 

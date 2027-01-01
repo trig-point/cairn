@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ServerMessage } from "@cairn/contract";
-import type { UplinkActionName } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, type UplinkActionName } from "@cairn/contract/fleet";
 import { agentRestartsDisposition } from "../src/agent-restarts.ts";
 import type { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
 import { SerialDispatcher, type RouterHandlerContext } from "../src/router/router.ts";
@@ -132,7 +132,10 @@ const authority = (actions: unknown[], settlement: object): MachineAuthorityRegi
 
 void test("a switch step acts on that switch and answers the machine's list, with the machine's refusal", async () => {
   for (const [settlement, words] of [[{ outcome: "ok" }, {}],
-    [{ outcome: "refused", reason: { code: "not-found" } }, { refused: "not found" }]] as const) {
+    [{ outcome: "refused", reason: { code: "not-found" } }, { refused: "not found" }],
+    ...[AGENT_SWITCH_REFUSALS.previousModelUnknown, AGENT_SWITCH_REFUSALS.anotherModelQueued].map(cause =>
+      [{ outcome: "refused", reason: { code: "launch-precondition-failed", cause } }, { refused: cause }] as const),
+  ] as const) {
     const actions: unknown[] = [];
     const { sent } = await ask({ ...SWITCH_ASKED, switchStep: "start" }, authority(actions, settlement), operator(), WITH_SWITCH);
     assert.deepEqual(actions, [{ action: "agent.switch", payload: { step: "start", switchId: "switch-1" } },
@@ -181,7 +184,10 @@ void test("an operator-origin caller who is not a live operator is refused Start
 
 void test("an unknown step is not a refusal, and neither is lost with the list", async () => {
   for (const [settlement, step] of [[{ outcome: "unknown", cause: "deadline" }, { unconfirmed: true }],
-    [{ outcome: "refused", reason: { code: "not-found" } }, { refused: "not found" }]] as const) {
+    [{ outcome: "refused", reason: { code: "not-found" } }, { refused: "not found" }],
+    ...[AGENT_SWITCH_REFUSALS.previousModelUnknown, AGENT_SWITCH_REFUSALS.anotherModelQueued].map(cause =>
+      [{ outcome: "refused", reason: { code: "launch-precondition-failed", cause } }, { refused: cause }] as const),
+  ] as const) {
     const dispatch = ((_nodeId: string, _caller: unknown, action: UplinkActionName) => ({ kind: "dispatched",
       settled: Promise.resolve({ settlement: action === "agent.switch" ? settlement : { outcome: "unknown", cause: "deadline" } }),
     })) as unknown as MachineAuthorityRegistry["dispatch"];
