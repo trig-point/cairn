@@ -2558,7 +2558,9 @@ async function composeStartedSidecar(
     decisions,
     cache: decisionCache, diagnostics, drain: work => drainWithin(work, options.drainTimer),
   });
-  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance,
+  let verificationPacketsStore: VerificationPacketsStore | undefined;
+  const verificationPackets = () => shuttingDown ? undefined : verificationPacketsStore;
+  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, verificationPackets,
     pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
@@ -2596,7 +2598,7 @@ async function composeStartedSidecar(
     staleAfterMs: (connectionId) => trackedWork.access?.policyFor(connectionId).staleAfterMs ?? null,
     onError: (error) => diagnostics(error) }));
   const lookupsStopping = new AbortController();
-  const [readPullForStops, mergeCheck] = composeStopsPullReader(github, readReviewHistory, () => trackedWork.access?.store(), liftedStops, waitingPullRequests, lookupsStopping.signal, diagnostics, pullDesignDecision, {
+  const [readPullForStops, mergeCheck] = composeStopsPullReader(github, readReviewHistory, () => trackedWork.access?.store(), liftedStops, waitingPullRequests, lookupsStopping.signal, diagnostics, pullDesignDecision, verificationPackets, {
     app: (owner, accountId) => storedCheckAppId(githubAppsVault(vaultDirectory), owner, accountId),
     switchEnabled: (repositoryId) => liftedStops.mergeStops(repositoryId),
     kept: (subject) => readinessOpenPulls.observeDecisions(decisionsHash()) === "saved" ? readinessOpenPulls.keptAnswer(subject) : undefined,
@@ -3072,7 +3074,6 @@ async function composeStartedSidecar(
     removedBeforeRetries.forEach(retries.current.removeMachine);
     removedBeforeRetries.clear();
   });
-  let verificationPacketsStore: VerificationPacketsStore | undefined;
   defer(() => {
     try {
       verificationPacketsStore = new VerificationPacketsStore(statePath);
@@ -3104,7 +3105,7 @@ async function composeStartedSidecar(
     invalidateLaneAdmissionConfig,
     readFleetOccupancy: readOccupancy,
     readUsageSnapshot,
-    verificationPackets: () => shuttingDown ? undefined : verificationPacketsStore,
+    verificationPackets,
     close(): Promise<void> {
       closePromise ??= (async () => {
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
@@ -3806,11 +3807,12 @@ function composeStopsPullReader(
   shutdown: AbortSignal,
   diagnostics: (message: unknown) => void,
   designDecision: PullDesignDecisionReader,
+  verificationPackets: Parameters<typeof createReadPullNow>[0]["verificationPackets"],
   merge: NonNullable<Parameters<typeof createReadPullNow>[0]["merge"]>,
 ) {
   if (github === undefined) return [] as const;
   const reader = (mergeOptions?: typeof merge) => createReadPullNow({
-    github, reviews, store, lifts, designDecision, omitLinear: true, ...(mergeOptions && { merge: mergeOptions }),
+    github, reviews, store, lifts, designDecision, verificationPackets, omitLinear: true, ...(mergeOptions && { merge: mergeOptions }),
     onReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading),
     linkScopesToRead: () => [], ticketReads: new KeptReads(0), choose: () => ({ refusal: "unavailable" }),
     schedule: (delayMs, callback) => { const timer = setTimeout(callback, delayMs).unref(); return () => clearTimeout(timer); },

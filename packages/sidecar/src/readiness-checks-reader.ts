@@ -1,8 +1,8 @@
 /** Reads what the judge needs about one commit: every page of its checks and statuses, and its workflow runs. */
 import type { ReadinessChecks, RequiredCheckAnswer } from "@cairn/contract";
-import { CHECK_VERDICTS, isRefusedCheck } from "./github-check-runs.ts";
+import { CHECK_VERDICTS, isRefusedCheck, type CheckConclusion } from "./github-check-runs.ts";
 import type { GitHubRestReply } from "./github-rest.ts";
-import { judgeRequiredChecks, type CommitCheckRun, type CommitFacts, type CommitStatus, type UnreadCommit, type WorkflowRunRef } from "./readiness-checks.ts";
+import { judgeRequiredChecks, type CommitCheckRun, type CommitFacts, type CommitStatus, type ObserveCheckRuns, type UnreadCommit, type WorkflowRunRef } from "./readiness-checks.ts";
 import type { SingleCall, SingleReply } from "./tracked-work-github.ts";
 import type { BranchChecks } from "./tracked-work-store.ts";
 
@@ -73,7 +73,8 @@ export function addContexts(nodes: readonly unknown[], runs: CommitCheckRun[], s
     const made = fields(suite?.workflowRun);
     const run = made === undefined ? undefined : runRef(made.databaseId, made.runAttempt, fields(made.workflow)?.databaseId, made.event);
     if (made !== undefined && run === undefined) return false;
-    runs.push({ id: context.databaseId, name: context.name, app: typeof app === "number" ? app : null, answer, ...run === undefined ? {} : { run } });
+    runs.push({ id: context.databaseId, name: context.name, app: typeof app === "number" ? app : null, answer, ...run === undefined ? {} : { run },
+      ...(context.status === "COMPLETED" && { conclusion: context.conclusion as CheckConclusion }) });
   }
   return true;
 }
@@ -299,7 +300,11 @@ async function readCommitFacts(source: ReadinessSource, address: CommitAddress, 
 }
 
 /** Judges one commit. "Passed" rests on a second full read, whose answer is the answer. */
-export async function readReadinessChecks(source: ReadinessSource, address: CommitAddress, required: BranchChecks, ownApp: number | null): Promise<ReadinessChecks> {
-  const first = judgeRequiredChecks(required, await readCommitFacts(source, address, true), ownApp);
-  return first.answer === "passed" ? judgeRequiredChecks(required, await readCommitFacts(source, address, false), ownApp) : first;
+export async function readReadinessChecks(source: ReadinessSource, address: CommitAddress, required: BranchChecks, ownApp: number | null,
+  observe?: ObserveCheckRuns): Promise<ReadinessChecks> {
+  const evidence: Parameters<ObserveCheckRuns>[] = [];
+  const first = judgeRequiredChecks(required, await readCommitFacts(source, address, true), ownApp, (check, runs) => evidence.push([check, runs]));
+  if (first.answer === "passed") return judgeRequiredChecks(required, await readCommitFacts(source, address, false), ownApp, observe);
+  if (observe !== undefined) for (const entry of evidence) observe(...entry);
+  return first;
 }

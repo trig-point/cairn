@@ -7,6 +7,7 @@ import type {
 } from "../director-inbox.ts";
 import type {
   MergeCheckAnswer,
+  PullVerification,
 } from "../github-pull-request.ts";
 import type {
   BoardSettingChangeRequest,
@@ -2109,6 +2110,7 @@ export type TrackedWorkPullRequestResultMessage = {
         recordedBy?: string | undefined;
       }>;
     };
+    verification?: PullVerification | undefined;
   } | {
     kind: "changed";
     firstCommit: string;

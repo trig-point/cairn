@@ -67,6 +67,8 @@ export type ReviewCount = Readonly<{
   unrecordedRuns: readonly CountKey[];
   /** Each file that needs a reader, with who read it; an empty list is a file nobody read. */
   files: readonly Readonly<{ path: string; readers: readonly string[] }>[];
+  creditedRuns?: readonly CountKey[];
+  excludedPaths?: readonly string[];
   readFiles?: readonly string[];
   commit?: string; targetBranch?: string; mergeBase?: string;
   oneCompany?: boolean;
@@ -236,7 +238,8 @@ function coverage(input: CountInput, seats: readonly Seat[], voted: readonly Vot
   const unknownCompany = setup.unknownCompany || seats.some((seat) => seat.votes && !seat.aside && seat.company === null);
   const companies = new Set([...setup.companies, ...input.required, ...seats.filter((seat) => seat.votes && !seat.aside)
     .flatMap(({ company }) => company === null ? [] : [company])]);
-  const paths = [...new Set(input.runs.flatMap((run) => run.changedFiles))].filter(needsReader).sort();
+  const changed = [...new Set(input.runs.flatMap((run) => run.changedFiles))].sort();
+  const paths = changed.filter(needsReader);
   const files = paths.map((path) => ({ path, readers: voted.filter((voter) => voter.read.has(path)) }));
   // Text-only and generated changes still need a quorum when a panel is required.
   const subjects = files.length ? files : [{ path: undefined, readers: voted.filter((voter) => voter.inGroup) }];
@@ -246,7 +249,8 @@ function coverage(input: CountInput, seats: readonly Seat[], voted: readonly Vot
   const deficits = subjects.flatMap(({ path, readers }) => fullDeficits(readers, setup, input.required, path).map((reason) => `${path ?? "whole change"}: ${reason}`));
   const size = judged.some(({ missing }) => missing.length > 0) ? "neither" as const : deficits.length > 0 ? "quick" as const : "full" as const;
   const fullMissing = [...deficits, ...(setup.reviewers.size === 0 ? [missingSetup] : [])];
-  return { files, judged, size, fullMissing, ...(setup.reported && (!unknownCompany || companies.size >= 2) && { oneCompany: companies.size <= 1 }) };
+  return { files, judged, size, fullMissing, excludedPaths: changed.filter((path) => !needsReader(path)),
+    ...(setup.reported && (!unknownCompany || companies.size >= 2) && { oneCompany: companies.size <= 1 }) };
 }
 
 /** Whether a reviewer said something that a recorded round has to judge. */
@@ -295,7 +299,7 @@ export function countReview(input: CountInput): ReviewCount {
   const standing = verdicts(input.others).filter((seat) => seat.word === "HOLD");
   const declined = input.rounds.flatMap((round) => round.declinedHolds);
   const voted = voters(seats, standing, declined);
-  const { files, judged, size, fullMissing, oneCompany } = coverage(input, seats, voted);
+  const { files, judged, size, fullMissing, excludedPaths, oneCompany } = coverage(input, seats, voted);
   const findings = findingsOf(all, input.rounds);
   const unknown = [...new Set(all.flatMap((run) => run.seats)
     .filter((seat) => seat.verdict !== null && knownSeat(seat.seatId) === undefined).map((seat) => `${seat.seatId} answered and is not on the reviewer list`))];
@@ -315,6 +319,9 @@ export function countReview(input: CountInput): ReviewCount {
       .map(({ machine, runId, recordedReviewer }) => ({ machine, runId, reviewer: recordedReviewer }))),
     unrecordedRuns: findings.unrecordedRuns,
     files: files.map(({ path, readers }) => ({ path, readers: readers.filter((voter) => !voter.aside).map((voter) => voter.reviewer) })),
+    creditedRuns: [...new Map(voted.flatMap(({ seats: voters }) => voters.filter(({ inGroup }) => inGroup)
+      .map(({ machine, runId }) => ({ machine, runId }))).map((run) => [keyOf(run), run])).values()],
+    excludedPaths,
     readFiles: [...new Set(voted.filter(({ aside }) => !aside).flatMap(({ read }) => [...read]))],
     ...(first && { commit: first.commit, targetBranch: first.targetBranch, mergeBase: first.mergeBase }),
     ...(oneCompany !== undefined && { oneCompany }),

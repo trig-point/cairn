@@ -5,6 +5,7 @@ import os from "node:os";
 import { join } from "node:path";
 import test, { after, mock } from "node:test";
 import type { AgentTicketSetMessage, ClientMessage, ErrorMessage, ServerMessage } from "@cairn/contract";
+import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { LANE_SET_TICKET_USAGE, runLaneSetTicketCommand } from "../src/lane-set-ticket.ts";
 import { agent, fakePlane, feed, HERE, ROSTER, THERE, under, type Script } from "./fake-lane-plane.mts";
 
@@ -63,6 +64,7 @@ void test("a ticket change is refused before connecting for bad usage, a lane as
   await installChecker();
   const lane = await run(["build-1", "CAI-2"], { CAIRN_AGENT_KIND: "lane" });
   assert.deepEqual([lane.code, lane.connects, lane.check, lane.warned], [1, 0, "not asked", ["cairn: set-ticket refused: lanes do not change tickets"]]);
+  assert.deepEqual(CAIRN_COMMANDS.get("lane set-ticket")?.[2], ["operator", "director", "orchestrator"]);
   const unapproved = await run(["build-1", "CAI-9"]);
   assert.deepEqual([unapproved.code, unapproved.connects, unapproved.warned], [1, 0, ["cairn: lane check: CAI-9 is not approved for a lane"]]);
 });

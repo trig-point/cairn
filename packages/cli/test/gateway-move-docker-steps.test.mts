@@ -2,23 +2,248 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { recordMoveOutcome, recordOpenMove, type HostRecordEntry } from "@cairn/contract/host-record";
 import { ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { tryTakeRunLock } from "@cairn/host-service";
+import { admissionClock } from "../src/admission-probe.ts";
 import { gatewayMoveDockerSteps } from "../src/gateway-move-docker-steps.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
 import { PrivateEnvironment, type GatewayMoveSource } from "../src/gateway-move-source-types.ts";
-import { readGatewayMoveState, saveGatewayMoveState } from "../src/gateway-move-state.ts";
+import { clearGatewayMoveState, readGatewayMoveState, saveGatewayMoveState } from "../src/gateway-move-state.ts";
+import { FRAME, frameReader } from "../src/gateway-move-stream.ts";
 import { writeInstallRecord } from "../src/host-install-record.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
+import { buildPlan } from "../src/model-gateway-install.ts";
+import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { fakeContainerId, fakeDocker, MOVED_HOST } from "./support/uninstall-fixture.mts";
 
 const empty: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
+
+void test("packing from a saved source stop", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "gateway-pack-stop-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { mode: 0o700, recursive: true });
+  await writeFile(config, JSON.stringify({ daemon: { nodeId: "old" } }), { mode: 0o600 });
+  const operations = nodeConfigWriteOperations;
+  const entry = await recordOpenMove({ role: "gateways", machine: "new", previousMachine: "old", by: "operator", how: "terminal" }, environment, operations);
+  const site = { environment, operations, move: { role: "gateways", dockerHost: null, number: entry.number, recordAt: entry.at } } as const;
+  const paths = resolveHostInstallPaths(environment, "old");
+  const { codexLb: plan } = buildPlan(root, undefined, ["codex"])!;
+  const { name, volume } = plan;
+  const id = fakeContainerId(name), imageId = `sha256:${id}`;
+  const held = [{ id, name, volume, restart: "always", created: true, startedAt: "stopped", wasDown: { exitCode: 0, startedAt: "stopped" },
+    server: { kind: "codex" as const, port: plan.ports[0]!.hostPort } }];
+  const pin = MODEL_GATEWAY_IMAGES.codex;
+  const resources = [{ kind: "container", name, volume, image: pin.repoDigest, created: true, containerId: id, ports: plan.ports.map(port => port.hostPort) }] as const;
+  await writeInstallRecord(paths.recordPath, { ...empty, modelGateway: { resources, publicCaPath: join(root, "ca.pem") } });
+  const helpers = new Map<string, string>();
+  let startedAt = "stopped";
+  let tarStarted = Promise.withResolvers<void>();
+  let tarMode: "normal" | "rerun" | "wait" | "go-back" = "normal";
+  let removeFails = false;
+  let now = 0;
+  const scheduled = new Map<() => void, number>();
+  const clock = { ...admissionClock, now: () => now, schedule: (work: () => void, delay: number) => {
+    scheduled.set(work, now + delay);
+    return () => { scheduled.delete(work); };
+  } };
+  let shortCheckHasDeadline = false;
+  let onVolumeList: ((signal: AbortSignal | undefined) => Promise<void>) | undefined;
+  const answer = (stdout = "", exitCode = 0, stderr = "") => ({ stdout, exitCode, stderr });
+  const inspect = (reference: string, format: string) => {
+    if (format.includes("cairn.move")) return helpers.has(reference) ? answer(`${helpers.get(reference)}|${fakeContainerId(reference)}|running|no`)
+      : answer("", 1, "No such container");
+    assert.equal(reference, id);
+    if (format === "{{json .}}") return answer(JSON.stringify({ Id: id, Image: imageId, Name: `/${name}-moving`,
+      State: { Running: false }, NetworkSettings: { Networks: {} },
+      Config: { Image: pin.reference, Env: ["OWNER_KEY=fake"], Cmd: ["serve"], Entrypoint: null, Hostname: id.slice(0, 12) },
+      HostConfig: { RestartPolicy: { Name: "no" }, NetworkMode: "bridge", LogConfig: { Type: "json-file" },
+        PortBindings: Object.fromEntries(plan.ports.map(port => [`${port.containerPort}/tcp`, [{ HostIp: "127.0.0.1", HostPort: String(port.hostPort) }]])) },
+      Mounts: [{ Type: "volume", Name: volume, Destination: plan.mountPath, RW: true }] }));
+    return answer(format.includes("StartedAt") ? `0|${startedAt}` : `${id}|/${name}-moving|no|exited|0|false|${volume}`);
+  };
+  const declare = async (args: readonly string[]) => {
+    const lock = await tryTakeRunLock(paths.lockPath);
+    if (lock.kind === "held") lock.lock.release();
+    assert.equal(lock.kind, "busy");
+    const helper = args[args.indexOf("--name") + 1]!;
+    assert.ok(args.includes(`cairn.move=${id}`));
+    assert.deepEqual((await readGatewayMoveState(site))?.packHelper, { name: helper, sourceId: id });
+    helpers.set(helper, id);
+    return helper;
+  };
+  const runHelper = async (args: readonly string[], signal: AbortSignal | undefined) => {
+    const helper = await declare(args);
+    if (args.includes("sh")) await onVolumeList?.(signal);
+    if (signal?.aborted) return answer("", 1);
+    helpers.delete(helper);
+    return answer(args.some(value => value.includes("alembic_version")) ? '{"version":"1","revisions":[]}' : "");
+  };
+  const adapter: ModelGatewayDockerAdapter = {
+    hostPath: path => Promise.resolve(path),
+    run: async (args, _mode, signal) => {
+      const reference = args.at(-1)!;
+      if (args[0] === "info") return answer("json-file");
+      if (args[0] === "volume") return answer("local 0");
+      if (args[0] === "image") return answer(JSON.stringify({ Size: 1, Architecture: "arm64", RepoDigests: [pin.repoDigest], Config: {} }));
+      if (args[0] === "rm") {
+        if (removeFails) return answer("", 1);
+        for (const helper of helpers.keys()) if (fakeContainerId(helper) === reference) helpers.delete(helper);
+        return answer();
+      }
+      if (args[0] === "run") return runHelper(args, signal);
+      if (args[1] === "ls" && args.includes(`volume=${volume}`)) return answer([...helpers.keys()].join("\n"));
+      if (args[1] === "inspect" && args[3]!.includes(".State.Status") && reference === id) shortCheckHasDeadline ||= scheduled.size > 0;
+      if (args[1] === "inspect") return inspect(reference, args[3]!);
+      return answer();
+    },
+    stream: async (args, _input, signal) => {
+      const helper = await declare(args);
+      if (tarMode === "rerun") startedAt = "ran-again";
+      if (tarMode === "go-back") await recordMoveOutcome(entry, "went-back", environment, operations);
+      if (tarMode !== "wait") {
+        helpers.delete(helper);
+        return { output: Readable.from([Buffer.from("tar")]), result: Promise.resolve(answer()) };
+      }
+      const output = new PassThrough();
+      const result = new Promise<ReturnType<typeof answer>>(resolve => {
+        signal?.addEventListener("abort", () => { output.end(); resolve(answer("", 1)); }, { once: true });
+      });
+      tarStarted.resolve();
+      return { output, result };
+    },
+  };
+  const steps = gatewayMoveDockerSteps({ environment, entry, dockerHost: null, operations, dockerAt: () => adapter, clock,
+    progress: { isTerminal: false, write: () => undefined }, print: () => undefined });
+  const pack = (consume: (stream: Readable) => Promise<Buffer> = buffer, signal = new AbortController().signal) =>
+    steps.packSource({ connector: undefined, connectorStateRoot: root, signal }, consume);
+  await context.test("packing refuses a missing hold or one from another move", async () => {
+    await assert.rejects(pack(), /durable source hold is missing/u);
+    const other = { ...site, move: { ...site.move, number: entry.number + 1 } };
+    await saveGatewayMoveState(other, { held });
+    await assert.rejects(pack(), /belongs to a different move/u);
+    await clearGatewayMoveState(other);
+  });
+  await saveGatewayMoveState(site, { held });
+  await context.test("packing refuses a gateway that ran again during tar", async () => {
+    tarMode = "rerun";
+    try { await assert.rejects(pack(), /has run since the stop/u); }
+    finally {
+      startedAt = "stopped";
+      tarMode = "normal";
+    }
+  });
+  await context.test("cancelling during tar ends before the end frame and removes its helper", async () => {
+    tarMode = "wait";
+    tarStarted = Promise.withResolvers();
+    const stop = new AbortController();
+    const frames: number[] = [];
+    const packed = pack(async stream => {
+      const read = frameReader(stream);
+      while (true) frames.push((await read()).kind);
+    }, stop.signal);
+    const refused = assert.rejects(packed);
+    await Promise.race([tarStarted.promise, packed]);
+    stop.abort();
+    await refused;
+    tarMode = "normal";
+    assert.deepEqual(frames, [FRAME.manifest, FRAME.item]);
+    assert.equal(helpers.size, 0);
+    assert.equal((await readGatewayMoveState(site))?.packHelper, undefined);
+  });
+  await context.test("retry removes the recorded helper from a killed pack", async () => {
+    const helper = "killed-probe";
+    helpers.set(helper, id);
+    await saveGatewayMoveState(site, { held, packHelper: { name: helper, sourceId: id } });
+    const packed = await pack();
+    assert.ok(packed.length > 0);
+    assert.equal(packed.includes("OWNER_KEY"), false);
+    assert.equal(helpers.size, 0);
+    assert.equal((await readGatewayMoveState(site))?.packHelper, undefined);
+  });
+  await context.test("a repeated hold clears the pack helper before examining volumes", async () => {
+    const helper = "killed-before-hold";
+    helpers.set(helper, id);
+    await saveGatewayMoveState(site, { held, packHelper: { name: helper, sourceId: id } });
+    try {
+      await steps.holdSource();
+      assert.equal(helpers.has(helper), false);
+      assert.equal((await readGatewayMoveState(site))?.packHelper, undefined);
+    } finally {
+      helpers.delete(helper);
+      await saveGatewayMoveState(site, { held });
+    }
+  });
+  await context.test("volume reads outlive short Docker deadlines and still accept cancellation", async () => {
+    onVolumeList = signal => {
+      now += 10 * 60_000;
+      for (const [expire, deadline] of scheduled) {
+        if (deadline <= now) {
+          scheduled.delete(expire);
+          expire();
+        }
+      }
+      assert.equal(signal?.aborted, false);
+      return Promise.resolve();
+    };
+    try {
+      assert.ok((await pack()).length > 0);
+      assert.equal(shortCheckHasDeadline, true);
+      const stop = new AbortController();
+      onVolumeList = signal => {
+        stop.abort();
+        assert.equal(signal?.aborted, true);
+        return Promise.resolve();
+      };
+      await assert.rejects(pack(buffer, stop.signal));
+      assert.equal(helpers.size, 0);
+    } finally { onVolumeList = undefined; }
+  });
+  await context.test("retry leaves a foreign helper and retains its saved name", async () => {
+    const helper = "taken-helper";
+    helpers.set(helper, fakeContainerId("foreign"));
+    const packHelper = { name: helper, sourceId: id };
+    await saveGatewayMoveState(site, { held, packHelper });
+    await assert.rejects(pack(), /taken-helper/u);
+    assert.equal(helpers.has(helper), true);
+    assert.deepEqual((await readGatewayMoveState(site))?.packHelper, packHelper);
+    helpers.delete(helper);
+  });
+  await context.test("packing refuses to finish when the move ceases to be open during tar", async () => {
+    tarMode = "go-back";
+    await assert.rejects(pack(), /does not permit this move step/u);
+    tarMode = "normal";
+  });
+  await context.test("going back removes the tar helper from a killed pack before releasing the stop", async () => {
+    const helper = "killed-tar";
+    const packHelper = { name: helper, sourceId: id };
+    helpers.set(helper, id);
+    await saveGatewayMoveState(site, { held, packHelper });
+    await assert.rejects(pack(), /does not permit/u);
+    const lock = await tryTakeRunLock(paths.lockPath);
+    assert.equal(lock.kind, "held");
+    try {
+      removeFails = true;
+      await assert.rejects(steps.releaseSourceUnderRestartLocks(), /killed-tar/u);
+      assert.deepEqual((await readGatewayMoveState(site))?.packHelper, packHelper);
+      removeFails = false;
+      await steps.releaseSourceUnderRestartLocks();
+    } finally {
+      lock.lock.release();
+    }
+    assert.equal(helpers.has(helper), false);
+    assert.equal(await readGatewayMoveState(site), undefined);
+  });
+});
 
 void test("gateway steps repair a held source and remove it on its original Docker after the host changes roles", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "gateway-docker-steps-")));
