@@ -200,7 +200,7 @@ void test("Windows results label only the current attempt's observed edition", a
   }
 });
 import { redactStageError } from "../support/install-download.mts";
-import { attachBootstrapFailure, recordInstallStages, bootstrapEnvironment, installBootstrapArguments, clearStaleReplicaState, replicaRunDirectory, checkReplicaSocketPaths, clearReplicaState, journeyFailure, keepMachineCheck, reportBrowserCases, runBrowserCases, verifyExcludedSignIns, parseReplicaInputs, privateBootstrap, restoreBalancerSignIns, saveBalancerSignIns, EVIDENCE, missingEvidence, recordStage, writeRunEvidence } from "../support/install-macos.mts";
+import { attachBootstrapFailure, recordInstallStages, bootstrapEnvironment, installBootstrapArguments, clearStaleReplicaState, replicaRunDirectory, checkReplicaSocketPaths, clearReplicaState, journeyFailure, keepMachineCheck, oneComputerMachineCheck, reportBrowserCases, runBrowserCases, verifyExcludedSignIns, parseReplicaInputs, privateBootstrap, restoreBalancerSignIns, saveBalancerSignIns, EVIDENCE, missingEvidence, recordStage, writeRunEvidence } from "../support/install-macos.mts";
 import { installErrorSummary } from "../support/install-macos-error-line.mts";
 
 for (const scenario of [
@@ -431,6 +431,114 @@ void test("CAI-3918 a failed machine check fails its stage and keeps its output 
   assert.deepEqual([printed.mock.calls.map(call => String(call.arguments[0])), await readFile(log, "utf8")],
     [["host codex start: Codex is not signed in on host; run codex login", `Check output: ${saved}`], `machine-check exit 1\n${output}\n{"output":"pane text"}`]);
   await keepMachineCheck("machine-check-reinstall", { code: 0, output: `{"ok":true}\nCheck output: ${saved}\n` }, log);
+});
+
+async function autoDefaultFixture(context: TestContext) {
+  const home = await mkdtemp(join(tmpdir(), "auto-default-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  context.mock.method(console, "log", () => undefined);
+  await mkdir(join(home, ".claude"));
+  await writeFile(join(home, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, before: "kept" }));
+  await writeFile(join(home, ".claude", "settings.json"), JSON.stringify({ permissions: { defaultMode: "default" } }));
+  const saved = join(home, "check.json"), log = join(home, "private.log");
+  const failure = { machine: "host", kind: "claude", stage: "brief", reason: "A person-only question", fault: "outside", code: "claude-auto-default" };
+  const report = { verification: { plane: { version: 1, ok: false, machines: [{ nodeId: "host", kinds: ["claude"] }],
+    results: [{ ...failure, ok: false, cleanup: "gone", evidence: [] }], failure } } };
+  return { home, saved, log, report };
+}
+
+void test("CAI-8262 named question retries after preserving Claude state", async context => {
+  const { home, saved, log, report } = await autoDefaultFixture(context);
+  const previousProduct = process.env.CAIRN_PRODUCT_BROWSER_FAILURE, previousAgent = process.env.CAIRN_INSTALLED_AGENT;
+  process.env.CAIRN_PRODUCT_BROWSER_FAILURE = "off"; process.env.CAIRN_INSTALLED_AGENT = "claude";
+  context.after(() => {
+    if (previousProduct === undefined) delete process.env.CAIRN_PRODUCT_BROWSER_FAILURE; else process.env.CAIRN_PRODUCT_BROWSER_FAILURE = previousProduct;
+    if (previousAgent === undefined) delete process.env.CAIRN_INSTALLED_AGENT; else process.env.CAIRN_INSTALLED_AGENT = previousAgent;
+  });
+  let calls = 0;
+  const outcome = await oneComputerMachineCheck("machine-check", log, home, true, "claude", async () => {
+    calls += 1;
+    if (calls === 1) {
+      assert.equal((JSON.parse(await readFile(join(home, ".claude.json"), "utf8")) as { hasSeenAutoDefaultNudge?: unknown }).hasSeenAutoDefaultNudge, undefined);
+      await writeFile(join(home, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, after: "kept" }));
+      await writeFile(saved, JSON.stringify(report));
+      return { code: 1, output: `Check output: ${saved}\n` };
+    }
+    assert.deepEqual(JSON.parse(await readFile(join(home, ".claude.json"), "utf8")), { hasCompletedOnboarding: true, after: "kept", hasSeenAutoDefaultNudge: true });
+    const plane = { version: 1, ok: true, machines: [{ nodeId: "host", kinds: ["claude"] }],
+      results: [{ machine: "host", kind: "claude", ok: true, stage: "gone", cleanup: "gone", evidence: [{}] }] };
+    await writeFile(saved, JSON.stringify({ verification: { plane } }));
+    return { code: 0, output: `Check output: ${saved}\n` };
+  });
+  assert.equal(outcome, "asked and named");
+  assert.equal(calls, 2);
+  assert.match(await readFile(log, "utf8"), /machine-check exit 1[\s\S]*machine-check exit 0/u);
+});
+
+void test("CAI-8262 a passing first check says not asked", async context => {
+  const { home, log } = await autoDefaultFixture(context);
+  let calls = 0;
+  assert.equal(await oneComputerMachineCheck("machine-check", log, home, true, "claude", () => { calls += 1; return Promise.resolve({ code: 0, output: "ok" }); }), "not asked");
+  assert.equal(calls, 1);
+  assert.equal((JSON.parse(await readFile(join(home, ".claude.json"), "utf8")) as { hasSeenAutoDefaultNudge?: unknown }).hasSeenAutoDefaultNudge, undefined);
+});
+
+void test("CAI-8262 another failure or unconfirmed cleanup never retries", async context => {
+  const { home, saved, log, report } = await autoDefaultFixture(context);
+  for (const scenario of ["other", "cleanup"] as const) {
+    const current = structuredClone(report);
+    if (scenario === "other") current.verification.plane.failure.code = "folder-trust";
+    else current.verification.plane.results[0]!.cleanup = "unconfirmed";
+    await writeFile(saved, JSON.stringify(current));
+    let calls = 0;
+    await assert.rejects(oneComputerMachineCheck("machine-check", log, home, true, "claude", () => { calls += 1; return Promise.resolve({ code: 1, output: `Check output: ${saved}\n` }); }), /machine-check exited 1/u);
+    assert.equal(calls, 1);
+    assert.equal((JSON.parse(await readFile(join(home, ".claude.json"), "utf8")) as { hasSeenAutoDefaultNudge?: unknown }).hasSeenAutoDefaultNudge, undefined);
+  }
+});
+
+void test("CAI-8262 the question on the second check fails machine-check", async context => {
+  const { home, saved, log, report } = await autoDefaultFixture(context);
+  await writeFile(saved, JSON.stringify(report));
+  let calls = 0;
+  await assert.rejects(oneComputerMachineCheck("machine-check", log, home, true, "claude", () => { calls += 1; return Promise.resolve({ code: 1, output: `Check output: ${saved}\n` }); }), /machine-check exited 1/u);
+  assert.equal(calls, 2);
+});
+
+void test("CAI-8262 only the Claude Mac guest machine check retries", async context => {
+  const { home, saved, log, report } = await autoDefaultFixture(context);
+  await writeFile(saved, JSON.stringify(report));
+  for (const [stage, guest, account] of [["machine-check-reinstall", true, "claude"], ["machine-check", false, "claude"], ["machine-check", true, "codex"], ["machine-check", true, undefined]] as const) {
+    let calls = 0;
+    await assert.rejects(oneComputerMachineCheck(stage, log, home, guest, account, () => { calls += 1; return Promise.resolve({ code: 1, output: `Check output: ${saved}\n` }); }), new RegExp(`${stage} exited 1`, "u"));
+    assert.equal(calls, 1);
+  }
+  assert.equal((JSON.parse(await readFile(join(home, ".claude.json"), "utf8")) as { hasSeenAutoDefaultNudge?: unknown }).hasSeenAutoDefaultNudge, undefined);
+});
+
+void test("CAI-8262 missing or non-object Claude state fails machine-check", async context => {
+  const { home, saved, log, report } = await autoDefaultFixture(context);
+  await writeFile(saved, JSON.stringify(report));
+  for (const content of [undefined, "[]", "null", "{"] as const) {
+    const path = join(home, ".claude.json");
+    if (content === undefined) await rm(path); else await writeFile(path, content);
+    let calls = 0;
+    await assert.rejects(oneComputerMachineCheck("machine-check", log, home, true, "claude", () => { calls += 1; return Promise.resolve({ code: 1, output: `Check output: ${saved}\n` }); }), /machine-check: .*Claude state/u);
+    assert.equal(calls, 1);
+  }
+});
+
+void test("CAI-8262 a changed permission mode fails after the second check", async context => {
+  const { home, saved, log, report } = await autoDefaultFixture(context);
+  await writeFile(saved, JSON.stringify(report));
+  let calls = 0;
+  await assert.rejects(oneComputerMachineCheck("machine-check", log, home, true, "claude", async () => {
+    calls += 1;
+    if (calls === 1) return { code: 1, output: `Check output: ${saved}\n` };
+    await writeFile(join(home, ".claude", "settings.json"), JSON.stringify({ permissions: { defaultMode: "auto" } }));
+    return { code: 0, output: "ok" };
+  }), /machine-check: Claude permission mode is not Manual/u);
+  assert.equal(calls, 2);
 });
 
 void test("Access publication refuses split child sentinels on success and failure and writes only safe results", async context => {
