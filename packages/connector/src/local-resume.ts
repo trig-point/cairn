@@ -37,6 +37,7 @@ export type LocalResume = Readonly<{
   switchId?: string;
   /** A model switch's pair: this start takes it, and the record keeps the old one until the start is confirmed. */
   launch?: ModelPair;
+  returningModel?: true;
   codexSpeed?: CodexSpeed;
   /** The route a saved switch was accepted on. Set in process only. */
   expectedRoute?: ManagedRoute;

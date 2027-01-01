@@ -89,7 +89,7 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
   const owner = stored.records.find((record) => record.switch?.id === payload.switchId);
   if (payload.step === "end" && deps.end !== undefined) return { switch: await endSwitch(owner, deps, deps.end) };
   if (payload.step === "cancel") return { switch: await cancel(payload.switchId, owner, cancelSwitch, deps, payload.onlyOpen === true) };
-  if (payload.step === "start") return { switch: await startAgain(payload.switchId, owner, deps) };
+  if (payload.step === "start") return { switch: await startAgain(payload, owner, deps) };
   if (payload.step !== "save") throw refuse("unsupported-action", WORDS.notBuilt);
   // Answered before anything is read from the pane: the agent may be gone by the time the request is repeated.
   if (owner?.switch !== undefined) return { switch: shownSwitch(owner.switch) };
@@ -130,18 +130,27 @@ async function cancel(switchId: string, owner: AgentIdentityRecord | undefined,
 }
 
 /** The row's Start: a stopped switch waits again, and the sweep starts it behind the same checks. */
-async function startAgain(switchId: string, owner: AgentIdentityRecord | undefined, deps: AgentSwitchDependencies): Promise<AgentSwitch> {
+async function startAgain({ switchId, next }: Extract<AgentSwitchActionPayload, { step: "start" }>,
+  owner: AgentIdentityRecord | undefined, deps: AgentSwitchDependencies): Promise<AgentSwitch> {
   const { refuse, identities } = deps;
   if (owner?.switch === undefined || identities.updateSwitch === undefined) throw refuse("not-found", WORDS.notFound);
-  let started = owner.switch;
+  let started: SavedSwitch | undefined;
   await identities.updateSwitch(switchId, (saved) => {
     // What the store holds now, so a second tap is not answered with the state it has left.
     started = saved;
     // Only a switch whose process is proved gone may wait for a start; nothing here proves it.
-    if (saved.state !== "stopped" || saved.goneAtMs === undefined) return undefined;
+    if (saved.state !== "stopped" || saved.goneAtMs === undefined) {
+      if ((saved.launch?.next ?? "to") !== (next ?? "to")) throw refuse("launch-precondition-failed", WORDS.anotherModelQueued);
+      return undefined;
+    }
+    if (next === "from" && saved.launch?.from === undefined) throw refuse("launch-precondition-failed", WORDS.previousModelUnknown);
     deps.assertWanted?.();
-    return started = { ...without(saved, "written", "reason", "detail", "endSentAtMs", "endSettled"), state: "waiting", byPerson: true };
+    const launch = saved.launch === undefined ? {} : { launch: {
+      ...without(saved.launch, "next"), ...(next === undefined ? {} : { next }),
+    } };
+    return started = { ...without(saved, "written", "reason", "detail", "endSentAtMs", "endSettled"), ...launch, state: "waiting", byPerson: true };
   });
+  if (started === undefined) throw refuse("not-found", WORDS.notFound);
   return shownSwitch(started);
 }
 

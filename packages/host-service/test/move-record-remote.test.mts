@@ -115,6 +115,7 @@ void test("a retry uses a new number only after the earlier attempt fails", asyn
 void test("a completed attempt cannot be retried", async context => {
   const remote = await gateway(context, () => ({ stepResult: DONE }));
   assert.deepEqual(await remote.ask("dispatch"), { ...DONE, attempt: 1 });
+  assert.deepEqual(await remote.ask("dispatch", undefined, { ...RESTART, approvedImageId: undefined }), { ...DONE, attempt: 1 });
   await assert.rejects(remote.ask("dispatch", { retryAfter: 1 }), /retry does not follow a failed attempt/u);
   assert.deepEqual(remote.calls.map(call => call.request.attempt), [1]);
 });
