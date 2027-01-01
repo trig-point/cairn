@@ -177,6 +177,7 @@ void test("fleet agent visibility follows the caller and reports unknown facts",
       assert.doesNotMatch(JSON.stringify(answer), /secret-lane|TEST-123|secret-model/u);
       assert.deepEqual(answer.agents.find((agent: { name: string }) => agent.name === "second-orch"),
         { detail: "summary", machine: "node-c", name: "second-orch", state: "idle", laneCount: 1, laneMachines: ["node-c"] });
+      assert.deepEqual(answer.agents.find(agent => agent.name === "first-lane")?.parent, { kind: "named", name: "first-orch" });
       assert.equal(answer.agents.find((agent: { name: string }) => agent.name === "first-lane").unread, 1);
       assert.equal(answer.agents.find((agent: { name: string }) => agent.name === "first-lane").stateSeconds, 60);
     }
@@ -289,6 +290,17 @@ void test("fleet list handles review scenarios", async context => {
       assert.deepEqual(answer.agents.map(agent => agent.name), ["first-lane"]);
       assert.equal(answer.agents[0]!.role, "lane");
     }],
+    ["does not inherit a conversation role when a roster is unproven", ({ world, list }) => {
+      const lane = world.agents.find(agent => agent.name === "first-lane")!;
+      lane.node = "node-a";
+      lane.session = "s-a-orch";
+      delete lane.role;
+      world.sessionRole = "orchestrator";
+      world.unproven.add("node-a");
+      const answer = list("first-lane");
+      assert.equal(answer.kind, "fleet");
+      assert.deepEqual(answer.agents.map(agent => agent.name), ["first-lane"]);
+    }],
     ["hides another crew lane as a director parent", ({ world, list }) => {
       world.agents.find(agent => agent.name === "second-orch")!.parent = "first-orch";
       world.agents.push({ name: "other-director", node: "node-c", parent: "secret-lane", role: "director" });
@@ -296,6 +308,22 @@ void test("fleet list handles review scenarios", async context => {
       assert.equal(answer.kind, "fleet");
       assert.deepEqual(answer.agents.find(agent => agent.name === "other-director")?.parent, { kind: "unknown" });
       assert.doesNotMatch(JSON.stringify(answer), /secret-lane/u);
+    }],
+    ["hides another crew lane as the caller's parent", ({ world, list }) => {
+      world.agents.find(agent => agent.name === "first-orch")!.parent = "secret-lane";
+      const answer = list("first-orch");
+      assert.equal(answer.kind, "fleet");
+      assert.deepEqual(answer.agents.find(agent => agent.name === "first-orch")?.parent, { kind: "unknown" });
+      assert.doesNotMatch(JSON.stringify(answer), /secret-lane/u);
+    }],
+    ["does not show lanes in a parent circle", ({ world, list }) => {
+      world.agents.find(agent => agent.name === "first-orch")!.parent = "first-lane";
+      const answer = list("first-orch");
+      assert.equal(answer.kind, "fleet");
+      assert.equal(answer.agents.some(agent => agent.name === "first-lane"), false);
+      assert.equal(answer.agents.some(agent => agent.name === "child-lane"), false);
+      assert.equal(answer.unplaced, 2);
+      assert.equal(answer.agents.find(agent => agent.name === "second-orch")?.laneCount, null);
     }],
     ["counts lanes below an unknown role as unplaced", ({ world, list }) => {
       const intermediate = world.agents.find(agent => agent.name === "first-lane")!;

@@ -386,7 +386,7 @@ type MachineState = {
 };
 
 export type ListedAgent = Pick<InternalAgentRecord, "snapshot" | "message" | "screenMessage" | "mappedFromList" | "mappedWithSessionStatus">;
-type UnlistedAgent = FleetGroupableAgent & Readonly<{ herdrName: string | undefined; linksUnreadable: boolean; paneId: string }>;
+type UnlistedAgent = FleetGroupableAgent & Readonly<{ herdrName: string | undefined; linksUnreadable: boolean; paneId: string; stateMessage: AgentStateMessage | undefined }>;
 
 export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly options: FeedConsumerOptions;
@@ -995,13 +995,14 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     for (const [nodeId, machine] of this.machines) {
       if (!machine.available || !machine.rosterComplete) continue;
       const context = this.mappingContextFor(machine);
-      for (const { snapshot, message, away, absenceObserved, sessionId } of machine.agents.values()) {
+      for (const { snapshot, message, away, absenceObserved, sessionId, occurrenceId } of machine.agents.values()) {
         if (message !== undefined || away === true || absenceObserved) continue;
         const parentRef = parentRefForSnapshot(snapshot, context);
         const linksUnreadable = snapshot.parent_links_unavailable === true || snapshot.dispatch_roster_unavailable === true;
         const herdrName = snapshot.name?.trim() ? snapshot.name : snapshot.restored_name?.trim() ? snapshot.restored_name : undefined;
         agents.push({
           nodeId, paneId: snapshot.pane_id, agentId: snapshot.terminal_id, name: displayNameForSnapshot(snapshot), herdrName,
+          stateMessage: mapRawAgentSnapshot(snapshot, occurrenceId, undefined, undefined, undefined, context, true),
           agentKind: agentKindForSnapshot(snapshot), sessionId, cairnAgentId: snapshot.cairn_agent_id,
           cairnAgentIdStatus: snapshot.cairn_agent_id_status, linksUnreadable,
           ...roleField(snapshot, sessionId ?? null, context),

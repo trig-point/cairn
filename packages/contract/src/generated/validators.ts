@@ -655,7 +655,7 @@ export const fleetAgentsResultSchema = zod.object({
       }).strict(), zod.object({
         "kind": zod.literal("unknown"),
       }).strict()]),
-      "state": zod.enum(["working", "background", "idle", "in PR", "waiting on run", "question", "blocked", "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"]),
+      "state": zod.enum(["working", "background", "idle", "in PR", "waiting on run", "question", "blocked", "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"]).nullable(),
       "stateSeconds": zod.number().int().min(0).nullable(),
       "ticket": zod.string().min(1).nullable(),
       "unread": zod.number().int().min(0).nullable(),
@@ -665,7 +665,7 @@ export const fleetAgentsResultSchema = zod.object({
       "detail": zod.literal("summary"),
       "machine": zod.string().min(1),
       "name": zod.string().min(1),
-      "state": zod.enum(["working", "background", "idle", "in PR", "waiting on run", "question", "blocked", "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"]),
+      "state": zod.enum(["working", "background", "idle", "in PR", "waiting on run", "question", "blocked", "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"]).nullable(),
       "laneCount": zod.number().int().min(0).nullable(),
       "laneMachines": zod.array(zod.string().min(1)).nullable(),
     }).strict()])),

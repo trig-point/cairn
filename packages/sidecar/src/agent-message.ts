@@ -83,7 +83,8 @@ function neverNamed(fleet: Fleet, { nodeId, message }: ReturnType<FeedConsumer["
 }
 
 /** The rows as this command may trust them: what the feed doesn't know is marked here, not asked at each question. */
-function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, diagnostics: (error: unknown) => void, uniqueSessions = false): Row[] {
+function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, diagnostics: (error: unknown) => void,
+  uniqueSessions = false, extraAgents: readonly ListedAgent[] = [], sessionRosterKnown: (node: string) => boolean = () => true): Row[] {
   // The connector reads no parent for a row without a name, so none there says nothing.
   const agents = listedAgents(roster, (entry) => entry.message.agentName === undefined || fleet.feed.parentRosterUnread(entry.nodeId, entry.message.agentId));
   return agents.map((row, index) => {
@@ -102,8 +103,8 @@ function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, d
     const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
     try {
       const role = refs.reduce<AgentRole | undefined>((saved, ref) => saved ?? (ref && (!uniqueSessions || ref.kind !== "session"
-        || agents.filter(other => { const session = stableAgentRef({ ...other, cairnAgentIdStatus: undefined });
-          return session?.kind === "session" && session.node === ref.node && session.value === ref.value; }).length === 1)
+        || (sessionRosterKnown(ref.node) && [...agents, ...extraAgents].filter(other => other.nodeId === ref.node
+          && other.sessionId === agent.sessionId && (other.agentKind === undefined || other.agentKind === agent.agentKind)).length === 1))
         ? fleet.savedRole(ref) : undefined), undefined);
       if (role !== undefined) return { ...agent, role };
       const status = agent.cairnAgentIdStatus;
@@ -159,10 +160,15 @@ export function fleetAgentsDisposition(options: Fleet & Readonly<{
   return { kind: "handler", handle({ requestId, paneId }, context) {
     const answer = (): FleetAgentsResultMessage["result"] => {
       if (context.laneNodeId === undefined || !isCurrentLane(context)) return { kind: "error", detail: "Only an authenticated agent can list agents" };
-      const roster = options.feed.getRoster({ completedOnly: true });
+      const published = options.feed.getRoster({ completedOnly: true });
+      const unlisted = options.feed.getUnlistedAgents();
+      const roster = [...published, ...unlisted.flatMap(agent => agent.stateMessage === undefined ? [] : [{ nodeId: agent.nodeId, message: agent.stateMessage }])];
       const caller = options.identities.resolvePaneIdentity(context.laneNodeId, paneId, roster);
-      if (caller === undefined) return { kind: "error", detail: "Your pane does not hold exactly one known agent" };
-      const agents = readRows(options, roster, options.diagnostics, true);
+      const callerSession = roster.find(entry => entry.nodeId === context.laneNodeId && entry.message.paneId === paneId)?.message.sessionId;
+      if (caller === undefined || (caller.ref.kind === "session" && callerSession != null && unlisted.some(agent => agent.nodeId === context.laneNodeId
+        && agent.agentKind === undefined && agent.sessionId === callerSession))) return { kind: "error", detail: "Your pane does not hold exactly one known agent" };
+      const agents = readRows(options, roster, options.diagnostics, true, unlisted.filter(agent => agent.stateMessage === undefined),
+        node => options.feed.listedAgents(node) !== undefined && options.feed.absenceProvenFor(node));
       const from = agents.findIndex(agent => { const ref = stableAgentRef(agent); return ref !== undefined && caller.matches(ref); });
       if (from < 0 || agents[from]!.hidden !== false || agents[from]!.roleUnread) return { kind: "error", detail: "Your role could not be read" };
       const director = directorAt(options, agents);
@@ -170,28 +176,28 @@ export function fleetAgentsDisposition(options: Fleet & Readonly<{
       if (agents[from]!.role === "director" && from !== director) return { kind: "error", detail: "Only the named director can use the director view" };
       const role = from === director ? "director" : roleOf(agents[from]!);
       const statuses = options.feed.readFeedStatuses();
-      const unlisted = options.feed.getUnlistedAgents().filter(agent => options.hidden(agent.nodeId, agent.paneId, agent.agentId) !== true);
+      const visibleUnlisted = unlisted.filter(agent => options.hidden(agent.nodeId, agent.paneId, agent.agentId) !== true);
       const disconnected = role === "lane" ? [] : statuses.filter(row => row.message.status === "feed-unavailable").map(row => row.nodeId);
-      const unknownMachines = role === "lane" ? [] : [...new Set([...options.machines(), ...unlisted.map(agent => agent.nodeId)])].filter(node => !statuses.some(row => row.nodeId === node)
+      const unknownMachines = role === "lane" ? [] : [...new Set([...options.machines(), ...visibleUnlisted.map(agent => agent.nodeId)])].filter(node => !statuses.some(row => row.nodeId === node)
         || statuses.some(row => row.nodeId === node && row.message.status === "feed-available"
-          && (options.feed.listedAgents(node) === undefined || unlisted.some(agent => agent.nodeId === node))));
+          && (options.feed.listedAgents(node) === undefined || visibleUnlisted.some(agent => agent.nodeId === node))));
       const walks = agents.map((_, index) => parentWalk(agents, index));
       const roles = agents.map((agent, index) => index === director ? "director" as const
         : agent.hidden === undefined || agent.roleUnread || (agent.role === undefined && agent.herdrName === undefined)
           ? "unknown" as const : roleOf(agent));
       const unplaced = role === "lane" ? 0 : agents.filter((agent, index) => {
         if (agent.hidden === true || roles[index] === "orchestrator" || roles[index] === "director") return false;
-        if (roles[index] === "unknown") return true;
+        if (roles[index] === "unknown" || walks[index]!.end === "circle") return true;
         const boundary = walks[index]!.chain.slice(1).find(parent => agents[parent]!.hidden !== false || roles[parent] !== "lane");
         return boundary === undefined ? walks[index]!.end !== "top" : agents[boundary]!.hidden !== false || roles[boundary] === "unknown";
       }).length;
       const ownsLane = (index: number, owner: number) => {
         const chain = walks[index]!.chain;
         const position = chain.indexOf(owner);
-        return roles[index] === "lane" && position > 0
+        return roles[index] === "lane" && walks[index]!.end !== "circle" && position > 0
           && chain.slice(1, position).every(parent => agents[parent]!.hidden === false && roles[parent] === "lane");
       };
-      const state = (index: number) => fleetAgentState(roster[index]!.message, index === from ? role : roles[index]!);
+      const state = (index: number) => index >= published.length ? null : fleetAgentState(roster[index]!.message, index === from ? role : roles[index]!);
       const full = (index: number): FullFleetAgent => {
         const agent = agents[index]!, message = roster[index]!.message;
         const parent = walks[index]!.chain[1];
@@ -203,7 +209,7 @@ export function fleetAgentsDisposition(options: Fleet & Readonly<{
         const word = state(index);
         let parentName: FullFleetAgent["parent"] = { kind: "unknown" };
         if (parent === undefined && walks[index]!.end === "top") parentName = { kind: "none" };
-        else if (parent !== undefined && agents[parent]!.hidden === false && (index === from || role !== "orchestrator" || parent === director
+        else if (parent !== undefined && agents[parent]!.hidden === false && (role !== "orchestrator" || parent === from || roles[parent] === "director" || roles[parent] === "orchestrator"
           || (roles[parent] === "lane" && ownsLane(parent, from)))) parentName = { kind: "named", name: nameOf(agents[parent]!) };
         return { detail: "full", machine: agent.nodeId, name: nameOf(agent), role: index === from ? role : roles[index]!,
           parent: parentName, state: word,

@@ -284,7 +284,7 @@ export function usageRequestId(value: unknown): string | undefined {
 const nodeIdField = { kind: "string", minLength: 1 } as const;
 const nonEmptyStringField = { kind: "string", minLength: 1 } as const;
 const fleetAgentStateField = { kind: "enum", values: ["working", "background", "idle", "in PR", "waiting on run", "question", "blocked",
-  "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"] } as const;
+  "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"], nullable: true } as const;
 const optionalTextField = { ...nonEmptyStringField, optional: true } as const;
 const decisionMergeText = { ...optionalTextField, pattern: `^[\\s\\S]{0,${DESIGN_DECISION_MAX_WORDS_CHARS}}$` } as const;
 const mergeRunFields = { machine: nonEmptyStringField, runId: nonEmptyStringField, commit: nonEmptyStringField } as const;

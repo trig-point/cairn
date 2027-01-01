@@ -49,7 +49,7 @@ type Result = DirectorInboxResultMessage["result"];
 const report = (body: DirectorReport = { ...decision, options: [...decision.options] }, id = randomUUID()) =>
   ({ action: "post", id, body } as const);
 
-async function fixture(context: TestContext, beforeOpen?: (path: string) => void) {
+async function fixture(context: TestContext, beforeOpen?: (path: string) => void, hidden: (node: string, pane: string) => boolean = () => false) {
   const directory = await mkdtemp(join(tmpdir(), "director-inbox-"));
   const hostFeed = new ScriptedFeedSource(host);
   const memberFeed = new ScriptedFeedSource(member);
@@ -90,7 +90,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
     ),
     "fleet-agents-request": fleetAgentsDisposition({ feed, director: asks.readDirectorDesignation,
       savedRole: ref => roles.roleForRef(ref, { explicitOnly: true }), machines: () => [host, member],
-      hidden: () => false, identities: roles, inbox: inbox.hostInbox, diagnostics: error => { failures.push(error); } }),
+      hidden, identities: roles, inbox: inbox.hostInbox, diagnostics: error => { failures.push(error); } }),
     "operator.ask.request": asks,
     "director.startup-asks.request": directorStartupAsksDisposition({
       checkDirector: (caller, paneId) => checkNamedDirector(caller, paneId, { feed, identities: roles, asks }),
@@ -219,6 +219,67 @@ void test("agent list marks a pending feed replacement unknown", { timeout }, as
   assert.equal(reply.result.kind, "fleet");
   assert.deepEqual(reply.result.unknownMachines, [host]);
   assert.equal(reply.result.unplaced, null);
+  hostFeed.emit(agentList([rawAgent("orch")]));
+  const partial = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(partial.type, "fleet-agents-result");
+  assert.equal(partial.result.kind, "fleet");
+  assert.deepEqual(partial.result.unknownMachines, [host]);
+  assert.equal(partial.result.unplaced, null);
+  hostFeed.emit(agentList([rawAgent("orch")]));
+  const reconciled = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(reconciled.type, "fleet-agents-result");
+  assert.equal(reconciled.result.kind, "fleet");
+  assert.deepEqual(reconciled.result.unknownMachines, []);
+  assert.equal(reconciled.result.unplaced, 0);
+});
+
+void test("agent list refuses a shared conversation role when the other pane has no state", { timeout }, async context => {
+  let hideOther = false;
+  const { laneRequest, feed, hostFeed } = await fixture(context, undefined, (_node, pane) => hideOther && pane === "pane-other");
+  const session = { source: "herdr:claude", agent: "claude", kind: "id", value: "session-orch" } as const;
+  const cairnId = randomUUID();
+  hostFeed.emit(agentList([rawAgent("lane", { name: "agent-lane", agent_session: session, cairn_agent_id: cairnId, cairn_agent_id_status: "bound" }),
+    rawAgent("other", { agent_status: "unknown", agent_session: session })]));
+  assert.equal(feed.getUnlistedAgents().length, 1);
+  const visible = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-lane" });
+  hideOther = true;
+  const hidden = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-lane" });
+  for (const reply of [visible, hidden]) {
+    assert.equal(reply.type, "fleet-agents-result");
+    assert.equal(reply.result.kind, "fleet");
+    assert.deepEqual(reply.result.agents.map(agent => agent.name), ["agent-lane"]);
+    assert.equal(reply.result.agents[0]!.role, "lane");
+  }
+  hostFeed.emit(agentList([rawAgent("lane", { name: "agent-lane", agent_session: session, cairn_agent_id: cairnId, cairn_agent_id_status: "bound" }),
+    rawAgent("other", { agent: undefined, agent_status: "unknown", agent_session: session })]));
+  const unknownKind = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-lane" });
+  assert.equal(unknownKind.type, "fleet-agents-result");
+  assert.equal(unknownKind.result.kind, "fleet");
+  assert.deepEqual(unknownKind.result.agents.map(agent => agent.name), ["agent-lane"]);
+  hostFeed.emit(agentList([rawAgent("lane", { name: "agent-lane", agent_session: session }),
+    rawAgent("other", { agent_status: "unknown", agent_session: session })]));
+  const unbound = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-lane" });
+  assert.equal(unbound.type, "fleet-agents-result");
+  assert.equal(unbound.result.kind, "error");
+  hostFeed.emit(agentList([rawAgent("lane", { name: "agent-lane", agent_session: session }),
+    rawAgent("other", { agent: undefined, agent_status: "unknown", agent_session: session })]));
+  const unboundUnknownKind = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-lane" });
+  assert.equal(unboundUnknownKind.type, "fleet-agents-result");
+  assert.equal(unboundUnknownKind.result.kind, "error");
+});
+
+void test("agent list includes an agent whose state is unknown", { timeout }, async context => {
+  const { laneRequest, hostFeed, feed } = await fixture(context);
+  hostFeed.emit(agentList([rawAgent("orch"), rawAgent("unknown", { agent_status: "unknown", lane_ticket: "TEST-321", live_launch: { model: "example-model" } })]));
+  assert.equal(feed.getUnlistedAgents().length, 1);
+  const reply = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(reply.type, "fleet-agents-result");
+  assert.equal(reply.result.kind, "fleet");
+  const agent = reply.result.agents.find(row => row.name === "agent-unknown");
+  assert.equal(agent?.detail, "full");
+  assert.equal(agent.state, null);
+  assert.equal(agent.ticket, "TEST-321");
+  assert.equal(agent.model, "example-model");
 });
 
 void test("host notice delivery honors receipts and director-first routing", { timeout }, async context => {
