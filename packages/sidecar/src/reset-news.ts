@@ -756,15 +756,14 @@ export class ResetNews {
   }
 
   private deliverReport(database: Database, incident: Incident, results: Reading[], codexWeeks: string[], now: number, comparable: boolean): void {
+    const readable = incident.reports.filter(({ event }) =>
+      results.some(result => result.events.some(entry => reportKey(entry) === reportKey(event))));
     const report = incident.reports.some(({ event }) => event.kind === "posted")
-      ? incident.reports.find(({ event }) => event.kind === "landed")
-        ?? incident.reports.find(({ event }) => event.kind === "announced") ?? incident.reports[0]
-      : incident.reports[0];
-    const readable = ({ event }: Report) => results.some(result => result.events.some(entry => reportKey(entry) === reportKey(event)));
-    const current = report !== undefined && readable(report) ? report
-      : incident.reports.find(entry => entry.event.kind === "posted" && readable(entry));
-    if (current === undefined) return;
-    const event = current.event;
+      ? readable.find(({ event }) => event.kind === "landed")
+        ?? readable.find(({ event }) => event.kind === "announced") ?? readable[0]
+      : readable[0];
+    if (report === undefined) return;
+    const event = report.event;
     if (event.kind !== "landed" && incident.delivered !== undefined) return;
     if (event.kind === "banked" && (event.at ?? 0) <= now) return;
     if (incident.delivered === undefined && event.kind === "landed" && comparable && (event.at ?? 0) + REPORT_WAIT > now) return;

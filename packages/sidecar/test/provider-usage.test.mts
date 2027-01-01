@@ -975,7 +975,8 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const repair = () => { writeFileSync(keyPath, key, { mode: 0o600 }); chmodSync(keyPath, 0o600); };
   repair();
   const state = { now: start, posts: () => postPage([]), allow: true, used: 70,
-    watch: null as string | null, landed: null as string | null, keys: 0, keyDelay: 0, codex: true, gemini: true };
+    watch: null as string | null, landed: null as string | null, siLanded: null as string | null,
+    siReadable: true, landedAt: undefined as number | undefined, keys: 0, keyDelay: 0, codex: true, gemini: true };
   const requests: URL[] = [];
   const errors: string[] = [];
   const notices = new Map<string, string>();
@@ -1003,14 +1004,18 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
           assert.ok(!url.href.includes(key));
           return Promise.resolve(state.posts());
         }
-        if (url.hostname === "si-resets.com") return Promise.resolve(Response.json({ data: [{
-          id: "codex", scheduled_reset: null, latest_reset: null, active_watch: state.watch === null ? null : {
+        if (url.hostname === "si-resets.com") return Promise.resolve(state.siReadable ? Response.json({ data: [{
+          id: "codex", scheduled_reset: null, latest_reset: state.siLanded === null ? null : {
+            id: "si-landing", kind: "reset", reset_type: "full", announced: true,
+            announced_at: new Date(state.landedAt ?? state.now - postsHour).toISOString(),
+            source: { url: `https://x.com/thsottiaux/status/${state.siLanded}` },
+          }, active_watch: state.watch === null ? null : {
             tweet_id: state.watch, tweet_url: `https://x.com/thsottiaux/status/${state.watch}`,
             observed_at: new Date(state.now).toISOString(), reset_type: "full",
           },
-        }] }));
+        }] }) : new Response(null, { status: 503 }));
         return Promise.resolve(Response.json({ providers: { openai: { latest_event: state.landed === null ? null : {
-          provider: "openai", type: "regular", occurred_at: new Date(state.now - postsHour).toISOString(),
+          provider: "openai", type: "regular", occurred_at: new Date(state.landedAt ?? state.now - postsHour).toISOString(),
           source_url: `https://x.com/thsottiaux/status/${state.landed}`,
         } } } }));
       },
@@ -1244,6 +1249,38 @@ void test("SocialData falls back to a mention when the tracker withdraws its rep
   await news.poll();
   assert.equal(notices.size, 1);
   assert.ok([...notices.values()][0]?.startsWith("@thsottiaux mentioned a reset."));
+});
+
+async function assertReadableLanding(context: TestContext, withPost: boolean): Promise<void> {
+  const { state, notices, openNews } = await resetPostsFixture(context);
+  const news = withPost ? openNews() : openNews(undefined);
+  await news.poll();
+  state.now += postsHour;
+  state.landedAt = state.now - 1_000;
+  const firstId = idAt(state.landedAt);
+  const secondId = idAt(state.landedAt + 1);
+  state.siLanded = firstId;
+  state.landed = secondId;
+  state.posts = () => postPage([postRow(firstId)]);
+  await news.poll();
+  assert.equal(notices.size, 0);
+  state.now += postsHour;
+  state.siReadable = false;
+  await news.poll();
+  assert.equal(news.read()?.si, "unread");
+  assert.equal(news.read()?.when, "read");
+  assert.deepEqual([...notices.keys()], [`codex:landed:post:${firstId}`]);
+  const [notice] = notices.values();
+  assert.ok(notice?.startsWith("Codex reset reported."));
+  assert.ok(notice.includes(`https://x.com/thsottiaux/status/${secondId}`));
+}
+
+void test("WhenAIReset delivers the landing when SI Resets becomes unreadable", async context => {
+  await assertReadableLanding(context, false);
+});
+
+void test("WhenAIReset landing takes precedence over a readable SocialData mention", async context => {
+  await assertReadableLanding(context, true);
 });
 
 void test("SocialData joins stored SI numeric aliases and lets landed text update a mention", async context => {
