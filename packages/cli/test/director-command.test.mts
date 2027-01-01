@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
-import { agentInboxRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage, type DirectorInboxResultMessage } from "@cairn/contract";
+import { agentInboxRequestSchema, directorInboxRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage, type DirectorInboxResultMessage } from "@cairn/contract";
 import type { PaneCheck } from "@cairn/host-service/plane-client";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { resolveConfigFilePath } from "@cairn/contract/config";
@@ -16,6 +16,7 @@ import { runDirectorCommand } from "../src/director-command.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS as timeout } from "./support/backup-hang-ceiling.mts";
 import { launchCairnBin, REFUSE_CLI_MAIN } from "./support/installation-home-guard.mts";
 import { startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
+import { SteppedClock } from "./support/setup-clock.mts";
 
 type Result = DirectorInboxResultMessage["result"];
 type Entry = Extract<Result, { kind: "entry" }>["entry"];
@@ -25,10 +26,11 @@ const timestamp = "2026-12-17T14:00:00.000Z";
 const status = { ticket: body.ticket, whatChanged: "CLI verified", timestamp };
 
 /** A Herdr whose every pane has this process as its shell, so a command it starts is in its pane. */
-async function herdr(context: TestContext, root: string, reportedPane?: string) {
+async function herdr(context: TestContext, root: string, reportedPane?: string, onAnswer?: () => void) {
   const path = process.platform === "win32" ? `//./pipe/cairn-director-${randomUUID()}` : join(root, "herdr.sock");
   const server = createServer(socket => socket.setEncoding("utf8").on("error", () => undefined).once("data", (frame: string) => {
     const { id, method, params } = JSON.parse(frame) as { id: string; method: string; params: { pane_id?: string } };
+    if (method !== "ping" && onAnswer !== undefined) socket.once("close", onAnswer);
     socket.end(`${JSON.stringify({ id, result: method === "ping" ? { type: "pong", protocol: 22 }
       : { type: "pane_process_info", process_info: { pane_id: reportedPane ?? params.pane_id, shell_pid: process.pid } } })}\n`);
   }));
@@ -37,7 +39,7 @@ async function herdr(context: TestContext, root: string, reportedPane?: string) 
   return `unix:///${encodeURIComponent(path.slice(1))}`;
 }
 
-async function member(context: TestContext, paneId: string, url?: string, reportedPane?: string) {
+async function member(context: TestContext, paneId: string, url?: string, reportedPane?: string, onAnswer?: () => void) {
   const root = await mkdtemp(join(tmpdir(), "cairn-director-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { ...windowsChildVariables(process.env), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), HERDR_PANE_ID: paneId };
@@ -46,7 +48,7 @@ async function member(context: TestContext, paneId: string, url?: string, report
   if (url !== undefined) {
     const nodeId = paneId;
     const config = buildInstallConfig({ role: "member", nodeId, environment, uplinkUrl: url });
-    config.daemon.stateFeedUrl = await herdr(context, root, reportedPane);
+    config.daemon.stateFeedUrl = await herdr(context, root, reportedPane, onAnswer);
     const configPath = resolveConfigFilePath(environment);
     const credentialPath = config.connector!.uplink.credentialPath;
     await mkdir(dirname(configPath), { recursive: true });
@@ -226,6 +228,136 @@ void test("a session that is not proved to be in its pane is refused by name, an
     assert.deepEqual(named, [environment.HERDR_PANE_ID]);
   }
   assert.deepEqual(host.received.map(message => message.type).filter(type => type !== "hello"), []);
+});
+
+void test("a timed-out parent lookup is retried before posting", { timeout }, async context => {
+  const party = { kind: "session", node: "member-orch", value: "session" } as const;
+  const clock = new SteppedClock();
+  let elapsed = 0;
+  const advance = (milliseconds: number) => {
+    let remaining = milliseconds;
+    while (remaining > 0) {
+      const step = Math.min(1_000, remaining);
+      elapsed += step;
+      clock.advance(step);
+      remaining -= step;
+    }
+  };
+  const host = await plane(context, ({ requestId, operation }) => {
+    if (operation.action !== "post") return [];
+    advance(2_000);
+    const entry = { id: operation.id, body: operation.body, sender: party, director: party, postedAt: timestamp, acknowledgedAt: null, askId: null };
+    return [{ type: "director.inbox.result", requestId, result: { kind: "entry", entry } }];
+  });
+  const limits: number[] = [];
+  let release!: (answer: { pids: Set<number> }) => void;
+  const lateParents = new Promise<{ pids: Set<number> }>(resolve => { release = resolve; });
+  let releaseSecond!: (answer: { pids: Set<number> }) => void;
+  const secondParents = new Promise<{ pids: Set<number> }>(resolve => { releaseSecond = resolve; });
+  let answers = 0;
+  let answerObserved!: () => void;
+  const secondAnswer = new Promise<void>(resolve => { answerObserved = resolve; });
+  const { environment } = await member(context, "member-orch", host.endpoint.url, undefined, () => {
+    answers += 1;
+    if (answers === 1) { advance(5_000); release({ pids: new Set([process.pid]) }); }
+    if (answers === 2) { advance(4_999); releaseSecond({ pids: new Set([process.pid]) }); answerObserved(); }
+  });
+  const path = await jsonFile(environment, body);
+  let reads = 0;
+  const schedule = (callback: () => void, milliseconds: number) => {
+    const handle = clock.set(callback, milliseconds);
+    return () => { clock.clear(handle); };
+  };
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    limits.push(milliseconds);
+    const controller = new AbortController();
+    clock.set(() => { controller.abort(); }, milliseconds);
+    return controller.signal;
+  });
+  let stderr = "";
+  const code = await runDirectorCommand(["post", "--kind", "decision", "--body-file", path], {
+    environment,
+    deadline: milliseconds => {
+      const controller = new AbortController();
+      clock.set(() => { controller.abort(); }, milliseconds);
+      return controller.signal;
+    },
+    paneRead: () => { reads += 1; return reads === 1 ? lateParents : secondParents; },
+    progressClock: { now: () => elapsed, schedule },
+    print: () => Promise.resolve(), warn: line => { stderr += `${line}\n`; },
+  });
+  assert.equal(reads, 2);
+  await secondAnswer;
+  context.mock.restoreAll();
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(limits, [5_000, 5_000]);
+  assert.equal(answers, 2);
+  assert.equal(host.received.filter(message => message.type === directorInboxRequestSchema.shape.type.value).length, 1);
+  assert.match(stderr, /checking the pane \(2s\)/u);
+  assert.match(stderr, /checking the pane \(4s\)/u);
+  assert.match(stderr, /waiting for the host \(2s\)/u);
+});
+
+void test("the director deadline stops retries without sending a post", { timeout }, async context => {
+  for (const scenario of ["second-check", "command-deadline", "unread"] as const) {
+    const host = await plane(context, () => []);
+    const clock = new SteppedClock();
+    const paneMilliseconds = 5_000;
+    const commandMilliseconds = 13_000;
+    const limits: number[] = [];
+    const releases: Array<(answer: { pids: Set<number> }) => void> = [];
+    let answers = 0;
+    let answerObserved!: () => void;
+    const secondAnswer = new Promise<void>(resolve => { answerObserved = resolve; });
+    const { environment } = await member(context, "member-orch", host.endpoint.url, undefined, () => {
+      answers += 1;
+      if (answers === 1 || scenario !== "unread") {
+        clock.advance(answers === 2 && scenario === "command-deadline" ? commandMilliseconds - paneMilliseconds : paneMilliseconds);
+        releases[answers - 1]?.({ pids: new Set([process.pid]) });
+      }
+      if (answers === 2) answerObserved();
+    });
+    const path = await jsonFile(environment, body);
+    let reads = 0;
+    let stdout = "";
+    let stderr = "";
+    let deadline = 0;
+    context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+      limits.push(milliseconds);
+      const controller = new AbortController();
+      clock.set(() => { controller.abort(); }, milliseconds);
+      return controller.signal;
+    });
+    const code = await runDirectorCommand(["post", "--kind", "decision", "--body-file", path], {
+      environment,
+      deadline: milliseconds => {
+        deadline = milliseconds;
+        const controller = new AbortController();
+        clock.set(() => { controller.abort(); }, milliseconds);
+        return controller.signal;
+      },
+      paneRead: () => {
+        reads += 1;
+        if (reads === 2 && scenario === "unread") return Promise.resolve({ pids: new Set(), cut: new Error("unread") });
+        return new Promise(resolve => { releases.push(resolve); });
+      },
+      print: line => { stdout += line; return Promise.resolve(); },
+      warn: line => { stderr += `${line}\n`; },
+    });
+    assert.equal(reads, 2, scenario);
+    await secondAnswer;
+    context.mock.restoreAll();
+    assert.equal(code, 2, scenario);
+    assert.equal(answers, 2, scenario);
+    assert.deepEqual(limits, [paneMilliseconds, paneMilliseconds], scenario);
+    assert.equal(deadline, commandMilliseconds, scenario);
+    const warning = scenario === "unread" ? /pane not checked: parents-unread/u
+      : scenario === "command-deadline" ? /pane not checked: pane-check-timed-out/u : /pane not checked: parents-timed-out/u;
+    assert.match(stderr, warning);
+    assert.doesNotMatch(stderr, /Timed out waiting for the host/u);
+    assert.partialDeepStrictEqual(JSON.parse(stdout), { ok: false, code: "invalid", reason: "pane-unchecked" });
+    assert.equal(host.received.filter(message => message.type === directorInboxRequestSchema.shape.type.value).length, 0);
+  }
 });
 
 void test("missing config and a closed host have different exit codes", { timeout }, async context => {
