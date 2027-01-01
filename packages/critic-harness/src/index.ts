@@ -43,7 +43,7 @@ export { takeReservationLock } from "./review-admission/reservation-lock.ts";
 export { launchNeonReviewSeat, neonReviewEffort } from "./seat-neon.ts";
 export { formatReviewSeatDisplayName, optInReviewSeatIds, pausedSeatIds, refusePausedSeats, reviewPanelRoster, reviewPanelProfile, fallbackReviewRoster, resolveReviewRoster, type ResolvedReviewRow } from "./review-admission/profile.ts";
 export type { ReviewPanelSeat, ReviewProfileInput, ReviewSeatDisplayNameInput } from "./review-admission/profile.ts";
-export { resolveQualifiedMuse, resolveReviewExecutable, resolveWindowsReviewGit, reviewLauncherFingerprint } from "./review-launcher.ts";
+export { museFloorNotice, resolveQualifiedMuse, resolveReviewExecutable, resolveWindowsReviewGit, reviewLauncherFingerprint } from "./review-launcher.ts";
 export { readMuseContributorMode, viewProgram } from "./seat-cli-profile.ts";
 export { checkCheckoutStartup, reviewMachinePolicy } from "./seat-cli-profile.ts";
 export { approachAnswerLimit, approachBriefLimit, approachLauncher, approachRequirements, approachSeats, approachVerdict, launchApproachSeat, repairSeats } from "./approach-seat.ts";
