@@ -71,11 +71,11 @@ void test("a browser drop keeps the open chat and its composer selection", ceili
       assert.deepEqual(await chat.boundingBox(), before);
       assert.equal(await page.locator("main").evaluate((element) => element.scrollTop), scrollBefore);
       await page.evaluate(async (next) => { await window.storyFleet?.push({ ...next, agents: next.agents.map((agent) => ({ ...agent, rosterPending: true })), transport: { state: "live", since: null, reason: null } }); }, dropped);
-      assert.equal(await page.locator("[data-agent-chat][data-before-drop=yes]").count(), 1);
-      assert.deepEqual(await chat.boundingBox(), before);
+      assert.deepEqual([await page.locator("[data-agent-chat][data-before-drop=yes]").count(), await chat.boundingBox()], [1, before]);
+      assert.deepEqual(await composer.evaluate((element: HTMLTextAreaElement) => [element.disabled, element.readOnly]), [false, true]);
       await page.evaluate(() => window.storyWire?.receiveGrant({ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "another-tab" }, 2));
       await page.locator('[data-agent-top-bar][data-lease-state="held-by-someone-else"]').waitFor();
-      assert.equal(await composer.evaluate((element: HTMLTextAreaElement) => element.readOnly), false);
+      assert.deepEqual(await composer.evaluate((element: HTMLTextAreaElement) => [element.disabled, element.readOnly]), [false, false]);
       await page.evaluate(async (original) => { await window.storyFleet?.push({ ...original, agents: original.agents.map((agent) => agent.sessionId === "session-claude-cairn-orch" ? { ...agent, name: "refreshed-agent" } : agent) }); }, snapshot);
       await page.getByRole("heading", { name: "refreshed-agent" }).waitFor();
       assert.equal(await page.locator("[data-agent-chat][data-before-drop=yes]").count(), 1);
