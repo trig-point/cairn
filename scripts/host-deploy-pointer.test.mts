@@ -127,7 +127,7 @@ void test("registration retries a held rename without waiting on real time", asy
     return Reflect.apply(original, filesystem, args);
   });
   // eslint-disable-next-line cairn/no-test-sleep -- The mock records delays and never waits.
-  const pause = context.mock.method(Atomics, "wait", (_array, _index, _value, milliseconds: number | undefined) => { waits.push(milliseconds ?? 0); return "timed-out"; });
+  const pause = context.mock.method(Atomics, "wait", (_array: Int32Array, _index: number, _value: number, milliseconds: number | undefined) => { waits.push(milliseconds ?? 0); return "timed-out"; });
   syncBuiltinESMExports();
   try {
     await installRunner(installed, files, bundleHash, process.execPath, () => Promise.resolve());
