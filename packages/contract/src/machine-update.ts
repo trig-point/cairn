@@ -18,16 +18,16 @@ export type MachineUpdateCheck = NonNullable<MachineUpdateRun["check"]>;
 
 /**
  * How a machine's update stands. The installer's exit code and the machine's own report may come in any order.
- * A machine that reports the wanted build is updated once the host's check passed, unless the installer failed.
- * A run from before there was a check has none and stays updated. `waiting` is exit code 0 with no report since
- * the click.
+ * A saved pass wins; otherwise an active run continues and a failed or unstarted installer stays failed.
+ * An ended terminal without an exit stays failed until ready; a successful run waits for readiness.
  */
 export function machineUpdateOutcome(
   { state, exitCode, wantedBuild, reportedBuild, check }: Pick<MachineUpdateRun, "state" | "exitCode" | "wantedBuild" | "reportedBuild" | "check">,
 ): "unfinished" | "waiting" | "checking" | "updated" | "failed" {
+  if (check?.state === "passed") return "updated";
   if (state === "opening" || state === "sending" || state === "running") return "unfinished";
+  if (state === "not-started" || (state === "exited" && exitCode !== 0)) return "failed";
   if (check?.state === "checking") return "checking";
-  if (state === "exited" && exitCode !== 0) return "failed";
   if (check?.state === "failed") return "failed";
   if (reportedBuild === wantedBuild) {
     return "updated";

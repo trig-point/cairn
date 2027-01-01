@@ -69,8 +69,7 @@ const NEEDS_PASSWORD: Failure = { code: "validation-failed", message: "Needs the
 const NO_CHECK: Failure = { code: "not-found", message: "No check for this machine" };
 const OTHER_BUILD: Failure = { code: "validation-failed", message: "New build. Click Update again" };
 
-const canCheckReadiness = (run: UpdateRun): boolean => run.state !== "not-started"
-  && !(run.state === "exited" && run.exitCode !== 0) && !(run.state === "ended" && run.reportedBuild !== run.wantedBuild);
+const canCheckReadiness = (run: UpdateRun): boolean => run.expectKinds !== undefined && runEnded(run);
 
 export type MachineUpdates = ReturnType<typeof createMachineUpdates>;
 
@@ -92,8 +91,15 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   const view = (run: UpdateRun): MachineUpdateRun => {
     const result: MachineUpdateRun = { ...runView(run), nodeId: run.nodeId, wantedBuild: run.wantedBuild,
       ...(run.reportedBuild === undefined ? {} : { reportedBuild: run.reportedBuild }) };
-    if (!runEnded(run) || !canCheckReadiness(run)) return result;
     if (run.check?.state === "passed") return { ...result, reportedBuild: run.wantedBuild, check: { state: "passed" } };
+    if (!runEnded(run)) return result;
+    if (run.expectKinds === undefined && run.check === undefined && run.reportedBuild === run.wantedBuild) {
+      return { ...result, check: { state: "passed" } };
+    }
+    if (!canCheckReadiness(run) || run.state === "not-started" || (run.state === "exited" && run.exitCode !== 0)
+      || (run.state === "ended" && run.reportedBuild !== run.wantedBuild)) return result;
+    if (run.state === "exited" && run.reportedBuild !== undefined && run.reportedBuild !== run.wantedBuild
+      && options.machineStatus(run.nodeId).status !== "feed-available") return result;
     const status = options.machineStatus(run.nodeId);
     if (status.status !== "feed-available") return { ...result, check: { state: "checking", reason: "Not connected" } };
     let wait = waits.get(run.nodeId);
@@ -280,7 +286,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     guarded(undefined, db => {
       const run = latestUpdate(db, nodeId);
       if (run === undefined) return;
-      if (run.reportedBuild !== build && run.reportedBuild !== run.wantedBuild) saveUpdate(db, { ...run, reportedBuild: build });
+      if (run.reportedBuild !== build && run.check?.state !== "passed") saveUpdate(db, { ...run, reportedBuild: build });
       changed(db, nodeId);
     });
   }

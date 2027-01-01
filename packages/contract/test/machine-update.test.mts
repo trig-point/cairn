@@ -20,7 +20,9 @@ void test("CAI-7075: an update needs the wanted build and no installer failure",
     ["the terminal went away, and the machine is still on the old build", { state: "ended", reportedBuild: "old" }, "failed"],
     ["the terminal went away, no report yet", { state: "ended" }, "failed"],
     ["nothing was typed", { state: "not-started" }, "failed"],
-    ["nothing was typed, and somebody updated the machine by hand", { state: "not-started", reportedBuild: "new" }, "updated"],
+    ["saved pass and failed exit", { state: "exited", exitCode: 1, reportedBuild: "new", check: { state: "passed" } }, "updated"],
+    ["saved pass and running", { state: "running", check: { state: "passed" } }, "updated"],
+    ["nothing was typed and there is no readiness pass", { state: "not-started", reportedBuild: "new" }, "failed"],
   ] as const) {
     assert.equal(machineUpdateOutcome({ wantedBuild, ...run }), expected, name);
   }

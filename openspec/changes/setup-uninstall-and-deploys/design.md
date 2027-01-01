@@ -1,7 +1,2 @@
-# Design
-
-## Machine updates and agent checks
-
-Jan 1, 2027, session 01a2cf25-ed9c-7ac2-b1c1-cf38afdbbb95: "If you want to check that kind of stuff, that's fine but it needs to be separate from the Cairn services running" (not checked).
-
-After an update, service readiness comes from the connection, the agent list and the reported build. The host saves a pass once all three arrive. Waiting and failures are read again from current state. Missing agent program display is deferred. The host does not start agents to decide update status.
+# Machine updates and agent checks
+Jan 1, 2027, session 01a2cf25-ed9c-7ac2-b1c1-cf38afdbbb95: "If you want to check that kind of stuff, that's fine but it needs to be separate from the Cairn services running" (not checked). A saved pass stays Updated; otherwise a running update keeps running. Once the current connection reports the wanted build and agent list, save a pass even after a failed or unstarted installer. Message 7ee739cd: "Somebody who repaired the machine by hand with \"Copy update command\" is on the wanted build, and \"Updated\" is the truth." Without readiness, installer failures and a reported wrong build stay failed. Message c4f02fa5: "A run that has ended with no exit code, on a machine that is still on the old build, stays failed and lets another update start." A finished successful run otherwise waits for the connection, agent list or build. The host starts no agent to decide update status.

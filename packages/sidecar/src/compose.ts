@@ -2434,9 +2434,10 @@ async function composeStartedSidecar(
     machineStatus: nodeId => {
       const build = reportedBuilds.get(nodeId);
       return { status: uplink?.hasControlLeg(nodeId) === true ? "feed-available" : "feed-unavailable",
-        rosterComplete: consumer.rosterGenerationFor(nodeId) !== undefined,
+        rosterComplete: consumer.listedAgents(nodeId) !== undefined,
         ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }) };
     } });
+  const stopUpdateRoster = consumer.onRosterComplete(nodeId => updates.statusChanged(nodeId));
   const stopUpdateStatus = consumer.subscribe(({ nodeId, message }) => {
     if (message.type === "agent.feed.status") updates.statusChanged(nodeId);
   });
@@ -3154,6 +3155,7 @@ async function composeStartedSidecar(
         lookupsStopping.abort();
         laneAutoClose?.close();
         stopUpdateStatus();
+        stopUpdateRoster();
         const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.

@@ -155,7 +155,7 @@ One click on the page updates the whole fleet, and a failed update goes back.
 - [x] 11.3 CAI-7312 Update stands at its machine, shows only where a click works, and closing its terminal can't end it
 - [x] 11.4 CAI-7290 A Mac whose Cairn starts with the machine updates without a password, like a Mac that starts it at sign-in
 - [x] 11.5 CAI-7193 Setup's final check also starts, prompts and ends a Gemini agent, instead of "No installed agent kinds are reported" on a machine that has only agy
-- [ ] 11.6 CAI-7329 "Updated" appears only after the host has checked the updated machine (depends on: 11.5, 11.3, 3.21)
+- [ ] 11.6 CAI-7329 "Updated" appears when the current connection reports the wanted build and agent list (depends on: 11.5, 11.3, 3.21)
 - [x] 11.7 CAI-7324 OPS (no PR): one real review goes through a restart of a test host, and we see whether its result survives
 - [x] 11.8 CAI-7330 Everything a host update can change stands on one list, and one command saves it as one set
 - [x] 11.9 CAI-7360 One command puts a saved host state back as one set, and says what stayed and what went back (depends on: 11.8)

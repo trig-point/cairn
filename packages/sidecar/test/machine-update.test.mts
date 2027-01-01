@@ -430,16 +430,6 @@ void test("CAI-7075: a start removes output that a crash left, and a broken data
   assert.equal(state.logs.filter((line) => line.startsWith("Machine update failed: no such table")).length, 5);
 });
 
-void test("CAI-8288: a ready machine updates without starting an agent", async (context) => {
-  const state = await clicked(context);
-  state.held.checks = true;
-  state.ends(0);
-  await state.sidecar.tick();
-  state.sidecar.updates.reported(NODE, "new");
-  assert.equal(machineUpdateOutcome((await state.sidecar.state())! as never), "updated");
-  assert.equal(state.checks.length, 0);
-});
-
 for (const [name, hide, restore] of [
   ["connection", (reading: ReturnType<typeof world>["reading"]) => { reading.status = "feed-unavailable"; },
     (reading: ReturnType<typeof world>["reading"]) => { reading.status = "feed-available"; }],
@@ -487,16 +477,26 @@ for (const scenario of [
   { name: "old saved passed", saved: "passed", offline: true, oldBuild: false, exitCode: 0, expected: "updated" },
   { name: "old saved failed", saved: "failed", offline: false, oldBuild: false, exitCode: 0, expected: "updated" },
   { name: "cannot save a pass", saved: undefined, offline: false, oldBuild: false, exitCode: 0, expected: "checking" },
+  { name: "failed exit then ready", saved: undefined, offline: false, oldBuild: false, exitCode: 1, expected: "updated" },
+  { name: "not started then ready", saved: undefined, offline: false, oldBuild: false, exitCode: 0, expected: "updated" },
+  { name: "saved pass with failed exit", saved: "passed", offline: true, oldBuild: false, exitCode: 1, expected: "updated" },
+  { name: "old build while offline", saved: undefined, offline: true, oldBuild: true, exitCode: 0, expected: "failed" },
+  { name: "ended without exit on old build", saved: undefined, offline: false, oldBuild: true, exitCode: 0, expected: "failed" },
+  { name: "ended without exit then ready", saved: undefined, offline: false, oldBuild: false, exitCode: 0, expected: "updated" },
 ] as const) {
   void test(scenario.name, async (context) => {
     const state = await clicked(context);
     if (scenario.name === "cannot save a pass") {
       state.sidecar.asks.openDatabase()!.exec("CREATE TRIGGER refuse_pass BEFORE UPDATE ON update_runs WHEN json_extract(NEW.record, '$.check.state') = 'passed' BEGIN SELECT RAISE(FAIL, 'write refused'); END");
     }
-    if (scenario.exitCode !== 0) state.reading.status = "feed-unavailable";
-    state.ends(scenario.exitCode);
+    if (scenario.exitCode !== 0 || scenario.name === "not started then ready" || scenario.name === "old build while offline") state.reading.status = "feed-unavailable";
+    const endedWithoutExit = scenario.name === "ended without exit on old build" || scenario.name === "ended without exit then ready";
+    if (endedWithoutExit) {
+      state.answer("terminal.run.read", refused("not-found"));
+      state.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] }));
+    } else state.ends(scenario.exitCode);
     await state.sidecar.tick();
-    if (scenario.exitCode === 0) state.sidecar.updates.reported(NODE, "new");
+    if ((scenario.exitCode === 0 && !endedWithoutExit) || scenario.name === "failed exit code while offline") state.sidecar.updates.reported(NODE, "new");
     let sidecar = state.sidecar;
     if (scenario.name === "confirmed, then offline" || scenario.name === "confirmed, then another build") {
       const record = sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
@@ -506,8 +506,8 @@ for (const scenario of [
       const record = sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
       assert.equal((JSON.parse(String(record?.record)) as { check?: unknown }).check, undefined);
     }
-    if (scenario.name === "not started while offline") {
-      sidecar.asks.openDatabase()!.exec("UPDATE update_runs SET record = json_remove(json_set(record, '$.state', 'not-started'), '$.exitCode', '$.reportedBuild', '$.check')");
+    if (scenario.name === "not started while offline" || scenario.name === "not started then ready") {
+      sidecar.asks.openDatabase()!.exec("UPDATE update_runs SET record = json_remove(json_set(record, '$.state', 'not-started'), '$.exitCode', '$.check')");
     }
     if (scenario.saved !== undefined) {
       const check = scenario.saved === "passed" ? { state: "passed" } : { state: "failed", fault: "outside", code: "limit", reason: "limit" };
@@ -520,11 +520,17 @@ for (const scenario of [
     } else {
       state.reading.status = scenario.offline ? "feed-unavailable" : "feed-available";
       if (scenario.oldBuild) sidecar.updates.reported(NODE, "old");
+      if (scenario.name === "failed exit then ready" || scenario.name === "not started then ready") sidecar.updates.reported(NODE, "new");
+      if (scenario.name === "ended without exit then ready") state.reading.build = "new";
       sidecar.updates.statusChanged(NODE);
     }
     const run = await sidecar.state();
     assert.notEqual(run, undefined, scenario.name);
     assert.deepEqual([machineUpdateOutcome(run as never), state.checks.length], [scenario.expected, 0], scenario.name);
+    if (scenario.name === "failed exit then ready" || scenario.name === "not started then ready" || scenario.name === "ended without exit then ready") {
+      const record = sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
+      assert.equal((JSON.parse(String(record?.record)) as { check?: { state: string } }).check?.state, "passed");
+    }
     if (scenario.oldBuild) assert.equal(sidecar.updates.updateBlocked(NODE), undefined);
     if (scenario.name === "cannot save a pass") {
       sidecar.asks.openDatabase()!.exec("DROP TRIGGER refuse_pass");
