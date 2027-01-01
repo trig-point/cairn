@@ -149,9 +149,10 @@ export function resetNewsText(news: ResetNewsStatus): string {
   const parts = [news.announced.length > 0
     ? `${news.announced.map(provider => RESET_PROVIDER_NAMES[provider]).join(", ")} reset announced`
     : anyRead ? "Reset news read" : "Reset news not read"];
-  if (anyRead && news.si === "unread") parts.push("SI Resets not read");
-  if (anyRead && news.when === "unread") parts.push("WhenAIReset not read");
-  if (news.posts !== undefined && news.posts !== "read") parts.push(`SocialData ${news.posts}`);
+  const showUnread = anyRead || news.announced.length > 0;
+  if (showUnread && news.si === "unread") parts.push("SI Resets not read");
+  if (showUnread && news.when === "unread") parts.push("WhenAIReset not read");
+  if (news.posts !== undefined && news.posts !== "read") parts.push(`SocialData ${news.posts === "unread" ? "not read" : news.posts}`);
   return parts.join(" · ");
 }
 

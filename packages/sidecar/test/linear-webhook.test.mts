@@ -233,6 +233,13 @@ void test("a Linear event routes to the tracked projects it touches on its own c
 void test("a missing private secret keeps the read error for the caller", async () => {
   const result = await readPrivateSecret(join(directory, "missing.secret"));
   assert.equal(typeof result === "object" && (result.cause as NodeJS.ErrnoException | undefined)?.code, "ENOENT");
+  const path = join(directory, "inspection-rejected.secret");
+  writeFileSync(path, SECRET, { mode: 0o600 });
+  const cause = new Error("inspection failed");
+  const refused = await readPrivateSecret(path, () => Promise.reject(cause), "win32");
+  assert.ok(typeof refused === "object");
+  assert.equal(refused.cause, cause);
+  assert.ok(!refused.refused.includes(SECRET));
 });
 
 void test("one startup gate turns webhooks on only for a valid block on a free port with a private secret file", async (context) => {

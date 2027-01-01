@@ -211,7 +211,7 @@ export function usageSummary({ providers: { claude, codex }, gemini, muse, reset
   const format = timeFormat(now, timeZone);
   return [...providerLines("Claude", claude, now, format), ...providerLines("Codex", codex, now, format), ...geminiLines(gemini, now, format), ...museLines(muse, now, format),
     ...(resetNews === undefined ? [] : [[resetNewsText(resetNews),
-      ...Object.entries(RESET_NEWS_SOURCES).filter(([id]) => id !== "posts" || resetNews.posts !== undefined)
+      ...Object.entries(RESET_NEWS_SOURCES).filter(([id]) => id !== "posts" || resetNews.posts === "read" || resetNews.posts === "incomplete")
         .map(([, source]) => `Data from ${source.name}: ${source.url}`)].join(" · ")]),
     `Times: ${zoneName(now, timeZone)}`].join("\n");
 }
