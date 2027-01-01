@@ -466,9 +466,10 @@ export async function forgetGatewayRoleChange(environment: NodeJS.ProcessEnv, mo
     need(outcome === "done" ? saved.rollback === undefined : saved.rollback === "restarted", "The gateway role move is unfinished.");
     if (archived !== undefined) await writeConfigFileAtomically(archived, `${JSON.stringify(saved)}\n`, { replaceExisting: false, flushFolder: true }, operations)
       .catch(async (error: unknown) => {
-        if (!(error instanceof ConfigFileExistsError || gatewayRoleErrorKind(error) === "EEXIST") || !isDeepStrictEqual(saved, await readHostFile(archived, gatewayRolePlanSchema))) throw error;
-        await confirmConfigFileSurvives(archived, operations);
-      });
+        if ((error instanceof ConfigFileExistsError || gatewayRoleErrorKind(error) === "EEXIST") && isDeepStrictEqual(saved, await readHostFile(archived, gatewayRolePlanSchema))) return confirmConfigFileSurvives(archived, operations);
+        throw error;
+      }).catch((cause: unknown) =>
+        Promise.reject(new RoleRefusal(`Could not archive the gateway role plan at ${archived} (${gatewayRoleErrorKind(cause)}).`, { cause })));
     await remove(savedPath);
   }
   await confirmExistingParent(savedPath, operations);
