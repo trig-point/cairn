@@ -56,8 +56,8 @@ function readyText(detail: ProjectDetail, task: string | null, issueRef: Externa
 
 /** Lanes on the task itself win over lanes on its ticket; with neither, a task with no proven ticket stays Unknown. */
 function laneText(detail: ProjectDetail, issueRef: ExternalRef | null, taskNumber: string | null, lanesSetUp: boolean): string | null {
-  const category = member(detail, issueRef)?.category;
-  if (category === "completed" || category === "canceled") return null;
+  const ticket = member(detail, issueRef);
+  if (ticket?.category === "canceled" || (ticket?.category === "completed" && ticket.postMergeStatus === undefined)) return null;
   const { assignments } = detail;
   const onTask = taskNumber === null ? [] : assignments.filter((entry) => entry.task === taskNumber);
   const matches = onTask.length > 0 || issueRef === null

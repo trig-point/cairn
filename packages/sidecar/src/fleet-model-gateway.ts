@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { readFileSync, watch } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { gatewayCaFingerprint, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile, type DurableWrite, type StoredGatewayCa } from "@cairn/connector";
@@ -30,7 +31,7 @@ export async function secureFleetGatewayCaDirectory(cairnState: string, gatewayN
     return true;
   } catch (error) {
     onDiagnostic(`model gateway: ${directory} could not be made private (${error instanceof Error ? error.message : String(error)}); `
-      + "make this user its owner and remove every other account's access, then restart Cairn");
+      + `make this user its owner and remove every other account's access, then restart ${PRODUCT_NAME}`);
     return false;
   }
 }

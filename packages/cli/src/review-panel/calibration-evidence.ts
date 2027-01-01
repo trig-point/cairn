@@ -1,3 +1,4 @@
+import { parseReviewSeatId } from "@cairn/contract";
 import { isSeatProviderError, type CalibrationLaunch } from "@cairn/critic-harness";
 import type { loadCalibrationPlan } from "./calibration-plan.ts";
 import type { PanelEnvelope } from "./panel-envelope.ts";
@@ -17,7 +18,7 @@ function seatReadings(panels: readonly PanelResult[], roster: readonly Seat[], s
     return { ...seat, run, status, durationMs, reason, timedOut: reading?.timedOut ?? null,
       broken: !validReview || reading?.timedOut !== false || overSolo,
       providerError: seat.route !== "host" && isSeatProviderError(status, reason ?? ""),
-      codexLoadBalancerError: seat.id.startsWith("codex-") && /codex[- ]lb|load balancer/iu.test(reason ?? "") };
+      codexLoadBalancerError: parseReviewSeatId(seat.id, "review")?.provider === "codex" && /codex[- ]lb|load balancer/iu.test(reason ?? "") };
   }));
 }
 

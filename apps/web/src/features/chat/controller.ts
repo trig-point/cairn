@@ -64,8 +64,6 @@ export interface ChatSessionOptions {
 export interface ChatSessionController {
   readonly getState: () => ChatSessionState;
   readonly subscribe: (listener: () => void) => () => void;
-  /** Told after each read of the newest items, with false when it brought no page; a poll still catching up is not told. */
-  readonly onRead: (listener: (read: boolean) => void) => () => void;
   /** Chat shown: read and poll. Hidden: no poll is sent until it is shown again. */
   readonly setActive: (active: boolean) => void;
   readonly setIntervalMs: (intervalMs: number) => void;
@@ -132,7 +130,6 @@ function unchangedStateValue(current: unknown, next: unknown): boolean {
 export function createChatSessionController(options: ChatSessionOptions): ChatSessionController {
   const { clock } = options;
   const listeners = new Set<() => void>();
-  const readListeners = new Set<(read: boolean) => void>();
   let intervalMs = options.intervalMs;
   let backgroundIntervalMs: number | null = null;
   let active = false;
@@ -383,13 +380,6 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       }
       settle(purpose, byOperator, outcome, sentHeadCursor, sentTailCursor);
       publishFilling();
-      const read = outcome.kind === "page";
-      // The opening read forward brings a cursor, not the conversation. A poll has more to bring when
-      // it stops short of the end, or holds an item that a history read still has to place.
-      const behind = purpose === "poll" && outcome.kind === "page" && (!outcome.reachedEnd || rejoinWanted);
-      if (purpose !== "older" && !(purpose === "newest" && read) && !behind) {
-        for (const listener of readListeners) listener(read);
-      }
       pump();
     };
     const requestId = options.readTranscript(request, onSettle);
@@ -574,10 +564,6 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    onRead: (listener) => {
-      readListeners.add(listener);
-      return () => readListeners.delete(listener);
-    },
     setActive: (nextActive) => {
       if (active === nextActive || disposed) {
         return;
@@ -646,7 +632,6 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       clearWake();
       stopInFlight?.();
       listeners.clear();
-      readListeners.clear();
     },
   };
 }

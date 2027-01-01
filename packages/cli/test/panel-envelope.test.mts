@@ -3,10 +3,17 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { classifyCompletedReview, defaultReviewPanelSeats, optInReviewSeatIds, pausedSeatIds, reviewPanelRoster } from "@cairn/critic-harness";
+import { classifyCompletedReview, optInReviewSeatIds, pausedSeatIds, reviewPanelRoster } from "@cairn/critic-harness";
 import { REVIEW_SERVICE_VERSION } from "@cairn/review-store";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, writeSeatSidecar, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
+import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
+
+function defaultSeats() {
+  const options = parseReviewPanelOptions(["--request-id", "envelope-fixture"]);
+  assert.ok(options !== "help");
+  return options.seats;
+}
 
 void test("the full roster adds the new gateway models and keeps Ember opt-in", () => {
   const models = ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro"];
@@ -14,18 +21,18 @@ void test("the full roster adds the new gateway models and keeps Ember opt-in", 
     const seat = reviewPanelRoster.find(candidate => candidate.model === model);
     assert.equal(seat?.id, `${model}-gw`);
     assert.equal(seat.kind, "gateway");
-    assert.ok(defaultReviewPanelSeats.includes(seat));
+    assert.equal(defaultSeats().includes(seat), process.platform !== "win32");
   }
-  assert.ok(defaultReviewPanelSeats.some(seat => seat.id === "glm-gw"));
+  assert.equal(defaultSeats().some(seat => seat.id === "glm-gw"), process.platform !== "win32");
   assert.ok(reviewPanelRoster.some(seat => seat.id === "ember1-gw"));
-  assert.ok(!defaultReviewPanelSeats.some(seat => seat.id === "ember1-gw"));
+  assert.ok(!defaultSeats().some(seat => seat.id === "ember1-gw"));
 });
 
 void test("minimax-m3.1-flash-gw is opt-in while glm-gw and other default seats stay on the default panel", () => {
   assert.ok(optInReviewSeatIds.has("minimax-m3.1-flash-gw"));
   assert.ok(reviewPanelRoster.some(seat => seat.id === "minimax-m3.1-flash-gw" && seat.callerId === "minimax-m3.1-flash"));
   assert.ok(!pausedSeatIds.includes("minimax-m3.1-flash"));
-  assert.deepEqual(defaultReviewPanelSeats.map(seat => seat.id), [
+  assert.deepEqual(defaultSeats().map(seat => seat.id), process.platform === "win32" ? ["codex-gpt-6.2-sol", "sonnet", "conventions", "neon-agy"] : [
     "codex-gpt-6.2-sol", "glm-gw", "sonnet", "deepseek-v4.1-flash-1214-gw",
     "kimi-k3.1-pro-gw", "qwen3.8-gw", "conventions", "neon-agy",
   ]);
@@ -45,7 +52,7 @@ void test("the CLI roster keeps each reviewer's own model, effort and vote and l
     ["conventions", "claude-sonnet-5-6 (high, conventions)", "conventions", "claude-sonnet-5-6", "high", "claude-cap", 1, false],
   ]);
   for (const id of ["musewonder-1.0", "muse-ember-1.1"]) {
-    assert.ok(!defaultReviewPanelSeats.some(seat => seat.id === id), id);
+    assert.ok(!defaultSeats().some(seat => seat.id === id), id);
   }
 });
 
@@ -122,7 +129,7 @@ void test("fails an all-CLI panel without a reviewed majority", () => {
 });
 
 void test("the roster keeps Neon, defaults to it only when it is not paused, and drops Carbon and Ergo", () => {
-  assert.equal(defaultReviewPanelSeats.some(seat => seat.id === "gemini-4-neon"), !pausedSeatIds.includes("gemini-4-neon"));
+  assert.equal(defaultSeats().some(seat => seat.id === "gemini-4-neon"), !pausedSeatIds.includes("gemini-4-neon"));
   const neon = reviewPanelRoster.find(seat => seat.id === "gemini-4-neon");
   assert.deepEqual(neon, {
     id: "gemini-4-neon", callerId: "gemini-4-neon", displayName: "gemini-4-neon (xhigh)",

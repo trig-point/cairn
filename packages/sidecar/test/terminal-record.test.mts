@@ -151,7 +151,7 @@ void test("the list goes out once the machine acknowledges its fence", async (co
   const passed = () => new Promise((resolve) => setImmediate(resolve));
   acknowledge();
   await passed();
-  assert.equal(diagnostics.at(-1), `Terminal list on ${NODE} failed: Update Cairn on ${NODE}`);
+  assert.equal(diagnostics.at(-1), `Terminal list on ${NODE} failed: Update Harborwall on ${NODE}`);
   acknowledge();
   await passed();
   assert.equal(diagnostics.at(-1), `Terminal list on ${NODE} failed: not-found`);

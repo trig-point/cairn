@@ -17,7 +17,7 @@ with it, the architecture map wins.
 | `Connecting`, `Reconnecting`, `Disconnected`, terminal failure messages, `Screen reset` | [Pane stream](pane-stream.md#the-five-connection-states) (`apps/web/src/features/agent/surfaceState.ts`) |
 | `Older rows not shown`, `Back to live` | [Terminal frame and history](terminal-view.md#what-history-you-have) (`apps/web/src/features/terminal/scrollback.ts`) |
 | `Chat · unavailable` | [Features: Chat view](features.md#chat-view) (`apps/web/src/features/chat/availability.ts`) |
-| `waiting on run`, `in PR`, `paid`, `shared` | [Agent states](agent-states.md#the-words-on-a-row), [Fleet grouping](fleet-grouping.md#reading-a-group-in-the-rail) |
+| `waiting on run`, `in PR`, `waiting for batch`, `paid`, `shared` | [Agent states](agent-states.md#the-words-on-a-row), [Fleet grouping](fleet-grouping.md#reading-a-group-in-the-rail) |
 | `N staged · review then promote or discard` | [Features: Corpus and agent documents](features.md#corpus-and-agent-documents) |
 | `Stuck starts` | [Features: Settings](features.md#settings) |
 | `Recently closed`, `Templates` | [Features: Spawning and reopening lanes](features.md#spawning-and-reopening-lanes) |

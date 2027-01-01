@@ -3,7 +3,7 @@ import type { ReadPullNow } from "./tracked-work-read-pull.ts";
 import { githubPullRequestRequestSchema, pullRequestReasonText, type MergeCheckAnswer, type TrackedWorkPullRequestMergeCheckMessage, type OpenPullRequests } from "@cairn/contract";
 import type { EarlierWork, ReadStartReasons } from "./tracked-work-judge-start.ts";
 import { performance } from "node:perf_hooks";
-import { normalizePullRequestAnswer, normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestNotRead, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
+import { normalizePullRequestAnswer, normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestNotRead, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkWorkflowSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, itemPatchSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   GITHUB_NO_ACCESS, decodeTrackedWorkPageRequest,
@@ -42,13 +42,13 @@ import type { BoardListDraft } from "./tracked-work-board-record.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, readyOrderOf } from "./tracked-work-page.ts";
 import { buildRowReader } from "./tracked-work-build-tokens.ts";
 import { reviewTokensList } from "./tracked-work-review-tokens.ts";
-import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
+import { loadStartedPrReads, ticketPrReads, workflowRepositories } from "./tracked-work-pr-status.ts";
 import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { HOST_START_MS } from "./tracked-work-status.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
-import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { keelSourceOf, newestConfirmed, refKey, resolvePostMerge, type ItemEvidence } from "./tracked-work-state.ts";
 import type { ReadDecisionStart } from "./design-decision-start.ts";
 import type { ReadinessStartStore, StartFilter } from "./readiness-start-store.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
@@ -117,15 +117,32 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
       }
     }
   }
-  return {
+  const workflow = store.listObservations("workflow", item.projectRef);
+  const evidence: ItemEvidence = {
     project: store.listObservations("project", item.projectRef),
     membership,
     links: links.map(({ subject, rows }) => ({ subject, rows })),
     merges: [...prScopes.values()].map(({ subject, scopes }) => ({ subject, rows: store.listObservations("merge", subject).filter((row) => scopes.has(scopeKey(row.scope))) })),
     keel: store.listObservations("keel", item.projectRef),
-    workflow: store.listObservations("workflow", item.projectRef),
+    workflow,
+    ...(store.clearedWorkflowRepository(item) ? { clearedWorkflowRepository: true } : {}),
+    ...(workflow.length > 0 ? { workflowRepositories: workflowRepositories(store, item.projectRef) } : {}),
     workflowTeams: store.listObservations("workflow-teams", item.projectRef),
   };
+  const target = resolvePostMerge(item, evidence).postMerge?.onMerge;
+  if (target === undefined || store.moveWorkflowSince(item.projectRef) === null) return evidence;
+  const completedOutsideTarget = new Set(members.flatMap((member) => member.presence === "present" && member.category === "completed"
+    && member.workflowStateName !== target ? [refKey(member.issueRef)] : []));
+  const failures = new Map<string, Set<string>>();
+  for (const { issue, ticketKey, state } of store.projectTicketMoves(item.projectRef)) {
+    const reason = state.kind !== "settled" ? state.failure
+      : state.outcome === "cannot-tell" && completedOutsideTarget.has(refKey(issue)) ? "could not confirm GitHub set the status" : null;
+    if (reason === null) continue;
+    const tickets = failures.get(reason) ?? new Set<string>();
+    tickets.add(ticketKey);
+    failures.set(reason, tickets);
+  }
+  return { ...evidence, ticketMoveProblems: [...failures].map(([failure, tickets]) => ({ read: "ticket-move", subject: null, tickets: [...tickets], failure })) };
 }
 
 const storedPrStatus = (store: TrackedWorkStore) => (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" });
@@ -356,7 +373,7 @@ function firstBefore(key: string, input: PageInput): ReadyAnswer["first"] {
 }
 
 type DirectorErrorCode = Extract<DirectorResult, { kind: "error" }>["code"];
-const refuseDirector = (code: DirectorErrorCode): DirectorResult => ({ kind: "error", code });
+const refuseDirector = (code: DirectorErrorCode): Extract<DirectorResult, { kind: "error" }> => ({ kind: "error", code });
 
 /** The add both callers share, after each caller's own check. A project stored now is read from Linear at once. */
 function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, registration: unknown, addedBy: TrackedActor): RegisterResult {
@@ -473,7 +490,7 @@ export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
   options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stalled?: ((store: TrackedWorkStore, input: PageInput, detail: SummaryDetail) => Exclude<SummaryDetail["stalled"], undefined>) | undefined; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined;
     knownRepository?: (repository: string, repositoryId?: number | null) => Promise<boolean>; mergeCheck?: Readonly<{ read: ReadPullNow; github: Pick<GitHubMergeReader, "keyFor"> }> | undefined }> = {},
-): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.pull-request.merge-check" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
+): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.pull-request.merge-check" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request" | "tracked-work.workflow-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const hostStartedAt = monotonicNow();
@@ -518,6 +535,9 @@ export function createTrackedWorkDispositions(
     } },
     "tracked-work.board-setting.request": { kind: "handler", handle({ requestId, change }, context) {
       context.send(boardSetting(requestId, change, context));
+    } },
+    "tracked-work.workflow-setting.request": { kind: "handler", handle({ requestId, itemId, value }, context) {
+      context.send(hostWorkflowSetting(requestId, itemId, value, context));
     } },
   };
 
@@ -925,10 +945,44 @@ export function createTrackedWorkDispositions(
         case "set-orchestrator": return directorSetOrchestrator(store, operation, director);
         case "board-setting": return { kind: "board-setting", setting: store.boardSetting(reportUnreadSetting) };
         case "set-board-setting": return directorSetBoardSetting(store, operation, director);
+        case "workflow-setting": return workflowSetting(store, operation.itemId, operation.value);
       }
     } catch (error) {
       diagnostics(`Tracked work director ${operation.action} failed: ${error instanceof Error ? error.message : String(error)}`);
       return refuseDirector("unavailable");
+    }
+  }
+
+  function workflowSetting(store: TrackedWorkStore, itemId: string, value: TrackedWorkWorkflowSettingRequestMessage["value"], allowed?: () => boolean): Extract<DirectorResult, { kind: "workflow-setting" | "error" }> {
+    if (value === undefined) {
+      const setting = store.workflowSetting(itemId);
+      return setting === undefined ? refuseDirector("project-not-found") : { kind: "workflow-setting", ...setting };
+    }
+    const result = store.setWorkflowOverride(itemId, value, allowed);
+    switch (result.kind) {
+      case "saved": access?.refreshItem(itemId); return { kind: "workflow-setting", current: result.current, previous: result.previous };
+      case "not-found": return refuseDirector("project-not-found");
+      case "invalid": return refuseDirector("invalid-setting");
+      case "denied": return refuseDirector("unavailable");
+      case "busy": return refuseDirector("busy");
+    }
+  }
+
+  function hostWorkflowSetting(requestId: string, itemId: string, value: TrackedWorkWorkflowSettingRequestMessage["value"], context: RouterHandlerContext): Reply {
+    const allowed = () => context.setupHostCurrent?.() === true;
+    if (!allowed()) return refuse(requestId, "unauthorized", "Only a command on the host can use the workflow setting");
+    const store = access?.store();
+    if (store === undefined) return unavailable(requestId, access);
+    try {
+      const result = workflowSetting(store, itemId, value, allowed);
+      if (result.kind !== "error") return { type: "tracked-work.workflow-setting.result", requestId, current: result.current, previous: result.previous };
+      if (result.code === "unavailable") return refuse(requestId, "unauthorized", "Only a command on the host can use the workflow setting");
+      if (result.code === "project-not-found") return refuse(requestId, "not-found", "No tracked project has that item ID");
+      if (result.code === "busy") return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing saved. Try again.");
+      return refuse(requestId, "validation-failed", "Invalid workflow setting");
+    } catch (error) {
+      diagnostics(`Tracked work workflow setting failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(requestId, "internal", value === undefined ? "Workflow setting not read" : "Workflow setting not saved");
     }
   }
 

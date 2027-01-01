@@ -388,7 +388,7 @@ void test("a start's role is written by the start alone, and every reply reports
   const unrecorded = { ...facts, cairnAgentIdStatus: "unproven" } as unknown as AgentSpawnedMessage;
   role.started(unrecorded);
   assert.deepEqual([writes, said(role.answered(unrecorded))], [1, "not-set"]);
-  assert.match(errors.at(-1)!, /no recorded Cairn ID and no conversation/u);
+  assert.match(errors.at(-1)!, /no recorded Harborwall ID and no conversation/u);
 });
 
 void test("an orchestrator start carries the role, and names the Cairn ID it sends", async (context) => {

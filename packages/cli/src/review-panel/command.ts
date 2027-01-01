@@ -4,11 +4,11 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "n
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
-import { isMuseReviewSeatId, type ReviewPool, type SeatOutcome, type SeatUsage } from "@cairn/contract/review-panel";
+import { type ReviewPool, type SeatOutcome, type SeatUsage } from "@cairn/contract/review-panel";
 import { pullRequestAgentRecord, type CompaniesNow, type NoPanelRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
-  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, optInReviewSeatIds, reviewPanelProfile, reviewPanelRoster, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
+  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, fallbackReviewRoster, reviewPanelProfile, museFloorNotice, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolvePatchExclusion, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
   type ReviewRequestResult, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type ReviewSnapshotCache, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
@@ -47,6 +47,7 @@ interface PreparedStart {
   store?: ((result: ReviewRequestResult) => Promise<string | undefined>) | undefined;
   /** For a result that counts only once it is stored: stores it and returns what to print. */
   storeFirst?: ((result: ReviewRequestResult) => Promise<ReviewRequestResult>) | undefined;
+  availabilityRefusal?: string | undefined;
   patchRefusal?: ((signal: AbortSignal) => ReturnType<typeof patchRefusal>) | undefined;
   beforeAccept?: (() => Promise<void>) | undefined;
   /** Asks the host who works on the pull request; unset where a round has none. */
@@ -57,6 +58,7 @@ interface PreparedStart {
 interface RepairRound { mode: "repair"; requestId: string; timeoutMs: number; start: PreparedStart }
 type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string }) | RepairRound;
 type Seat = PanelOptions["seats"][number];
+type LaunchedSeat = PanelSeatResult & { readonly seat: Seat };
 type Billing = PanelEnvelope["billing"];
 type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls"> & { readonly discarded?: SeatOutcome };
 type Checkout = { readonly repo: string; readonly headSha: string; readonly treeClean: boolean };
@@ -167,7 +169,7 @@ async function billingFor(options: PanelOptions, git: ReturnType<typeof reviewGi
   };
 }
 
-function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchResult {
+function mapApiResult(result: ReviewSeatResult, pool: ReviewPool | null): PanelLaunchResult {
   const idleStalls = result.idleStalls && { idleStalls: result.idleStalls };
   const raw = result.usage;
   const usage: SeatUsage | null = raw && {
@@ -196,7 +198,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
   }
   // The operator's shared rules are left off the personal account on purpose.
   if (seat.kind === "neon") return launchNeonReviewSeat({ ...context, model: seat.model, ...(login.geminiRoute && { geminiRoute: login.geminiRoute }) });
-  if (seat.kind !== "direct" && seat.kind !== "gateway") {
+  if (seat.kind !== "direct" && seat.kind !== "gateway" && seat.kind !== "gemini") {
     const expectedLauncher = profile[seat.kind];
     return launchSignedInReviewSeat({ ...context, kind: seat.kind, model: seat.model, effort: seat.effort, expectedLauncher,
       ...(login.claudeRoute && { claudeRoute: login.claudeRoute }),
@@ -206,20 +208,21 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
       ...(seat.kind === "muse" || evidenceDirectory === undefined || expectedLauncher === null ? {} : {
         observeCredentials: (reading, launcher, at, store) => {
           if (reviewLauncherFingerprint(launcher) !== expectedLauncher.digest) return;
-          recordReviewCredentials(evidenceDirectory, seat.id, { reading, launcher, at, digest: expectedLauncher.digest,
+          recordReviewCredentials(evidenceDirectory, seat, { reading, launcher, at, digest: expectedLauncher.digest,
             ...(store === undefined ? {} : { store }) });
         },
       }),
       ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}) });
   }
-  const route = routes[seat.kind];
+  if (seat.unavailableReason !== undefined) return { timedOut: false, outcome: { status: "unavailable", reason: seat.unavailableReason } };
+  const route = seat.kind === "gemini" ? login.route : routes[seat.kind];
   if (!route) {
     return { timedOut: false, outcome: { status: "unavailable", reason: "Seat credential handoff is unavailable" } };
   }
   return mapApiResult(await launchReviewSeat({
     ...context, targetBranch: options.targetBranch, input: { focus: context.prompt },
     provider: seat.provider, model: seat.model, route,
-    providerUrls: seat.kind === "gateway" ? { gateway: new URL(route.baseUrl) } : { google: new URL(route.baseUrl) },
+    providerUrls: route.kind === "gateway" ? { gateway: new URL(route.baseUrl) } : { google: new URL(route.baseUrl) },
     maxCompletionTokens: seat.tokens, reasoningEffort: seat.effort, requireServedModel: true, stream: true,
     ...(seat.temperature === undefined ? {} : { temperature: seat.temperature }),
   }), seat.pool);
@@ -257,7 +260,7 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
   return { manifest, runDir, sidecarDir };
 }
 
-export type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
+export type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; admissionDirectory?: string; calibration?: string; signal?: AbortSignal;
   artifactRoot?: string; commits?: Commits; profile?: string;
   startWindowsPreparation?: NonNullable<SeatProcessGate["windowsPreparation"]>["start"];
   /** Sends a saved pull request run; the installed route unless given. */
@@ -303,13 +306,14 @@ function providerRoutes(): ApiRoutes {
   };
 }
 
-function panelProfile(options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, login: SeatLogin) {
+export function panelProfile(options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, login: SeatLogin) {
   let repo: string | undefined;
   try { repo = realpathSync.native(options.repo); } catch { repo = undefined; }
   const paths = repo === undefined ? [] : trustedSeatPath(repo, process.env.PATH);
   const museRepo = options.seats.some(seat => seat.kind === "muse") ? repo : undefined;
-  return reviewPanelProfile({
-    seatIds: options.seats.map(seat => seat.id), billing,
+  const seats = options.seats;
+  const profile = reviewPanelProfile({
+    seatIds: seats.map(seat => seat.id), billing,
     ...(login.kind === "pool" && options.seats.some(usesClaude) && { claudeLogin: "pool" as const }),
     ...(login.kind === "pool" && options.seats.some(usesCodex) && { codexLogin: "pool" as const }),
     gatewayUrl: routes.gateway?.baseUrl, directUrl: routes.direct?.baseUrl,
@@ -318,7 +322,15 @@ function panelProfile(options: PanelOptions, billing: Billing["requested"] | und
     claude: repo !== undefined && options.seats.some(seat => seat.kind === "sonnet" || seat.kind === "conventions")
       ? resolveReviewExecutable(repo, paths, "claude") : undefined,
     ...(museRepo !== undefined && { muse: resolveQualifiedMuse(museRepo, paths), museContributorMode: readMuseContributorMode(museRepo) }),
-  });
+  }, options.roster.map(row => row.seat));
+  const agy = repo !== undefined && seats.some(seat => seat.kind === "neon")
+    ? resolveReviewExecutable(repo, paths, "agy") : undefined;
+  return { ...profile, repoReadable: repo !== undefined, agy };
+}
+
+function eligibleRows(options: PanelOptions) {
+  return options.roster.filter(({ seat, selection }) => selection === "default" || selection === "alone"
+    || (selection === "explicit" && options.seats.includes(seat)));
 }
 
 /** The round's reviewers: the chosen ones, and the second models of a company that is alone here. */
@@ -326,9 +338,9 @@ export function joinAloneSeats(options: PanelOptions, config: ReviewConfig): Pan
   const candidates = [...options.seats, ...options.aloneSeats ?? []];
   if (!candidates.some(seat => seat.whenAlone)) return options;
   // Read over the whole roster, so that what this round did not choose still counts as set up.
-  const login = readSeatLogin(reviewPanelRoster, config);
-  const selected = new Set(options.seats.map(seat => seat.id));
-  const alone = new Set(candidates.filter(seat => seat.whenAlone && companyIsAlone(seat, login, options.codexCommand, undefined, undefined, selected)));
+  const eligible = eligibleRows(options);
+  const login = readSeatLogin(eligible.map(row => row.seat), config);
+  const alone = new Set(eligible.filter(row => row.seat.whenAlone && companyIsAlone(row, eligible, login, options.codexCommand)).map(row => row.seat));
   const seats = candidates.filter(seat => !seat.whenAlone || alone.has(seat) || options.seats.includes(seat)).map(seat => {
     if (!alone.has(seat)) return seat;
     const voting: typeof seat & { voteWeight?: 0 } = { ...seat };
@@ -431,14 +443,11 @@ async function requestedCommits(options: PanelOptions): Promise<Commits> {
 const errorWords = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function availableQuickSeats(ids: readonly string[], options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, config: ReviewConfig) {
-  const seats = quickPanelSeats(ids);
+  const seats = quickPanelSeats(ids, options.roster);
   if (typeof seats === "string") return seats;
-  const login = readSeatLogin(seats, config);
-  if (login.kind === "unreadable") return login.reason;
-  const profile = panelProfile({ ...options, seats }, billing, routes, login);
-  const missing = seats.find(seat => seatNotSetUp(seat, login, options.codexCommand) !== undefined ||
-    (seat.kind !== "gateway" && seat.kind !== "direct" && seat.kind !== "neon" && profile[seat.kind] === null));
-  return missing ? `quick reviewer ${missing.id} is not set up here` : seats;
+  const { unavailable } = panelReadiness({ ...options, seats }, billing, routes, config);
+  for (const [id, reason] of unavailable) if (reason !== undefined) return `quick reviewer ${id}: ${reason}`;
+  return seats;
 }
 
 class ReviewCheckoutChanged extends Error {}
@@ -596,13 +605,13 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     };
   }
   const round = joinAloneSeats(options, config);
-  const login = readSeatLogin(round.seats, config);
-  const profile = panelProfile(round, billing, routes, login);
+  const { login, profile, unavailable, refusal } = panelReadiness(round, billing, routes, config);
   let commits = execution.commits;
   // The patch check and the run must measure with the same tools and rules.
   const enabled = execution.calibration === undefined;
-  const selectedIds = new Set(round.seats.map(seat => seat.id));
-  const setupRoster = reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id) || selectedIds.has(seat.id));
+  const eligible = new Set(eligibleRows(options));
+  const setupRoster = options.roster.filter(row => eligible.has(row)
+    || (options.roster === fallbackReviewRoster && row.selection === "paused")).map(row => row.seat);
   const reviewerSetup = { setUp: reviewersSetUp(setupRoster, config, options.codexCommand), setUpAt };
   // Decided once, so a seat never set up here neither refuses the patch for the round nor raises its bar.
   const notSetUp = new Map(round.seats.map(seat => [seat.id, seatNotSetUp(seat, login, round.codexCommand)]));
@@ -621,7 +630,8 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     },
     verifyReplay: undefined,
     store: undefined,
-    patchRefusal: (signal: AbortSignal) => patchRefusal(round.seats.filter(seat => notSetUp.get(seat.id) === undefined), options.repo, briefContext(options, prompt), commits, profile, seatSetup, signal, exclusion, snapshotCache),
+    availabilityRefusal: refusal,
+    patchRefusal: (signal: AbortSignal) => patchRefusal(round.seats.filter(seat => unavailable.get(seat.id) === undefined), options.repo, briefContext(options, prompt), commits, profile, seatSetup, signal, exclusion, snapshotCache),
     beforeAccept: options.panelChoice?.panel === "quick" ? async () => {
       const repo = realpathSync.native(options.repo);
       const checkout = await checkoutSnapshot(repo, reviewGit(repo));
@@ -632,7 +642,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void,
       _deadline: number, pullRequestAgent: PullRequestAgentRecord | undefined) =>
       runReservedPanel(round, prompt, admission, options.requestId, abort, routes, billing, profile,
-        { seatSetup, login, notSetUp, snapshotCache, reviewerSetup, exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+        { seatSetup, login, notSetUp, unavailable, snapshotCache, reviewerSetup, exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           quickCheckout, startWindowsPreparation: execution.startWindowsPreparation, recordRisk: !options.panel || auto?.recordRisk === true,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
@@ -665,7 +675,7 @@ const briefContext = ({ promptFile }: PanelOptions, prompt: string) => ({ prompt
 async function patchRefusal(selected: readonly Seat[], checkout: string, brief: ReturnType<typeof briefContext>, commits: Commits | undefined, profile: ReturnType<typeof reviewPanelProfile>,
   seatSetup: (repo: string) => Promise<SeatSetup>, signal: AbortSignal, exclusion: PatchExclusion | undefined, snapshotCache: ReviewSnapshotCache) {
   // A seat without its CLI ends alone, so it must not refuse the others. Muse measures its own committed view and ends alone, and Neon has its own size limit and ends alone.
-  const seats = selected.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "muse" || seat.kind === "neon" ||
+  const seats = selected.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "gemini" || seat.kind === "muse" || seat.kind === "neon" ||
     profile[seat.kind] === null ? [] : [{ id: seat.id, kind: seat.kind }]);
   const { head, base } = commits ?? {};
   if (!seats.length || !head || !base) return undefined;
@@ -700,6 +710,7 @@ async function refusalForNobody(admission: ReviewAdmission, id: string, fingerpr
 async function startRefusal(admission: ReviewAdmission, id: string, fingerprint: string,
   start: PreparedStart, signal: AbortSignal, automatic: boolean): Promise<string | undefined> {
   if (!automatic && admission.lookup(id, fingerprint)) return undefined;
+  if (start.availabilityRefusal !== undefined) return start.availabilityRefusal;
   const tooLarge = await start.patchRefusal?.(signal);
   if (tooLarge) return `${tooLarge.id}: ${tooLarge.reason}`;
   if (!automatic) return refusalForNobody(admission, id, fingerprint, start, signal);
@@ -800,10 +811,6 @@ async function preparePanelRequest(options: StartOptions, prompt: string, admiss
     ? await planAutomatic(options, admission, autoFingerprint, { billing, routes, config, execution, signal }) : undefined;
   if (plan?.result) return { result: plan.result };
   if (plan?.refusal) return replayOrRefuse(admission, options, autoFingerprint, signal, plan.refusal);
-  if (plan?.round !== undefined) {
-    const missing = missingCredentialHandoff(plan.round.seats, routes, readSeatLogin(plan.round.seats, config), { auto: true });
-    if (missing !== undefined) return replayOrRefuse(admission, options, autoFingerprint, signal, missing);
-  }
   const start = await prepareStart(plan?.round ?? options, prompt, billing, routes, execution, config, setUpAt, plan?.auto);
   if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
   if (execution.calibration !== undefined) return { start, fingerprint: "" };
@@ -836,7 +843,7 @@ export async function runPanel(options: StartOptions, prompt: string, output: (t
   try {
     // Before admission, so a refused start still removes an ended panel's login copy.
     removeEndedSeatScratch(reviewSeatScratchRoot());
-    admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
+    admission = await (execution.openAdmission?.() ?? ReviewAdmission.open(execution.admissionDirectory));
     const prepared = await preparePanelRequest(options, prompt, admission, execution, abort.signal, autoFingerprint, initialBilling);
     if ("result" in prepared) return emit(prepared.result, output);
     if ("refusal" in prepared) return refuseStart(prepared.refusal, execution);
@@ -900,7 +907,7 @@ function seatGates(seat: Seat, supervised: boolean, listens: boolean, own: SeatP
   if (supervised) return { preparationGate: own };
   if (!listens) return seat.kind === "muse" ? { qualificationGate: own } : {};
   // No seat ID, so a failed preparation stops only its seat. An API seat keeps its tools, which a preparation gate refuses.
-  return seat.kind === "gateway" || seat.kind === "direct" ? { gitGate: shared() } : { preparationGate: shared() };
+  return seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "gemini" ? { gitGate: shared() } : { preparationGate: shared() };
 }
 
 export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId: string, signal: AbortSignal,
@@ -937,12 +944,10 @@ async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], 
 }
 
 async function draftStoredRun(options: PanelOptions, context: { repo: string; head: string; baseRef: string; prompt: string },
-  cleanBefore: boolean, filesNotInPatch: readonly string[], results: readonly PanelSeatResult[], reviewerSetup: ReviewerSetup, pullRequestAgent: PullRequestAgentRecord | undefined) {
-  const signedOutMuseSeats = new Set(results
-    .filter(result => isMuseReviewSeatId(result.seat.id) && result.outcome.status === "signed_out")
-    .map(result => result.seat.id));
-  const setUp = signedOutMuseSeats.size > 0
-    ? reviewerSetup.setUp.map(entry => entry.state !== "unknown" && signedOutMuseSeats.has(entry.seatId)
+  cleanBefore: boolean, filesNotInPatch: readonly string[], results: readonly LaunchedSeat[], reviewerSetup: ReviewerSetup, pullRequestAgent: PullRequestAgentRecord | undefined) {
+  const seatsNotSetUp = new Set(results.filter(result => result.notSetUp).map(result => result.seat.id));
+  const setUp = seatsNotSetUp.size > 0
+    ? reviewerSetup.setUp.map(entry => entry.state !== "unknown" && seatsNotSetUp.has(entry.seatId)
       ? { ...entry, state: "not-set-up" as const } : entry)
     : reviewerSetup.setUp;
   try {
@@ -952,12 +957,8 @@ async function draftStoredRun(options: PanelOptions, context: { repo: string; he
       ...(options.pr !== undefined && { pullRequest: { number: options.pr, repository: options.prRepo } }),
       ...(options.panelChoice && { panelChoice: options.panelChoice }),
       // The result's own weight: a reviewer that is not set up here lost its vote there.
-      seats: results.map(result => {
-        const selected = options.seats.find(seat => seat.id === result.seat.id);
-        if (!selected) throw new Error(`Missing selected reviewer ${result.seat.id} while recording effort`);
-        const askedEffort = askedSeatEffort(selected);
-        return { askedModel: result.seat.model, askedEffort, votes: result.seat.voteWeight !== 0, cannotRunHere: result.notSetUp === true, result };
-      }),
+      seats: results.map(result => ({ askedModel: result.seat.model, askedEffort: askedSeatEffort(result.seat),
+        votes: result.seat.voteWeight !== 0, cannotRunHere: result.notSetUp === true, result })),
     });
   } catch (error) {
     process.stderr.write(`cairn review-panel: Run ${options.requestId} is not stored: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -995,7 +996,7 @@ function saveStoredRun(end: StoredRunEnd, result: ReviewRequestResult, unwritten
 
 /** The last look at the checkout. `problem` ends a pinned run whose checkout moved, and `stored` is what is kept either way. */
 async function endOfPinnedRun(options: PanelOptions, execution: { calibration: boolean; isolated: string | undefined; budget: AbortSignal; exclusion: PatchExclusion | undefined; reviewerSetup: ReviewerSetup; pullRequestAgent: PullRequestAgentRecord | undefined },
-  context: { repo: string; head: string; baseRef: string; prompt: string } | null, run: { results: readonly PanelSeatResult[];
+  context: { repo: string; head: string; baseRef: string; prompt: string } | null, run: { results: readonly LaunchedSeat[];
     cleanBefore: boolean; sidecarDir: string; unwritten: boolean; signal: AbortSignal; stopReason: () => string | undefined }) {
   const { calibration, isolated, budget, exclusion } = execution;
   // Drafted from the results in memory, before the last look at the checkout can end the run.
@@ -1026,18 +1027,18 @@ function preparationFailure(checkoutRead: boolean, baseRead: boolean, checkoutEr
     ? `${checkoutReason}: Windows guarding program did not start the Git worker` : checkoutReason;
 }
 
-// A signed-out refusal still marks the seat not set up when an old config folder let it start; a used-up limit keeps its vote.
-const seatIsNotSetUp = (seat: Seat, notSetUp: ReadonlyMap<string, string | undefined>, outcome: SeatOutcome): boolean =>
-  notSetUp.get(seat.id) !== undefined || (seat.kind === "muse" && outcome.status === "signed_out");
+function signedOutNotSetUp(seat: Seat, login: SeatLogin, outcome: SeatOutcome): boolean {
+  return seat.kind === "muse" && outcome.status === "signed_out" && seatNotSetUp({ kind: seat.kind, signedOut: true }, login) !== undefined;
+}
 
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
-    login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; reviewerSetup: ReviewerSetup; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
+    login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; unavailable: ReadonlyMap<string, string | undefined>; reviewerSetup: ReviewerSetup; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
     evidenceDirectory: string | undefined; snapshotCache: ReviewSnapshotCache; exclusion: PatchExclusion | undefined; pullRequestAgent: PullRequestAgentRecord | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>; askRisk: RiskAsk | undefined;
     quickCheckout: Checkout | undefined; recordRisk: boolean; startWindowsPreparation: ReviewExecution["startWindowsPreparation"];
   }): Promise<PanelRun> {
-  const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, notSetUp, exclusion } = execution;
+  const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, notSetUp, unavailable, exclusion } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
   let recorded = manifest;
   // Zero until a seat starts, unknown while seats run, then their real outcomes.
@@ -1099,11 +1100,14 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     }
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
+    const ready = context ? options.seats.filter(seat => unavailable.get(seat.id) === undefined) : [];
+    const readySeats = new Set(ready);
+    const blocked = context === null ? notSetUp : unavailable;
     // Only gateway seats await the list, so a slow gateway delays no other seat.
-    const listing = sharedStep("Gateway model list", abort, () => listedGatewayModels(context !== null, options.seats, routes.gateway, signal,
+    const listing = sharedStep("Gateway model list", abort, () => listedGatewayModels(context !== null, ready, routes.gateway, signal,
       preparationGate ?? admitPreparation(), words => { unverifiedDrain(); abort.abort(roundStop(words ? `Gateway model list exit unverified: ${words}` : "Gateway model list exit unverified")); }));
     progress();
-    const logins = openSeatLogins(login, context ? options.seats : [], signal);
+    const logins = openSeatLogins(login, ready, signal);
     const pending = new Set(options.seats.map(seat => seat.id));
     const seatStartedOrFailed = (id: string) => {
       if (pending.delete(id) && pending.size === 0) {
@@ -1122,11 +1126,11 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       let result: PanelLaunchResult;
       let unverified = false;
       try {
+        const reason = blocked.get(seat.id);
         const gatewayModels = seat.kind === "gateway" ? await listing : undefined;
-        const absent = notSetUp.get(seat.id);
-        const seatLogin = absent === undefined ? await logins.for(seat) : {};
+        const seatLogin = readySeats.has(seat) ? await logins.for(seat) : {};
         const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
-        result = absent !== undefined ? { timedOut: false, outcome: { status: "unavailable", reason: absent } }
+        result = reason !== undefined ? { timedOut: false, outcome: { status: "unavailable", reason } }
           : context === null
           ? { timedOut: false, outcome: { status: "config_error", reason: preparationFailure(snapshot !== null, baseCommit !== undefined, checkoutError), usage: null } }
           : remaining < 1
@@ -1146,8 +1150,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
       const { discarded, ...launched } = { ...result, outcome: exit.stopped(result.outcome, signal) };
-      const absent = seatIsNotSetUp(seat, notSetUp, launched.outcome);
-      const outcome: PanelSeatResult = { seat: absent ? { ...seat, voteWeight: 0 as const } : seat, ...(absent && { notSetUp: true as const }), route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
+      const absent = notSetUp.get(seat.id) !== undefined || signedOutNotSetUp(seat, login, launched.outcome);
+      const outcome: LaunchedSeat = { seat: absent ? { ...seat, voteWeight: 0 as const } : seat, ...(absent && { notSetUp: true as const }), route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
         durationSource: "measured", ...launched, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
       try { writeSeatSidecar(sidecarDir, outcome); }
       catch { sidecarErrors.push({ seatId: seat.id, reason: "Seat sidecar could not be written" }); }
@@ -1199,6 +1203,21 @@ function headerFileState(route: SeatProviderRoute | undefined): { present: boole
   catch (error: unknown) { return { present: false, error }; }
 }
 
+export function reviewSeatUnavailable(seat: Seat, routes: ApiRoutes, login: SeatLogin, codexCommand?: string,
+  env: NodeJS.ProcessEnv = process.env, platform = process.platform, auto = false): string | undefined {
+  if (seat.unavailableReason !== undefined) return seat.unavailableReason;
+  if (seat.kind === "gateway" || seat.kind === "direct") {
+    if (headerFileState(routes[seat.kind]).present) return undefined;
+    return missingCredentialHandoff([seat], routes, login, { env, platform, auto }) ?? seatNotSetUp(seat, login, codexCommand, env);
+  }
+  if (login.kind === "unreadable" && usesLogin(seat)) return login.reason;
+  if (login.kind === "pool") {
+    if (usesCodex(seat) && login.connector.modelGateway?.codex === undefined) return "This machine's config has no Codex gateway route";
+    if (usesClaude(seat) && login.connector.modelGateway?.claude === undefined) return "This machine's config has no Claude gateway route";
+  }
+  return seatNotSetUp(seat, login, codexCommand, env);
+}
+
 export function missingCredentialHandoff(
   seats: readonly Seat[],
   routes: ApiRoutes,
@@ -1207,10 +1226,10 @@ export function missingCredentialHandoff(
 ): string | undefined {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
-  const missing = seats.filter((seat): seat is Extract<Seat, { kind: "gateway" | "direct" }> =>
-    (seat.kind === "gateway" || seat.kind === "direct") && !headerFileState(routes[seat.kind]).present
-    && seatNotSetUp(seat, login, undefined, env) === undefined);
-  if (missing.length === 0) return undefined;
+  const missing = seats.flatMap(seat =>
+    (seat.kind === "gateway" || seat.kind === "direct") && seat.unavailableReason === undefined && !headerFileState(routes[seat.kind]).present
+    && seatNotSetUp(seat, login, undefined, env) === undefined ? [{ id: seat.id, kind: seat.kind }] : []);
+  if (missing.length === 0 || missing.length !== seats.length) return undefined;
   const kinds = [...new Set(missing.map(seat => seat.kind))];
   const ids = missing.map(seat => seat.id).join(", ");
   const excludeHint = options.auto
@@ -1237,12 +1256,34 @@ export function missingCredentialHandoff(
     + `Launch through ${owner} ${flags} -- ${consumer}, ${excludeHint}.`;
 }
 
+function panelReadiness(options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, config: ReviewConfig) {
+  const login = readSeatLogin(options.seats, config);
+  const profile = panelProfile(options, billing, routes, login);
+  const unavailable = new Map(options.seats.map(seat => {
+    const reason = reviewSeatUnavailable(seat, routes, login, options.codexCommand, process.env, process.platform, options.panel === "auto");
+    const cli = seat.kind === "codex" || seat.kind === "sonnet" || seat.kind === "conventions" || seat.kind === "muse";
+    const missingLauncher = profile.repoReadable && (cli && profile[seat.kind] === null || seat.kind === "neon" && profile.agy === undefined);
+    if (!missingLauncher) return [seat.id, reason] as const;
+    const program = usesClaude(seat) ? "claude" : seat.kind === "neon" ? "agy" : seat.kind;
+    const hint = program === "muse" ? `: ${museFloorNotice}` : "";
+    return [seat.id, `${reason ?? `${program} launcher is unavailable`}${hint}`] as const;
+  }));
+  const reasons = [...unavailable].flatMap(([id, reason]) => reason === undefined ? [] : [`${id}: ${reason}`]);
+  return { login, profile, unavailable,
+    refusal: reasons.length === options.seats.length ? "No review seat can run. " + reasons.join("\n") : undefined };
+}
+
 async function runPullRequestPanel(options: PanelOptions, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
   if (options.panel !== "auto") {
-    const missing = missingCredentialHandoff(options.seats, providerRoutes(), readSeatLogin(options.seats, readReviewConfig()));
-    if (missing !== undefined) {
+    const config = readReviewConfig();
+    const { refusal } = panelReadiness(joinAloneSeats(options, config), undefined, providerRoutes(), config);
+    if (refusal !== undefined) {
       removeEndedSeatScratch(reviewSeatScratchRoot());
-      return refuseStart(missing, execution);
+      const found = await ReviewAdmission.hasRequest(options.requestId, execution.admissionDirectory).catch((error: unknown) => {
+        process.stderr.write(`Review panel: prior request could not be checked. ${errorWords(error)}\n`);
+        return false;
+      });
+      if (!found) return refuseStart(refusal, execution);
     }
   }
   const exitCode = await runPanel(options, options.promptFile === undefined ? STANDARD_REVIEW_BRIEF : readPrompt(options.promptFile), output, execution);

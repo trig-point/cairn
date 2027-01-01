@@ -1,4 +1,4 @@
-import { GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, LOCAL_SIGN_IN_PATH } from "@cairn/contract";
+import { GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_PATH } from "@cairn/contract";
 import {
   WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH,
   WORKFLOW_CHANGES_PAGE_PATH, type WorkflowChangeList, type WorkflowChangeViewResponse,
@@ -23,6 +23,7 @@ export async function openWorkflowChanges(answers: Answers, path = "", context: 
   const setOffline = async (value: boolean): Promise<void> => { offline = value; await session.setOffline(value); };
   await page.clock.install();
   await page.route(`**${WORKFLOW_CHANGES_API_PATH}`, (route) => offline ? route.abort("internetdisconnected") : route.fulfill({ json: answers.list }));
+  await page.route(`**${PERSON_CHECK_PATH}`, (route) => offline ? route.abort("internetdisconnected") : route.fulfill({ json: { outcome: "not-local" } }));
   let viewsHeld = Promise.resolve();
   /** Keeps view reads unanswered until the returned function runs. */
   const holdViews = (): (() => void) => {

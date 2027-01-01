@@ -4,11 +4,13 @@ import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ProjectDetail, TrackedWorkPage, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
+import { issuesByLane } from "../src/features/tracked-work/issues/issuesModel.ts";
+import { latestCompletion, outsideKeel as outsideKeelModel } from "../src/features/tracked-work/issuesBottomModel.ts";
 
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
-type SectionProps = { detail: ProjectDetail; notSetUp?: ReadonlySet<TrackedWorkSection>; paging?: unknown; onOpenProjectTicket?: ((itemId: string, ticket: string) => void) | undefined };
+type SectionProps = { detail: ProjectDetail; notSetUp?: ReadonlySet<TrackedWorkSection>; paging?: unknown; onOpenTask?: ((request: { kind: "task"; task: string } | { kind: "ticket"; issueRef: ProjectDetail["taskMapping"][number]["issueRef"] }) => void) | undefined; onOpenProjectTicket?: ((itemId: string, ticket: string) => void) | undefined };
 let sections!: Record<"OtherOpenIssues" | "CompletedIssues" | "BlockedBy" | "PullRequests", ComponentType<SectionProps>>;
 let links!: { AskLink: unknown };
 let mergeWords!: Readonly<Record<string, string>>;
@@ -37,6 +39,24 @@ function selected(page: TrackedWorkPage): ProjectDetail {
 
 const text = (component: ComponentType<SectionProps>, props: SectionProps) =>
   renderToStaticMarkup(createElement(component, props)).replace(/<[^>]+>/gu, " ").replace(/\s+/gu, " ");
+
+void test("a completed waiting row is grouped by status and excluded from completed history", () => {
+  const base = selected(trackedWorkSamplePage("tracker"));
+  const sample = base.members![0]!;
+  const ticket = (identifier: string, completedAt: string) => ({
+    ...sample, issueRef: { connectionId: "linear", externalId: identifier }, identifier, category: "completed" as const, completedAt, blockedBy: [],
+  });
+  const shipped = { ...ticket("TEST-1", "2026-12-05T22:00:00Z"), workflowStateName: "Shipped" };
+  const waiting = { ...ticket("TEST-2", "2026-12-05T23:00:00Z"), workflowStateName: "In rollout", postMergeStatus: "In rollout" };
+  const detail = { ...base, members: [shipped, waiting], assignments: [], taskMapping: [],
+    workflow: { statuses: [waiting.workflowStateName, shipped.workflowStateName], problems: [] } };
+  assert.deepEqual(issuesByLane(detail, null).map(({ postMergeStatus, rows }) => [postMergeStatus, rows.map(({ key }) => key)]),
+    [[waiting.workflowStateName, [waiting.identifier]]]);
+  assert.deepEqual(outsideKeelModel(detail).completed.map(({ identifier }) => identifier), [shipped.identifier]);
+  assert.equal(latestCompletion(detail.members)?.identifier, shipped.identifier);
+  const asks = [{ askId: "ask-test", title: "Check rollout", createdAt: waiting.completedAt, issueRef: waiting.issueRef }];
+  assert.equal(issuesByLane({ ...detail, asks }, null)[0]?.rows[0]?.rowState, "needs-you");
+});
 
 void test("CAI-5413: the open and completed summaries count keel tasks and name the latest completion in Eastern time", () => {
   const worst = selected(webV1WorstCasePage);
@@ -114,7 +134,7 @@ void test("Blocked tickets also lists a ticket that only the plan holds, with it
   assert.ok(first);
   const open = { ...first, category: "unstarted" as const, blockedBy: [] };
   const shown = (earlierTasks?: NonNullable<ProjectDetail["members"]>[number]["earlierTasks"]) => text(sections.BlockedBy, { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...open, ...(earlierTasks === undefined ? {} : { earlierTasks }) }] } });
-  assert.ok(shown([{ task: "4.1", ticket: "CAI-7" }, { task: "4.12" }]).includes(`Blocked tickets 1 ${first.identifier} waits for Task 4.1 · CAI-7 Task 4.12`));
+  assert.ok(shown([{ task: "4.1", ticket: "TEST-7" }, { task: "4.12" }]).includes(`Blocked tickets 1 ${first.identifier} waits for TEST-7 · Task 4.1 Task 4.12`));
   assert.match(shown(), /Blocked tickets 0 No blocked tickets/u);
   const [blocker] = tracker.members?.[1]?.blockedBy ?? [];
   assert.ok(blocker);
@@ -123,19 +143,120 @@ void test("Blocked tickets also lists a ticket that only the plan holds, with it
   assert.match(both, / Task 4\.12/u);
 });
 
+void test("blocked mapped tickets link their key and retain task access", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const member = tracker.members![1]!;
+  const issueRef = { connectionId: "linear", externalId: "test-id" };
+  const ticket = { ...member, identifier: "TEST-1", issueRef, url: `${new URL(member.url).origin}/issue/TEST-1` };
+  const detail = { ...tracker, members: [ticket], taskMapping: [{ task: "1.1", issueRef }], assignments: [], asks: [{ ...tracker.asks[0]!, issueRef }] };
+  const opened: unknown[] = [];
+  const props = { detail, onOpenTask: (request: unknown) => opened.push(request) };
+  const markup = renderToStaticMarkup(createElement(sections.BlockedBy, props));
+  assert.ok(markup.includes(`href="${ticket.url}"`));
+  assert.match(markup, /<a [^>]*><code>TEST-1<\/code><\/a>/u);
+  assert.match(markup, /<button[^>]*>.*?1\.1.*?<\/button>/u);
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (node === null || typeof node !== "object" || !("props" in node)) return;
+    const element = node as { type: unknown; props: { children?: unknown; onClick?: () => void } };
+    if (element.type === "button" && element.props.children === "1.1") element.props.onClick?.();
+    walk(element.props.children);
+  };
+  walk((sections.BlockedBy as (props: SectionProps) => unknown)(props));
+  assert.deepEqual(opened, [{ kind: "task", task: "1.1" }, { kind: "task", task: "1.1" }]);
+});
+
+void test("asks name a mapped ticket by its key", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const member = tracker.members![1]!;
+  const issueRef = { connectionId: "linear", externalId: "test-id" };
+  const ticket = { ...member, identifier: "TEST-1", issueRef, url: `${new URL(member.url).origin}/issue/TEST-1` };
+  const detail = { ...tracker, members: [ticket], taskMapping: [{ task: "1.1", issueRef }], asks: [{ ...tracker.asks[0]!, issueRef }] };
+  const markup = renderToStaticMarkup(createElement(sections.BlockedBy, { detail, onOpenTask: () => undefined }));
+  assert.ok(markup.includes(`href="${ticket.url}"`));
+  assert.match(markup, /<a [^>]*><code>TEST-1<\/code><\/a>.*?Task <button[^>]*>1\.1<\/button>/u);
+  assert.match(text(sections.BlockedBy, { detail }), /Approve the rail layout\? TEST-1 · Task 1\.1/u);
+});
+
+void test("earlier tasks show ticket keys first and link known addresses", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const member = tracker.members![0]!;
+  const earlier = { ...member, issueRef: { connectionId: "linear", externalId: "earlier-id" }, identifier: "TEST-2", url: `${new URL(member.url).origin}/issue/TEST-2`, category: "unstarted" as const, blockedBy: [] };
+  const blocked = { ...member, identifier: "TEST-1", category: "unstarted" as const, blockedBy: [], earlierTasks: [{ task: "1.1", ticket: "TEST-2" }, { task: "1.2", ticket: "TEST-3" }, { task: "1.3" }] };
+  const detail = { ...tracker, assignments: [], taskMapping: [], members: [blocked, earlier] };
+  const markup = renderToStaticMarkup(createElement(sections.BlockedBy, { detail }));
+  assert.ok(markup.includes(`href="${earlier.url}"`));
+  assert.match(markup, /<a [^>]*><code>TEST-2<\/code><\/a>.*?Task 1\.1/u);
+  assert.match(text(sections.BlockedBy, { detail }), /waits for TEST-2 · Task 1\.1 TEST-3 · Task 1\.2 Task 1\.3/u);
+  const worst = selected(webV1WorstCasePage);
+  const task = { ...worst.keel!.tasks[0]!, task: "1.1", ticket: { where: "here" as const, identifier: "TEST-2" } };
+  const renamed = { ...detail, keel: { ...worst.keel!, tasks: [task] }, taskMapping: [{ task: "1.1", issueRef: earlier.issueRef }],
+    members: [{ ...blocked, earlierTasks: [{ task: "1.1", ticket: "TEST-8" }] }, earlier] };
+  const renamedMarkup = renderToStaticMarkup(createElement(sections.BlockedBy, { detail: renamed, onOpenTask: () => undefined }));
+  const blocker = { ...tracker.members![1]!.blockedBy[0]!, identifier: "TEST-2", issueRef: earlier.issueRef, url: earlier.url, title: earlier.title };
+  const duplicate = { ...renamed, members: [{ ...renamed.members[0]!, blockedBy: [blocker] }, earlier] };
+  const duplicateText = text(sections.BlockedBy, { detail: duplicate });
+  assert.deepEqual([renamedMarkup.includes(`href="${earlier.url}"`), renamedMarkup.includes("TEST-8"), duplicateText.includes("TEST-8"),
+    duplicateText.split("TEST-2").length - 1], [true, false, false, 1]);
+  assert.match(renamedMarkup, /<a [^>]*><code>TEST-2<\/code><\/a>.*?Task <button[^>]*><code>1\.1<\/code><\/button>/u);
+});
+
+void test("waiting tasks name and link open prerequisites by ticket key", () => {
+  const worst = selected(webV1WorstCasePage);
+  const base = worst.keel!.tasks[0]!;
+  const origin = new URL(worst.members![0]!.url).origin;
+  const member = { ...worst.members![0]!, identifier: "TEST-4", url: `${origin}/issue/TEST-4`, blockedBy: [], earlierTasks: undefined };
+  const collision = { ...member, identifier: "TEST-2", url: `${origin}/other/issue/TEST-2`, issueRef: { ...member.issueRef, connectionId: "another-linear" } };
+  const tasks = [
+    { ...base, task: "1.1", state: "ready" as const, dependsOn: [], ticket: { where: "external" as const, identifier: "TEST-2", url: `${origin}/issue/TEST-2` } },
+    { ...base, task: "1.2", state: "ready" as const, dependsOn: [], ticket: { where: "external" as const, identifier: "TEST-3" } },
+    { ...base, task: "1.3", state: "ready" as const, dependsOn: [], ticket: null },
+    { ...base, task: "1.4", state: "ready" as const, dependsOn: [], ticket: { where: "here" as const, identifier: "TEST-4" } },
+    { ...base, task: "1.5", state: "waiting" as const, dependsOn: ["1.1", "1.2", "1.3", "1.4"], ticket: null },
+  ];
+  const detail = { ...worst, members: [member, collision], taskMapping: [{ task: "1.4", issueRef: member.issueRef }], assignments: [], keel: { ...worst.keel!, tasks } };
+  const markup = renderToStaticMarkup(createElement(sections.BlockedBy, { detail }));
+  assert.ok(markup.includes(`href="${origin}/issue/TEST-2"`));
+  assert.ok(markup.includes(`href="${member.url}"`));
+  const linkedTickets = [...markup.matchAll(/<a href="([^"]+)"[^>]*><code>([^<]+)<\/code><\/a>/gu)].map((match) => [match[2], match[1]]);
+  assert.deepEqual(linkedTickets, [["TEST-2", `${origin}/issue/TEST-2`], ["TEST-4", member.url]]);
+  assert.match(text(sections.BlockedBy, { detail }), /waits for TEST-2 · Task 1\.1 , TEST-3 · Task 1\.2 , Task 1\.3, TEST-4 · Task 1\.4/u);
+});
+
 void test("CAI-5413: a waiting task lists only its unfinished prerequisites", () => {
-  assert.match(text(sections.BlockedBy, { detail: selected(webV1WorstCasePage) }), / 15\.10 live acceptance of every 15\.x task .*? waits for 15\.9 /u);
+  assert.match(text(sections.BlockedBy, { detail: selected(webV1WorstCasePage) }), / 15\.10 live acceptance of every 15\.x task .*? waits for Task 15\.9 /u);
+});
+
+void test("Blocked by omits an in-flight prerequisite that released its dependents", () => {
+  const detail = selected(webV1WorstCasePage);
+  const [base] = detail.keel!.tasks;
+  const tasks = [
+    { ...base!, task: "1.1", state: "in-flight" as const, releasesDependents: true as const, ticket: { where: "external" as const, identifier: "TEST-1" } },
+    { ...base!, task: "1.2", state: "ready" as const, ticket: { where: "external" as const, identifier: "TEST-2" } },
+    { ...base!, task: "1.3", state: "waiting" as const, dependsOn: ["1.1", "1.2"], waitsFor: "rollout window", ticket: null },
+  ];
+  const shown = text(sections.BlockedBy, { detail: { ...detail, keel: { ...detail.keel!, tasks } } });
+  assert.match(shown, /waits for TEST-2 · Task 1\.2 Waits for: rollout window/u);
+  assert.doesNotMatch(shown, /TEST-1 · Task 1\.1/u);
+});
+
+void test("Blocked tickets includes a rollout ticket with an open blocker", () => {
+  const detail = selected(webV1WorstCasePage);
+  const sample = detail.members!.find(({ blockedBy }) => blockedBy.length > 0)!;
+  const waiting = { ...sample, identifier: "TEST-1", category: "completed" as const, postMergeStatus: "Queued for rollout" };
+  const shown = text(sections.BlockedBy, { detail: { ...detail, members: [waiting], assignments: [], asks: [], taskMapping: [], keel: null } });
+  assert.match(shown, /Blocked tickets 1 TEST-1 waits for/u);
 });
 
 void test("CAI-6069: a waiting row shows its open prerequisites, its event, both, or no tail when neither is known", () => {
   const worst = selected(webV1WorstCasePage);
   const [base] = worst.keel?.tasks ?? [];
   assert.ok(base && worst.keel);
-  const row = (task: string, state: typeof base.state, dependsOn: string[], waitsFor?: string) => ({ ...base, task, title: `Title ${task}`, state, dependsOn, waitsFor });
+  const row = (task: string, state: typeof base.state, dependsOn: string[], waitsFor?: string) => ({ ...base, task, title: `Title ${task}`, state, dependsOn, waitsFor, ticket: null });
   const tasks = [row("1.1", "done", []), row("1.2", "ready", []), row("1.3", "waiting", ["1.1", "1.2"]), row("1.4", "waiting", ["1.1"], "three green nights"), row("1.5", "waiting", ["1.2"], "a vendor reply"), row("1.6", "waiting", ["1.1"])];
   const detail = { ...worst, keel: { ...worst.keel, tasks } };
-  assert.match(text(sections.BlockedBy, { detail }), / 4 tasks waiting 1\.3 Title 1\.3 waits for 1\.2 1\.4 Title 1\.4 Waits for: three green nights 1\.5 Title 1\.5 waits for 1\.2 Waits for: a vendor reply 1\.6 Title 1\.6 $/u);
-  assert.match(text(sections.OtherOpenIssues, { detail }), / 1\.4 Title 1\.4 No lane Waits for: three green nights /u);
+  assert.match(text(sections.BlockedBy, { detail }), / 4 tasks waiting 1\.3 Title 1\.3 No ticket waits for Task 1\.2 1\.4 Title 1\.4 No ticket Waits for: three green nights 1\.5 Title 1\.5 No ticket waits for Task 1\.2 Waits for: a vendor reply 1\.6 Title 1\.6 No ticket $/u);
+  assert.match(text(sections.OtherOpenIssues, { detail }), / 1\.4 Title 1\.4 No ticket No lane Waits for: three green nights /u);
   const one = { ...detail, keel: { ...detail.keel, tasks: tasks.slice(0, 3) } };
   assert.match(text(sections.BlockedBy, { detail: one }), / 1 task waiting 1\.3 /u);
 });
@@ -303,7 +424,7 @@ void test("tasks whose ticket was not read or not found have their own lists wit
   assert.match(open, /^ Other open issues 3 0 ready · 1 waiting · 1 not read · 1 not found Ready 0 Waiting 1 .*? 1\.3 Title 1\.3 No lane After PER-1 \(not read\) Not read 1 .*? 1\.1 Title 1\.1 PER-1 External Last answer too old Not found 1 .*? 1\.2 Title 1\.2 PER-2 External $/u);
   assert.match(text(sections.BlockedBy, { detail: only(unread, missing, after) }), / 1 task waiting 1\.3 Title 1\.3 After PER-1 \(not read\) $/u);
   const held = only(row("1.0", "ready"), { ...unread, dependsOn: ["1.0"] }, { ...missing, waitsFor: "a vendor reply" });
-  assert.match(text(sections.BlockedBy, { detail: held }), / 2 tasks waiting 1\.1 Title 1\.1 PER-1 External Not read waits for 1\.0 Last answer too old 1\.2 Title 1\.2 PER-2 External Not found Waits for: a vendor reply $/u);
+  assert.match(text(sections.BlockedBy, { detail: held }), / 2 tasks waiting 1\.1 Title 1\.1 PER-1 External Not read waits for Task 1\.0 Last answer too old 1\.2 Title 1\.2 PER-2 External Not found Waits for: a vendor reply $/u);
   assert.deepEqual([unread, missing, row("1.4", "done")].map((task) => hasOtherOpen(only(task))), [true, true, false]);
 });
 

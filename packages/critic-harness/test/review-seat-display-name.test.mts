@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as contract from "@cairn/contract";
 import { approachSeats } from "../src/approach-seat.ts";
-import { formatReviewSeatDisplayName, optInReviewSeatIds, pausedSeatIds, reviewPanelProfile, reviewPanelRoster } from "../src/review-admission/profile.ts";
+import { formatReviewSeatDisplayName, optInReviewSeatIds, pausedSeatIds, reviewPanelProfile, reviewPanelRoster, resolveReviewRoster } from "../src/review-admission/profile.ts";
 import { neonReviewEffort } from "../src/seat-neon.ts";
 
 const { GEMINI_HELIUM_MODEL, defaultReviewModelSettings, reviewSeatIdentity, reviewConventionsIdentity } = contract;
@@ -70,7 +70,7 @@ void test("reviewPanelProfile keeps the same key when only a seat label changes"
 void test("review settings preserve the live review and approach rows and caller IDs", () => {
   assert.equal(typeof defaultReviewModelSettings, "function");
   const settings = defaultReviewModelSettings();
-  const review = reviewPanelRoster.filter(seat => seat.kind !== "conventions");
+  const review = reviewPanelRoster.filter(seat => seat.kind !== "conventions" && seat.id !== "gemini-4-neon");
   assert.deepEqual(settings.full, review.map(seat => ({
     provider: seat.kind === "sonnet" ? "claude" : seat.kind === "direct" || seat.kind === "neon" ? "gemini" : seat.kind,
     model: seat.model, effort: seat.kind === "neon" ? neonReviewEffort : seat.effort,
@@ -94,4 +94,51 @@ void test("review settings preserve the live review and approach rows and caller
     id: conventions.id, callerName: conventions.callerId, pool: conventions.pool, voting: false,
     company: "anthropic", readsFolder: false, isMuse: false, temperature: undefined,
   });
+});
+
+void test("an added review model in each provider keeps its execution settings", () => {
+  const choices = [
+    { provider: "codex", model: "gpt-6.3-astra", effort: "max", on: true },
+    { provider: "claude", model: "claude-sonnet-5-7", effort: "xhigh", on: true },
+    { provider: "muse", model: "muse-wonder-2.0", effort: "high", on: true },
+    { provider: "gemini", model: "gemini-5-neon", effort: "medium", on: true },
+    { provider: "gateway", model: "deepseek-v5", effort: "low", on: true },
+  ] as const;
+  const roster = resolveReviewRoster([...choices], { model: "claude-opus-5-7", effort: "max" });
+  assert.deepEqual(roster.map(({ seat, provider, effort }) => [provider, seat.model, effort, seat.kind,
+    "tokens" in seat ? seat.tokens : undefined, "temperature" in seat ? seat.temperature : undefined, seat.voteWeight]), [
+    ["codex", "gpt-6.3-astra", "max", "codex", undefined, undefined, undefined],
+    ["claude", "claude-sonnet-5-7", "xhigh", "sonnet", undefined, undefined, undefined],
+    ["muse", "muse-wonder-2.0", "high", "muse", undefined, undefined, undefined],
+    ["gemini", "gemini-5-neon", "medium", "gemini", 65_536, undefined, undefined],
+    ["gateway", "deepseek-v5", "low", "gateway", 131_072, 1, undefined],
+    ["claude", "claude-opus-5-7", "max", "conventions", undefined, undefined, undefined],
+  ]);
+  const seats = roster.map(row => row.seat);
+  assert.doesNotThrow(() => reviewPanelProfile({ seatIds: seats.map(seat => seat.id) }, seats));
+});
+
+void test("conventions votes in the fallback and in a supplied roster", () => {
+  const fallback = reviewPanelRoster.find(seat => seat.kind === "conventions");
+  const supplied = resolveReviewRoster([], { model: "claude-opus-5-7", effort: "max" })
+    .find(({ seat }) => seat.kind === "conventions")?.seat;
+  assert.ok(fallback && supplied);
+  assert.equal(fallback.voteWeight, undefined, "built-in conventions");
+  assert.equal(supplied.voteWeight, undefined, "supplied conventions");
+});
+
+void test("full, cheap and fast defaults resolve to the existing reviewers", () => {
+  const defaults = defaultReviewModelSettings();
+  const conventions = reviewPanelRoster.find(seat => seat.kind === "conventions");
+  assert.ok(conventions);
+  const expected = {
+    full: reviewPanelRoster.filter(seat => seat.kind !== "conventions" && !pausedSeatIds.includes(seat.id)),
+    cheap: reviewPanelRoster.filter(seat => ["codex-gpt-6.2-sol", "sonnet", "neon-agy"].includes(seat.id)),
+    fast: reviewPanelRoster.filter(seat => ["codex-gpt-6.2-sol", "sonnet"].includes(seat.id)),
+  };
+  for (const list of ["full", "cheap", "fast"] as const) {
+    const resolved = resolveReviewRoster(defaults[list], defaults.conventions);
+    assert.deepEqual(resolved.map(row => row.seat), [...expected[list], conventions], list);
+    assert.equal(resolved.find(row => row.seat.kind === "conventions")?.selection, "default");
+  }
 });

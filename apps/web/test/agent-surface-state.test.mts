@@ -298,7 +298,7 @@ void test("a notice expires once its time is up, and one without a time stays", 
   );
 });
 
-void test("Compact is offered for Claude where the machine takes session commands, and sends /compact", async () => {
+void test("New conversation keeps its session command and target", async () => {
   const sent: unknown[] = [];
   let offered = true;
   const transport = {
@@ -306,8 +306,8 @@ void test("Compact is offered for Claude where the machine takes session command
     sendSessionCommand: (...args: unknown[]): Promise<CommandReply> => { sent.push(args); return Promise.resolve({ outcome: "delivered" }); },
   };
   const agent = { agentKind: "claude" as const, machine: "machine-a", sessionId: "session-a", occurrenceId: "occurrence-a" };
-  await commandSender(agent, connectionLostLease, transport)?.("/compact");
-  assert.deepEqual(sent, [[{ nodeId: "machine-a", sessionId: "session-a", targetOccurrenceId: "occurrence-a" }, 4, "/compact"]]);
+  await commandSender(agent, connectionLostLease, transport)?.("/clear");
+  assert.deepEqual(sent, [[{ nodeId: "machine-a", sessionId: "session-a", targetOccurrenceId: "occurrence-a" }, 4, "/clear"]]);
   assert.equal(commandSender({ ...agent, agentKind: "codex" }, connectionLostLease, transport), undefined);
   offered = false;
   assert.equal(commandSender(agent, connectionLostLease, transport), undefined);

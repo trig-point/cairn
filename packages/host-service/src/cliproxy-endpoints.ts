@@ -1,5 +1,5 @@
 import { parse } from "yaml";
-import { PAID_KEY_PREFIX, paidKeyName, PROVIDER_ENDPOINT_NAME as NAME } from "@cairn/contract";
+import { GROK_ACCOUNT_NAME, PAID_KEY_PREFIX, paidKeyName, PROVIDER_ENDPOINT_NAME as NAME } from "@cairn/contract";
 import { GEMINI_GATEWAY_MODELS } from "@cairn/contract/fleet";
 import { readVolume } from "./cliproxy-install.ts";
 import { CLIPROXY_ENDPOINTS_PATH, CLIPROXY_FORCE_PREFIX_PATH, CLIPROXY_HELPER_FAILURE, CLIPROXY_PROVIDERS_PATH, CliproxyInvalidWriteReceipt,
@@ -28,7 +28,7 @@ const AUTO_GUARD: Entry = {
 const isGuard = (entry: unknown): boolean => isObject(entry) && entry.name === AUTO_GUARD.name;
 const userEntries = (entries: readonly Entry[]) => entries.filter(entry => !isGuard(entry));
 /** Names a new or renamed endpoint may not take. An older endpoint that has one can still be renamed or removed. */
-const newNameReserved = (name: string) => name === "auto" || name === AUTO_GUARD.name || name.startsWith(PAID_KEY_PREFIX);
+const newNameReserved = (name: string) => name === GROK_ACCOUNT_NAME || name === "auto" || name === AUTO_GUARD.name || name.startsWith(PAID_KEY_PREFIX);
 
 export const ENDPOINT_INVALID = {
   name: "Name: lowercase letters, digits and hyphens.",

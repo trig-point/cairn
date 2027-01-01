@@ -205,6 +205,39 @@ void test("gateway restart needs the exact durable result and an admitted replac
   assert.match((await next.answer(ask)).failed ?? "", /gateway-restart\.json/u);
 });
 
+void test("a busy restart can receive another cancel for the same attempt", async context => {
+  const { environment } = await machine(context);
+  const entry = { role: "gateways", number: 2, machine: "new", previousMachine: "old", outcome: "open",
+    how: "button", by: "operator", at: "2026-12-29T12:00:00Z" } as const;
+  await saveRecordCopy([entry], entry, environment);
+  const request = { step: "restart", phase: "open", attempt: 1, number: entry.number, recordAt: entry.at,
+    runStartedAt: entry.at, old: "old", destination: "new" } as const;
+  const connector = "7c812a83-3f63-4a7a-8345-1b91fe430e67";
+  const attempt = { request, connector, expiresAt: Date.parse("2099-01-01T00:00:00Z") };
+  const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
+  const persist = (result: GatewayRestartState["result"]) => writeConfigFileAtomically(gatewayRestartPath(environment),
+    JSON.stringify({ version: 1, attempt, result }), { replaceExisting: true, flushFolder: true }, writes);
+  const failed = { status: "failed", reason: "Cancelled." } as const;
+  let busy = true;
+  const participant = gatewayStepParticipant(environment, "new", new AbortController().signal, () => Promise.resolve(), connector, () => true,
+    async (observed, action) => {
+      assert.deepEqual(observed, attempt);
+      assert.equal(action, "cancel");
+      if (busy) return "busy";
+      await persist(failed);
+      return "settled";
+    });
+  const stepCall = { action: "cancel", request } as const;
+  const ask = { question: 1, save: null, stepCall } as const;
+  await persist({ status: "running" });
+  assert.equal((await participant.answer(ask)).stepResult?.status, "ready");
+  await participant.start(stepCall);
+  assert.equal((await participant.answer({ ...ask, question: 2 })).stepResult?.status, "ready");
+  busy = false;
+  await participant.start(stepCall);
+  assert.deepEqual((await participant.answer({ ...ask, question: 3 })).stepResult, failed);
+});
+
 void test("a completed prepare answers with facts only for its own attempt", async context => {
   const { environment } = await machine(context);
   const at = "2026-12-29T12:00:00Z";
@@ -239,4 +272,45 @@ void test("prepare errors keep local paths off the wire and preserve child refus
   await writeFile(path, "{", { mode: 0o600 });
   const participant = gatewayStepParticipant(environment, "old", new AbortController().signal, undefined, undefined, () => true);
   assert.deepEqual(await participant.answer(ask), { question: 1, failed: fixed });
+});
+
+void test("gateway transfer failures keep private values out of answers and diagnostics", async context => {
+  const { environment, member } = await machine(context);
+  const at = "2026-12-31T10:00:00.000Z", receiverKey = "a".repeat(64);
+  const entry: HostRecordEntry = { role: "gateways", number: 1, machine: "new", previousMachine: "old", outcome: "open", how: "button", by: "operator", at, receiverKey };
+  await member.answer({ question: 1, save: { role: "gateways", number: 1 }, entries: [entry] });
+  const request = { step: "pack", phase: "open", attempt: 1, number: 1, old: "old", destination: "new", runStartedAt: at, recordAt: at, receiverKey } as const;
+  const diagnostics: string[] = [];
+  const secret = "OWNER_KEY=transfer-fixture-only";
+  const stop = new AbortController();
+  context.after(() => stop.abort());
+  const { MovePipeCut, MovePipeRefused } = await import("@cairn/host-service/move-pipe-client");
+  const coded = (code: string) => Object.assign(new Error(secret), { code });
+  const cases = [
+    ["busy lock", coded("GATEWAY_BUSY"), "Another command holds the gateway install lock."],
+    ["Docker unreachable", coded("GATEWAY_DOCKER"), "Docker does not answer"],
+    ["full disk", new Error(secret, { cause: coded("ENOSPC") }), "There is not enough space"],
+    ["cut pipe", new MovePipeCut(secret), "The move connection was cut"],
+    ["refused pipe", new MovePipeRefused(secret), "The host refused the move connection"],
+    ["incomplete stop", coded("GATEWAY_HOLD"), "The saved source stop is missing"],
+    ["leftover helper", coded("GATEWAY_LEFTOVER"), "A gateway helper may remain"],
+    ["missing receiver", coded("MOVE_RECEIVER"), "The current move receiver is unavailable"],
+    ["damaged data", coded("MOVE_DAMAGED"), "The gateway transfer data is damaged"],
+    ["unknown error", new TypeError(secret), "Gateway transfer failed. Retry the step or go back."],
+  ] as const;
+  let failure: Error = new Error(secret);
+  const steps = gatewayStepParticipant(environment, "old", stop.signal, () => Promise.reject(failure),
+    undefined, () => true, undefined, undefined, line => diagnostics.push(line));
+  for (const [index, [label, error, prefix]] of cases.entries()) await context.test(label, async () => {
+    failure = error;
+    const attempt = { ...request, attempt: index + 1 };
+    await steps.start({ action: "dispatch", request: attempt });
+    const poll = { question: 2, save: null, stepCall: { action: "poll", request: attempt } } as const;
+    const answer = await steps.answer(poll);
+    assert.ok(answer.stepResult?.status === "failed" && answer.stepResult.reason.startsWith(prefix), answer.stepResult?.status);
+    await steps.answer(poll);
+    assert.equal(diagnostics.length, index + 1);
+    assert.equal(diagnostics.at(-1), `pack: ${answer.stepResult.reason}${error instanceof TypeError ? " (TypeError)" : ""}`);
+    assert.equal(JSON.stringify({ answer, diagnostics }).includes(secret), false);
+  });
 });

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { posix, win32 } from "node:path";
 import {
   CANCEL_CALL_DEADLINE_MILLISECONDS,
@@ -226,7 +227,7 @@ export class RemoteInputPort implements DaemonInputPort {
     const requireImageSubmission = attachments !== undefined && options?.requireImageSubmission === true;
     // An older connector would drop the field and type over whatever the box holds.
     if (idleEmpty !== undefined && !this.#capabilitiesFor(nodeId)?.includes("agent.command.proof")) {
-      throw new PromptAttachmentRefusal("Prompt not typed: update Cairn on that machine", "operator-session-required");
+      throw new PromptAttachmentRefusal(`Prompt not typed: update ${PRODUCT_NAME} on that machine`, "operator-session-required");
     }
     if (attachments !== undefined && !this.#promptAttachmentsFor(nodeId)) {
       throw new PromptAttachmentRefusal(NO_ATTACHMENT_SUPPORT_TEXT, "validation-failed");
@@ -291,7 +292,7 @@ export class RemoteInputPort implements DaemonInputPort {
     return this.#clearLineFor(nodeId);
   }
 
-  /** Claude checks when Clear line is offered; delivery prompts also check Codex and Gemini lines. */
+  /** Operator prompts check the line when delivery or Clear line is available. */
   #inputLineCheck(nodeId: string, admission: InputAdmissionValidator, hasDelivery = false): { inputLineCheck?: true } {
     return admission.inputAdmission.origin === "operator" && (hasDelivery || this.#clearLineFor(nodeId))
       ? { inputLineCheck: true }
@@ -615,7 +616,7 @@ export class RemoteInputPort implements DaemonInputPort {
     if (held !== undefined) return held;
     if (sessionCommand) return sessionCommandError(outcome, reasonText);
     const guardRefusal = outcome === "refused" && action === "agent.prompt"
-      ? promptGuardRefusalText(reasonText, payload.delivery !== undefined)
+      ? promptGuardRefusalText(reasonText, payload.delivery !== undefined || imageAnswer === true)
       : undefined;
     if (guardRefusal !== undefined) {
       if (imageAnswer === true) return new PromptAttachmentRefusal(guardRefusal, "operator-session-required");
@@ -801,8 +802,8 @@ const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["daemon-refused", "the agent is waiting for interactive input"],
 ]);
 
-function promptGuardRefusalText(reasonText: string, hasDelivery: boolean): string | undefined {
-  if (hasDelivery && reasonText === "prompt-composer-unconfirmed") return NO_COMPOSER_TEXT;
+function promptGuardRefusalText(reasonText: string, genericComposer: boolean): string | undefined {
+  if (genericComposer && reasonText === "prompt-composer-unconfirmed") return NO_COMPOSER_TEXT;
   return PROMPT_GUARD_REFUSALS.get(reasonText);
 }
 

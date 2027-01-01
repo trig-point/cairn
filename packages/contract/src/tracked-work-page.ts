@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "./config-values.ts";
 import { z as zod } from "zod";
 import { LINEAR_VAULT_MAX_ROWS, linearConnectionNameSchema } from "./linear-connections.ts";
 import {
@@ -93,7 +94,7 @@ export const READY_DOUBT_TEXT = {
   "machine-list-not-current": "a machine's lane list is not up to date",
   "last-lane-machine-not-reporting": "its last lane's machine is not reporting",
   "lane-ticket-not-read": "a lane's ticket was not read",
-  "host-just-started": "Cairn just started",
+  "host-just-started": `${PRODUCT_NAME} just started`,
   "pull-requests-not-read": "pull requests not read yet",
   "pull-requests-refused": "pull request read limit reached",
   "pull-requests-failed": "pull request read failed",
@@ -145,7 +146,9 @@ export function readyWaitsLines(waits: ReadyWaitsCount | undefined, formatTime: 
 const FAILED_READ_WORDS = { project: "Project", membership: "Issue list", links: "PR links for", merge: "PR", keel: "Keel", checks: "Checks for" } as const;
 
 /** The line for a read whose latest attempt failed: what was not read, then the reader's reason. */
-export const failedReadText = ({ read, subject, failure }: NonNullable<ProjectDetail["failedReads"]>[number]): string => {
+export const failedReadText = (entry: NonNullable<ProjectDetail["failedReads"]>[number]): string => {
+  const { read, subject, failure } = entry;
+  if (read === "ticket-move") return `Merge status for ${entry.tickets.join(", ")}: ${failure}`;
   const line = `${subject === null ? FAILED_READ_WORDS[read] : `${FAILED_READ_WORDS[read]} ${subject}`} not read`;
   // Without a reason no try has failed yet.
   return failure === null ? `${line} yet` : `${line}: ${failure}`;
@@ -381,6 +384,9 @@ const keelTicketSchema = zod.discriminatedUnion("where", [
   memberSchema.pick({ identifier: true }).extend({ where: zod.literal("external"), url: webLink.optional() }).strict(),
 ]);
 
+export const taskReleasesDependents = (task: Readonly<{ state: string; releasesDependents?: true | undefined }>): boolean =>
+  task.state === "done" || task.releasesDependents === true;
+
 const keelSchema = zod.object({
   sections: zod.array(zod.object({ section: count, title: label(KEEL_SECTION_TITLE_MAX) }).strict()),
   tasks: zod.array(zod.object({
@@ -394,6 +400,7 @@ const keelSchema = zod.object({
     dependsOn: zod.array(taskNumber),
     /** `not-found` only when Linear answered that the ticket does not exist; every other unknown ticket is `not-read`. */
     state: zod.enum(["done", "in-flight", "ready", "waiting", ...UNREAD_TICKET_STATES]),
+    releasesDependents: zod.literal(true).optional(),
     /** Present exactly on a `not-read` task. */
     notRead: zod.enum(Object.keys(KEEL_NOT_READ_WORDS) as KeelNotReadReason[]).optional(),
     /** The unread or missing tickets this task comes after, directly or through finished tasks. Absent when there are none, and on a done task. */
@@ -484,13 +491,15 @@ export const projectDetailSchema = zod.object({
   }).strict()),
   notes: zod.array(zod.discriminatedUnion("code", [subjectNote("review-state-not-set"), subjectNote("linked-pr-missing"), ...keelNoteSchemas])),
   /** The project's reads whose latest attempt failed, without those refused for access, which `noAccess` names. */
-  failedReads: zod.array(zod.object({
+  failedReads: zod.array(zod.discriminatedUnion("read", [zod.object({
     read: zod.enum(["project", "membership", "links", "merge", "keel", "checks"]),
     /** The ticket identifier for links, the PR for merge and checks, the change for keel; null for the project's own reads. */
     subject: label(200).nullable(),
     /** Null when the reader stored no reason. */
     failure: label(KEEL_NOTE_FAILURE_MAX).nullable(),
-  }).strict()).optional(),
+  }).strict(), zod.strictObject({
+    read: zod.literal("ticket-move"), subject: zod.null(), tickets: zod.array(label(200)).min(1), failure: label(KEEL_NOTE_FAILURE_MAX),
+  })])).optional(),
   /** Null until the mirror is set up. */
   mirror: zod.object({ state: zod.enum(["synced", "pending", "stale", "failed"]), at: timestamp }).strict().nullable(),
 }).strict();
@@ -638,7 +647,7 @@ export const BOARD_SOURCE_WORDS = {
   "rounds": "Review rounds",
   "checks": "Approach checks",
 } as const;
-export const BOARD_AFTER_LIMITS_TEXT = "Shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.";
+export const BOARD_AFTER_LIMITS_TEXT = `Shows what ${PRODUCT_NAME} has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.`;
 /** An agent reads this part whole, so it stays small whichever limit comes first. */
 export const BOARD_AFTER_MAX_STEPS = 50;
 export const BOARD_AFTER_MAX_BYTES = 32 * 1024;

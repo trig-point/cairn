@@ -1,4 +1,5 @@
 import {
+  postMergeStatusNames,
   scopeKey,
   type ConfirmedResult,
   type DerivePolicy,
@@ -15,14 +16,40 @@ import {
   type TrackedState,
   type WorkflowCategory,
 } from "@cairn/contract/tracked-work";
+import type { ProjectDetail } from "@cairn/contract/tracked-work-page";
 import { issueKeyOf, refKey, requestKey, type IssueKey } from "./tracked-work-keys.ts";
 import type { StoredObservation } from "./tracked-work-store.ts";
 
 export { refKey, requestKey };
 
+type MergeMoveState = Readonly<{ id: string; category: WorkflowCategory }>;
+type MergeMoveChange = Readonly<{ toStateId: string | null; at: number; sourceActor: Readonly<{ type: string; subType: string | null }> | null }>;
+export function decideMergeMove(
+  state: MergeMoveState, history: readonly MergeMoveChange[], mergedAt: number, targetId: string | undefined, expired = false, sentAt?: number,
+): "target" | "left" | "pending" | "cannot-tell" | Readonly<{ kind: "write"; at: number }> {
+  const [latest, previous] = history.filter(({ toStateId }) => toStateId !== null).sort((left, right) => right.at - left.at);
+  if (latest?.at === undefined || latest.at === previous?.at || latest.toStateId !== state.id) return expired ? "cannot-tell" : "pending";
+  if (latest.at < mergedAt && !expired) return "pending";
+  if (state.id === targetId) return expired || (sentAt !== undefined && latest.at > sentAt) ? "target" : "pending";
+  return latest.at >= mergedAt && state.category === "completed" && latest.sourceActor?.type === "integration" && latest.sourceActor.subType === "github"
+    ? { kind: "write", at: latest.at } : "left";
+}
+
 /** The item's keel source: the stored one where an operator set it, otherwise the Keel link on the newest confirmed project read. */
 export function keelSourceOf(item: TrackedItem, project: ConfirmedResult<"project"> | null): KeelSource | null {
   return item.keelSource ?? (project?.outcome === "read" ? project.snapshot.keelSource ?? null : null);
+}
+
+export function workflowRepository(item: TrackedItem, project: ConfirmedResult<"project"> | null, fallback?: string | null): string | null | undefined {
+  return item.workflowOverride?.kind === "repository" ? item.workflowOverride.repository : keelSourceOf(item, project)?.repository ?? fallback;
+}
+
+function workflowRead(rows: readonly StoredObservation<"workflow">[], repository: string | null | undefined, repositories: readonly string[]) {
+  const latest = rows.find((row) => repository === undefined ? row.scope.repository !== null || row.latest.outcome !== "absent"
+    : repository === null ? row.scope.repository === null : row.scope.repository?.toLowerCase() === repository.toLowerCase());
+  const workflow = latest?.latest.failure === "workflow-multiple-repositories" ? rows.find((row) => row.confirmed?.outcome === "read"
+    && ((repository === undefined && repositories.length === 0) || row.scope.repository === null || repositories.includes(row.scope.repository.toLowerCase()))) : latest;
+  return { latest, workflow };
 }
 
 /** The Keel link does not name a change and no stored source overrides it. */
@@ -45,8 +72,33 @@ export type ItemEvidence = Readonly<{
   /** The item's keel reads, every scope; none when it has no keel source or none was read. */
   keel?: readonly StoredObservation<"keel">[];
   workflow?: readonly StoredObservation<"workflow">[];
+  workflowRepositories?: readonly string[];
+  clearedWorkflowRepository?: boolean;
   workflowTeams?: readonly StoredObservation<"workflow-teams">[];
+  ticketMoveProblems?: NonNullable<ProjectDetail["failedReads"]>;
 }>;
+
+export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow" | "workflowRepositories" | "clearedWorkflowRepository">) {
+  const repositories = evidence.workflowRepositories ?? [];
+  const inferred = repositories.length === 0 && evidence.clearedWorkflowRepository !== true ? undefined : repositories.length === 1 ? repositories[0] : null;
+  const repository = workflowRepository(item, newestConfirmed(evidence.project), inferred);
+  const { latest, workflow } = workflowRead(evidence.workflow ?? [], repository, repositories);
+  const own = item.workflowOverride?.kind === "statuses" ? item.workflowOverride.postMerge : undefined;
+  const postMerge = own ?? workflow?.confirmed?.snapshot?.postMerge;
+  const declared = postMerge === undefined ? [] : postMergeStatusNames(postMerge);
+  const final = postMerge?.onVerify ?? postMerge?.onDeploy ?? postMerge?.onMerge;
+  const failure = own === undefined ? (latest?.latest.failure === "workflow-multiple-repositories" ? latest : workflow)?.latest.failure ?? null : null;
+  return { repository, latest, workflow, postMerge, declared, waiting: declared.filter((name) => name !== final), failure };
+}
+
+export const waitsAfterMerge = (member: Pick<Member, "category" | "workflowStateName">, waiting: readonly string[]): boolean =>
+  member.category === "completed" && waiting.includes(member.workflowStateName);
+
+export function confirmedPostMerge(
+  member: Pick<Member, "category" | "workflowStateName">, workflow: Pick<ReturnType<typeof resolvePostMerge>, "declared" | "waiting">, merged: boolean,
+): boolean {
+  return merged && (waitsAfterMerge(member, workflow.waiting) || (member.category === "started" && workflow.declared.includes(member.workflowStateName)));
+}
 
 /** `evaluatedAt` is epoch milliseconds from the caller; the reducer reads no clock. */
 export type DeriveInput = Readonly<{
@@ -99,7 +151,13 @@ export function deriveTrackedWork(input: DeriveInput): DerivedResult {
     const members = membership.confirmed?.snapshot?.members ?? [];
     if (members.some((member) => member.presence === "absent")) return { state: "missing", step: 2 };
     const present = members.filter((member): member is Member => member.presence === "present");
-    return decideLinear(present) ?? decideDelivery(present.filter((member) => member.category === "completed"));
+    const linear = decideLinear(present);
+    if (linear !== null) return linear;
+    const completed = present.filter((member) => member.category === "completed");
+    const delivery = decideDelivery(completed);
+    if (delivery.state !== "done") return delivery;
+    const { waiting } = resolvePostMerge(item, evidence);
+    return completed.some((member) => waitsAfterMerge(member, waiting)) ? { ...delivery, state: "in-progress" } : delivery;
   }
 
   /** Step 3: Linear states. Null continues with completed members only. */

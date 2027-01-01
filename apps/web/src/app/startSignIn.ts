@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { LOCAL_SIGN_IN_REPAIR } from "@cairn/contract";
 import { SIGNED_OUT, SIGN_IN_RETRY_MS, SIGN_OUT_PENDING, clearLocalSignIn, hasPendingSignOuts, readHostSignIn, readLocalSignIn, redeemSignInCode, retryPendingSignOuts, type HostSignIn, type SignInStorage } from "../features/transport/localSignIn.ts";
 import type { AuthContext } from "./auth.ts";
@@ -66,7 +67,7 @@ export async function startSignIn(start: Start): Promise<AuthContext> {
       return next.auth;
     }
     if (start.developing) return {};
-    onWaiting("No answer from the host. Check that Cairn is running.");
+    onWaiting(`No answer from the host. Check that ${PRODUCT_NAME} is running.`);
     await (start.wait ?? askAgainLater)();
   }
 }

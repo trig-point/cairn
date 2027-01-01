@@ -4,12 +4,103 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { chromium } from "playwright";
 import { GITHUB_ACCESS_REVISION_HEADER } from "@cairn/contract";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { AgentPage } from "../pages/agent.mts";
 import { commandRunner, keepDay, removeGitHubKey, runDaySteps, runOneComputerDay, runRecordedDay, withBrowser, workLimit, saveGitHubKey, type DayActions } from "../support/one-computer-day.mts";
 import { COMMIT_STEP, PULL_REQUEST_STEP } from "../support/stand-in-work.mts";
 
 const STEPS = ["page opened", "GitHub key saved", "agent started on the page", "file changed and committed", "pull request opened"];
+
+void test("each one-computer command is approved through the page before its reply", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<div data-chat-kind="agent" data-chat-side="left"></div>
+    <textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <script>
+      let step = 0;
+      document.querySelector('[data-walk="agent-send"]').onclick = () => {
+        step++;
+        const box = document.createElement('section');
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+        box.innerHTML = '<textarea aria-label="Answer question"></textarea><button>Answer</button>';
+        document.body.append(box);
+        box.querySelector('button').onclick = () => {
+          if (box.querySelector('textarea').value !== 'Yes') return;
+          box.remove(); document.querySelector('[data-chat-kind]').textContent = 'Step ' + step + ' done.';
+        };
+      };
+    </script>`);
+  const agent = new AgentPage(page);
+  assert.equal(await agent.askWork(COMMIT_STEP, "first"), COMMIT_STEP.done);
+  assert.equal(await agent.askWork(PULL_REQUEST_STEP, "second"), PULL_REQUEST_STEP.done);
+  const withoutQuestion = await browser.newPage();
+  await withoutQuestion.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea>
+    <button data-walk="agent-send">Send</button><div data-chat-kind="agent" data-chat-side="left"></div>
+    <script>document.querySelector('[data-walk="agent-send"]').onclick = () => {
+      document.querySelector('[data-chat-kind]').textContent = 'Step 1 done.';
+    };</script>`);
+  await assert.rejects(new AgentPage(withoutQuestion).askWork(COMMIT_STEP, "first"), /without a permission question/u);
+});
+
+void test("an unanswered permission fails the named step when its timer expires", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <script>
+      document.querySelector('[data-walk="agent-send"]').onclick = () => {
+        const box = document.createElement('section');
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+        box.innerHTML = '<textarea aria-label="Answer question"></textarea><button>Answer</button>';
+        box.querySelector('button').onclick = () => { document.body.dataset.answered = 'yes'; };
+        document.body.append(box);
+      };
+    </script>`);
+  let expire: (() => void) | undefined;
+  let milliseconds = 0;
+  const result = new AgentPage(page).askWork(COMMIT_STEP, "first", (callback, duration) => {
+    expire = callback;
+    milliseconds = duration;
+    return () => undefined;
+  });
+  void result.catch((error: unknown) => error);
+  await page.waitForFunction(() => document.body.dataset.answered === "yes");
+  assert.ok(expire, "the answer timer did not start");
+  assert.ok(milliseconds > 0 && milliseconds <= 60_000);
+  expire();
+  await assert.rejects(result, { message: "Agent waits for an answer on the page during One-computer test, step 1:" });
+  await page.close();
+
+  const blocked = await browser.newPage();
+  await blocked.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <script>
+      document.querySelector('[data-walk="agent-send"]').onclick = () => {
+        const box = document.createElement('section');
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+        box.innerHTML = '<textarea aria-label="Answer question"></textarea><button disabled>Answer</button>';
+        box.querySelector('button').onclick = () => { document.body.dataset.lateAnswer = 'yes'; };
+        document.body.append(box);
+      };
+    </script>`);
+  let expireBlocked: (() => void) | undefined;
+  const blockedResult = new AgentPage(blocked).askWork(COMMIT_STEP, "first", callback => {
+    expireBlocked = callback;
+    return () => undefined;
+  });
+  void blockedResult.catch((error: unknown) => error);
+  await blocked.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Answer question"]')?.value === "Yes");
+  assert.ok(expireBlocked);
+  expireBlocked();
+  await assert.rejects(blockedResult, /Agent waits for an answer on the page/u);
+  if (!blocked.isClosed()) {
+    await blocked.getByRole("button", { name: "Answer" }).evaluate((button: HTMLButtonElement) => { button.disabled = false; });
+    await blocked.waitForFunction(() => document.body.dataset.lateAnswer === "yes");
+  }
+  assert.equal(blocked.isClosed(), true, "the pending answer must end at the deadline");
+});
 
 /** A day whose `broken` step throws; the pull request asks twice, as the real one does. */
 function day(broken?: string): DayActions {
@@ -42,6 +133,46 @@ void test("a day step made to fail is named as failed, and the steps after it st
     assert.deepEqual(parts.map(({ outcome }) => outcome), [outcomes[0], "not built yet", ...outcomes.slice(1), "not built yet", "not built yet", "not built yet"], broken);
     assert.equal(failure?.message, broken && `The day failed at the step "${broken}": made to fail`);
   }
+});
+
+void test("an agent failure captures its screen before the pull request cleanup", async () => {
+  const order: string[] = [];
+  const actions: DayActions = {
+    ...day(),
+    startAgent: () => Promise.resolve(() => Promise.reject(new Error("agent waiting"))),
+    captureFailure: () => Promise.resolve(void order.push("captured")),
+    pullRequest: async startAgent => {
+      try {
+        const ask = await startAgent();
+        await ask(COMMIT_STEP, "first");
+      } finally {
+        order.push("cleaned up");
+      }
+    },
+  };
+  const result = await runDaySteps(actions);
+  assert.deepEqual(order, ["captured", "cleaned up"]);
+  assert.match(result.failure!.message, /agent waiting/u);
+  const outcomes: { failure: string; captures: string[]; step: string | undefined }[] = [];
+  for (const failure of ["Step 1 failed.", "wrong commit", "wrong pull request"]) {
+    const captures: string[] = [], actions = day();
+    const failed = await runDaySteps({ ...actions,
+      startAgent: failure === "Step 1 failed." ? () => Promise.resolve(wanted => Promise.resolve(wanted.failed)) : actions.startAgent,
+      captureFailure: () => Promise.resolve(void captures.push("captured")),
+      pullRequest: async startAgent => {
+        const ask = await startAgent();
+        if (await ask(COMMIT_STEP, "first") !== COMMIT_STEP.done) throw new Error(COMMIT_STEP.failed);
+        if (failure === "wrong pull request") await ask(PULL_REQUEST_STEP, "second");
+        throw new Error(failure);
+      } });
+    outcomes.push({ failure, captures, step: failed.parts.find(part => part.outcome === "failed")?.part });
+    assert.match(failed.failure!.message, new RegExp(failure.replaceAll(".", "\\."), "u"));
+  }
+  assert.deepEqual(outcomes, [
+    { failure: "Step 1 failed.", captures: ["captured"], step: "file changed and committed" },
+    { failure: "wrong commit", captures: ["captured"], step: "file changed and committed" },
+    { failure: "wrong pull request", captures: ["captured"], step: "pull request opened" },
+  ]);
 });
 
 void test("a failed check before the agent is the key step's, a failed removal of the branch is no step's, and no secret is repeated", async () => {

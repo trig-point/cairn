@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
 import { machineNamesFromFeeds } from "../../shared/fleet/derive.ts";
 import { useTerminalView } from "../../shared/fleet/terminals.ts";
@@ -57,15 +58,11 @@ import type { RenderedForgetState } from "../../features/forget/index.ts";
 import { STOP_UNCONFIRMED_NOTICE } from "../../features/keyboard/index.ts";
 import { resolveSidecarWebSocketUrl } from "../../features/transport/index.ts";
 import {
-  browserChatClock,
   chatAvailability,
   chatInputState,
   chatSentPrompts,
-  chatTranscriptCacheFor,
   fullOutputAvailability,
-  useChatTranscriptTransport,
 } from "../../features/chat/index.ts";
-import { useChatRefreshInterval } from "../../features/settings/index.ts";
 import { AgentChat, ChatUnavailable } from "../../features/chat/index.tsx";
 import {
   applyFeeds,
@@ -120,7 +117,7 @@ import { useStuckAgentActions } from "./useStuckAgentActions.ts";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";
 import { modelMenuName, modelSwitchCommand, modelSwitchTarget, supportedAgentKindFor } from "@cairn/contract";
 import { knownModelsForKind } from "../../features/spawn/launchOptions.ts";
-import { commandSender, modelSwitchSender, type CommandActions } from "../../features/agent/commandRun.ts";
+import { commandSender, compactControl, modelSwitchSender, type CommandActions } from "../../features/agent/commandRun.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
 import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
@@ -216,7 +213,6 @@ interface AgentSurfacePropsInput {
   leaseState: LeaseState;
   leaseTransport: LeaseTransportContextValue;
   sendTransport: SendTransportContextValue;
-  followTranscript: FollowTranscript;
   answerTransport: AnswerTransportContextValue;
   answerRecord: AnswerRecord | undefined;
   killControl: KillConfirmationControl;
@@ -287,11 +283,9 @@ function commandActions(
   agent: SessionAgentRow,
   leaseState: LeaseState,
   sendTransport: SendTransportContextValue,
-  followTranscript: FollowTranscript,
 ): CommandActions | undefined {
   const send = commandSender(agent, leaseState, sendTransport);
-  const sessionId = agent.sessionId;
-  return send === undefined ? undefined : { send, follow: () => followTranscript(agent.machine, sessionId) };
+  return send === undefined ? undefined : { send };
 }
 
 function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseState: LeaseState, sendTransport: SendTransportContextValue): AgentSurfaceProps["modelSwitch"] {
@@ -304,23 +298,12 @@ function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseStat
   return models.length === 0 ? undefined : { send, models };
 }
 
-type FollowTranscript = (nodeId: string, sessionId: string) => ReturnType<CommandActions["follow"]>;
-
-/** The chat's own transcript of a Claude session, which an open chat shares. */
-function useFollowTranscript(): FollowTranscript {
-  const transport = useChatTranscriptTransport();
-  const { interval } = useChatRefreshInterval();
-  return (nodeId, sessionId) => chatTranscriptCacheFor(transport, browserChatClock, interval)
-    .follow({ nodeId, vendor: "claude", sessionId });
-}
-
 function createAgentSurfaceProps({
   agent,
   machineFeed,
   leaseState,
   leaseTransport,
   sendTransport,
-  followTranscript,
   answerTransport,
   answerRecord,
   killControl,
@@ -366,7 +349,8 @@ function createAgentSurfaceProps({
       const data = terminalKeySequence(key, { applicationCursor: false, ctrl: false });
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
     },
-    onCommand: commandActions(agent, leaseState, sendTransport, followTranscript),
+    onCommand: commandActions(agent, leaseState, sendTransport),
+    compact: compactControl(agent, machineFeed, sendTransport.compact),
     modelSwitch: modelSwitch(agent, machineFeed, leaseState, sendTransport),
     onAnswer: (questionId, answer, freeText, open): string | null => {
       if (agent.questionId !== questionId) {
@@ -664,7 +648,6 @@ function phoneBackFor(
 }
 
 interface AgentPageCenterInput {
-  followTranscript: FollowTranscript;
   hostTransportState: FleetSnapshot["transport"]["state"];
   machineNames: ReadonlyMap<string, string>;
   sessionId: string;
@@ -787,7 +770,7 @@ function renderPreSessionAgentCenter({
   } else if (isRunningWithoutSession(agent)) {
     warning = (
       <p className="m-0 border border-border bg-bg-sunk px-3 py-2 text-step--1 text-caution" role="status">
-        herdr reports no session for this agent, so Cairn can't open it, stop it or show its chat.
+        herdr reports no session for this agent, so {PRODUCT_NAME} can't open it, stop it or show its chat.
       </p>
     );
   }
@@ -859,7 +842,6 @@ function renderAgentCenter({
   selectedLeaseState,
   leaseTransport,
   sendTransport,
-  followTranscript,
   answerTransport,
   answerRecord,
   killControl,
@@ -919,7 +901,6 @@ function renderAgentCenter({
         leaseState: selectedLeaseState,
         leaseTransport,
         sendTransport,
-        followTranscript,
         answerTransport,
         answerRecord,
         killControl,
@@ -1171,7 +1152,6 @@ export function AgentPage(): React.JSX.Element {
   useNewGroupClosesWithPage();
   const railWidthControls = useRailWidthControls();
   const leaseTransport = useLeaseTransport();
-  const followTranscript = useFollowTranscript();
   const sendTransport = useSendTransport();
   const answerTransport = useAnswerTransport();
   const leaseKeys = sessionLeaseKeys(fleetQuery.data?.agents ?? []);
@@ -1292,7 +1272,6 @@ export function AgentPage(): React.JSX.Element {
   const attentionItems = needsYouItems(fleetQuery.data);
   const center = renderAgentCenter({
     hostTransportState: snapshot.transport.state,
-    followTranscript,
     machineNames: machineNamesFromFeeds(snapshot.feeds),
     sessionId,
     selectedAgent,

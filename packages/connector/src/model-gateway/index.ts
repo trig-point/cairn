@@ -25,6 +25,7 @@ import { installedGeminiKeys, installedGeminiManagement, installedMuseReader } f
 import { createGatewayEndpoints, type GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
 import { createGatewayPaidKeys, createGatewayProviderKeys, type BalancerKeys } from "../uplink/gateway-provider-keys.ts";
 import { createGoogleAccounts, type GoogleAccountsPort } from "../uplink/google-accounts.ts";
+import type { createCliproxyGrok } from "@cairn/host-service/cliproxy-grok";
 import { machineGatewayKeys, type GatewayKeyActions } from "./key-actions.ts";
 import { GatewayStreamPool } from "./gateway-pool.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
@@ -107,6 +108,7 @@ export class ModelGateway {
   public readonly endpoints: GatewayEndpointsPort | undefined;
   public readonly providerKeys: BalancerKeys | undefined;
   public readonly googleAccounts: GoogleAccountsPort | undefined;
+  public readonly grokAccounts: Readonly<{ open(signal: AbortSignal): Promise<ReturnType<typeof createCliproxyGrok> | undefined> }> | undefined;
   private readonly options: ModelGatewayOptions;
   private clientPorts: GatewayClientPorts | undefined;
   private geminiClientPort: GatewayClientPorts | undefined;
@@ -149,6 +151,11 @@ export class ModelGateway {
     if (config.mode === "gateway" && config.gemini !== undefined) {
       this.endpoints = createGatewayEndpoints({ open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic });
       const keyStore = { open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic };
+      this.grokAccounts = { open: async signal => {
+        const manage = await keyStore.open(signal, () => 15_000);
+        if (manage === undefined) return undefined;
+        return (await import("@cairn/host-service/cliproxy-grok")).createCliproxyGrok(manage);
+      } };
       let museUsage: Promise<NonNullable<GoogleAccountsPort["museUsage"]>> | undefined;
       this.googleAccounts = createGoogleAccounts({ ...keyStore, limits: { path: join(options.stateRoot, "google-limits.json") },
         museUsage: async (signal, remainingMs) => (await (museUsage ??= import("../uplink/muse-limits.ts").then(({ createMuseLimits }) =>

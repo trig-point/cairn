@@ -489,12 +489,14 @@ void test("occurrence.keys nudges an accepted prompt that leaves the agent idle"
     sessionId: null,
     agentStatus: "idle",
   };
+  let unconfirmed = false;
   const observer = new SequenceObserver([
     "\n› Print the marker exactly.\n  branch-name · Context 0% used\n",
-  ]);
+  ], () => { unconfirmed = true; });
   const clock = createManualClock();
   const handler = createHandler(registry, port, observer, {
     occurrenceLocator: locator,
+    inputUnconfirmedForAgent: () => unconfirmed,
     deliveryTimeoutMs: 1,
     now: clock.now,
   });

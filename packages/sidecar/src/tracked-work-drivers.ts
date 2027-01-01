@@ -1,4 +1,4 @@
-import type { RefreshResult, StoredSnapshot, TrackedState } from "@cairn/contract/tracked-work";
+import type { RefreshResult, StoredSnapshot, TrackedState, WorkflowCategory } from "@cairn/contract/tracked-work";
 
 /** What a read spent at its source: requests sent and summed points, null when any request got no reply or a reply did not report them. */
 export type ReadCost = Readonly<{ requests: number; points: number | null }>;
@@ -40,6 +40,11 @@ export type ProjectHealth = "onTrack" | "atRisk" | "offTrack";
 export type MirrorProject = Readonly<{ id: string; statusId: string | null; health: ProjectHealth | null }>;
 export type MirrorUpdate = Readonly<{ id: string; body: string; projectId: string }>;
 export type MirrorStatus = Readonly<{ id: string; name: string; type: string }>;
+type MoveHistory = Readonly<{ toStateId: string | null; at: number; sourceActor: Readonly<{ type: string; subType: string | null }> | null }>;
+export type MoveTicketRead = Readonly<{
+  kind: "read"; state: Readonly<{ id: string; category: WorkflowCategory }>;
+  history: readonly MoveHistory[]; statuses: readonly MirrorStatus[];
+}> | Readonly<{ kind: "left" }> | MirrorFailure;
 export type MirrorReadBack = Readonly<{ kind: "read"; project: MirrorProject; update: MirrorUpdate | null }>;
 
 /** The projects a connection mirrors, by the ref an item stores, and the status each state maps to. */
@@ -67,6 +72,8 @@ export type TrackerDriver = Readonly<{
   readLinks(issueIds: readonly string[], signal: AbortSignal, keepReserve?: boolean): Promise<LinkReads>;
   readWorkflowTeams?(projectId: string, signal: AbortSignal): Promise<Readonly<{ result: RefreshResult<"workflow-teams">; cost: ReadCost }>>;
   readInitiative(initiativeId: string, signal: AbortSignal): Promise<InitiativeRead>;
+  readMoveTicket?(issueId: string, projectId: string, pullRequests: readonly string[], signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<MoveTicketRead>;
+  writeMoveTicket?(issueId: string, stateId: string, signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<MirrorWrite>;
   mirror?: TrackerMirror;
 }>;
 

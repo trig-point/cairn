@@ -979,7 +979,7 @@ void test("the Codex hook inventory uses the pane's exported home", {
 const pluginSwitchOff = ["-c", 'hooks.state={"example@market:hooks/hooks.json:session_start:0:0"={enabled=false}}'];
 
 /** Called directly: the pane probe's Windows path parsing cannot name a real file on a POSIX test host. */
-async function windowsFallbackHookTrust(context: TestContext, winner: string) {
+async function windowsFallbackHookTrust(context: TestContext, winner: string, waiting?: "review" | "unread" | "bypass" | "changed") {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-hook-shim-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, winner);
@@ -987,22 +987,129 @@ async function windowsFallbackHookTrust(context: TestContext, winner: string) {
   const program = winner.endsWith(".ps1") ? join(root, "codex.exe") : path;
   await copyFile(process.execPath, program);
   if (program !== path) symlinkSync(program, path, "file");
-  const decision = [...pluginSwitchOff, CODEX_HOOK_TRUST_BYPASS_FLAG];
+  const decision = waiting === "unread" || waiting === "changed" ? [] : [...pluginSwitchOff, CODEX_HOOK_TRUST_BYPASS_FLAG];
+  let hookReads = 0;
   const diagnostics: string[] = [];
   const world = actionWorld(new FakeDaemonClient(), { platform: "win32", diagnostics, identities: {
     herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
     record: () => assert.fail(), relaunch: () => assert.fail(), forget: () => assert.fail(), newClaudeSessionId: () => assert.fail(),
     openCodexThread: () => assert.fail(), openMuseSession: () => assert.fail(), archiveCodexThread: () => assert.fail(),
-    codexHookTrust: () => Promise.resolve({ flags: decision, message: "Codex hook trust: fixture decision" }),
+    codexHookTrust: () => Promise.resolve({ flags: waiting === "changed" && hookReads++ > 0 ? pluginSwitchOff : decision,
+      ...(waiting === "bypass" || waiting === "changed" ? { reviewNotNeeded: true as const } : {}), message: "Codex hook trust: fixture decision" }),
   } });
-  const entry = { request: actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "codex", args: [], workingDirectory: root }, "hook-shim"),
+  const entry = { request: actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "codex", args: [], workingDirectory: root,
+    ...(waiting ? { waitingStart: { terminalId: "terminal-a" } } : {}) }, "hook-shim"),
     abort: new AbortController(), deadline: { remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS } };
-  const args = await world.executor["checkFallbackHookTrust"](entry as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[0], {
+  const probe = {
     family: "ps", verify: () => Promise.resolve(), reading: { kind: "file", path, cwd: root, home: root, cliHome: dirname(codexConfigurationPath(homedir())),
       shellPath: root, sqliteHome: "", version: { kind: "not-requested" } },
-  } as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[1], ["--search"], "already-trusted");
+  } as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[1];
+  const pending = entry as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[0];
+  const args = await world.executor["checkFallbackHookTrust"](pending, probe, ["--search"], "already-trusted");
+  if (waiting === "changed") await world.executor["checkWaitingHookTrust"](pending, probe, ["--search"], args);
   return { args, decision, diagnostics };
 }
+
+void test("waiting Codex refuses hooks that ordinary starts can approve", async context => {
+  for (const state of ["review", "unread", "bypass", "changed"] as const) {
+    await assert.rejects(windowsFallbackHookTrust(context, "codex.exe", state), /Codex hooks need review/u);
+  }
+});
+
+void test("waiting start checks workspace trust, limits permissions and clears the role", async () => {
+  const client = new FakeDaemonClient();
+  const folder = join(tmpdir(), "worktree");
+  const reads: unknown[] = [];
+  const world = actionWorld(client, { workspaceTrust: { seedTrust: request => {
+    reads.push(request);
+    return Promise.resolve("seeded");
+  } } });
+  const request = actionRequest("agent.start", { paneId: "pane-a", name: "switch-new", kind: "codex",
+    args: [], workingDirectory: folder, waitingStart: { terminalId: "terminal-a" } }, "waiting-guards");
+  assert.ok(request.action === "agent.start");
+  const entry = { request, link: world.link, startRole: "director", deadline: Deadline.after(1000, () => 0),
+    abort: new AbortController() } as unknown as Parameters<ActionExecutor["checkWaitingTrust"]>[0];
+  client.enqueue("pane.get", { result: { pane: { terminal_id: "terminal-a", cwd: folder } } });
+  await assert.rejects(world.executor["checkWaitingTrust"](entry, request), /workspace trust unconfirmed/u);
+  assert.deepEqual(reads, [{ kind: "codex", workingDirectory: folder, checkOnly: true, readTrusted: true }]);
+  for (const { kind, flags } of [
+    { kind: "codex", flags: ["--sandbox", "read-only", "--ask-for-approval", "on-request"] },
+    { kind: "claude", flags: ["--permission-mode", "manual"] },
+    { kind: "muse", flags: ["--permission-profile", ":ask-me"] },
+  ] as const) {
+    assert.deepEqual(world.executor["agentPermissionFlags"]({ ...request, payload: { ...request.payload, kind } }), flags);
+  }
+  assert.equal(world.executor["startEnvironment"](entry, request.payload).CAIRN_AGENT_KIND, undefined);
+});
+
+void test("waiting agent.start enforces the repository, workspace and hook checks through receive", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-waiting-receive-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  await isolateProbeGit(context, root, "");
+  const git = await gitHubFixture(root, context.signal);
+  const repo = "example/worktree";
+  assert.ok((await git(root, ["remote", "set-url", "origin", `https://${GITHUB_HOST}/${repo}.git`], context.signal)).ok);
+  await writeGitRelayConfig(root, 51927);
+  for (const row of [
+    { cause: "This folder holds another repository.", repo: "example/other", trust: "already-trusted" },
+    { cause: "Codex workspace trust unconfirmed", repo, trust: "seeded" },
+    { cause: "Codex hooks need review", repo, trust: "already-trusted" },
+    { cause: "started", repo, trust: "already-trusted", hooks: "stable" },
+    { cause: "changed", repo, trust: "already-trusted", hooks: "changed" },
+  ] as const) {
+    const client = new FakeDaemonClient();
+    let hookReads = 0;
+    const trustReads: Parameters<NonNullable<ActionExecutorOptions["seedTrust"]>>[0][] = [];
+    const pane = { terminal_id: "terminal-a", cwd: root };
+    client.enqueue("pane.get", { result: { pane } });
+    if ("hooks" in row) client.enqueue("pane.get", { result: { pane } });
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+    client.enqueue("pane.send_input", { result: { type: "ok" }, afterAdmission: () => {
+      const marker = /'([^']+\/ready)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("Missing setup marker");
+      writeFileSync(marker, "");
+    } });
+    client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+    if ("hooks" in row) {
+      client.enqueue("pane.process_info", { error: new Error("shell unreadable") });
+      client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+      for (let probe = 0; probe < 2; probe++) client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+        const path = /'([^']+\/path)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("Missing probe");
+        writeFileSync(path, paneProbeFields(process.execPath, root).join("\0"));
+      } });
+      client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "terminal-a", session_id: "session" } } });
+    } else client.enqueue("pane.send_input", { error: new HerdrDaemonResponseError("pane_not_found", "gone") });
+    const diagnostics: string[] = [];
+    const unexpected = () => assert.fail("Unexpected provider operation");
+    const world = actionWorld(client, { platform: "linux", diagnostics,
+      identities: { herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
+        record: () => Promise.resolve({ kind: "recorded" }), forget: () => Promise.resolve(true),
+        openCodexThread: () => Promise.resolve({ threadId: "22222222-2222-4222-8222-222222222222", reap: () => Promise.resolve() }),
+        archiveCodexThread: () => Promise.resolve(), relaunch: unexpected, newClaudeSessionId: unexpected, openMuseSession: unexpected,
+        ...("hooks" in row ? { codexHookTrust: () => Promise.resolve({ reviewNotNeeded: true,
+          flags: row.hooks === "changed" && hookReads++ > 0 ? [] : pluginSwitchOff, message: "checked" }) } : {}) },
+      workspaceTrust: { seedTrust: input => {
+        trustReads.push(input);
+        return Promise.resolve(row.trust);
+      } },
+      githubLane: { githubLaneCommands: root, supportsStartRefusalCause: () => true } });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "switch-ready",
+      kind: "codex", cairnAgentId: "11111111-1111-4111-8111-111111111111", permissionMode: "default", args: [], workingDirectory: root, expectedRepository: row.repo,
+      waitingStart: { terminalId: "terminal-a" } }, "waiting-receive"), world.link);
+    await until(() => replies(world.link).length === 1, context.signal);
+    assert.equal(trustReads.length > 0, row.repo === repo);
+    assert.ok(trustReads.every(input => input.checkOnly === true && input.readTrusted === true && input.workingDirectory === root));
+    if (row.cause === "started") {
+      assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(diagnostics));
+      assert.deepEqual(client.calls.find(call => call.method === "agent.start")?.params.args,
+        ["resume", "22222222-2222-4222-8222-222222222222", "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false",
+        "--sandbox", "read-only", "--ask-for-approval", "on-request", "-c", "allow_login_shell=false", ...pluginSwitchOff]);
+    } else assert.deepEqual(refusalReason(world.link), { code: "launch-precondition-failed", cause: row.cause === "changed" ? "Codex hooks need review" : row.cause }, JSON.stringify({ diagnostics, calls: client.calls.map(call => call.method) }));
+    assert.equal(client.calls.some(call => call.method === "agent.start" && call.written), row.cause === "started");
+  }
+});
 
 void test("a PowerShell fallback whose winner is codex.exe passes the flag and the plugin switch-off", async context => {
   for (const winner of ["codex.exe", "CODEX.EXE"]) {
@@ -7864,7 +7971,7 @@ const ansiFixture = (name: string): string => readFileSync(new URL(`fixtures/cla
 const sidecarPromptFixture = (name: string): string => readFileSync(new URL(`../../sidecar/test/fixtures/prompt/${name}.txt`, import.meta.url), "utf8");
 const UNCLEAR_SCREEN = "mid-redraw, no box";
 const lineCases: readonly Readonly<{
-  title: string; screens: readonly string[]; rows?: readonly string[]; reads?: number; kind?: string; lateMs?: number; failed?: true; unmarked?: true;
+  title: string; screens: readonly string[]; rows?: readonly string[]; reads?: number; kind?: string; sessionKind?: string; lateMs?: number; failed?: true; unmarked?: true; clearable?: false;
 }>[] = [
   { title: "a marked prompt is refused over one row of text", screens: [boxScreen(["half a draft"])], rows: ["half a draft"] },
   { title: "a marked prompt is refused over wrapped text", screens: [ansiFixture("input-line-wrapped-ansi")], rows: [
@@ -7880,14 +7987,21 @@ const lineCases: readonly Readonly<{
   { title: "a marked prompt is typed after a late unclear read", screens: [UNCLEAR_SCREEN], lateMs: 800 },
   { title: "a marked prompt is typed when the read fails", screens: [], failed: true },
   { title: "a marked prompt to another kind is typed unread", screens: [], kind: "pi", reads: 0 },
-  { title: "a plain marked prompt without delivery leaves Codex unchecked", screens: [], kind: "codex", reads: 0 },
-  { title: "a plain marked prompt without delivery leaves Gemini unchecked", screens: [], kind: "agy", reads: 0 },
+  { title: "a marked prompt to a mismatched session is typed unread", kind: "codex", sessionKind: "claude", screens: [ansiFixture("codex-0.179.0-twoline-ansi")], reads: 0 },
+  { title: "a plain marked Codex prompt sends over an empty box", kind: "codex", screens: [ansiFixture("codex-0.179.0-empty-ansi")] },
+  { title: "a plain marked Codex prompt refuses a draft", kind: "codex", screens: [ansiFixture("codex-0.179.0-twoline-ansi")], rows: ["first line draft", "second line draft"], clearable: false },
+  { title: "a plain marked Codex prompt sends after an unclear read", kind: "codex", screens: [UNCLEAR_SCREEN], lateMs: 800 },
+  { title: "a plain marked Codex prompt sends when the read fails", kind: "codex", screens: [], failed: true },
+  { title: "a plain marked Gemini prompt sends over an empty box", kind: "agy", screens: [ansiFixture("agy-1.6.4-empty-ansi")] },
+  { title: "a plain marked Gemini prompt refuses a draft", kind: "agy", screens: [ansiFixture("agy-1.6.4-twoline-ansi")], rows: ["first line draft", "second line draft"] },
+  { title: "a plain marked Gemini prompt sends after an unclear read", kind: "agy", screens: [UNCLEAR_SCREEN], lateMs: 800 },
+  { title: "a plain marked Gemini prompt sends when the read fails", kind: "agy", screens: [], failed: true },
   { title: "an unmarked prompt is typed unread", screens: [], unmarked: true, reads: 0 },
 ];
 
 function lineClient(lineCase: (typeof lineCases)[number], kind: string, clock: FakeClock): FakeDaemonClient {
   const client = new FakeDaemonClient();
-  client.enqueue("agent.get", { result: { agent: { agent: kind, agent_session: { agent: kind, value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+  client.enqueue("agent.get", { result: { agent: { agent: kind, agent_session: { agent: lineCase.sessionKind ?? kind, value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
   for (const text of lineCase.screens) {
     client.enqueue("pane.read", { result: { read: { text } }, afterAdmission: () => clock.advance(lineCase.lateMs ?? 0) });
   }
@@ -7916,10 +8030,10 @@ for (const lineCase of lineCases) {
     assert.equal(client.calls.filter((call) => call.method === "pane.read").length,
       lineCase.reads ?? Math.max(1, lineCase.screens.length));
     if (lineCase.rows !== undefined) {
-      assert.deepEqual(refusalReason(world.link), { code: "prompt-draft-present", inputLine: { rows: lineCase.rows } });
+      assert.deepEqual(refusalReason(world.link), { code: "prompt-draft-present", inputLine: { rows: lineCase.rows, ...(lineCase.clearable === false ? { clearable: false } : {}) } });
     } else assert.equal(replies(world.link)[0]?.outcome, "ok");
     const checks = diagnostics.filter((line) => line.includes("input-line request="));
-    assert.equal(checks.length, lineCase.unmarked === true || kind === "pi" || kind === "codex" || kind === "agy" ? 0 : 1);
+    assert.equal(checks.length, lineCase.unmarked === true || kind === "pi" || lineCase.sessionKind !== undefined ? 0 : 1);
     assert.doesNotMatch(checks.join(), /draft|left over|Pasted/u);
   });
 }
@@ -8043,7 +8157,8 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
     for (const scenario of [
       { kind: "claude", delivery: "now" as const, expectedKeys: ["ctrl+x", "ctrl+s"], emptyScreen: claudeEmpty, draftScreen: [coloredRule, `❯\u00a0${draftLines[0]}`, ...draftLines.slice(1), coloredRule].join("\n") },
       { kind: "claude", delivery: "queue" as const, expectedKeys: ["ctrl+x", "enter"], emptyScreen: claudeEmpty, draftScreen: [coloredRule, `❯\u00a0${draftLines[0]}`, ...draftLines.slice(1), coloredRule].join("\n") },
-      { kind: "codex", delivery: "now" as const, expectedKeys: ["enter"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
+      { kind: "codex", delivery: "now" as const, expectedKeys: ["right", "enter"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
+      { kind: "codex", delivery: "now" as const, platform: "darwin" as const, expectedKeys: ["enter"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
       { kind: "codex", delivery: "queue" as const, expectedKeys: ["tab"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
       { kind: "agy", delivery: "now" as const, expectedKeys: ["alt+m"], emptyScreen: geminiEmpty, draftScreen: [RULE, ` > ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
       { kind: "agy", delivery: "queue" as const, expectedKeys: ["enter"], emptyScreen: geminiEmpty, draftScreen: [RULE, ` > ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
@@ -8073,7 +8188,7 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
       const clock = new FakeClock();
       const world = actionWorld(client, {
         clock,
-        platform: "win32",
+        platform: "platform" in scenario ? scenario.platform : "win32",
         geminiHome,
         timer: (callback, delayMs) => {
           const cancel = clock.timer(callback, delayMs);
@@ -8085,7 +8200,7 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
         paneId: "pane-a",
         text: multiline,
         delivery: scenario.delivery,
-      }, `delivery-${scenario.kind}-${scenario.delivery}`), world.link);
+      }, `delivery-${scenario.kind}-${scenario.delivery}-${"platform" in scenario ? scenario.platform : "win32"}`), world.link);
       while (replies(world.link).length === 0) await new Promise(setImmediate);
       assert.equal(replies(world.link)[0]?.outcome, "ok", `${scenario.kind} ${scenario.delivery}`);
       assert.equal((successfulResult(world.link) as { submission?: string }).submission, "confirmed");
@@ -8098,6 +8213,173 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
     }
   } finally {
     rmSync(geminiHome, { recursive: true, force: true });
+  }
+});
+
+void test("Windows Codex delivery flushes the paste before Enter if the turn ends and refuses to append behind a held send", async (context) => {
+  const rule = "─".repeat(60);
+  const screen = (body: string) => [rule, `\u001b[1m›\u001b[0m ${body}`, rule].join("\n");
+  const empty = screen("\u001b[2mAsk Codex to do anything\u001b[0m");
+  const text = "first message";
+  const draft = screen(text);
+  const agent = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" },
+    terminal_id: "term-a", pane_id: "pane-a" };
+  for (const scenario of ["turn ends before key", "held then plain", "held then image"] as const) {
+    const client = new FakeDaemonClient();
+    const addRead = (visible: string, occupant = agent) => {
+      client.enqueue("agent.get", { result: { agent: occupant } });
+      client.enqueue("pane.read", { result: { read: { text: visible } } });
+    };
+    const atRest = scenario === "turn ends before key";
+    client.enqueue("agent.get", { result: { agent } });
+    addRead(empty);
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    addRead(draft);
+    addRead(draft, atRest ? { ...agent, agent_status: "done" } : agent);
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    for (const visible of atRest ? [empty] : [draft, draft, draft]) addRead(visible);
+    const clock = new FakeClock();
+    const world = actionWorld(client, { clock, platform: "win32",
+      attachments: { promptAttachments: { write: () => Promise.resolve(["C:\\tmp\\image.png"]),
+        remove: () => Promise.resolve(), forgetPane: () => Promise.resolve() } },
+      timer: (callback, delayMs) => {
+        const cancel = clock.timer(callback, delayMs);
+        if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+        return cancel;
+      },
+    });
+    const send = asking(world, context.signal);
+    assert.partialDeepStrictEqual(await send("agent.prompt", { paneId: "pane-a", text, delivery: "queue" }),
+      { outcome: "ok", result: { submission: atRest ? "confirmed" : "held" } });
+    if (!atRest) {
+      if (scenario === "held then image") client.enqueue("agent.get", { result: { agent } });
+      addRead(draft);
+      client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent } });
+      assert.partialDeepStrictEqual(await send("agent.prompt", { paneId: "pane-a", text: "next message",
+        ...(scenario === "held then image" ? { attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }] } : {}),
+      }), { outcome: "refused", reason: { code: "prompt-draft-present" } });
+    }
+    assert.deepEqual(client.calls.filter(call => call.written && call.method === "pane.send_keys").map(call => call.params.keys),
+      atRest ? [["right", "enter"]] : [["tab"]]);
+    assert.deepEqual(client.calls.filter(call => call.written && ["pane.send_text", "agent.prompt"].includes(call.method))
+      .map(call => call.params.text), [wrapBracketedPaste(text)]);
+  }
+});
+
+void test("Windows Codex sends an image with the checked key path and recognizes a partial paste before and after the key", async (context) => {
+  const rule = "─".repeat(60);
+  const screen = (body: string) => [rule, `\u001b[1m›\u001b[0m ${body}`, rule].join("\n");
+  const empty = screen("\u001b[2mAsk Codex to do anything\u001b[0m");
+  const agent = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" },
+    terminal_id: "term-a", pane_id: "pane-a" };
+  const path = "C:\\tmp\\image.png";
+  const prefix = "example ".repeat(140);
+  const caption = prefix + "caption";
+  const delivered = `${caption}\n\nAttached image: ${path}`;
+  const partial = screen(`[Pasted Content ${prefix.length} chars]caption\n  Attached image: ${path}`);
+  const client = new FakeDaemonClient();
+  const readAgent = () => client.enqueue("agent.get", { result: { agent } });
+  const addRead = (visible: string) => {
+    readAgent();
+    client.enqueue("pane.read", { result: { read: { text: visible } } });
+  };
+  readAgent();
+  readAgent();
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  addRead(empty);
+  addRead(partial);
+  addRead(partial);
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  for (const visible of [partial, partial, partial]) addRead(visible);
+  const clock = new FakeClock();
+  const world = actionWorld(client, { clock, platform: "win32",
+    attachments: { promptAttachments: { write: () => Promise.resolve([path]),
+      remove: () => Promise.resolve(), forgetPane: () => Promise.resolve() } },
+    timer: (callback, delayMs) => {
+      const cancel = clock.timer(callback, delayMs);
+      if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+      return cancel;
+    },
+  });
+  const send = asking(world, context.signal);
+  const result = await send("agent.prompt", { paneId: "pane-a", text: caption, delivery: "now",
+    attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }] });
+  assert.deepEqual(client.calls.slice(0, 5).map(call => call.method),
+    ["agent.get", "agent.get", "pane.send_text", "agent.get", "pane.read"]);
+  assert.deepEqual(client.calls.filter(call => call.written && call.method === "pane.send_text").map(call => call.params.text),
+    [wrapBracketedPaste(delivered)]);
+  assert.deepEqual(client.calls.filter(call => call.written && call.method === "pane.send_keys").map(call => call.params.keys),
+    [["right", "enter"]]);
+  assert.partialDeepStrictEqual(result, { outcome: "ok", result: { submission: "held", attachmentPaths: [path] } });
+
+  readAgent();
+  readAgent();
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  addRead(empty);
+  addRead(partial);
+  addRead(partial);
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  addRead(empty);
+  assert.partialDeepStrictEqual(await send("agent.prompt", { paneId: "pane-a", text: caption, delivery: "queue",
+    attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }] }),
+  { outcome: "ok", result: { submission: "confirmed", attachmentPaths: [path] } });
+  assert.deepEqual(client.calls.filter(call => call.written && call.method === "pane.send_keys").map(call => call.params.keys),
+    [["right", "enter"], ["tab"]]);
+});
+
+void test("Windows Codex checks the composer again before releasing a held draft", async (context) => {
+  const rule = "─".repeat(60);
+  const screen = (body: string) => [rule, `\u001b[1m›\u001b[0m ${body}`, rule].join("\n");
+  const empty = screen("\u001b[2mAsk Codex to do anything\u001b[0m");
+  const draft = screen("first message");
+  const agent = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" },
+    terminal_id: "term-a", pane_id: "pane-a" };
+  for (const scenario of [
+    { name: "an unclear frame followed by an empty composer releases the guard", screen: empty },
+    { name: "an unclear frame followed by a draft refuses the follow-up", screen: draft, refusal: "prompt-draft-present" },
+    { name: "an unclear frame followed by a menu refuses the follow-up",
+      screen: sidecarPromptFixture("codex-windows-approval-ansi"), refusal: "prompt-menu-open" },
+    { name: "an unclear frame followed by a failed read refuses the follow-up",
+      error: new Error("screen read failed"), refusal: "prompt-pane-unread" },
+  ] as const) {
+    const client = new FakeDaemonClient();
+    const readAgent = () => client.enqueue("agent.get", { result: { agent } });
+    const addRead = (visible: string) => {
+      readAgent();
+      client.enqueue("pane.read", { result: { read: { text: visible } } });
+    };
+    readAgent();
+    addRead(empty);
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    addRead(draft);
+    addRead(draft);
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    for (const visible of [draft, draft, draft]) addRead(visible);
+    addRead("mid-redraw");
+    const settledRead = "error" in scenario ? { error: scenario.error } : { result: { read: { text: scenario.screen } } };
+    client.enqueue("pane.read", settledRead);
+    client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent } });
+    client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent } });
+    const clock = new FakeClock();
+    const world = actionWorld(client, { clock, platform: "win32", timer: (callback, delayMs) => {
+      const cancel = clock.timer(callback, delayMs);
+      if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+      return cancel;
+    } });
+    const send = asking(world, context.signal);
+    assert.partialDeepStrictEqual(await send("agent.prompt", { paneId: "pane-a", text: "first message", delivery: "queue" }),
+      { outcome: "ok", result: { submission: "held" } });
+    const before = client.calls.length;
+    const result = await send("agent.prompt", { paneId: "pane-a", text: "next message" });
+    if ("refusal" in scenario) {
+      assert.partialDeepStrictEqual(result, { outcome: "refused", reason: { code: scenario.refusal } }, scenario.name);
+    } else {
+      assert.partialDeepStrictEqual(result, { outcome: "ok" }, scenario.name);
+      assert.partialDeepStrictEqual(await send("agent.prompt", { paneId: "pane-a", text: "another message" }), { outcome: "ok" });
+    }
+    const followUpCalls = client.calls.slice(before);
+    assert.equal(followUpCalls.filter(call => call.method === "pane.read").length, 2, scenario.name);
+    assert.equal(followUpCalls.filter(call => call.method === "agent.prompt" && call.written).length, "refusal" in scenario ? 0 : 2);
   }
 });
 
@@ -8302,7 +8584,7 @@ void test("delivery re-verifies agent after staging images and holds without key
     delivery: "queue",
   }, "switched-post-image"), switchedWorld.link);
   while (replies(switchedWorld.link).length === 0) await new Promise(setImmediate);
-  assert.equal((refusalReason(switchedWorld.link) as { code?: string } | undefined)?.code, "prompt-delivery-not-proven");
+  assert.equal((refusalReason(switchedWorld.link) as { code?: string } | undefined)?.code, "not-found");
   assert.deepEqual(removedPaths, ["C:\\tmp\\img1.png"]);
   assert.equal(switchedClient.calls.filter((call) => call.method === "pane.send_text" && call.written).length, 0);
 
@@ -8329,6 +8611,57 @@ void test("delivery re-verifies agent after staging images and holds without key
   while (replies(photoBlockedWorld.link).length === 0) await new Promise(setImmediate);
   assert.equal((successfulResult(photoBlockedWorld.link) as { submission?: string }).submission, "held");
   assert.equal(photoBlockedClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 0);
+});
+
+void test("an image answer stays held on screen and never confirms a replacement agent", async (context) => {
+  const empty = ansiFixture("codex-0.179.0-empty-ansi");
+  const rule = "─".repeat(60);
+  const imagePath = "C:\\Fixture\\Example User\\prompt-images\\answer.png";
+  const draft = [rule, " › See this.", "", "  Attached image: C:\\Fixture\\Example User\\",
+    "  prompt-images\\answer.png", rule].join("\n");
+  const agent = { agent: "codex", agent_status: "working",
+    agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  for (const scenario of [
+    { title: "draft remains", submission: "held", after: agent, screen: draft, reads: 3 },
+    { title: "a missing space changes the path", submission: "unconfirmed",
+      after: agent, screen: draft.replace("Example User", "ExampleUser"), reads: 3 },
+    { title: "replacement has an empty composer", submission: "unconfirmed",
+      after: { ...agent, agent_session: { agent: "codex", value: "session-b" } }, screen: empty, reads: 1 },
+  ]) {
+    const client = new FakeDaemonClient();
+    const screen = (text: string) => client.enqueue("pane.read", { result: { read: { text } } });
+    const occupant = (current = agent) => client.enqueue("agent.get", { result: { agent: current } });
+    occupant();
+    occupant();
+    screen(empty);
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    occupant();
+    screen(draft);
+    occupant();
+    screen(draft);
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    for (let read = 0; read < scenario.reads; read += 1) {
+      occupant(scenario.after);
+      screen(scenario.screen);
+    }
+    const clock = new FakeClock();
+    const world = actionWorld(client, { clock, platform: "win32",
+      attachments: { promptAttachments: { write: () => Promise.resolve([imagePath]),
+        remove: () => Promise.resolve(), forgetPane: () => Promise.resolve() } },
+      timer: (callback, delayMs) => {
+        const cancel = clock.timer(callback, delayMs);
+        if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+        return cancel;
+      },
+    });
+    const ask = asking(world, context.signal);
+    const reply = await ask("agent.prompt", { paneId: "pane-a", text: "See this.", verifySubmission: true,
+      attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }] });
+    assert.equal(reply?.outcome, "ok", scenario.title);
+    assert.equal((successfulResult(world.link) as { submission?: string }).submission, scenario.submission, scenario.title);
+    assert.deepEqual(client.calls.filter(call => call.method === "pane.send_keys" && call.written)
+      .map(call => call.params.keys), [["right", "enter"]], scenario.title);
+  }
 });
 
 void test("Rule B unifies queued Claude photos across 100/200/400 ms reads and retains panesWithImageDrafts unless confirmed", async () => {
@@ -8865,8 +9198,29 @@ void test("the old gateway machine refuses every change by its own record, howev
   await ask("balancer.accounts", { balancer: "codex", op: "list" });
   assert.deepEqual(reached, ["store", "list"]);
   moving = false;
+  assert.partialDeepStrictEqual(await ask("balancer.providerKeys", { balancer: "codex", op: "add", name: "grok", key: ["sk", "made", "up", "test", "key"].join("-") }),
+    { outcome: "ok", result: { status: "unavailable", reason: "name-taken" } });
   await ask("balancer.accounts", { balancer: "codex", op: "remove", handle });
   assert.deepEqual(reached, ["store", "list", "write"]);
+});
+
+void test("Grok removal waits for a new request while a claim is in flight", async (context) => {
+  const done = { status: "done" } as const;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<typeof done>();
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: {
+    grok: { open: () => Promise.resolve({
+      list: () => Promise.resolve(done), remove: () => Promise.resolve(done),
+      claim: () => { entered.resolve(); return release.promise; },
+    }) },
+  } } });
+  world.executor.receive(actionRequest("balancer.accounts", { balancer: "gemini", op: "claim-grok" }, "claim"), world.link);
+  await entered.promise;
+  try {
+    const reply = await asking(world, context.signal)("balancer.accounts", { balancer: "gemini", op: "remove", account: "grok", handle: "a".repeat(43) });
+    assert.partialDeepStrictEqual(reply, { outcome: "ok", result: { status: "unavailable", reason: "busy" } });
+  } finally { release.resolve(done); }
+  await until(() => replies(world.link).length === 2, context.signal);
 });
 
 void test("a lane copy goes only from a folder no terminal stands in, and a Codex copy needs its trust entry", async () => {

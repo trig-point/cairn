@@ -16,6 +16,7 @@ import { displayNameOf } from "./sender-identity.ts";
 import type { SessionTicketStore } from "./session-ticket-store.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
+import { confirmedPrStatus } from "./tracked-work-pr-status.ts";
 import { laneDoubt, type LaneDoubt } from "./tracked-work-ready-waits.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
@@ -25,7 +26,7 @@ type Refusal = Extract<Result, { kind: "error" }>;
 type Agent = AttributedAgentStateMessage;
 type Roster = FleetReading["roster"];
 type Found = PullRequestAgentAnswer["agents"][number];
-type Tickets = Readonly<{ keys: Set<string>; shown: string | undefined }>;
+type Tickets = Readonly<{ keys: Set<string>; shown: string | undefined; closed?: boolean }>;
 /** The state and agents of one open pull request, as the command answers them. */
 export type PullRequestWorkers = Pick<PullRequestAgentAnswer, "state" | "agents" | "reason">;
 type Pull = Readonly<{ repository: string; number: number }>;
@@ -100,6 +101,12 @@ function keysOf({ nodeId, message: { agentKind, sessionId, cairnAgentId, cairnAg
   return { cairnId: lasting?.kind === "cairn" ? lasting.value : null, session: stableAgentRef({ nodeId, agentKind, sessionId })?.value ?? null };
 }
 const hasKey = ({ cairnId, session }: Keys): boolean => cairnId !== null || session !== null;
+type TicketLane = Readonly<{ agent: Agent; ticket: string }>;
+const ticketAuthors = (keys: ReadonlySet<string>, fleet: FleetReading): TicketLane[] => fleet.roster.flatMap((agent) => {
+  const { ticket } = agent.message;
+  return roleOf(agent) === "lane" && fleet.stamping.has(agent.nodeId) && ticket?.status === "known" && keys.has(ticket.key.toUpperCase())
+    ? [{ agent, ticket: ticket.key }] : [];
+});
 /** A Cairn ID wins over a session, and the stored machine decides among equals. */
 function listed(entry: Entry, roster: Roster): Agent | undefined {
   const byCairnId = entry.cairnId === null ? [] : roster.filter((agent) => keysOf(agent).cairnId === entry.cairnId);
@@ -190,7 +197,7 @@ export class PullRequestAgents {
     }
     const named = entry === undefined ? undefined : listed(entry, fleet.roster);
     if (named !== undefined) this.#remember(kept, seenAs(entry!, named), named.message);
-    const { state, agents, reason } = this.#whoWorks({ entry, named, keys, fleet, unread: github.outcome === "refused" ? github.reason : undefined });
+    const { state, agents, reason } = this.#whoWorks({ entry, named, keys, ticketLanes: ticketAuthors(keys, fleet), fleet, unread: github.outcome === "refused" ? github.reason : undefined });
     return answer(state, agents, reason);
   }
 
@@ -204,19 +211,17 @@ export class PullRequestAgents {
       const entry = this.#entry(keptUnder(pull, names));
       const named = entry === undefined ? undefined : listed(entry, fleet.roster);
       links ??= this.#links(names);
-      const keys = links.get(oneCase(filedAddress(`${pull.repository}#${pull.number}`, names)))?.keys ?? new Set<string>();
-      return this.#whoWorks({ entry, named, keys, fleet, unread: undefined });
+      const keys = this.#linked(pull, names, links)?.keys ?? new Set<string>();
+      return this.#whoWorks({ entry, named, keys, ticketLanes: ticketAuthors(keys, fleet), fleet, unread: undefined });
     };
   }
 
-  #whoWorks({ entry, named, keys, fleet, unread }: Readonly<{ entry: Entry | undefined; named: Agent | undefined; keys: ReadonlySet<string>; fleet: FleetReading; unread: string | undefined }>): PullRequestWorkers {
+  #whoWorks({ entry, named, keys, ticketLanes, fleet, unread }: Readonly<{
+    entry: Entry | undefined; named: Agent | undefined; keys: ReadonlySet<string>; ticketLanes: readonly TicketLane[]; fleet: FleetReading; unread: string | undefined;
+  }>): PullRequestWorkers {
     const lanes = [
       ...named !== undefined && roleOf(named) === "lane" ? [found(named)] : [],
-      ...fleet.roster.flatMap((agent) => {
-        const { ticket } = agent.message;
-        const works = roleOf(agent) === "lane" && fleet.stamping.has(agent.nodeId) && ticket?.status === "known" && keys.has(ticket.key.toUpperCase());
-        return works && (named === undefined || !sameAgent(agent, named)) ? [found(agent, ticket.key)] : [];
-      }),
+      ...ticketLanes.filter(({ agent }) => named === undefined || !sameAgent(agent, named)).map(({ agent, ticket }) => found(agent, ticket)),
     ];
     if (lanes.length > 0) return { state: "worker", agents: lanes };
     if (named !== undefined) return { state: "orchestrator", agents: [found(named)] };
@@ -228,19 +233,25 @@ export class PullRequestAgents {
   /** The ticket keys in the branch and title, and of every ticket whose stored links hold the pull request. */
   #tickets(pull: Pull, github: GitHubPullRequestResponse, names: RepositoryNames): Tickets {
     const text = github.outcome === "read" ? `${github.pullRequest.headBranch ?? ""} ${github.pullRequest.title}` : "";
-    const linked = this.#links(names).get(oneCase(filedAddress(`${pull.repository}#${pull.number}`, names)));
-    return { keys: new Set([...(text.match(TICKET_KEYS) ?? []).map((key) => key.toUpperCase()), ...linked?.keys ?? []]), shown: linked?.shown };
+    const linked = this.#linked(pull, names);
+    return { keys: new Set([...(text.match(TICKET_KEYS) ?? []).map((key) => key.toUpperCase()), ...linked?.keys ?? []]), shown: linked?.shown,
+      ...(linked?.closed === undefined ? {} : { closed: linked.closed }) };
+  }
+
+  #linked(pull: Pull, names: RepositoryNames, links = this.#links(names)): Tickets | undefined {
+    return links.get(oneCase(filedAddress(`${pull.repository}#${pull.number}`, names)));
   }
 
   /** Every linked pull request with the tickets that link it, under the repository's first name. */
-  #links(names: RepositoryNames): ReadonlyMap<string, Tickets> {
+  #links(names: RepositoryNames, store = this.#options.tracked()?.store()): ReadonlyMap<string, Tickets> {
     const links = new Map<string, Tickets>();
-    const store = this.#options.tracked()?.store();
     if (store === undefined) return links;
-    const add = (identifier: string, { externalId }: ExternalRef): void => {
+    const add = (identifier: string, ref: ExternalRef): void => {
+      const { externalId } = ref;
       const address = oneCase(filedAddress(externalId, names));
-      const keys = links.get(address)?.keys ?? new Set<string>();
-      links.set(address, { keys: keys.add(identifier.toUpperCase()), shown: externalId.slice(0, externalId.lastIndexOf("#")) });
+      const previous = links.get(address);
+      links.set(address, { keys: (previous?.keys ?? new Set<string>()).add(identifier.toUpperCase()),
+        shown: externalId.slice(0, externalId.lastIndexOf("#")) });
     };
     store.withObservationRows(() => {
       for (const { projectRef } of store.listItems()) {
@@ -252,8 +263,28 @@ export class PullRequestAgents {
           }
         }
       }
+      for (const [address, tickets] of links) {
+        const separator = address.lastIndexOf("#");
+        const repository = address.slice(0, separator);
+        const suffix = address.slice(separator);
+        const aliases = names.linkOf(repository)?.names ?? [repository];
+        const status = this.#storedPrStatus(store, aliases.map(alias => `${alias}${suffix}`));
+        if (status !== null) {
+          const { state } = status.snapshot;
+          links.set(address, { ...tickets, closed: state === "closed" || state === "merged" });
+        }
+      }
     });
     return links;
+  }
+
+  #storedPrStatus(store: TrackedWorkStore, addresses: readonly string[]): ReturnType<typeof confirmedPrStatus> {
+    try {
+      return confirmedPrStatus(store.readPullRequestStatus(addresses));
+    } catch (error) {
+      this.#options.onError(error);
+      return null;
+    }
   }
 
   /** Why an empty answer can't be trusted as "nobody". */
@@ -358,7 +389,7 @@ export class PullRequestAgents {
     try {
       const { roster, notReporting } = this.#options.fleet();
       this.#moveRenamed(this.#names());
-      const changed: [Pull, Entry][] = [];
+      const present: [Pull, Entry, Agent["message"], boolean][] = [];
       const gone: [Pull, Entry][] = [];
       for (const row of this.#database.prepare("SELECT * FROM pull_request_agents").all()) {
         const pull = { repository: String(row.repository), number: Number(row.number) };
@@ -371,9 +402,14 @@ export class PullRequestAgents {
         }
         if (agent.nodeId !== nodeId) continue;
         const next = seenAs(entry, agent);
-        if (!isDeepStrictEqual(next, entry)) changed.push([pull, next]);
+        present.push([pull, next, agent.message, !isDeepStrictEqual(next, entry)]);
       }
-      if (changed.length > 0) inTransaction(this.#database, () => { for (const [pull, entry] of changed) this.#write(pull, entry); });
+      if (present.length > 0) inTransaction(this.#database, () => {
+        for (const [pull, entry, agent, changed] of present) {
+          if (changed) this.#write(pull, entry);
+          this.#rememberFamilies(pull, entry, agent);
+        }
+      });
       void this.#sweep(gone);
     } catch (error) { this.#options.onError(error); }
   }
@@ -411,22 +447,26 @@ export class PullRequestAgents {
       const to = keptUnder(from, names);
       return oneCase(to.repository) === from.repository ? [] : [{ from, to, entry: { ...entryOf(row), shown: to.repository } }];
     });
-    if (former.length === 0) return;
+    const renamed = database.prepare("SELECT DISTINCT repository FROM pull_request_author_families").all().flatMap(row => {
+      const from = String(row.repository), to = oneCase(names.present(from));
+      return from === to ? [] : [{ from, to }];
+    });
+    if (former.length === 0 && renamed.length === 0) return;
     inTransaction(database, () => {
+      for (const { from, to } of renamed) {
+        database.prepare("INSERT OR IGNORE INTO pull_request_author_families SELECT ?, number, family FROM pull_request_author_families WHERE repository = ?").run(to, from);
+        database.prepare("DELETE FROM pull_request_author_families WHERE repository = ?").run(from);
+      }
       for (const { from, to, entry } of former) {
         const standing = this.#entry(to);
         if (standing === undefined || standing.since < entry.since) this.#write(to, entry);
-        database.prepare("INSERT OR IGNORE INTO pull_request_author_families SELECT ?, number, family FROM pull_request_author_families WHERE repository = ? AND number = ?")
-          .run(oneCase(to.repository), oneCase(from.repository), from.number);
         this.#delete(from);
       }
     });
   }
 
-  #delete({ repository, number }: Pull, keepAuthors = false): void {
-    const db = this.#store();
-    if (!keepAuthors) db.prepare("DELETE FROM pull_request_author_families WHERE repository = ? AND number = ?").run(oneCase(repository), number);
-    db.prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
+  #delete({ repository, number }: Pull): void {
+    this.#store().prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
   }
 
   #entry({ repository, number }: Pull): Entry | undefined {
@@ -438,11 +478,14 @@ export class PullRequestAgents {
     const previous = this.#entry(pull), db = this.#store();
     inTransaction(db, () => {
       if (!isDeepStrictEqual(previous, entry)) this.#write(pull, entry);
-      const keep = db.prepare("INSERT OR IGNORE INTO pull_request_author_families VALUES (?, ?, ?)");
-      for (const family of [...previous ? authorFamilies(previous) : [], ...authorFamilies(entry, agent)]) {
-        keep.run(oneCase(pull.repository), pull.number, family);
-      }
+      if (previous !== undefined) this.#rememberFamilies(pull, previous);
+      this.#rememberFamilies(pull, entry, agent);
     });
+  }
+
+  #rememberFamilies(pull: Pull, entry: Entry, agent?: Agent["message"]): void {
+    const keep = this.#store().prepare("INSERT OR IGNORE INTO pull_request_author_families VALUES (?, ?, ?)");
+    for (const family of authorFamilies(entry, agent)) keep.run(oneCase(pull.repository), pull.number, family);
   }
 
   #write({ repository, number }: Pull, { shown, cairnId, session, node, name, since, saidBy }: Entry): void {
@@ -453,7 +496,10 @@ export class PullRequestAgents {
   /** A kept answer from before the agent was named says nothing about that naming. */
   #forgetIfNewer(pull: Pull, entry: Entry, github: GitHubPullRequestResponse): void {
     if (github.outcome !== "read" || !isOver(github) || Date.parse(github.readAt) <= Date.parse(entry.since)) return;
-    inTransaction(this.#store(), () => this.#delete(pull, github.pullRequest.state === "closed"));
+    inTransaction(this.#store(), () => {
+      this.#rememberFamilies(pull, entry, listed(entry, this.#options.fleet().roster)?.message);
+      this.#delete(pull);
+    });
   }
 }
 

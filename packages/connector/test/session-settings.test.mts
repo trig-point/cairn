@@ -125,6 +125,13 @@ void test("a Codex session's model and effort come from the rollout's newest set
   await writeFile(path, [{ timestamp: AT, model: "gpt-6.2-sol" }, { timestamp: "2026-12-19T12:00:00.000Z", model: "gpt-6.2-astra" }]
     .map(({ timestamp, model }) => `${JSON.stringify({ timestamp, type: "turn_context", payload: { model } })}\n`).join(""));
   assert.deepEqual(await reader({ kind: "codex", sessionId: THREAD, sinceMs: Date.parse(AT) }), { model: "gpt-6.2-sol" }, "an older record after a newer one");
+  await writeFile(path, [
+    '{"timestamp":"2027-01-01T03:57:33.623Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6.2-sol","model_provider_id":"openai","service_tier":"priority"}}}',
+    '{"timestamp":"2027-01-01T04:05:05.417Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6.2-sol","model_provider_id":"openai","service_tier":"default"}}}',
+    JSON.stringify({ timestamp: "2027-01-01T04:05:06.000Z", type: "turn_context", payload: { model: "gpt-6.2-sol", effort: "high" } }),
+  ].join("\n") + "\n");
+  assert.deepEqual(await reader({ kind: "codex", sessionId: THREAD, sinceMs: Date.parse("2027-01-01T03:57:33Z") }),
+    { model: "gpt-6.2-sol", effort: "high", codexSpeed: "default" });
 });
 
 void test("a record that moves to a new session takes the old session's changes into its launch settings", async context => {

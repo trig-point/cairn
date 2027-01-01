@@ -230,7 +230,9 @@ await test("the final runtime opts into EOF cancellation, and the screen says on
   for (const platform of new Set([process.platform, "win32"] as const)) {
     const world = await fixture(context);
     await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
-    await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--only','member','--expect-kinds','codex','--build','${"a".repeat(40)}','--cancel-via-stdin']); for (const line of ${JSON.stringify([SETUP_TOOLS_WAIT_LINE, SETUP_TOOLS_WAIT_LINE, JSON.stringify(member)])}) console.log(line);`);
+    const machineWait = JSON.stringify({ version: 1, progress: { machine: "member", kind: "codex", name: "setup-check-0123456789abcdef0123",
+      waiting: { step: "Waiting for member during cleanup", seconds: 2 } } });
+    await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--only','member','--expect-kinds','codex','--build','${"a".repeat(40)}','--cancel-via-stdin']); for (const line of ${JSON.stringify([SETUP_TOOLS_WAIT_LINE, SETUP_TOOLS_WAIT_LINE, machineWait, JSON.stringify(member)])}) console.log(line);`);
     const environment = { ...world.context.environment, ...(platform === "win32" ? { SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) } : {}) };
     const runtime = createSetupFinalRuntime({ ...world.context, platform, environment });
     const shown: string[] = [];
@@ -241,6 +243,7 @@ await test("the final runtime opts into EOF cancellation, and the screen says on
     assert.deepEqual(passed, member, world.lines.join("\n"));
     assert.deepEqual(shown.slice(0, 4), ["cairn: checking plane agents (0s)", "\n", "cairn: waiting up to 30s for the machines' tool reports\n", "cairn: checking plane agents (5s)"], platform);
     assert.equal(shown.filter(text => text.includes("tool reports")).length, 1, platform);
+    assert.ok(shown.includes("cairn: Waiting for member during cleanup (2s)\n"), JSON.stringify(shown));
   }
 });
 

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState, type FormEvent } from "react";
 import {
@@ -164,7 +165,7 @@ export function UsageRows({ kind, reason, snapshot, listLabel, unread }: Readonl
     : !empty ? undefined
     : reason === "not-configured" ? { text: "Agents use their machine's own sign-in", link: "Set up shared accounts",
       path: `docs/${kind.toLowerCase()}-accounts-in-settings.md#set-up-shared-accounts` }
-    : reason === "no-login" ? { text: "No codex-lb login for Cairn", link: "Set up the login", path: "docs/codex-accounts-in-settings.md#set-it-up" }
+    : reason === "no-login" ? { text: `No codex-lb login for ${PRODUCT_NAME}`, link: "Set up the login", path: "docs/codex-accounts-in-settings.md#set-it-up" }
     : undefined;
   return (
     <>

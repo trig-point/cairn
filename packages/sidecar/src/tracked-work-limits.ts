@@ -22,6 +22,7 @@ export const BUILD_TOKENS_FINAL_AFTER_MS = 60 * 60_000;
 export const BUILD_TOKENS_DEADLINE_MS = 30_000;
 /** From the end of one pass over the board's next steps to the next. */
 export const BOARD_PASS_INTERVAL_MS = 60_000;
+export const DIRECTOR_SWEEP_INTERVAL_MS = 60 * BOARD_PASS_INTERVAL_MS;
 /** Longer than this between two passes, and one was missed. */
 export const BOARD_PASS_MISSED_AFTER_MS = 2 * BOARD_PASS_INTERVAL_MS;
 /** How long a stop is the answer without a break before it counts; a step and a stop of normal work count on their second pass. */

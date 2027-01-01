@@ -318,7 +318,7 @@ void test("every endpoint write stores the entry that catches auto, and no list 
 
 void test("new and renamed endpoints may not take the reserved names, and an older one can leave them", async () => {
   const { config, endpoints } = balancer();
-  for (const name of ["auto", GUARD, "paid-work"]) {
+  for (const name of ["auto", GUARD, "paid-work", "grok"]) {
     await assert.rejects(endpoints.change(add(name)), refusal("reserved"), name);
   }
   await endpoints.change(add("local"));
@@ -358,6 +358,7 @@ void test("a paid key name or key that is already held writes nothing", async ()
   await keys.add("work", key, undefined);
   const count = writes.length;
   assert.equal(await keys.add("work", paidSecret(), undefined), "name-taken");
+  assert.equal(await keys.add("grok", paidSecret(), undefined), "name-taken");
   assert.equal(await keys.add("other", key, undefined), "already-added");
   assert.equal(writes.length, count);
 });

@@ -10,7 +10,7 @@ import { typeTerminalTask, waitForDesktop } from "./install-macos-terminal.mts";
 import { captureTargets, failureReceipt, keepFailureCapture, saveCapture } from "./install-failure-evidence.mts";
 import { browserFailureEvidence, chooseAgentsWithoutGateway, journeyLogName, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, machineCheckLogName, requireSetupCommandLog } from "./install-run-files.mts";
 import { bundled, driverPath, harnessRoot, isEntry } from "./driver-entry.mts";
-import { MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
+import { MAC_CODEX_AUTH_FILE, MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
 import { gitHubLoginProblems, LOGIN_CHECKS } from "./no-github-login.mts";
 import { driverInputChecks, machineNotTested, machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
@@ -23,7 +23,7 @@ import { publishedBuild } from "./install-download.mts";
 import { installStages, parseReceiptJson, type InstallMachine, type ReadyCheck } from "./install-stage-receipts.mts";
 import { prepareInstallReceipts, readControllerMachine, recordMacReadiness, requestInstallAction, runReceiptAction, scanMacReceiptRows, withInstallReceiptDirectory } from "../../../ci/install-stage-artifacts.mts";
 import { productStages, recordMacHostMemberError, recordMacHostPairOutcome, writeMacProductReceiptBundle } from "../../../ci/installed-product.mts";
-import { browserAgents, bundleStatus, isStagedPane, publishBrowserScreens } from "../../../ci/install-screens.mts";
+import { browserAgents, bundleStatus, isStagedPane, panePath, publishMacScreens } from "../../../ci/install-screens.mts";
 import { CAPTURE_STAGES, captureNodeId, captureResults, finishCapture, privateCaptureImageDirectory, requireLocalCaptureCommand,
   LEFTOVER_UNRESOLVED, LEFTOVER_UNRESOLVED_EXIT, TUNNEL_UNCONFIRMED, TUNNEL_UNCONFIRMED_EXIT } from "./install-macos-capture.mts";
 
@@ -349,14 +349,14 @@ async function sweepLeg(config: GuestConfig, images: readonly string[], failures
 
 /** Names only: the login files that earlier runs copied from are still saved until they are deleted by name. */
 export async function savedLoginLine(config: GuestConfig): Promise<string> {
-  const found = await Promise.all(["gh-hosts.yml", "gh-hosts.yml.previous"].map(async name => {
+  const found = await Promise.all(["gh-hosts.yml", "gh-hosts.yml.previous", MAC_CODEX_AUTH_FILE].map(async name => {
     if (config.store === undefined) return `${name} unknown (no store in the settings)`;
     try {
       await lstat(config.store);
       return await lstat(join(config.store, names(config).guest, name)).then(() => `${name} there`, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return `${name} not there`; throw error; });
     } catch (error) { return `${name} unknown (${(error as NodeJS.ErrnoException).code ?? "no code"})`; }
   }));
-  return `Saved GitHub login for ${names(config).guest}: ${found.join(", ")}`;
+  return `Saved logins for ${names(config).guest}: ${found.join(", ")}`;
 }
 
 export async function sweep(config: GuestConfig, otherConfig?: GuestConfig): Promise<void> {
@@ -411,7 +411,7 @@ export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "age
   if (oneComputerAccount() === "claude") {
     await removeCodex(config.home, (program, args) => step("Codex removal", program, args), search, platform);
     await removeGitHubSignIn(config.home, (program, args, probe) => run(program === "gh" ? config.gh : program, args, { ...probe, timeoutMs: left() }), platform);
-    await pointAgentsAtStandIn(config.home, "no-codex");
+    await pointAgentsAtStandIn(config.home, "no-codex", true);
     return;
   }
   // Loaded here because the sweep runs this file before any workspace package is built.
@@ -1143,12 +1143,20 @@ async function exportTeardownEvidence(config: GuestConfig, id: Identity, temp: s
   const ours = await lstat(join(jobFolder(config, id), "carried")).then(() => true, () => false);
   if (row && ours && !row.Running) failures.push("The guest stopped before teardown; its evidence is unavailable");
   const exported = row?.Running && ours ? await exportQuiet(config, id, staging, secrets, destroyAt, missing, failures) : { report: undefined, signInTokens: undefined };
-  const base = browserStageFailed(exported.report) ? join((await import("./install-macos.mts")).replicaRunDirectory(config.home, `${id.run}-${id.attempt}`), "panes-browser.log") : undefined;
+  const dayFailed = exported.report?.stages["one-computer"] !== undefined && exported.report.stages["one-computer"] !== 0;
+  const browserFailed = browserStageFailed(exported.report);
+  const runDirectory = dayFailed || browserFailed ? (await import("./install-macos.mts")).replicaRunDirectory(config.home, `${id.run}-${id.attempt}`) : undefined;
+  const browserBase = browserFailed && runDirectory ? join(runDirectory, "panes-browser.log") : undefined;
+  const dayCandidate = dayFailed && runDirectory ? join(runDirectory, "panes-one-computer.log") : undefined;
   const chosen = (await readFile(join(jobFolder(config, id), RUN_ACCOUNT), "utf8").catch((error: unknown) => { if (errorCode(error) === "ENOENT") return oneComputerAccount(); throw error; })) || undefined;
   const problem = otherAccount(chosen as Account | undefined, "Mac teardown");
   if (problem !== undefined) failures.push(problem);
   const budget = () => Math.max(1, Math.min(120_000, destroyAt - Date.now()));
-  const problems = await publishBrowserScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), base, chosen === "claude" ? ["claude"] : browserAgents,
+  const day = dayFailed ? parseParts(parseReceiptJson((await readGuest(config, work(config, dayFile), budget()))?.toString() ?? "")) : undefined;
+  const started = day?.some(part => part.part === "agent started on the page" && part.outcome === "passed") === true;
+  const agentFailed = started && day?.some(part => ["file changed and committed", "pull request opened"].includes(part.part) && part.outcome === "failed") === true;
+  const dayBase = dayCandidate && (agentFailed || await readGuest(config, panePath(dayCandidate, "claude"), budget()) !== undefined) ? dayCandidate : undefined;
+  const problems = await publishMacScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), browserBase, dayBase, chosen === "claude" ? ["claude"] : browserAgents,
     path => Date.now() < destroyAt ? readGuest(config, path, budget()) : Promise.resolve(undefined),
     path => inGuest(config, '/bin/rm -f "$1"', [path], budget()));
   if (problems.length) await writeFile(join(staging, "bundle-status.txt"), bundleStatus(problems), { mode: 0o600 });
