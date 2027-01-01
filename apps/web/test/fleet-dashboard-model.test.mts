@@ -203,6 +203,24 @@ void test("a card in review leaves out its age, and keeps it once the lane works
   assert.deepEqual([time({ assignment: "waiting" }), time({ assignment: "working" })], ["", "4m"]);
 });
 
+void test("a card waiting for a merge batch leaves out its age", () => {
+  const row = agent("lane", { reviewPullRequest: 42, reviewQueueWaiting: true, quietSeconds: 240, assignment: "waiting" });
+  const status = cardStatus({ row, needsYou: null });
+  assert.deepEqual([status.word, status.time], ["waiting for batch", ""]);
+});
+
+void test("an idle group head keeps its age when its lane has a pull request", () => {
+  const row = agent("lead", { role: "lane", reviewPullRequest: 42, quietSeconds: 240, assignment: "waiting" });
+  const child = lane("child", "lead", { liveness: "idle" });
+  const answers = [row, { ...row, reviewQueueWaiting: true as const }].map((head) => {
+    const group = dashboardLines([head, child], feeds, null)[0]?.[0];
+    assert.ok(group?.kind === "orchestrator");
+    const status = cardStatus(group.head, group.descendantLanes.map((item) => item.row));
+    return [status.word, status.time];
+  });
+  assert.deepEqual(answers, [["idle", "4m"], ["idle", "4m"]]);
+});
+
 void test("a card's hover text names the last answer when its values come from it", () => {
   const row = agent("lane", { model: "claude-opus-5-5", effort: "low", harness: "claude", launchSource: "requested",
     modelSource: "live", effortSource: "live" });

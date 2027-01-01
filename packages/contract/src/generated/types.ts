@@ -466,7 +466,7 @@ export type FleetAgentsResultMessage = {
       } | {
         kind: "unknown";
       });
-      state: "working" | "background" | "idle" | "in PR" | "waiting on run" | "question" | "blocked" | "starting" | "running" | "checking the screen" | "input unknown, screen not read" | "input unknown" | "activity unknown" | null;
+      state: "working" | "background" | "idle" | "in PR" | "waiting for batch" | "waiting on run" | "question" | "blocked" | "starting" | "running" | "checking the screen" | "input unknown, screen not read" | "input unknown" | "activity unknown" | null;
       stateSeconds: number | null;
       ticket: string | null;
       unread: number | null;
@@ -476,7 +476,7 @@ export type FleetAgentsResultMessage = {
       detail: "summary";
       machine: string;
       name: string;
-      state: "working" | "background" | "idle" | "in PR" | "waiting on run" | "question" | "blocked" | "starting" | "running" | "checking the screen" | "input unknown, screen not read" | "input unknown" | "activity unknown" | null;
+      state: "working" | "background" | "idle" | "in PR" | "waiting for batch" | "waiting on run" | "question" | "blocked" | "starting" | "running" | "checking the screen" | "input unknown, screen not read" | "input unknown" | "activity unknown" | null;
       laneCount: number | null;
       laneMachines: Array<string> | null;
     })>;
@@ -3859,6 +3859,7 @@ export type AgentStateMessage = {
   questionNeedsOpen?: boolean | undefined;
   occurrenceId: string;
   reviewPullRequest?: number | undefined;
+  reviewQueueWaiting?: true | undefined;
   ticketFinished?: boolean | undefined;
   oneShot?: boolean | undefined;
   changedAt?: string | undefined;

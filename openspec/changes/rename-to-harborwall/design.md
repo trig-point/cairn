@@ -11,6 +11,8 @@ An agent runs in a pane of Herdr, and Herdr's service holds its folder paths. Ma
 - **GitHub's number says whether two names are one repository.** A command records a rename after GitHub confirms it. Stored reviews are not rewritten.
 - **Fresh installs come after a rehearsal.** The saved copy is read back before anything is removed, and the operator says yes for each computer.
 
+Mike, Jan 1, 2027, message c8d095f145973106e96c42ae3a171967: "This still says Cairn instead of Harborwall. We really need to go around and start changing the name to Harborwall." He added, "I like it so I think we're really going to go all in on the name."
+
 ## Risks
 
 - New installs would be the first to meet a fault in the new set. The nightly install tests therefore run with both sets, and one computer in daily use gets the new names before 1.0.0.

@@ -1076,7 +1076,7 @@ void test("an old connector is never sent a terminal action or an expected termi
       ]) {
         const refused = await awaitUplinkOperation(settlement, "old connector");
         assert.equal(refused.outcome, "unsupported");
-        assert.equal(refused.outcome === "unsupported" ? refused.message : undefined, `Update Cairn on ${CREDENTIAL.nodeId}`);
+        assert.equal(refused.outcome === "unsupported" ? refused.message : undefined, `Update Harborwall on ${CREDENTIAL.nodeId}`);
       }
       assert.equal(actionRequests(oldConnector).length, 0);
       const observe = { type: "connector.observe.open", observationId: "o", sessionId: "s", paneId: "p" } as const;
@@ -1106,12 +1106,12 @@ void test("a connector with terminals but no terminalClose refuses terminal.clos
         { id: "one", paneId: "pane-a", expectedTerminalId: "term-a" },
         { deadline: Deadline.after(10_000, Date.now), fence: 3, daemonGeneration: 7, mutation: true }), "close on a connector without it");
       assert.equal(refused.outcome, "unsupported");
-      assert.equal(refused.outcome === "unsupported" ? refused.message : undefined, `Update Cairn on ${CREDENTIAL.nodeId}`);
+      assert.equal(refused.outcome === "unsupported" ? refused.message : undefined, `Update Harborwall on ${CREDENTIAL.nodeId}`);
       for (const action of ["terminal.run", "terminal.run.read"] as const) {
         const run = await awaitUplinkOperation(dispatcher.dispatch(CREDENTIAL.nodeId, action,
           { paneId: "pane-a", expectedTerminalId: "term-a", folder: "/w", command: "true", nonce: "abc123def456" },
           { deadline: Deadline.after(10_000, Date.now), fence: 3, daemonGeneration: 7, mutation: action === "terminal.run" }), action);
-        const expected = action === "terminal.run" ? "Can't run commands" : `Update Cairn on ${CREDENTIAL.nodeId}`;
+        const expected = action === "terminal.run" ? "Can't run commands" : `Update Harborwall on ${CREDENTIAL.nodeId}`;
         assert.equal(run.outcome === "unsupported" ? run.message : run.outcome, expected, action);
       }
     },
@@ -1153,7 +1153,7 @@ void test("an observe.open with an expected terminal id fails at once on a conne
       }
       opened.source.subscribe(() => undefined);
       await assert.rejects(awaitUplinkOperation(opened.source.readSnapshot(), "withheld observation"),
-        { message: `Update Cairn on ${CREDENTIAL.nodeId}` });
+        { message: `Update Harborwall on ${CREDENTIAL.nodeId}` });
       assert.deepEqual(oldConnector.received.filter((frame) => frame.type.startsWith("connector.observe.")), []);
       const other = server.open({ ...target, expectedTerminalId: "term-b" }, 1_024);
       assert.ok(other.kind === "opened" && other.source !== opened.source, "another expected terminal gets its own stream");

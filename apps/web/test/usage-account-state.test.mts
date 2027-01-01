@@ -158,7 +158,7 @@ void test("a Settings row with no account to show says which case applies", () =
   assert.deepEqual([links(bareClaude), links(bareCodex)], [[claudeSetup], [codexSetup]]);
   for (const row of rowsFor(waiting, empty)) assert.deepEqual(links(row), []);
   const noLogin = rowsFor(unconfigured, { status: "unavailable", reason: "no-login" })[1] ?? "";
-  assert.deepEqual(lines(noLogin), ["No codex-lb login for Cairn"]);
+  assert.deepEqual(lines(noLogin), ["No codex-lb login for Harborwall"]);
   assert.deepEqual(links(noLogin), [loginSetup]);
   for (const row of rowsFor(waiting, undefined, false)) {
     assert.deepEqual(lines(row), ["Reading accounts"]);

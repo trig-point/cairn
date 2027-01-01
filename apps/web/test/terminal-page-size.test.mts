@@ -227,7 +227,8 @@ void test("a page that gets the focus sends its size once, and one without it se
 });
 
 void test("a terminal that cannot be attached says why, and loading says none of it", async () => {
-  const reasons = /Terminal is gone|still opening|is offline|Update Cairn|Sign in again/u;
+  const reasons = /Terminal is gone|still opening|is offline|Update .+ on .+|Sign in again/u;
+  assert.match("Update Cairn on m1", reasons);
   const gone = await mountTerminalPage();
   await gone.getByRole("status").filter({ hasText: "Loading" }).waitFor();
   assert.equal(await gone.getByText(reasons).count(), 0);
@@ -240,9 +241,9 @@ void test("a terminal that cannot be attached says why, and loading says none of
   for (const [machine, row, shown] of [
     [{ terminals: true, actionCapabilities: ["pane.input"] }, { id: "one", nodeId: "mac", folder: "/w", label: "w", openedAt: 1, state: "pending" }, "Terminal is still opening"],
     [{ feed: "dropped", since: "2026-12-22T00:00:00.000Z" }, ROW, "m1 is offline"],
-    [{ actionCapabilities: ["pane.input"] }, ROW, "Update Cairn on m1"],
-    [{ feed: "unreachable", unavailable: "version-mismatch", versionMismatch: { connector: { protocolVersion: 3, build: "a" }, plane: { protocolVersion: 4, build: "b" } } }, ROW, "Update Cairn on m1"],
-    [{ feed: "unreachable", unavailable: "version-mismatch", versionMismatch: { connector: { protocolVersion: 5, build: "a" }, plane: { protocolVersion: 4, build: "b" } } }, ROW, "Update Cairn on the host"],
+    [{ actionCapabilities: ["pane.input"] }, ROW, "Update Harborwall on m1"],
+    [{ feed: "unreachable", unavailable: "version-mismatch", versionMismatch: { connector: { protocolVersion: 3, build: "a" }, plane: { protocolVersion: 4, build: "b" } } }, ROW, "Update Harborwall on m1"],
+    [{ feed: "unreachable", unavailable: "version-mismatch", versionMismatch: { connector: { protocolVersion: 5, build: "a" }, plane: { protocolVersion: 4, build: "b" } } }, ROW, "Update Harborwall on the host"],
   ] as const) {
     const page = await mountTerminalPage(machine);
     await page.evaluate((listed) => window.terminalPage.list(listed), row);

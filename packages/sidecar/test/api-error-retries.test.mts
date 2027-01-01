@@ -723,7 +723,7 @@ void test("the orchestrator hears once when the third retry has failed, even aft
     if (index < 3) assert.deepEqual(agent.notices, []);
     await agent.ends(`failed-${index}`);
     if (index === 2) {
-      assert.deepEqual(agent.notices, ["Automated notice: lane agent-a on 127.0.0.1 stopped on an API error (overloaded) at 9:00 AM ET. Cairn tried 3 times; the next try is at 9:38 AM ET."]);
+      assert.deepEqual(agent.notices, ["Automated notice: lane agent-a on 127.0.0.1 stopped on an API error (overloaded) at 9:00 AM ET. Harborwall tried 3 times; the next try is at 9:38 AM ET."]);
       agent.restart();
       await agent.list();
       assert.equal(agent.notices.length, 1);
@@ -738,7 +738,7 @@ void test("a wrong model is reported immediately without trying it again", { tim
   const agent = await fixture(context);
   await agent.ends("wrong-model", { curable: false, code: "model-not-found" });
   assert.equal(agent.notices.length, 1);
-  assert.match(agent.notices[0]!, /\(model-not-found\).*Cairn can't fix this one/u);
+  assert.match(agent.notices[0]!, /\(model-not-found\).*Harborwall can't fix this one/u);
   await agent.pass(60);
   assert.deepEqual(agent.typed, []);
   assert.equal(agent.notices.length, 1);

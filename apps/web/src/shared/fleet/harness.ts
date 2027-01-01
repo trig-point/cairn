@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 /**
  * The fleet's harness versions as read by the rail badge and the machine's field list (CAI-2440).
  * A status with no harness key comes from a plane that judges none: its fields read not reported and
@@ -14,7 +15,7 @@ type DriftState = DriftEntry["state"];
 type DriftField = keyof HarnessStatus["drift"];
 
 export const HARNESS_FIELD_LABELS = {
-  cairn: "Cairn",
+  cairn: PRODUCT_NAME,
   agentConfig: "Agent config",
   claudeCode: "Claude Code",
   codex: "Codex",

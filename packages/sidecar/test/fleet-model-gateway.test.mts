@@ -739,7 +739,7 @@ void test("on a Windows host the gateway CA folder is made private at each start
       { platform: "win32", secure: () => Promise.reject(new Error("private directory has a foreign owner")) });
     assert.equal(refused, false);
     assert.deepEqual(diagnostics, [`model gateway: ${dirname(fleetGatewayCaPath(other))} could not be made private (private directory has a foreign owner); `
-      + "make this user its owner and remove every other account's access, then restart Cairn"]);
+      + "make this user its owner and remove every other account's access, then restart Harborwall"]);
     const gateway = composeFleetModelGateway({ cairnState: other, localNodeId: "host-node", gatewayNodeId: "gateway-node", relayHostname: RELAY_HOSTNAME,
       onDiagnostic: (line) => diagnostics.push(line), readRecord: () => ({ kind: "readable" }), caDirectoryPrivate: refused });
     gateway.onGatewayCa("gateway-node", CA);

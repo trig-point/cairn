@@ -31,11 +31,11 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await mount(page);
     const details = page.getByRole("complementary", { name: "Details" });
     await node(page, "cairn").waitFor();
-    assert.equal(await details.getByRole("heading", { level: 2 }).textContent(), "Cairn");
+    assert.equal(await details.getByRole("heading", { level: 2 }).textContent(), "Harborwall");
     await capture(page, "system-level");
 
     await node(page, "cairn").click();
-    await details.getByRole("button", { name: "View Cairn parts" }).click();
+    await details.getByRole("button", { name: "View Harborwall parts" }).click();
     await node(page, "sidecar").waitFor();
     assert.deepEqual(search(page), { repo: CAIRN_SOURCE_REPOSITORY, level: "cairn" });
     await node(page, "sidecar").click();
@@ -263,7 +263,7 @@ void test("the breadcrumb returns to the originating level with the box selected
     await panel(page).getByRole("button", { name: "View Sidecar parts" }).click();
     await node(page, "sidecar-web-server").waitFor();
     await capture(page, "sidecar-parts-level");
-    await levelCrumbs(page).getByRole("button", { name: "Cairn" }).click();
+    await levelCrumbs(page).getByRole("button", { name: "Harborwall" }).click();
     await atSearch(page, { level: "cairn", box: "sidecar" });
     await panel(page).getByRole("heading", { level: 2, name: "Sidecar" }).waitFor();
     assert.deepEqual(search(page), { level: "cairn", box: "sidecar" });
@@ -285,7 +285,7 @@ void test("a program opened as a stand-in keeps its own crumbs, and Back returns
     await node(page, "connector").getByRole("button", { name: "View Connector parts" }).click();
     await atSearch(page, { level: "connector" });
     await levelCrumbs(page).locator('[aria-current="page"]').filter({ hasText: "Connector" }).waitFor();
-    assert.deepEqual(await levelCrumbs(page).getByRole("button").allTextContents(), ["System", "Cairn"]);
+    assert.deepEqual(await levelCrumbs(page).getByRole("button").allTextContents(), ["System", "Harborwall"]);
     await page.goBack();
     await atSearch(page, { level: "sidecar", box: "connector" });
     await panel(page).getByRole("heading", { level: 2, name: "Connector" }).waitFor();
