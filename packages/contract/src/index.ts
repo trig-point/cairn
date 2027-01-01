@@ -142,6 +142,7 @@ export {
   type FleetResolvableAgent,
   type FleetGroupingWalk,
   type FleetParentRef,
+  type FleetParentRefWire,
   type AgentParentLink,
 } from "./fleet/parent-ref.ts";
 export {
