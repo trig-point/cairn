@@ -275,6 +275,10 @@ $log = Join-Path $root 'user.log'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 function Mark($step, $message) { Add-Content -LiteralPath $log -Value ("STEP $step elapsed=$($clock.Elapsed.TotalSeconds.ToString('F1'))s $message") }
 Mark 2 'user process started'
+Add-Content -LiteralPath $log -Value ("User process session: " + [Diagnostics.Process]::GetCurrentProcess().SessionId)
+$env:HOME = $env:USERPROFILE
+Add-Content -LiteralPath $log -Value ('HOME matches USERPROFILE: ' + ($env:HOME -eq $env:USERPROFILE))
+Add-Content -LiteralPath $log -Value ('GIT_CONFIG_GLOBAL set: ' + [bool]$env:GIT_CONFIG_GLOBAL)
 Add-Content -LiteralPath $log -Value ("Identity: " + (whoami.exe))
 whoami.exe /groups /fo csv | ConvertFrom-Csv | ForEach-Object { Add-Content -LiteralPath $log -Value ("Group: " + $_.'Group Name') }
 $env:PATH = "$root\node;$root\codex;$env:PATH"
@@ -283,6 +287,10 @@ Mark 1 'setting Git core.longpaths for the disposable user'
 $code = $LASTEXITCODE
 if ($code -ne 0) { Mark 1 "Git configuration exit=$code"; [IO.File]::WriteAllText((Join-Path $root 'exit.txt'), [string]$code); exit $code }
 Add-Content -LiteralPath $log -Value ('Git core.longpaths: ' + (& git.exe config --global --get core.longpaths))
+Add-Content -LiteralPath $log -Value ('Git effective core.longpaths: ' + (& git.exe -C $env:USERPROFILE config --type=bool --get core.longpaths))
+Add-Content -LiteralPath $log -Value ("Git effective check exit=$LASTEXITCODE")
+& git.exe -C $env:USERPROFILE config --show-origin --show-scope --get-all core.longpaths *>> $log
+& where.exe git.exe *>> $log
 Add-Content -LiteralPath $log -Value ('Git: ' + (& git.exe --version))
 Add-Content -LiteralPath $log -Value ('Visual C++ runtime present: ' + (Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140.dll')))
 Add-Content -LiteralPath $log -Value ('OpenSSH client present: ' + (Test-Path (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe')))
@@ -332,6 +340,13 @@ whoami.exe /groups /fo csv | ConvertFrom-Csv | ForEach-Object { Add-Content -Lit
     $taskDeadline = $started.Elapsed.TotalSeconds + 12
     while (!(Test-Path (Join-Path $root 'task-user.log')) -and $started.Elapsed.TotalSeconds -lt $taskDeadline) { Start-Sleep -Seconds 1 }
   } else { Mark 2 'separate sign-in produced no user log' }
+  $sessions = (& quser.exe 2>&1 | Out-String)
+  Mark 2 ("disposable user in session list: " + [bool]($sessions -match ('(?im)^\s*[>]?\s*' + [regex]::Escape($user) + '\s')))
+  try {
+    $events = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; Id = 101,103,104,108,110,111,203 } -MaxEvents 100 -ErrorAction Stop | Where-Object { $_.Message -like '*CairnHostedProbe*' }
+    foreach ($event in $events) { Mark 2 ("task event $($event.Id): $($event.Message -replace '[\r\n]+', ' ')") }
+    if (!$events) { Mark 2 'no matching task failure event shown' }
+  } catch { Mark 2 ("task events unavailable: " + $_.Exception.Message) }
   $snapshot = Get-ScheduledTask -TaskName $task
   $snapshotInfo = Get-ScheduledTaskInfo -TaskName $task
   Mark 2 "interactive task state=$($snapshot.State) last result=$($snapshotInfo.LastTaskResult) logon=$($snapshot.Principal.LogonType)"
