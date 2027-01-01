@@ -284,6 +284,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   let head = HEAD_ONE, base = "main", attempt = 1, check = "SUCCESS", mergeable = "MERGEABLE", rule = false, holds = false, rulesRead = 0;
   let baseTip = "c".repeat(40), riskPending = true;
   let displaced = false;
+  let packetsBusy = false;
   let decisionsHash = "initial";
   let reviewsUnavailable = false;
   const world = await createWorld(context, (call) => {
@@ -312,6 +313,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
       ...(review.value.baseTip && { baseTip: review.value.baseTip }),
       required: requiredFact, checks, review: { kind: "read", value: { kind: "none-for-this-commit", olderCommit: null }, readAt },
       ticket: { kind: "not-read", reason: "Linear lookup omitted" },
+      ...(number === 1 && packetsBusy && { verification: { kind: "storage-unreadable" as const } }),
       mayMerge: mayMerge({ headReadAt: readAt, required: requiredFact, checks, review: { kind: "read", ...review }, prSize: smallPull }) });
   };
   const tool = (body: unknown) => ({ outcome: "tool-result" as const, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
@@ -365,8 +367,12 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   assert.equal(kept()?.answer, "may-merge");
   assert.equal(kept()?.reviewNeed?.status, "calculating");
   riskPending = false;
+  packetsBusy = true;
   await step([1]);
   assert.equal(kept()?.reviewNeed?.required, "quick");
+  assert.equal(kept()?.answer, "may-merge");
+  packetsBusy = false;
+  await step([1]);
   decisionsHash = "changed receipt";
   reviewsUnavailable = true;
   await world.stepTick(loop);

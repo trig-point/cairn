@@ -340,6 +340,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     sendTerminalReply,
     takeoverAvailable,
     effortKeysAvailable,
+    compact,
     sessionCommandsAvailable,
     sendSessionCommand,
     sendPrompt,
@@ -427,6 +428,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         sendTerminalReply={sendTerminalReply}
         takeoverAvailable={takeoverAvailable}
         effortKeysAvailable={effortKeysAvailable}
+        compact={compact}
         sessionCommandsAvailable={sessionCommandsAvailable}
         sendSessionCommand={sendSessionCommand}
         sendPrompt={sendPrompt}
@@ -501,6 +503,7 @@ function AppContent({
   sendTerminalReply,
   takeoverAvailable,
   effortKeysAvailable,
+  compact,
   sessionCommandsAvailable,
   sendSessionCommand,
   sendPrompt,
@@ -572,6 +575,7 @@ function AppContent({
   sendTerminalReply?: SendTransportContextValue["sendTerminalReply"];
   takeoverAvailable?: SendTransportContextValue["takeoverAvailable"];
   effortKeysAvailable?: SendTransportContextValue["effortKeysAvailable"];
+  compact?: SendTransportContextValue["compact"];
   sessionCommandsAvailable?: SendTransportContextValue["sessionCommandsAvailable"];
   sendSessionCommand?: SendTransportContextValue["sendSessionCommand"];
   sendPrompt?: SendTransportContextValue["sendPrompt"];
@@ -693,6 +697,7 @@ function AppContent({
     ...(sendTerminalReply === undefined ? {} : { sendTerminalReply }),
     ...(takeoverAvailable === undefined ? {} : { takeoverAvailable }),
     ...(effortKeysAvailable === undefined ? {} : { effortKeysAvailable }),
+    ...(compact === undefined ? {} : { compact }),
     ...(sessionCommandsAvailable === undefined ? {} : { sessionCommandsAvailable }),
     ...(sendSessionCommand === undefined ? {} : { sendSessionCommand }),
     sendPrompt: sendPrompt ?? (() => false),
@@ -711,6 +716,7 @@ function AppContent({
     sendTerminalReply,
     takeoverAvailable,
     effortKeysAvailable,
+    compact,
     sessionCommandsAvailable,
     sendSessionCommand,
   ]);

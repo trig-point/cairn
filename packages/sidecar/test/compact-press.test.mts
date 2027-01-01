@@ -17,6 +17,7 @@ const SENDER = { kind: "operator", via: "web" } as const;
 type World = {
   agent: Record<string, unknown> | undefined;
   terminalId: string;
+  secondPane?: true;
   /** What the next handoff and compaction reads answer; the last answer repeats. */
   handoff: (string | (() => string))[];
   compaction: (string | (() => string))[];
@@ -61,8 +62,14 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
   const ended = new Promise<void>((resolve) => { finish = resolve; });
   const presses = new CompactPresses({
     feed: {
-      getRoster: () => state.agent === undefined ? [] : [{ nodeId: TARGET.nodeId, message: state.agent }],
-      rosterTargets: () => [{ occurrenceId: state.agent?.occurrenceId, terminalId: state.terminalId }],
+      getRoster: () => state.agent === undefined ? [] : [
+        { nodeId: TARGET.nodeId, message: state.agent },
+        ...(state.secondPane ? [{ nodeId: TARGET.nodeId, message: { ...state.agent, occurrenceId: "occurrence-2" } }] : []),
+      ],
+      rosterTargets: () => [
+        { occurrenceId: state.agent?.occurrenceId, terminalId: state.terminalId },
+        ...(state.secondPane ? [{ occurrenceId: "occurrence-2", terminalId: "terminal-2" }] : []),
+      ],
       restateCompactPress: () => { if (presses.view(TARGET.nodeId, TARGET.sessionId)?.step === "ended") finish(); },
     },
     identities,
@@ -215,6 +222,15 @@ void test("an agent that is working, asking or running background work gets noth
     assert.equal(press.presses.start("press-1", TARGET, SENDER), refusal);
     assert.deepEqual(press.commands(), []);
     assert.deepEqual(press.stored(), []);
+  }
+});
+
+void test("Compact refuses a session open in two panes", async (context) => {
+  const press = host(context, await storePath(context), { secondPane: true });
+  for (const anyway of [false, true]) {
+    assert.equal(press.presses.start("press-shared", TARGET, SENDER, anyway), "Session is open in two panes");
+    assert.deepEqual(press.commands(), []);
+    assert.equal(press.view(), undefined);
   }
 });
 

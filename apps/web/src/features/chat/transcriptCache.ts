@@ -94,14 +94,12 @@ interface CachedTranscript {
   /** False once the fleet no longer lists the session; a chat still showing it keeps it until it closes. */
   listed: boolean;
   viewers: number;
-  /** Holds that keep it read at the shown interval, whether a chat shows it or not. */
-  followers: number;
   /** Ends the observer that keeps an orchestrator's transcript from ever being collected. */
   unpin: (() => void) | null;
   echoUnpin: (() => void) | null;
 }
 
-export interface ChatTranscriptHold {
+interface ChatTranscriptHold {
   readonly controller: ChatSessionController;
   /** The chat stopped showing the transcript; the cache keeps it for its garbage-collection time. */
   readonly release: () => void;
@@ -181,25 +179,6 @@ export class ChatTranscriptCache {
     };
   }
 
-  /** A hold that also keeps the transcript read; a shown chat shares the same reader. */
-  public follow(key: ChatTranscriptKey): ChatTranscriptHold {
-    const hold = this.hold(key);
-    const entry = this.#entries.get(keyId(key))!;
-    entry.followers += 1;
-    this.#applyBackground(entry);
-    let released = false;
-    return {
-      controller: hold.controller,
-      release: () => {
-        if (released) return;
-        released = true;
-        entry.followers -= 1;
-        this.#applyBackground(entry);
-        hold.release();
-      },
-    };
-  }
-
   /** Applies what the fleet lists: prefetch new orchestrators, drop transcripts whose session has gone. */
   public sync(listing: ChatTranscriptListing): void {
     this.echoes.syncPanes(listing.liveNodes, listing.panes);
@@ -261,7 +240,7 @@ export class ChatTranscriptCache {
       this.queryClient,
       this.queryClient.defaultQueryOptions({ queryKey: chatTranscriptQueryKey(key), gcTime: CHAT_TRANSCRIPT_GC_TIME_MS }),
     );
-    const entry: CachedTranscript = { key, controller, query, listed: true, viewers: 0, followers: 0, unpin: null, echoUnpin: null };
+    const entry: CachedTranscript = { key, controller, query, listed: true, viewers: 0, unpin: null, echoUnpin: null };
     query.setData(entry, { manual: true });
     this.#entries.set(keyId(key), entry);
     this.#syncEchoPins();
@@ -294,7 +273,7 @@ export class ChatTranscriptCache {
   #applyBackground(entry: CachedTranscript): void {
     const following = entry.listed && entry.unpin !== null && !this.#visibility.hidden();
     const pinnedMs = following ? this.#backgroundRefreshMs : null;
-    entry.controller.setBackgroundIntervalMs(entry.followers > 0 ? this.#intervalMs : pinnedMs);
+    entry.controller.setBackgroundIntervalMs(pinnedMs);
   }
 
   #drop(entry: CachedTranscript): void {

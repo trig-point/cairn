@@ -216,3 +216,15 @@ void test("Settings reviewers keep their own totals beside older model rows", ()
   const second = reconcileRunningTotalsRows({ targetPath: rowOracle.targetPath, retired: [], previousDocument: nextDocument, scorecard });
   for (const seat of seats) assert.equal(second.diff.find(row => row.row === seat)?.change, "unchanged", seat);
 });
+
+void test("running totals keep a Settings reviewer with neighboring escapes", () => {
+  const seat = "review.gateway.high.vendor_s__u_model";
+  const scorecard = { rounds: [], seats: [{ ...rowOracle.baseSeat, seat, reviewedRounds: 2, hits: 2 }] };
+  const input = { targetPath: rowOracle.targetPath, retired: [], scorecard };
+  const first = reconcileRunningTotalsRows({ ...input,
+    previousDocument: "## Running totals\n| **Sonnet** | 1 | 1 | 0 | 0 | 0 | 0 | |" });
+  assert.equal(first.diff.find(row => row.row === seat)?.change, "added");
+  const second = reconcileRunningTotalsRows({ ...input, previousDocument: ["## Running totals", ...first.diff.map(row => row.after)].join("\n") });
+  assert.equal(second.diff.find(row => row.row === seat)?.change, "unchanged");
+  assert.equal(second.totals[seat]?.hits, 2);
+});

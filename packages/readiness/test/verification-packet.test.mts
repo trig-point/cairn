@@ -37,6 +37,11 @@ void test("refuses invalid input and noncanonical wire payloads", () => {
     { ...payload, claim: "é".repeat(33_000) }, { ...payload, evidenceDigests: Array(257).fill({ label: "item", digest: payload.harnessDigest }) },
     { ...payload, replay: { ...payload.replay, cwd: "src/../repo" } },
     { ...payload, replay: { ...payload.replay, cwd: "C:repo" } },
+    { ...payload, hostFacts: { kind: "risk_check", risk: "answered", panel: "full" } },
+    { ...payload, hostFacts: { kind: "review_round", reviewed: "head", mergeBase: "base", result: "passed", countVersion: 1,
+      files: [{ path: "/tmp/review.ts", readers: [] }], runs: [] } },
+    { ...payload, hostFacts: { kind: "review_round", reviewed: "head", mergeBase: "base", result: "passed", countVersion: 1,
+      files: [], runs: [{ machine: "SECRET=value", runId: "run-1" }] } },
     ...["TEST_MODE=enabled", "--env=TEST_MODE=enabled", "--set=FOO=bar", "--env:TEST_MODE=enabled"].map(flag => ({ ...payload, replay: { ...payload.replay, argv: [flag] } })),
     ...["/tmp/test", "C:repo", "src/../repo", "src/\0repo"].map(path => ({ ...payload, scope: { ...payload.scope, excludedPaths: [path] } })),
   ]) assert.throws(() => mintVerificationPacket(invalid as VerificationPayload, input), TypeError);

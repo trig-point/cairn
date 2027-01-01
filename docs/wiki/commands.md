@@ -74,6 +74,7 @@ A command can refuse for other reasons and will say why.
 | `cairn pull-request merge` | Checks the ledger and merges one pull request at the given head. | anyone on this machine | any |
 | `cairn tracked-work starts` | Shows recorded agent starts and the may-start answer each one got. | anyone on this machine | any |
 | `cairn tracked-work board-setting` | Shows or changes, on the host, which projects the board covers and its limits. | anyone on this machine | host only |
+| `cairn tracked-work workflow-setting` | Reads or changes a project's post-merge statuses or workflow repository. | anyone on this machine. Requires a tracked project item ID. | host only |
 | `cairn tracked-work clear-merge-observations` | Deletes the stored merge observations from tracked work, with the sidecar stopped. | anyone on this machine | host only |
 | `cairn tracked-work backup` | Copies tracked work, asks and rulings into a new folder, without answer pictures. | anyone on this machine | host only |
 | `cairn tracked-work restore` | Replaces tracked work, asks and rulings from a backup, deleting newer answer pictures. | anyone on this machine | host only |
@@ -128,6 +129,7 @@ A command can refuse for other reasons and will say why.
 | `cairn model-gateway endpoint off` | Turns an endpoint off without removing it. | anyone on this machine | gateway machine |
 | `cairn model-gateway endpoint remove` | Removes an endpoint and its saved API key from the gateway. | anyone on this machine | gateway machine |
 | `cairn model-gateway endpoint list` | Lists the gateway's endpoints with their state, address and models. | anyone on this machine | gateway machine |
+| `cairn model-gateway grok claim` | Claims an existing Grok sign-in under paid-grok. | anyone on this machine | gateway machine |
 | `cairn review-request` | Sends one review-history request, read from standard input as JSON, and prints the answer. | anyone on this machine | any |
 | `cairn review-report` | Prints one day's review report as Markdown, yesterday's by default. | anyone on this machine | any |
 | `cairn review-panel` | Has a panel of AI reviewers review a local checkout and prints their results. | anyone on this machine | machine with review admission |

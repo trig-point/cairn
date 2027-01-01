@@ -8331,6 +8331,57 @@ void test("delivery re-verifies agent after staging images and holds without key
   assert.equal(photoBlockedClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 0);
 });
 
+void test("an image answer stays held on screen and never confirms a replacement agent", async (context) => {
+  const empty = ansiFixture("codex-0.179.0-empty-ansi");
+  const rule = "─".repeat(60);
+  const imagePath = "C:\\Fixture\\Example User\\prompt-images\\answer.png";
+  const draft = [rule, " › See this.", "", "  Attached image: C:\\Fixture\\Example User\\",
+    "  prompt-images\\answer.png", rule].join("\n");
+  const agent = { agent: "codex", agent_status: "working",
+    agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  for (const scenario of [
+    { title: "draft remains", submission: "held", after: agent, screen: draft, reads: 3 },
+    { title: "a missing space changes the path", submission: "unconfirmed",
+      after: agent, screen: draft.replace("Example User", "ExampleUser"), reads: 3 },
+    { title: "replacement has an empty composer", submission: "unconfirmed",
+      after: { ...agent, agent_session: { agent: "codex", value: "session-b" } }, screen: empty, reads: 1 },
+  ]) {
+    const client = new FakeDaemonClient();
+    const screen = (text: string) => client.enqueue("pane.read", { result: { read: { text } } });
+    const occupant = (current = agent) => client.enqueue("agent.get", { result: { agent: current } });
+    occupant();
+    occupant();
+    screen(empty);
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    occupant();
+    screen(draft);
+    occupant();
+    screen(draft);
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    for (let read = 0; read < scenario.reads; read += 1) {
+      occupant(scenario.after);
+      screen(scenario.screen);
+    }
+    const clock = new FakeClock();
+    const world = actionWorld(client, { clock, platform: "win32",
+      attachments: { promptAttachments: { write: () => Promise.resolve([imagePath]),
+        remove: () => Promise.resolve(), forgetPane: () => Promise.resolve() } },
+      timer: (callback, delayMs) => {
+        const cancel = clock.timer(callback, delayMs);
+        if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+        return cancel;
+      },
+    });
+    const ask = asking(world, context.signal);
+    const reply = await ask("agent.prompt", { paneId: "pane-a", text: "See this.", verifySubmission: true,
+      attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }] });
+    assert.equal(reply?.outcome, "ok", scenario.title);
+    assert.equal((successfulResult(world.link) as { submission?: string }).submission, scenario.submission, scenario.title);
+    assert.deepEqual(client.calls.filter(call => call.method === "pane.send_keys" && call.written)
+      .map(call => call.params.keys), [["enter"]], scenario.title);
+  }
+});
+
 void test("Rule B unifies queued Claude photos across 100/200/400 ms reads and retains panesWithImageDrafts unless confirmed", async () => {
   const RULE = "─".repeat(60);
   const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
@@ -8865,8 +8916,29 @@ void test("the old gateway machine refuses every change by its own record, howev
   await ask("balancer.accounts", { balancer: "codex", op: "list" });
   assert.deepEqual(reached, ["store", "list"]);
   moving = false;
+  assert.partialDeepStrictEqual(await ask("balancer.providerKeys", { balancer: "codex", op: "add", name: "grok", key: ["sk", "made", "up", "test", "key"].join("-") }),
+    { outcome: "ok", result: { status: "unavailable", reason: "name-taken" } });
   await ask("balancer.accounts", { balancer: "codex", op: "remove", handle });
   assert.deepEqual(reached, ["store", "list", "write"]);
+});
+
+void test("Grok removal waits for a new request while a claim is in flight", async (context) => {
+  const done = { status: "done" } as const;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<typeof done>();
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: {
+    grok: { open: () => Promise.resolve({
+      list: () => Promise.resolve(done), remove: () => Promise.resolve(done),
+      claim: () => { entered.resolve(); return release.promise; },
+    }) },
+  } } });
+  world.executor.receive(actionRequest("balancer.accounts", { balancer: "gemini", op: "claim-grok" }, "claim"), world.link);
+  await entered.promise;
+  try {
+    const reply = await asking(world, context.signal)("balancer.accounts", { balancer: "gemini", op: "remove", account: "grok", handle: "a".repeat(43) });
+    assert.partialDeepStrictEqual(reply, { outcome: "ok", result: { status: "unavailable", reason: "busy" } });
+  } finally { release.resolve(done); }
+  await until(() => replies(world.link).length === 2, context.signal);
 });
 
 void test("a lane copy goes only from a folder no terminal stands in, and a Codex copy needs its trust entry", async () => {

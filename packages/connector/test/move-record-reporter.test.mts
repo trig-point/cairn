@@ -205,6 +205,39 @@ void test("gateway restart needs the exact durable result and an admitted replac
   assert.match((await next.answer(ask)).failed ?? "", /gateway-restart\.json/u);
 });
 
+void test("a busy restart can receive another cancel for the same attempt", async context => {
+  const { environment } = await machine(context);
+  const entry = { role: "gateways", number: 2, machine: "new", previousMachine: "old", outcome: "open",
+    how: "button", by: "operator", at: "2026-12-29T12:00:00Z" } as const;
+  await saveRecordCopy([entry], entry, environment);
+  const request = { step: "restart", phase: "open", attempt: 1, number: entry.number, recordAt: entry.at,
+    runStartedAt: entry.at, old: "old", destination: "new" } as const;
+  const connector = "7c812a83-3f63-4a7a-8345-1b91fe430e67";
+  const attempt = { request, connector, expiresAt: Date.parse("2099-01-01T00:00:00Z") };
+  const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
+  const persist = (result: GatewayRestartState["result"]) => writeConfigFileAtomically(gatewayRestartPath(environment),
+    JSON.stringify({ version: 1, attempt, result }), { replaceExisting: true, flushFolder: true }, writes);
+  const failed = { status: "failed", reason: "Cancelled." } as const;
+  let busy = true;
+  const participant = gatewayStepParticipant(environment, "new", new AbortController().signal, () => Promise.resolve(), connector, () => true,
+    async (observed, action) => {
+      assert.deepEqual(observed, attempt);
+      assert.equal(action, "cancel");
+      if (busy) return "busy";
+      await persist(failed);
+      return "settled";
+    });
+  const stepCall = { action: "cancel", request } as const;
+  const ask = { question: 1, save: null, stepCall } as const;
+  await persist({ status: "running" });
+  assert.equal((await participant.answer(ask)).stepResult?.status, "ready");
+  await participant.start(stepCall);
+  assert.equal((await participant.answer({ ...ask, question: 2 })).stepResult?.status, "ready");
+  busy = false;
+  await participant.start(stepCall);
+  assert.deepEqual((await participant.answer({ ...ask, question: 3 })).stepResult, failed);
+});
+
 void test("a completed prepare answers with facts only for its own attempt", async context => {
   const { environment } = await machine(context);
   const at = "2026-12-29T12:00:00Z";

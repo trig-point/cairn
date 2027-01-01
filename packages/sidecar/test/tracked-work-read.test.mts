@@ -86,7 +86,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   // Each store pass reads the evaluation time once, so stepping the clock there stands for the pass's cost.
   const now = clock === undefined ? () => evaluatedAt : () => { clock.at += clock.cost; clock.reads += 1; return evaluatedAt; };
   const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }), onOrchestratorNamed: options.onOrchestratorNamed, ...(options.checkDirector === undefined ? {} : { checkDirector: options.checkDirector }), directorWait: options.directorWait });
-  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request";
+  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request" | "tracked-work.workflow-setting.request";
   const call = (type: Route, body: string, connection: object = operator, requestId = "r1"): Reply => {
     const sent: Reply[] = [];
     const context = { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext;
@@ -97,7 +97,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
       : type === "tracked-work.remove" ? { type, requestId, version: "1", itemId: body } as const
       : type === "tracked-work.orchestrator.set" ? { type, requestId, version: "1", ...JSON.parse(body) as { itemId: string; name: string | null } } as const
       : type === "tracked-work.director.request" ? { type, requestId, paneId: "pane-1", operation: JSON.parse(body) as object } as const
-      : type === "tracked-work.board-setting.request" ? { type, requestId, ...JSON.parse(body) as object } as const
+      : type === "tracked-work.board-setting.request" || type === "tracked-work.workflow-setting.request" ? { type, requestId, ...JSON.parse(body) as object } as const
       : { type, requestId, version: "1", request: body } as const;
     void (route.handle as (message: unknown, context: RouterHandlerContext) => void)(message, context);
     assert.equal(sent.length, 1);
@@ -722,6 +722,25 @@ void test("CAI-5521: a cursor survives an unchanged refresh, and a reopened tick
     assert.notEqual(revisions()[list], before, `${name} moves the revision`);
     assert.equal(slice({ list, revision: before, cursor: held }).kind, "stale", `${name} makes the old cursor stale`);
   }
+});
+
+void test("a slice does not reread started ticket pull requests", (context) => {
+  const { register, call, store } = harness(context, SEEDED);
+  const registered = register(registration());
+  assert.equal(registered.type, "tracked-work.registered");
+  seed(store, [{ id: "TEST-1", title: "Started", open: true, started: true, minute: 1 }, { id: "TEST-2", title: "Done", open: false, minute: 1 }], new Map([["TEST-2", ["example/repo#7"]]]));
+  writeStartedPrs(store, { connectionId: "linear", externalId: "TEST-1" }, "example/repo", ["pending"]);
+  const request = { directors: { scope: "all" }, project: registered.itemId } as const;
+  const summary = summaryOf(call("tracked-work.summary.get", JSON.stringify(request)));
+  assert.equal(summary.selection.kind, "project");
+  const reads: string[] = [];
+  const read = store.readObservation.bind(store);
+  store.readObservation = (subject, scope) => { if (scope.role === "open-links") reads.push(subject.externalId); return read(subject, scope); };
+  for (const [list, revision] of [["completed", summary.selection.detail.completed!.list.revision], ["pull-requests", summary.selection.detail.pullRequests!.list.revision]] as const) {
+    const result = sliceOf(call("tracked-work.slice.get", JSON.stringify({ ...request, list, revision })));
+    assert.equal(result.kind, list);
+  }
+  assert.deepEqual(reads, []);
 });
 
 void test("CAI-5521: quote-heavy rows shrink a slice to fit its frame, and a row too large alone is refused without a cursor that asks for it again", (t) => {
@@ -1814,6 +1833,38 @@ void test("refused director writes are logged by operation, code and machine, up
   clock.at = REFUSAL_LOG_WINDOW_MS;
   direct({ action: "add", url: "secret-argument" });
   assert.deepEqual(diagnostics.slice(REFUSAL_LOG_LIMIT + 1), [line]);
+});
+
+void test("the director and host command read and change a project's workflow setting", (context) => {
+  const { direct, call, store } = harness(context, { checkDirector: () => namedDirector });
+  const added = store.register(JSON.parse(registration()));
+  assert.equal(added.kind, "registered");
+  const itemId = added.itemId;
+  const value = { kind: "repository", repository: "example/repo" } as const;
+  const command = (body: object, current: () => boolean = () => true) => call("tracked-work.workflow-setting.request", JSON.stringify({ itemId, ...body }),
+    { setupHostCurrent: current });
+  assert.deepEqual(direct({ action: "workflow-setting", itemId, value }), { kind: "workflow-setting", current: value, previous: null });
+  assert.partialDeepStrictEqual(command({}), { current: value, previous: null });
+  assert.partialDeepStrictEqual(command({ value: null }), { current: null, previous: value });
+  assert.deepEqual(direct({ action: "workflow-setting", itemId }), { kind: "workflow-setting", current: null, previous: value });
+  assert.equal(code(command({ value }, () => false)), "unauthorized");
+  let checks = 0;
+  assert.equal(store.setWorkflowOverride(itemId, value, () => ++checks === 1).kind, "saved");
+  assert.equal(code(command({ value: null }, () => ++checks === 2)), "unauthorized");
+  assert.deepEqual(store.item(itemId)?.workflowOverride, value);
+});
+
+void test("host workflow setting reports store read and write errors", (context) => {
+  const { call, store, diagnostics } = harness(context);
+  const added = store.register(JSON.parse(registration()));
+  assert.equal(added.kind, "registered");
+  store.workflowSetting = () => { throw new Error("read failed"); };
+  store.setWorkflowOverride = () => { throw new Error("write failed"); };
+  const proof = { setupHostCurrent: () => true };
+  const command = (value: object) => call("tracked-work.workflow-setting.request", JSON.stringify({ itemId: added.itemId, ...value }), proof);
+  assert.partialDeepStrictEqual(command({}), { type: "error", code: "internal", message: "Workflow setting not read" });
+  assert.partialDeepStrictEqual(command({ value: null }), { type: "error", code: "internal", message: "Workflow setting not saved" });
+  assert.deepEqual(diagnostics, ["Tracked work workflow setting failed: read failed", "Tracked work workflow setting failed: write failed"]);
 });
 
 void test("the board setting changes for the director and for a command on the host, each named, and counts at the next read", (context) => {

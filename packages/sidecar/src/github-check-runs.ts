@@ -6,6 +6,7 @@ export const CHECK_VERDICTS = {
   PENDING: "running", EXPECTED: "running", QUEUED: "running", IN_PROGRESS: "running", WAITING: "running", REQUESTED: "running", COMPLETED: "running",
 } as const;
 type Verdict = (typeof CHECK_VERDICTS)[keyof typeof CHECK_VERDICTS];
+export type CheckConclusion = keyof typeof CHECK_VERDICTS;
 
 /** The fields both pull request readers select on a commit's `statusCheckRollup`. */
 export const CHECK_ROLLUP_FIELDS = `state contexts(first: 100) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename

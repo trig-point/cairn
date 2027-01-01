@@ -680,7 +680,8 @@ void test("the director's tracked-work writes are refused to everyone else, with
   const added = tracked.register({ projectRef: { connectionId: "linear", externalId: "0123456789ab" }, words: "Board", tier: "now", doneCheck: { kind: "merged-prs" } });
   assert.equal(added.kind, "registered");
   const before = tracked.listItems();
-  const writes = [{ action: "add", url: address("8a3f2c1b9d0e") }, { action: "set-orchestrator", itemId: added.itemId, name: "build-orch" }, { action: "board-setting" }, { action: "set-board-setting", projects: [added.itemId] }] as const;
+  const writes = [{ action: "add", url: address("8a3f2c1b9d0e") }, { action: "set-orchestrator", itemId: added.itemId, name: "build-orch" }, { action: "board-setting" }, { action: "set-board-setting", projects: [added.itemId] },
+    { action: "workflow-setting", itemId: added.itemId }, { action: "workflow-setting", itemId: added.itemId, value: null }] as const;
   const refused = async (who: string, code: string, node: string, pane: string) => {
     for (const operation of writes) assert.deepEqual(await write(operation, node, pane), { kind: "error", code }, `${who}: ${operation.action}`);
   };

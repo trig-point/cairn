@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { FIXTURE_EMAIL } from "../support/install-fixture-identity.mts";
 import { journeyLogName, machineCheckLogName } from "../support/install-run-files.mts";
 import { AccessApi, AccessFailure, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, journeyWords, privateAccessFile, publishAccessResult, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
+import { publishMacScreens } from "../../../ci/install-screens.mts";
 import type { BrowserContext, Page } from "playwright";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { checkWindowsInstalledCairn, herdrCaptureProblem, installedHerdrConfigHome, windowsWindowReport, type WindowObservation, parseWindowsReplicaInputs, refreshWindowsSavedSignIns, requireWindowsClaudeSignIn, restoreWindowsSavedSignIns, verifyWindowsSession, runWindowsInstalledJourney, requireCleanWindowsInventory, requireWindowsUninstallConfirmation, windowsRunCompleted, collectUninstallEvidence, captureRevokeEvidence, installedCairnResult, stoppedAtCeiling, waitForWindowsRemoval, WINDOWS_INSTALL_CEILING_MS, WINDOWS_UNINSTALL_CEILING_MS, windowsSignInPaths, verifyWindowsSavedBytes, disposeWindowsRun, saveWindowsBalancerSignIns, windowsBrowserEvidence, prepareWindowsRunAccess, launchWindowsBootstrap } from "../support/install-windows.mts";
@@ -1006,6 +1007,39 @@ void test("browser pane capture keeps ANSI by pane ID and refuses missing or fai
     return Promise.resolve({ code: 0, output: screen });
   });
   assert.equal(await readFile(capture, "utf8"), `${screen}\n\nHerdr process-info:\nprocess fixture\n`);
+});
+
+void test("one-computer pane capture removes the run's keys before saving", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-day-pane-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "herdr-fixture"));
+  const env = { CAIRN_INSTALLED_HERDR_TOOLS: root, CAIRN_INSTALLED_HERDR_CONFIG_HOME: root, CAIRN_INSTALLED_PANES_LOG: join(root, "panes-day.log") };
+  await captureBrowserPane(env, { name: "day-fixture", kind: "claude", paneId: "w33:pG" }, (_program, args) =>
+    Promise.resolve({ code: 0, output: args[1] === "process-info" ? "process fixture" : "waiting made-up-day-key" }), ["made-up-day-key"]);
+  const screen = await readFile(join(root, "panes-day-claude.log"), "utf8");
+  assert.match(screen, /waiting \[REDACTED\]/u);
+  assert.doesNotMatch(screen, /made-up-day-key/u);
+  const wrappedEnv = { ...env, CAIRN_INSTALLED_PANES_LOG: join(root, "wrapped.log") };
+  await captureBrowserPane(wrappedEnv, { name: "day-fixture", kind: "claude", paneId: "w33:pG" }, (_program, args) =>
+    Promise.resolve({ code: 0, output: args[1] === "process-info" ? "process fixture" : "waiting made-up-\n  day-key" }), ["made-up-day-key"]);
+  const wrapped = await readFile(join(root, "wrapped-claude.log"), "utf8");
+  assert.match(wrapped, /waiting \[REDACTED\]/u);
+  assert.doesNotMatch(wrapped.replaceAll("\n", ""), /made-up-day-key/u);
+});
+
+void test("a failed browser and one-computer day each keep an encrypted agent screen", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-day-screens-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const browserBase = join(root, "browser.log"), dayBase = join(root, "panes-one-computer.log"), upload = join(root, "upload");
+  await writeFile(join(root, "browser-claude.log"), "browser screen");
+  await writeFile(join(root, "panes-one-computer-claude.log"), "day screen");
+  assert.deepEqual(await publishMacScreens(upload, browserBase, dayBase, ["claude"], readFile, rm), []);
+  const browserScreen = await readFile(join(upload, "panes-browser-claude.enc"));
+  const dayScreen = await readFile(join(upload, "one-computer", "panes-browser-claude.enc"));
+  assert.notEqual(browserScreen.toString("utf8"), "browser screen");
+  assert.notEqual(dayScreen.toString("utf8"), "day screen");
+  assert.notDeepEqual(browserScreen, dayScreen);
+  assert.deepEqual(await publishMacScreens(upload, undefined, dayBase, ["claude"], readFile, rm), ["BROWSER_PANE_READ_FAILED panes-one-computer-claude.log"]);
 });
 
 void test("a failed browser stage's diagnostics reach the upload folder, a log holding a secret is withheld, and a missing one is named", async (context: TestContext) => {

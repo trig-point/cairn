@@ -1,4 +1,4 @@
-import { PAID_KEY_PREFIX } from "@cairn/contract";
+import { GROK_ACCOUNT_NAME, PAID_KEY_PREFIX } from "@cairn/contract";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { forcePrefixes, guarded, paidKeyNames, prefixesForcedAt, read, setAutoGuard } from "./cliproxy-endpoints.ts";
 import { CLIPROXY_CODEX_KEYS_PATH, cliproxyReadFailure, type CliproxyManagement } from "./cliproxy-management.ts";
@@ -48,6 +48,7 @@ export function createCliproxyPaidKeys(manage: CliproxyManagement, report: (reas
     list,
     add: async (name: string, key: string, signal: AbortSignal | undefined):
     Promise<"added" | "unconfirmed" | "name-taken" | "already-added" | "conflict"> => {
+      if (name === GROK_ACCOUNT_NAME) return "name-taken";
       const first = await read(manage, signal);
       if (first.prefixes!.has(PAID_KEY_PREFIX + name)) return "name-taken";
       if (storedKeys(first.codex!).some(held => typeof held === "string" && machineSecretHash(held) === machineSecretHash(key))) return "already-added";

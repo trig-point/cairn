@@ -2,7 +2,7 @@ import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/co
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { followRecord, isSameMove, readRecordEntries, RecordMisfit, resolveHostRecordPaths, saveRecordCopy, withOutcome, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
 import { aheadIn, canStillStartASide, journalMatchesMove, MachineAhead, OPERATOR_GO_BACK_REASON, programRunProgress, readProgramRun, ROLE_MOVE_RUN, roleMoveStarted, saveProgramRun, type ProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
-import { continueProgramRun, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
+import { continueProgramRun, RemovalNeedsVerification, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 import { readRunningInstall, withMoveInstallLocks, withMoveRestartLocks } from "./running-install.ts";
 
 export type { MoveReference } from "@cairn/contract/host-record";
@@ -68,6 +68,8 @@ export type RoleMoveParts = Readonly<{
   startOldAgain(): Promise<void>;
   /** From the first stop to the last check before the new machine may start. */
   move: readonly ProgramStep[];
+  /** Verifies source removal for this gateway move. Safe to call again after the removal. */
+  removeSource?(started: HostRecordEntry): Promise<boolean>;
   /** The new side's start and everything after it. Only forward. */
   start: readonly ProgramStep[];
   /** Whether the operator said not to wait for the old machine any more. Its entry then stays as it is, and it can't start. */
@@ -130,8 +132,10 @@ async function requireNoInstall(asked: readonly RecordCopy[]): Promise<void> {
   }
 }
 
-const followHost = (copy: RecordCopy, decided: Entries, reference: MoveReference) => ask(copy, async () => {
-  followRecord(await copy.read(), decided, reference);
+const followHost = (copy: RecordCopy, decided: Entries, reference: MoveReference, skipStarted = false) => ask(copy, async () => {
+  const current = await copy.read();
+  followRecord(current, decided, reference);
+  if (skipStarted && findMove(current, reference)?.outcome === "started") return;
   await copy.save(decided, reference);
 });
 
@@ -172,6 +176,13 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
     return [...entries, { ...await entry(), outcome }];
   }
   const follow = (copy: RecordCopy, decided: Entries) => followHost(copy, decided, reference);
+  async function confirmHostOutcome(own: HostRecordEntry): Promise<void> {
+    await ask(host, host.confirmDurable);
+    const confirmed = findMove(await ask(host, host.read), reference);
+    if (confirmed === undefined || !isSameMove(own, confirmed) || confirmed.outcome !== own.outcome) {
+      throw new Error("The host record changed during confirmation.");
+    }
+  }
 
   let isAnyAhead = false;
   const openEverywhere: ProgramStep = {
@@ -209,6 +220,31 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
   /** Recheck for installs after all copies have opened. */
   const nothingInstalls = (name: string, asked: readonly RecordCopy[]): ProgramStep => repeatable(name, () => requireNoInstall(asked));
 
+  const { removeSource } = parts;
+  // Callers that supply removal get the extra step when opening and resuming the journal.
+  const removal = reference.role !== "gateways" || removeSource === undefined ? [] : [
+    repeatable("remove-source", async (_bindRecord, journal) => {
+      const entries = await ask(host, host.read);
+      const started = entries.findLast(({ role }) => role === reference.role);
+      if (journal === undefined || started?.outcome !== "started" || started.number !== reference.number || !isSameMove(started, await entry())
+        || journal.recordAt !== started.at || !journalMatchesMove(journal, started) || !roleMoveStarted(journal)) {
+        throw new Error("Source removal needs the host's started record for this move.");
+      }
+      await confirmHostOutcome(started);
+      try {
+        if (old.machine !== host.machine) await followHost(old, entries, reference, true);
+        await verifySourceRemoval(old, () => removeSource(started));
+      } catch (error) {
+        const needsVerification = journal.steps.some(({ name, removalNeedsVerification }) => name === "remove-source" && removalNeedsVerification);
+        if (!(error instanceof MachineNotReached) || old.machine === host.machine || needsVerification || !journal.steps.some(
+          ({ name, state, at, reason }) => name === "hold-source" && state === "finished" && at !== null && reason === null,
+        )) throw error;
+        return { summary: { oldCopyKept: true }, report: `${old.machine}: source removal is owed. ${error.message}` };
+      }
+      return { summary: { oldCopyKept: false } };
+    }),
+  ];
+
   return [
     // Only the host: another machine is asked through the plan or the entry, and there is neither yet.
     nothingInstalls("check-host-installs", [host]),
@@ -231,21 +267,17 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
       } },
     openEverywhere,
     nothingInstalls("check-installs", [host, copies.old, copies.new]),
-    ...move.map<ProgramStep>((step) => ({ ...step, run: async (bindRecord) => {
+    ...move.map<ProgramStep>((step) => ({ ...step, run: async (bindRecord, journal) => {
       // The decision lock is released before invoking the step. A request arriving after that check may let one step finish.
       await checkGoingBack();
-      await step.run(bindRecord);
+      return step.run(bindRecord, journal);
     } })),
     {
       name: "started",
       async isDone() {
         const own = findMove(await ask(host, host.read), reference);
         if (own?.outcome === "started" || own?.outcome === "done") {
-          await ask(host, host.confirmDurable);
-          const confirmed = findMove(await ask(host, host.read), reference);
-          if (confirmed === undefined || !isSameMove(own, confirmed) || confirmed.outcome !== own.outcome) {
-            throw new Error("The host record changed during confirmation.");
-          }
+          await confirmHostOutcome(own);
           return true;
         }
         if (await control?.decision() === "go-back") return false;
@@ -271,6 +303,7 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
         parts.report(`Going on without ${old.machine}: ${error.message}`);
       }
     }),
+    ...removal,
     ...start,
     repeatable("done", async () => {
       const done = await target("done");
@@ -293,10 +326,25 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
 
 const findMove = (entries: Entries, { role, number }: MoveReference) => entries.find((entry) => entry.role === role && entry.number === number);
 
+async function verifySourceRemoval(old: RecordCopy, remove: () => Promise<boolean>): Promise<void> {
+  let verified: boolean;
+  try {
+    verified = await ask(old, remove);
+  } catch (error) {
+    if (error instanceof MachineNotReached) throw error;
+    throw new RemovalNeedsVerification(text(error), { cause: error });
+  }
+  if (verified !== true) throw new RemovalNeedsVerification(`Removal on ${old.machine} was not verified.`);
+}
+
 /** Safe to repeat, so it runs at every try and counts as done once it worked. */
 function repeatable(name: string, work: ProgramStep["run"]): ProgramStep {
   let isDone = false;
-  return { name, isDone: () => Promise.resolve(isDone), run: async (bindRecord) => { await work(bindRecord); isDone = true; }, undo: nothingToUndo };
+  return { name, isDone: () => Promise.resolve(isDone), run: async (bindRecord, journal) => {
+    const completion = await work(bindRecord, journal);
+    isDone = true;
+    return completion;
+  }, undo: nothingToUndo };
 }
 
 /** Goes on with the open move, unless its journal doesn't fit the records: then it stops, and a person ends it. */

@@ -5,7 +5,7 @@ import { CAIRN_CREATED_LABEL, GATEWAY_MOVE_LABEL } from "./model-gateway-record.
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { createContainerArguments } from "./model-gateway-install.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
-import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source-types.ts";
+import type { GatewayMoveContainer } from "./gateway-move-source-types.ts";
 
 /** Marks what this move makes: its value is the ID of the container being moved. */
 export const moveLabel = (containerId: string) => `${GATEWAY_MOVE_LABEL}=${containerId}`;
@@ -36,14 +36,12 @@ export async function gatewayMoveOwns(adapter: ModelGatewayDockerAdapter, kind: 
   return (await gatewayMoveOwnership(adapter, kind, name, containerId)).kind === "ours";
 }
 
-/** `docker` arguments with environment values. JSON and `inspect` show names only; `entries` is the one way to the values. */
+/** Docker launch arguments are exposed only to the local create call. */
 class PrivateArguments {
   readonly #entries: readonly string[];
   constructor(entries: readonly string[]) { this.#entries = entries; }
   entries(): string[] { return [...this.#entries]; }
-  toJSON(): string[] {
-    return this.#entries.map((argument, index) => this.#entries[index - 1] === "--env" ? `${argument.slice(0, argument.indexOf("="))}=[redacted]` : argument);
-  }
+  toJSON(): string[] { return ["[private Docker arguments]"]; }
   [inspect.custom](): string[] { return this.toJSON(); }
 }
 
@@ -60,7 +58,10 @@ export type GatewayMovePlannedContainer = Readonly<{
 }>;
 
 /** `images` maps an old image ID to the one the new machine has; a streamed image can get another ID. */
-export function planContainers(source: GatewayMoveSource, images: ReadonlyMap<string, string> = new Map()): GatewayMovePlannedContainer[] {
+export type GatewayStagingSource = Readonly<{ containers: readonly Pick<GatewayMoveContainer, "plan" | "id" | "image" | "imageId" | "transfer"
+  | "restartPolicy" | "ports" | "environment" | "command" | "entrypoint" | "stopTimeout" | "kind">[] }>;
+
+export function planContainers(source: GatewayStagingSource, images: ReadonlyMap<string, string> = new Map()): GatewayMovePlannedContainer[] {
   return source.containers.map((container) => ({
     name: container.plan.name,
     sourceId: container.id,
@@ -71,7 +72,7 @@ export function planContainers(source: GatewayMoveSource, images: ReadonlyMap<st
   }));
 }
 
-function createArguments(container: GatewayMoveContainer, image: string): string[] {
+function createArguments(container: GatewayStagingSource["containers"][number], image: string): string[] {
   // The installer owns each kind's flags; only what the old container chose differs.
   const [verb, ...rest] = createContainerArguments({
     ...container.plan, image, ports: container.ports, command: container.command ?? [], restartPolicy: "no",
@@ -91,7 +92,8 @@ async function requireUnpackedVolumes(adapter: ModelGatewayDockerAdapter, plans:
   }
 }
 export async function stageGatewayContainers(adapter: ModelGatewayDockerAdapter, plans: readonly GatewayMovePlannedContainer[],
-  unpacked: NonNullable<GatewayMoveState["unpacked"]>, saved: readonly StagedContainer[], save: (containers: readonly StagedContainer[]) => Promise<void>): Promise<readonly StagedContainer[]> {
+  unpacked: NonNullable<GatewayMoveState["unpacked"]>, saved: readonly StagedContainer[], save: (containers: readonly StagedContainer[]) => Promise<void>,
+  signal?: AbortSignal): Promise<readonly StagedContainer[]> {
   await requireUnpackedVolumes(adapter, plans, unpacked);
   if (saved.some(entry => !plans.some(plan => plan.name === entry.name && plan.sourceId === entry.sourceId))) {
     throw new Error("The saved gateway container plan changed.");
@@ -106,9 +108,12 @@ export async function stageGatewayContainers(adapter: ModelGatewayDockerAdapter,
   let containers = plans.map(({ name, sourceId }) => saved.find(entry => entry.name === name) ?? { name, sourceId });
   await save(containers);
   for (const [index, plan] of plans.entries()) {
+    signal?.throwIfAborted();
     const existing = saved.find(entry => entry.name === plan.name);
     const owner = owners[index]!;
-    const created = owner.kind === "ours" ? undefined : await adapter.run(plan.createArguments.entries(), "capture");
+    const created = owner.kind === "ours" ? undefined : await adapter.run(plan.createArguments.entries(), "capture", signal)
+      .catch((cause: unknown) => { throw new Error(`Could not create container ${plan.name}.`, { cause }); });
+    signal?.throwIfAborted();
     if (owner.kind === "ours" && (!(owner.status === "created" || owner.status === "exited") || owner.restart !== "no")) {
       throw new Error(`Container ${plan.name} is not staged stopped with restart disabled.`);
     }

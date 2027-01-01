@@ -80,6 +80,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["tracked_work_ready_read", []],
 	["tracked_work_set_orchestrator", ["itemId", "name"]],
 	["tracked_work_starts_read", []],
+	["tracked_work_workflow_setting", ["itemId"]],
 	["workflow_change", ["action"]],
 ];
 
@@ -120,6 +121,7 @@ const HIDDEN_FROM_LANES = [
 	"tracked_work_ready_read",
 	"tracked_work_set_orchestrator",
 	"tracked_work_starts_read",
+	"tracked_work_workflow_setting",
 ];
 
 const REPORT_PREFIX = "_global/personal/cairn/reports";

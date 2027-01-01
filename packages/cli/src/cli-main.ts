@@ -135,6 +135,7 @@ export const USAGE = [
   "  cairn model-gateway remove gemini <fingerprint> [--yes]",
   "  cairn model-gateway replace gemini <fingerprint>",
   "  cairn model-gateway endpoint add|change|key|on|off|remove|list",
+  "  cairn model-gateway grok claim",
   "  cairn review-request < request.json",
   "  cairn review-report [YYYY-MM-DD]",
   "  cairn review-panel --help",
