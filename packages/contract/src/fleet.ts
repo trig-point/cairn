@@ -314,6 +314,8 @@ export {
   harnessEndTargetSchema,
   harnessChildSchema,
   type HarnessEndTarget,
+  type HarnessEndPayload,
+  type HarnessEndResult,
   type UplinkEpochReason,
   type UplinkGeometry,
   type UplinkRefusalCode,
