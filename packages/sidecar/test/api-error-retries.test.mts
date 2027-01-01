@@ -19,6 +19,8 @@ import { LaneFinishedNotices } from "../src/router/lane-finished-notices.ts";
 import type { NoticeReceipts, ReportOutcome } from "../src/router/report-prompts.ts";
 import { agentList, CLAUDE_EMPTY_PROMPT_SCREEN, rawAgent, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader } from "./feed-question-harness.mts";
 import { TEST_HANG_CEILING_MILLISECONDS as timeout } from "./helpers.mts";
+import { apiErrorNoticeParent } from "../src/compose.ts";
+import { crewNoticeTargets } from "../src/crew-notice.ts";
 
 const node = LOOPBACK_BIND_HOST;
 const parentNode = "::1";
@@ -28,8 +30,8 @@ const minutes = (count: number) => count * 60_000;
 type Port = Parameters<DaemonInputPort["submitPrompt"]>;
 const settle = async () => { for (let turn = 0; turn < 10; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-async function fixture(context: TestContext, { enabled = true, saved, parent = true, finished = false, storeNotices = false, reader, screen }:
-  { enabled?: boolean; saved?: string; parent?: boolean; finished?: boolean; storeNotices?: boolean; reader?: ScriptedPaneReader; screen?: string } = {}) {
+async function fixture(context: TestContext, { enabled = true, saved, parent = true, finished = false, storeNotices = false, reader, screen, foreignCrew = false, unknownCrew = false }:
+  { enabled?: boolean; saved?: string; parent?: boolean; finished?: boolean; storeNotices?: boolean; reader?: ScriptedPaneReader; screen?: string; foreignCrew?: boolean; unknownCrew?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "api-error-retries-"));
   if (saved !== undefined) await writeFile(join(directory, "retries.json"), saved);
   const source = new ScriptedFeedSource(node);
@@ -52,7 +54,7 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
   let receipt: ReportOutcome | undefined = "written";
   let queued: NoticeReceipts | undefined;
   let refuseAsk = false;
-  const lane = rawAgent("a", { agent_status: "idle", role: "lane", ...(parent ? { parent_node: parentNode, parent_name: "agent-orch" } : {}) });
+  const lane = rawAgent("a", { agent_status: "idle", role: foreignCrew || unknownCrew ? "orchestrator" : "lane", ...(parent ? { parent_node: parentNode, parent_name: "agent-orch" } : {}) });
   const leases = new LeaseRegistry({ ttlMs: timeout });
   const input = new SessionInputHandler({
     leases, occurrenceLocator: feed,
@@ -84,7 +86,11 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     log: line => { lines.push(line); }, now: () => clock,
     notices: {
       asks: { ...asks, postPressAsk: details => refuseAsk ? "Operator asks unavailable" : asks.postPressAsk(details) },
-      parentOf: row => LaneFinishedNotices.parentOf(feed, row),
+      parentOf: row => {
+        if (!foreignCrew && !unknownCrew) return LaneFinishedNotices.parentOf(feed, row);
+        const designation = { ref: { kind: "session" as const, node: parentNode, value: JSON.stringify(["claude", "session-orch"]) }, label: "director", updatedAt: new Date(start).toISOString() };
+        return apiErrorNoticeParent(feed, row, () => designation, subject => crewNoticeTargets(feed, unknownCrew ? { ...subject, agentId: "missing" } : subject, () => designation, () => [], undefined, assert.fail));
+      },
       inbox: inbox && { accepts: () => true, withdraw: id => inbox.withdrawHostNotice(id).kind === "withdrawn" },
       reports: { submitNotice: (target, text, callbacks, delivery) => {
         if (inbox && typeof delivery === "object" && "id" in delivery)
@@ -801,6 +807,22 @@ void test("a definite notice refusal waits a minute and an unknown delivery surv
   await agent.pass(2);
   assert.equal(agent.notices.length, 2);
   assert.equal(agent.lines.filter(line => line.includes("notice refused")).length, 1);
+});
+
+void test("a foreign orchestrator's API error opens an operator question", { timeout }, async context => {
+  const agent = await fixture(context, { foreignCrew: true, parent: false });
+  await agent.ends("first", { curable: false });
+  assert.equal(agent.openAsks().length, 1);
+  assert.deepEqual(agent.notices, []);
+  assert.ok(agent.lines.some(line => line.includes("ask posted")));
+});
+
+void test("an API error notice names an unknown crew", { timeout }, async context => {
+  const agent = await fixture(context, { unknownCrew: true, parent: false });
+  await agent.ends("first", { curable: false });
+  assert.equal(agent.openAsks().length, 0);
+  assert.equal(agent.notices.length, 1);
+  assert.match(agent.notices[0]!, /No crew could be determined\.$/u);
 });
 
 void test("an unparented stop has one operator ask and going on withdraws it", { timeout }, async context => {

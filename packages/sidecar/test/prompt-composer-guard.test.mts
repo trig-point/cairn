@@ -15,6 +15,7 @@ import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { occupiedLineReason } from "../src/input/occupied-line.ts";
 import { LeaseRegistry, occurrenceLeaseKey, type LeaseScheduler } from "../src/lease/index.ts";
 import { REPORT_HOLD_MS, ReportPrompts } from "../src/router/report-prompts.ts";
+import { sendDecisionStartNotice } from "../src/crew-notice.ts";
 import { agentList, createQuestionHarness, rawAgent, readPromptFixture, withFakeClock } from "./feed-question-harness.mts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { drainMicrotasks, SteppedClock } from "./spawn-stages-harness.mts";
@@ -178,7 +179,7 @@ const laneState = (name: string): AgentStateMessage => ({ type: "agent.state", a
   paneId: name, occurrenceId: `occurrence-${name}`, sessionId: `session-${name}`, parentAgentId: null, questionId: null,
   role: "lane", parentRef: { kind: "name", node: NODE_ID, value: "orch" }, state: "running" });
 
-function noticeReportPath(screen = "", questionOpen = false, online = true, getRoster: FeedConsumer["getRoster"] = () => [], pane?: Pane, onDispatch?: () => void, inbox?: ConstructorParameters<typeof ReportPrompts>[0]["inbox"]) {
+function noticeReportPath(screen = "", questionOpen = false, online = true, getRoster: FeedConsumer["getRoster"] = () => [], pane?: Pane, onDispatch?: () => void, inbox?: ConstructorParameters<typeof ReportPrompts>[0]["inbox"], onRead?: () => void) {
   const { remote, payloads } = remotePort({ outcome: "ok", onDispatch });
   const clock = pane?.clock ?? new SteppedClock();
   const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
@@ -191,7 +192,7 @@ function noticeReportPath(screen = "", questionOpen = false, online = true, getR
   let occurrenceId = noticeTarget.occurrenceId;
   let previousOccurrenceId: string | undefined;
   const target = () => ({ ...noticeTarget, occurrenceId });
-  const input = handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }, undefined, pane);
+  const input = handlerOver(remote, "running", screen, () => { reads += 1; onRead?.(); }, { leases, questionOpen }, undefined, pane);
   const reports = new ReportPrompts({
     authority: { controlReadiness: () => online ? { leg: {}, acknowledgedFence: 1 } : {},
       holderOf: () => leases.heldLeases()[0], onFenceAcknowledged: () => () => undefined, onControlAdmitted: (listener: () => void) => { admitted = listener; return () => undefined; } } as never,
@@ -553,6 +554,42 @@ void test("reports and notices refused during idle confirmation are retried once
   }
 });
 
+async function verifyRecipientReadWaits() {
+  for (const scenario of ["unread", "throws", "different"] as const) {
+    const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: true };
+    const { reports, payloads, clock } = noticeReportPath("", false, true, () => [], pane);
+    let reading: "readable" | typeof scenario = "readable";
+    const failures: unknown[] = [];
+    const recipients = () => {
+      if (reading === "throws") throw new Error("Roster unreadable");
+      if (reading === "unread") return { directed: false, unknown: false, unread: true };
+      return { crew: { ...noticeTarget, sessionId: reading === "different" ? "other-session" : noticeTarget.sessionId }, directed: false, unknown: false, unread: false };
+    };
+    sendDecisionStartNotice({ kind: "standalone" }, undefined, "FOX-1", true, undefined, recipients, reports, error => failures.push(error));
+    await drainMicrotasks(); reading = scenario; pane.unconfirmed = false;
+    clock.advance(OCCUPIED_LINE_RETRY_MS); await drainMicrotasks();
+    assert.deepEqual(payloads, [], `${scenario}: not typed while unread or changed`);
+    reading = "readable"; clock.advance(OCCUPIED_LINE_RETRY_MS); await drainMicrotasks();
+    assert.deepEqual(payloads, scenario === "different" ? [] : [{ paneId: PANE_ID, text: "FOX-1 started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator." }], scenario);
+    if (scenario === "throws") assert.ok(failures.length > 0);
+  }
+
+  {
+    let unread = false, firstRead = true;
+    const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: false };
+    const { reports, payloads, clock } = noticeReportPath("", false, true, () => [], pane, undefined, undefined, () => {
+      if (firstRead) { firstRead = false; unread = true; }
+    });
+    const recipients = () => unread ? { directed: false, unknown: false, unread: true }
+      : { crew: noticeTarget, directed: false, unknown: false, unread: false };
+    sendDecisionStartNotice({ kind: "standalone" }, undefined, "FOX-1", true, undefined, recipients, reports, assert.fail);
+    await drainMicrotasks(); assert.deepEqual(payloads, [], "unread after claiming");
+    unread = false; clock.advance(OCCUPIED_LINE_RETRY_MS); await drainMicrotasks();
+    assert.deepEqual(payloads, [{ paneId: PANE_ID, text: "FOX-1 started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator." }]);
+  }
+
+}
+
 void test("held reports and notices follow two reconnects and send once in pane order", hang, async () => {
   for (const [kind, fixture, empty] of [
     ["claude", "claude-mac-typed-suggestion-ansi.txt", CLAUDE_EMPTY],
@@ -593,6 +630,21 @@ void test("held reports and notices follow two reconnects and send once in pane 
       assert.equal(payloads.length, 3, label);
     }
   }
+  for (const scenario of ["reconnect", "lifted"] as const) {
+    const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: true };
+    const { reports, payloads, clock, reconnect } = noticeReportPath("", false, true, () => [], pane);
+    let occurrenceId = noticeTarget.occurrenceId, conflict = true;
+    const recipients = () => ({ crew: { ...noticeTarget, occurrenceId }, directed: false, unknown: false, unread: false });
+    sendDecisionStartNotice({ kind: "standalone" }, undefined, "FOX-1", true, () => conflict, recipients, reports, assert.fail);
+    await drainMicrotasks();
+    if (scenario === "reconnect") { occurrenceId = "occurrence-b"; reconnect(occurrenceId); }
+    else conflict = false;
+    pane.unconfirmed = false; clock.advance(OCCUPIED_LINE_RETRY_MS); await drainMicrotasks();
+    assert.deepEqual(payloads, scenario === "reconnect" ? [{ paneId: PANE_ID, text: "FOX-1 started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator." }] : [], scenario);
+  }
+
+  await verifyRecipientReadWaits();
+
 });
 
 void test("a report in delivery takes its new occurrence when it must retry after reconnect", hang, async () => {
