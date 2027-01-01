@@ -373,6 +373,14 @@ function proofOf(database: DatabaseSync, count: ReviewCount, rounds: readonly Pu
     ...(reviewServiceVersion !== undefined && { reviewServiceVersion }), ...(aidbReview !== undefined && { aidbReview }) };
 }
 
+function mergeProofs(database: DatabaseSync, headCount: ReviewCount, basisCount: ReviewCount | undefined,
+  head: string, rounds: readonly PullRequestRound[], at?: string) {
+  if (at !== undefined) return {};
+  const proof = proofOf(database, headCount, rounds);
+  const basisProof = basisCount !== undefined && basisCount.commit !== head ? proofOf(database, basisCount, rounds) : undefined;
+  return { ...(proof !== undefined && { proof }), ...(basisProof !== undefined && { basisProof }) };
+}
+
 function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullRequests"][number], stored: RepositoryReview,
   required: readonly ReviewCompany[], receipts: RepairReceipt[], failure: string | undefined, at?: string): MergeReview {
   const { repository, head, number, targetBranch } = asked;
@@ -392,11 +400,8 @@ function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullReque
     ...reading.own.filter((round) => round.commit === head)].map((round) => [round.key, round])).values()];
   const repair = repairForMerge(basis, receipt, failure, asked);
   const basisCount = repair.result === "pass" ? reading.count(repair.receipt.reviewed).count : undefined;
-  const proof = at === undefined ? proofOf(database, headReading.count, rounds) : undefined;
-  const basisProof = at === undefined && basisCount !== undefined && repair.result === "pass" && repair.receipt.reviewed !== head
-    ? proofOf(database, basisCount, rounds) : undefined;
   return { ...asked,
-    ...(proof !== undefined && { proof }), ...(basisProof !== undefined && { basisProof }),
+    ...mergeProofs(database, headReading.count, basisCount, head, rounds, at),
     round: mergeDisplayRound(reading.ownBranch, head, headReading, stored.runs),
     headCount: { ...headReading.count, missing: [...headReading.count.missing], openHolds: [...headReading.count.openHolds],
       ...(headReading.count.fullMissing !== undefined && { fullMissing: [...headReading.count.fullMissing] }),

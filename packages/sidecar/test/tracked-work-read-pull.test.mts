@@ -166,6 +166,9 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   };
   const rulesets = () => options.plan === "paid" ? Response.json([])
     : Response.json({ message: options.plan === "free" ? "Upgrade to GitHub Pro or make this repository public to enable this feature." : "Forbidden" }, { status: 403 });
+  const { conclusion } = options;
+  const checkNodes = conclusion === undefined ? [{ __typename: "StatusContext", context: REQUIRED.name, state: "SUCCESS" }]
+    : [{ __typename: "CheckRun", name: REQUIRED.name, databaseId: 47, status: "COMPLETED", conclusion }];
   const github = new GitHubMergeReader({ now, refreshIntervalMs: 120_000,
     access: async () => {
       if (++accesses === 2 && options.holdAccess) {
@@ -201,9 +204,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
         assert.equal(variables.head, currentHead);
         const list = options.mergeable ?? ["MERGEABLE"];
         const state = options.conflictAfterVerification && heads > 1 ? "CONFLICTING" : list[Math.min(mergeableReads++, list.length - 1)]!;
-        const contexts = { totalCount: 1, pageInfo: { hasNextPage: false },
-          nodes: options.conclusion === undefined ? [{ __typename: "StatusContext", context: REQUIRED.name, state: "SUCCESS" }]
-            : [{ __typename: "CheckRun", name: REQUIRED.name, databaseId: 47, status: "COMPLETED", conclusion: options.conclusion }] };
+        const contexts = { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: checkNodes };
         repository = { pullRequest: { headRefOid: currentHead, baseRefName: currentBranch, mergeable: state, isMergeQueueEnabled: options.inQueue ?? false, isInMergeQueue: options.inQueue ?? false,
           potentialMergeCommit: null }, object: { oid: currentHead, statusCheckRollup: { contexts } } };
       }
