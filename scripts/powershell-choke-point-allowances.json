@@ -306,6 +306,14 @@
       "arguments": "launch",
       "reason": "runCorpusRestoreCommand: a parameter reaches putCorpusInPlace"
     },
+    "packages/cli/src/gateway-move-prepare.ts#prepareGatewayMachine": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "prepareGatewayMachine: a parameter reaches checkMachine"
+    },
     "packages/cli/src/gateway-move-prepare.ts#serveGatewayPrepare": {
       "value": [
         ""
@@ -3579,8 +3587,8 @@
       "reason": "createWindowsConfigWriteOperations in writes"
     },
     "packages/cli/src/gateway-move-prepare.ts": {
-      "count": 2,
-      "reason": "transfer in serveGatewayPrepare; transferGatewayMachine in transfer"
+      "count": 5,
+      "reason": "checkMachine in prepareGatewayMachine; createWindowsConfigWriteOperations in recover; prepareGatewayMachine in serveGatewayPrepare; transfer in serveGatewayPrepare; transferGatewayMachine in transfer"
     },
     "packages/cli/src/gateway-move-transfer-step.ts": {
       "count": 2,

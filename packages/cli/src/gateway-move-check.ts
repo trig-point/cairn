@@ -40,6 +40,7 @@ type ProbeContainer = Pick<GatewayMoveContainer, "kind" | "id" | "imageBytes" | 
   { ports: readonly { hostPort: number }[]; plan: Pick<GatewayMoveContainer["plan"], "name" | "volume"> };
 
 export type CheckNewMachineInputs = Readonly<{
+  recover?: () => Promise<void>;
   source: { engineId: string; containers: readonly ProbeContainer[] };
   environment: NodeJS.ProcessEnv;
   adapter: ModelGatewayDockerAdapter;
@@ -59,7 +60,10 @@ export type CheckNewMachineInputs = Readonly<{
 export async function checkNewMachine(inputs: CheckNewMachineInputs): Promise<GatewayMoveCheck> {
   const found: Found = { refusals: [], leftovers: [], requiredBytes: inputs.source.containers
     .reduce((sum, container) => sum + container.imageBytes + 2 * container.volumeBytes, GATEWAY_MOVE_HEADROOM_BYTES) };
-  try { await withGatewayCheckHelpers(inputs.environment, inputs.adapter, found.refusals, helpers => checkInto(inputs, found, helpers)); }
+  try { await withGatewayCheckHelpers(inputs.environment, inputs.adapter, found.refusals, async helpers => {
+    await inputs.recover?.();
+    await checkInto(inputs, found, helpers);
+  }); }
   catch (error) { found.refusals.push(failedStep("The check of the new machine", error, inputs.signal)); }
   noteStop("The check of the new machine", inputs.signal, found.refusals);
   return found;

@@ -140,6 +140,7 @@ async function followGatewayStep(machine: string, { action, request }: GatewaySt
   const first = gatewayStepRequestSchema.parse({ ...request, attempt: 1 });
   if (first.receiverKey === undefined) delete first.receiverKey;
   if (first.sourceProbe === undefined) delete first.sourceProbe;
+  if (first.approvedImageId === undefined) delete first.approvedImageId;
   const saved = await readHostGatewaySteps(environment);
   const steps = saved === undefined ? [] : saved.steps.filter(step => step.request.runStartedAt === request.runStartedAt && step.request.number === request.number);
   const participant = steps.filter(step => step.machine === machine);

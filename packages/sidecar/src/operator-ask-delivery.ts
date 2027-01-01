@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { fleetParentRefFromWire, normalizeRepositoryKey, resolveFleetParentRef, stableAgentRef, type AgentStateMessage } from "@cairn/contract";
 import { hasEmptyPromptRecognizer } from "./answer/index.ts";
 import type { FeedConsumer } from "./feed/index.ts";
+import type { harnessSuccessors } from "./harness-successors.ts";
 import type { SessionInputHandler } from "./input/index.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
 import type { AskDelivery, AskTarget, DeliveryResult, DirectorDesignation } from "./operator-asks.ts";
@@ -39,7 +40,19 @@ function bindTarget(feed: AskFeed, nodeId: string, agent: AgentStateMessage): As
   const location = feed.locateSession(nodeId, agent.sessionId);
   if (location?.paneId !== agent.paneId) return undefined;
   return { paneId: agent.paneId, sessionId: agent.sessionId, occurrenceId: location.occurrenceId,
-    name: agentName(agent), agentId: agent.agentId, cairnAgentId: boundAgentId(agent) };
+    name: agentName(agent), agentId: agent.agentId, cairnAgentId: boundAgentId(agent), agentKind: agent.agentKind };
+}
+
+function imageRetryTarget(feed: AskFeed, machine: string, recipient: AskTarget, director: boolean):
+  { target: AskTarget } | { refusal: DeliveryResult } {
+  if (feed.rosterGenerationFor(machine) === undefined) return { refusal: unavailableTarget(feed, machine, director) };
+  if (recipient.cairnAgentId === undefined || activeTarget(feed, machine, recipient, recipient.occurrenceId) !== undefined) return { target: recipient };
+  const matches = feed.getRoster({ completedOnly: true }).filter(({ nodeId, message }) => nodeId === machine && boundAgentId(message) === recipient.cairnAgentId);
+  const match = matches.length === 1 ? matches[0]?.message : undefined;
+  if (match === undefined) return { target: recipient };
+  if (match.sessionId !== recipient.sessionId) return { refusal: { delivery: "not-delivered",
+    deliveryReason: director ? "Director conversation changed" : "Asking conversation changed", retryableDelivery: false } };
+  return { target: bindTarget(feed, machine, match) ?? recipient };
 }
 
 type DirectorCandidate = ReturnType<AskDelivery["directorCandidates"]>[number];
@@ -133,8 +146,19 @@ export function askAnswerDelivery(
   currentOwner: (nodeId: string) => string | undefined,
   onError: AskDelivery["onError"],
   directedCrews: () => readonly string[],
+  switches?: Pick<ReturnType<typeof harnessSuccessors>, "successor" | "pending">,
 ): AskDelivery {
   const copiesCrew = (crew: string) => directedCrews().includes(crew);
+  const refOf = (nodeId: string, target: AskTarget | undefined) => target === undefined ? undefined
+    : stableAgentRef({ ...target, nodeId, cairnAgentIdStatus: "bound" });
+  const lookup = (node: string, target: AskTarget) => refOf(node, target) ?? { kind: "legacy-session" as const, node, value: target.sessionId };
+  const follows = (node: string, target: AskTarget | undefined) => target === undefined ? undefined : switches?.successor(lookup(node, target));
+  const identity = (node: string, target: AskTarget | undefined) => {
+    const ref = follows(node, target)?.ref ?? refOf(node, target);
+    return ref === undefined ? undefined : JSON.stringify([ref.node, ref.kind, ref.value]);
+  };
+  const sameAfterSwitch = (node: string, target: AskTarget | undefined, otherNode: string, other: AskTarget | undefined) =>
+    (follows(node, target) !== undefined || follows(otherNode, other) !== undefined) && identity(node, target) === identity(otherNode, other);
   async function attempt(
     ask: Parameters<AskDelivery["send"]>[0], target: ActiveTarget, lifetime: AbortSignal, current: () => boolean,
     saveRetryState: Parameters<AskDelivery["send"]>[3], onLateDelivery: (result: DeliveryResult) => void,
@@ -186,7 +210,8 @@ export function askAnswerDelivery(
         sender: { kind: "operator", via: "ask" },
         beforeDispatch: () => {
           // A crash after dispatch must leave the write unconfirmed.
-          if (!saveRetryState("unconfirmed")) throw new Error("Ask delivery attempt changed");
+          const destinationKey = identity(nodeId, ask.recipientTarget) ?? JSON.stringify([nodeId, sessionId]);
+          if (!saveRetryState("unconfirmed", destinationKey)) throw new Error("Ask delivery attempt changed or destination already used");
           mayHaveTyped = true;
         },
       });
@@ -217,7 +242,17 @@ export function askAnswerDelivery(
   return {
     onError,
     copiesCrew,
-    plan: (ask, designation) => planAnswer(feed, ask, designation, copiesCrew(ask.crew)),
+    plan(ask, designation) {
+      const director = designation === null ? undefined : switches?.successor(designation.ref);
+      const plan = planAnswer(feed, ask, director === undefined || designation === null ? designation : { ...designation, ref: director.ref }, copiesCrew(ask.crew));
+      const copy = plan.directorDelivery;
+      const sameRecipient = copy?.machine !== undefined && sameAfterSwitch(ask.machine, ask.target, copy.machine, copy.target);
+      if (copy !== undefined && copy.target === undefined && designation !== null && switches?.pending(designation.ref) === true) {
+        plan.directorDelivery = { ...copy, retryableDelivery: true, pendingDesignation: designation };
+      }
+      return { ...plan, ...(follows(ask.machine, ask.target) === undefined ? {} : { target: ask.target, delivery: "sending",
+        deliveryReason: undefined, retryableDelivery: undefined }), ...(sameRecipient ? { directorDelivery: undefined } : {}) };
+    },
     directorState: designation => directorStatus(feed, designation).state,
     directorCandidates() {
       const roster = directorRoster(feed);
@@ -238,31 +273,41 @@ export function askAnswerDelivery(
       return bound && { target: bound, githubRepo: checkedRepository(target.githubRepo) };
     },
     async send(ask, lifetime, manualRetry, saveRetryState, onLateDelivery, rebind) {
-      const { recipientMachine: machine, recipientTarget: recipient, director } = ask;
+      const { recipientMachine, recipientTarget: recipient, director } = ask;
+      const followed = follows(recipientMachine, recipient);
+      const machine = followed?.ref.node ?? recipientMachine;
       let effective = recipient;
-      const unavailable = () => unavailableTarget(feed, machine, director, effective.occurrenceId, lifetime);
+      if (followed !== undefined) {
+        const agent = resolveFleetParentRef(directorRoster(feed), fleetParentRefFromWire(followed.ref));
+        const resolved = agent === undefined ? undefined : bindTarget(feed, machine, agent);
+        if (resolved === undefined) return unavailableTarget(feed, machine, director, undefined, lifetime);
+        effective = resolved;
+      }
+      const unavailable = () => unavailableTarget(feed, machine, director,
+        switches?.pending(lookup(recipientMachine, recipient)) === true ? undefined : effective.occurrenceId, lifetime);
       // A queued answer is authorized for the launch recorded when it was planned.
       const imageRetry = manualRetry && ask.attachments !== undefined;
-      if (imageRetry && feed.rosterGenerationFor(machine) === undefined) return unavailable();
-      if (imageRetry && recipient.cairnAgentId !== undefined && activeTarget(feed, machine, recipient, recipient.occurrenceId) === undefined) {
-        const matches = feed.getRoster({ completedOnly: true }).filter(({ nodeId, message }) =>
-          nodeId === machine && boundAgentId(message) === recipient.cairnAgentId);
-        const match = matches.length === 1 ? matches[0]?.message : undefined;
-        if (match !== undefined && match.sessionId !== recipient.sessionId) {
-          return { delivery: "not-delivered", deliveryReason: director ? "Director conversation changed" : "Asking conversation changed", retryableDelivery: false };
-        }
-        if (match !== undefined) effective = bindTarget(feed, machine, match) ?? recipient;
+      if (followed === undefined && imageRetry) {
+        const retry = imageRetryTarget(feed, machine, recipient, director);
+        if ("refusal" in retry) return lifetime.aborted ? { delivery: "not-delivered" } : retry.refusal;
+        effective = retry.target;
       }
       const original = effective.occurrenceId === undefined ? undefined : activeTarget(feed, machine, effective, effective.occurrenceId);
       if (original === undefined) return unavailable();
       if (!hasEmptyPromptRecognizer(original.agentKind)) {
         return { delivery: "not-delivered", deliveryReason: `Answer delivery is not supported for ${original.agentKind ?? "this agent"}` };
       }
-      const current = () => !lifetime.aborted
+      const recipientKey = identity(recipientMachine, recipient);
+      const sameAsPosting = () => director && sameAfterSwitch(recipientMachine, recipient, ask.machine, ask.target);
+      if (sameAsPosting()) return { delivery: "not-delivered", deliveryReason: "Same recipient as posting agent", retryableDelivery: false };
+      const current = () => !lifetime.aborted && identity(recipientMachine, recipient) === recipientKey && !sameAsPosting()
         && activeTarget(feed, machine, effective, original.occurrenceId)?.paneId === original.paneId && rebind(currentOwner(ask.machine));
       if (!current() || !saveRetryState("sending")) return settleGone({ delivery: "not-delivered" }, unavailable);
       // Typed at once, busy or idle: the agent holds a mid-turn message and reads it when its turn ends.
-      return settleGone(await attempt({ ...ask, recipientTarget: effective }, original, lifetime, current, saveRetryState, onLateDelivery), unavailable);
+      const result = await attempt({ ...ask, recipientMachine: machine, recipientTarget: effective }, original, lifetime, current, saveRetryState, onLateDelivery);
+      if (result.delivery === "not-delivered" && !lifetime.aborted && identity(recipientMachine, recipient) !== recipientKey
+        && saveRetryState("not-delivered")) return this.send(ask, lifetime, manualRetry, saveRetryState, onLateDelivery, rebind);
+      return settleGone(result, unavailable);
     },
   };
 }
