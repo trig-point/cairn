@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
 import test from "node:test";
 import type { AgentStateMessage, ClientMessage, ServerMessage, TranscriptPageMessage } from "@cairn/contract";
 import { isValidAgentName } from "@cairn/contract";
@@ -270,22 +271,25 @@ void test("Gemini waits for a known input reading and resends its initial brief 
 });
 
 void test("Gemini confirms a screen question before sending occurrence keys", SOCKET_TEST, async () => {
+  for (const reported of [undefined, "C:/reported/folder", ".cairn/setup-check"] as const) {
   const clock = new SteppedClock();
   let plane!: FakePlane;
   let firstSeen!: () => void;
   const first = new Promise<void>(resolve => { firstSeen = resolve; });
-  await withPlane({ output: "Do you trust the files in this folder?\n", onRequest: message => {
+  await withPlane({ output: "Do you trust the contents of this project?\n", onRequest: message => {
     if (message.type === "pane.recent.read" && message.requestId === "lane-start-screen") {
-      plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null,
-        questionId: null, state: "starting", sessionId: null, inputReady: false });
+      if (reported !== undefined) plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null,
+        questionId: null, state: "starting", sessionId: null, inputReady: true, cwd: reported });
       firstSeen();
     }
   } }, async world => {
   plane = world.plane;
-  const pending = checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, { ...world.runtime, promptStallClock: clock });
+  const pending = checkPlaneAgent({ ...INPUT, kind: "gemini", workingDirectory: ".cairn/setup-check" }, {}, { ...world.runtime, promptStallClock: clock });
   await Promise.race([first, pending.then(result => assert.fail(`First read was not reached: ${JSON.stringify(result)}`))]);
-  while (clock.callbacks.size === 0) await new Promise<void>(resolve => setImmediate(resolve));
-  clock.advance(2_000);
+  let completed = false;
+  void pending.then(() => { completed = true; });
+  while (!completed && clock.callbacks.size === 0) await new Promise<void>(resolve => setImmediate(resolve));
+  if (!completed) clock.advance(2_000);
   const result = await pending;
   assert.equal(result.ok, false);
   assert.equal(result.stage, "start");
@@ -293,8 +297,11 @@ void test("Gemini confirms a screen question before sending occurrence keys", SO
   assert.equal(plane.received.filter(message => message.type === "occurrence.keys").length, 0);
   assert.equal(markers(plane).length, 0);
   assert.equal(result.code, "folder-trust", result.reason);
-  assert.ok(result.reason?.includes("Start agy there once in C:/cairn and answer"), result.reason);
+  const folder = reported === "C:/reported/folder" ? ` in ${reported}` : "";
+  assert.ok(result.reason?.includes(`Start agy there once${folder} and answer`), result.reason);
+  if (folder === "") assert.ok(!result.reason?.includes(".cairn/setup-check"), result.reason);
 });
+  }
 });
 
 void test("cleanup kills and confirms departure when a Gemini session appears halfway", SOCKET_TEST, async () => {
@@ -1115,7 +1122,7 @@ void test("setup identifies a person-only question while the first prompt is una
   for (const [kind, screen, code, words] of [
     ["claude", "Make auto mode your default permission mode?", "claude-auto-default", "asks about auto mode"],
     ["codex", "Hooks need review", "hooks-review", "asks to review hooks"],
-    ["claude", "Do you trust the files in this folder?", "folder-trust", "asks to trust C:/cairn"],
+    ["claude", "Do you trust the files in this folder?", "folder-trust", "asks to trust its folder"],
     ["claude", "Detected a custom API key. Do you want to use this key?", "custom-api-key", "asks about an API key"],
     ["codex", "Sign in with ChatGPT", "codex-sign-in", "asks you to sign in"],
     ["claude", "Claude Code: Select login method", "claude-login", "asks you to sign in"],
@@ -1130,10 +1137,15 @@ void test("setup identifies a person-only question while the first prompt is una
     const brief = new Promise<void>(resolve => { briefSeen = resolve; });
     await withPlane({ output: screen, onRequest: message => {
       if (message.type === "session.prompt" && message.requestId === "lane-start-brief") briefSeen();
-    }, requestReplies: message => message.type === "session.prompt" && message.requestId === "lane-start-brief" ? [] : undefined }, async ({ plane, runtime }) => {
+    }, requestReplies: message => message.type === "agent.spawn" && kind === "codex" ? [
+      { type: "agent.spawned", requestId: message.requestId, nodeId: INPUT.machine, agentId: GONE.agentId, name: message.name,
+        sessionId: null, paneId: GONE.paneId, parentAgentId: null, occurrenceId: GONE.occurrenceId },
+      { ...GONE, type: "agent.state", name: message.name, sessionId: null, parentAgentId: null, questionId: null, state: "starting", inputReady: false },
+    ] : message.type === "session.prompt" && message.requestId === "lane-start-brief" ? [] : undefined }, async ({ plane, runtime }) => {
       const pending = checkPlaneAgent({ ...INPUT, kind }, {}, { ...runtime,
         signal: AbortSignal.any([deadline.signal, runtime.signal!]), promptStallClock: clock, openPlane: reads.open });
-      await Promise.race([brief, pending.then(result => assert.fail(`First prompt was not reached: ${JSON.stringify(result)}`))]);
+      if (kind === "codex") { while (clock.callbacks.size === 0) await new Promise<void>(resolve => setImmediate(resolve)); }
+      else await Promise.race([brief, pending.then(result => assert.fail(`First prompt was not reached: ${JSON.stringify(result)}`))]);
       for (let step = 0; step < 2; step += 1) {
         const observed = reads.next();
         clock.advance(2_000);
@@ -1144,8 +1156,7 @@ void test("setup identifies a person-only question while the first prompt is una
       const result = await pending;
       assert.equal(result.code, code, result.reason);
       assert.equal(result.fault, "outside", result.reason);
-      const folder = code === "folder-trust" ? ` in ${INPUT.workingDirectory}` : "";
-      assert.ok(result.reason?.includes(`${kind} on ${INPUT.machine} ${words}. Start ${kind} there once${folder} and answer, then run cairn setup check`), result.reason);
+      assert.ok(result.reason?.includes(`${kind} on ${INPUT.machine} ${words}. Start ${kind} there once and answer, then run cairn setup check`), result.reason);
       assert.equal(result.cleanup, "gone", result.cleanupReason);
       assert.equal(kills(plane).length, 1);
       assert.equal(markers(plane).length, 0);
@@ -1237,14 +1248,12 @@ void test("a single sessionless startup question does not stop setup", SOCKET_TE
   const first = new Promise<void>(resolve => { firstSeen = resolve; });
   await withPlane({ onRequest: message => {
     if (message.type === "pane.recent.read" && message.requestId === "lane-start-screen") {
-      plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null,
-        questionId: null, state: "starting", sessionId: null, inputReady: false });
       firstSeen();
     }
   }, requestReplies: message => {
     if (message.type !== "pane.recent.read" || !message.requestId.startsWith("lane-start-screen")) return undefined;
     return [{ type: "pane.recent", requestId: message.requestId, nodeId: message.nodeId, paneId: message.paneId,
-      text: message.requestId === "lane-start-screen" ? "Do you trust the files in this folder?" : "still starting",
+      text: message.requestId === "lane-start-screen" ? "Do you trust the contents of this project?" : "still starting",
       truncated: false, coverage: "complete" }];
   } }, async world => {
     plane = world.plane;
@@ -1256,6 +1265,15 @@ void test("a single sessionless startup question does not stop setup", SOCKET_TE
     assert.equal(result.ok, true, result.reason);
     assert.equal(result.cleanup, "gone", result.cleanupReason);
     assert.equal(plane.received.filter(message => message.type === "occurrence.keys").length, 1);
+  });
+});
+void test("a sessionless Codex input-ready reading suppresses old questions", SOCKET_TEST, async () => {
+  const clock = new SteppedClock(); const reads = observeStartupReads(); const stop = new AbortController();
+  await withPlane({ spawn: "at-prompt-starting", output: "Sign in with ChatGPT" }, async ({ runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, promptStallClock: clock, openPlane: reads.open, signal: AbortSignal.any([stop.signal, runtime.signal!]) });
+    while (clock.callbacks.size === 0) await new Promise<void>(resolve => setImmediate(resolve));
+    for (let step = 0; step < 2; step += 1) { const observed = reads.next(); clock.advance(2_000); await Promise.race([observed, pending.then(() => undefined)]); await new Promise<void>(resolve => setImmediate(resolve)); }
+    stop.abort(); assert.equal((await pending).code, "interrupted");
   });
 });
 
@@ -1295,7 +1313,7 @@ for (const [title, kind, fixture, readiness] of [
     let briefSeen!: () => void;
     const brief = new Promise<void>(resolve => { briefSeen = resolve; });
     const screen = fixture === "history" ? Array.from({ length: STARTUP_SCREEN_LINES }, () => "Starting").join("\n")
-      : readFileSync(new URL(`../../connector/test/fixtures/claude-input/${fixture}.txt`, import.meta.url), "utf8");
+      : stripVTControlCharacters(readFileSync(new URL(`../../connector/test/fixtures/claude-input/${fixture}.txt`, import.meta.url), "utf8"));
     let plane!: FakePlane;
     let markerSent = false;
     await withPlane({ output: `Make auto mode your default permission mode?\n${screen}`, onRequest: message => {
@@ -1363,19 +1381,15 @@ void test("setup stops watching once the first prompt is accepted", SOCKET_TEST,
 
 void test("sessionless startup confirmation waits between reads", SOCKET_TEST, async () => {
   const clock = new SteppedClock();
-  let plane!: FakePlane;
   let firstSeen!: () => void;
   let secondSeen = false;
   const first = new Promise<void>(resolve => { firstSeen = resolve; });
-  await withPlane({ output: "Do you trust the files in this folder?", onRequest: message => {
+  await withPlane({ output: "Do you trust the contents of this project?", onRequest: message => {
     if (message.type === "pane.recent.read" && message.requestId === "lane-start-screen") {
-      plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null,
-        questionId: null, state: "starting", sessionId: null, inputReady: false });
       firstSeen();
     }
     if (message.type === "pane.recent.read" && message.requestId === "lane-start-screen-confirm") secondSeen = true;
   } }, async world => {
-    plane = world.plane;
     const pending = checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, { ...world.runtime, promptStallClock: clock });
     await Promise.race([first, pending.then(result => assert.fail(`First read was not reached: ${JSON.stringify(result)}`))]);
     while (!secondSeen && clock.callbacks.size < 1) await new Promise<void>(resolve => setImmediate(resolve));
@@ -1408,19 +1422,78 @@ void test("sessionless setup does not overlap its screen read with the watcher",
   });
 });
 
-void test("a ready sessionless input is not a startup question", SOCKET_TEST, async () => {
-  for (const field of ["inputReady", "hasWorked"] as const) {
-    let plane!: FakePlane;
-    await withPlane({ output: "Do you trust the files in this folder?", onRequest: message => {
-      if (field === "hasWorked" && message.type === "pane.recent.read" && message.requestId === "lane-start-screen") {
-        plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null,
-          questionId: null, state: "starting", sessionId: null, inputReady: false, hasWorked: true });
-      }
-    } }, async world => {
-      plane = world.plane;
-      const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, world.runtime);
-      assert.equal(result.ok, true, `${field}: ${result.reason}`);
-      assert.equal(plane.received.filter(message => message.type === "occurrence.keys").length, 1);
-    });
+void test("sessionless startup waits for the watcher's in-flight read", SOCKET_TEST, async () => {
+  for (const limitRead of [false, true]) {
+  const clock = new SteppedClock();
+  const limit = new AbortController();
+  const stop = new AbortController();
+  const reads = observeStartupReads();
+  let plane!: FakePlane;
+  let watcherSeen!: () => void;
+  let guardSeen!: () => void;
+  let readId = "";
+  let readCount = 0;
+  let released = false;
+  let premature = false;
+  let allowReady = false;
+  let readySeen!: () => void;
+  const ready = new Promise<void>(resolve => { readySeen = resolve; });
+  const open: OpenPlaneConnection = async (endpoint, signal) => {
+    const connection = await reads.open(endpoint, signal);
+    return { ...connection, waitFor: (match, waitSignal, fromIndex) => connection.waitFor(message => {
+      if (message.type === "agent.state" && message.state === "starting" && message.inputReady === true && !allowReady) return undefined;
+      const result = match(message);
+      if (result !== undefined && message.type === "agent.state" && message.state === "starting" && message.inputReady === true) readySeen();
+      return result;
+    }, waitSignal, fromIndex) };
+  };
+  const watcher = new Promise<void>(resolve => { watcherSeen = resolve; });
+  const guard = new Promise<void>(resolve => { guardSeen = resolve; });
+  await withPlane({ spawn: "at-prompt-starting", onRequest: message => {
+    if (message.type === "pane.recent.read" && message.requestId.startsWith("setup-startup-screen-")) { readId = message.requestId; readCount += 1; if (readCount === 2) watcherSeen(); }
+    if (message.type === "pane.recent.read" && message.requestId === "lane-start-screen") { premature = !released; guardSeen(); }
+  }, requestReplies: message => {
+    if (message.type === "pane.recent.read" && message.requestId.startsWith("setup-startup-screen-")) return readCount === 1
+      ? [{ type: "pane.recent", requestId: message.requestId, nodeId: message.nodeId, paneId: message.paneId,
+        text: "Do you trust the contents of this project?", truncated: false, coverage: "complete" }] : [];
+    return undefined;
+  } }, async world => {
+    plane = world.plane;
+    const pending = checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, { ...world.runtime, promptStallClock: clock, openPlane: open,
+      signal: AbortSignal.any([stop.signal, world.runtime.signal!]), inputWaitSignal: () => limit.signal });
+    while (clock.callbacks.size === 0) await new Promise<void>(resolve => setImmediate(resolve));
+    const first = reads.next(); clock.advance(2_000); await first;
+    await new Promise<void>(resolve => setImmediate(resolve)); clock.advance(2_000);
+    await Promise.race([watcher, pending.then(result => assert.fail(`No watcher read: ${JSON.stringify(result)}`))]);
+    allowReady = true;
+    plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null,
+      questionId: null, state: "starting", sessionId: null, inputReady: true });
+    await Promise.race([ready, pending.then(result => assert.fail(`Ready state was not reached: ${JSON.stringify(result)}`))]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (limitRead) { limit.abort(); await new Promise<void>(resolve => setImmediate(resolve)); stop.abort();
+      const result = await pending; assert.match(result.reason ?? "", /Startup screen read timed out/u); assert.equal(result.cleanup, "gone"); return; }
+    if (clock.callbacks.size > 0) { clock.advance(2_000); await guard; }
+    released = true;
+    plane.broadcast({ type: "pane.recent", requestId: readId, nodeId: INPUT.machine, paneId: GONE.paneId,
+      text: "Do you trust the contents of this project?", truncated: false, coverage: "complete" });
+    let completed = false; void pending.then(() => { completed = true; });
+    if (!premature) { while (!completed && clock.callbacks.size === 0) await new Promise<void>(resolve => setImmediate(resolve)); if (!completed) clock.advance(2_000); }
+    const result = await pending;
+    assert.equal(premature, false);
+    assert.equal(result.ok, true, result.reason);
+  });
   }
+});
+
+void test("a sessionless agent that has worked is not at a startup question", SOCKET_TEST, async () => {
+  let plane!: FakePlane;
+  await withPlane({ output: "Do you trust the contents of this project?", onRequest: message => {
+    if (message.type === "pane.recent.read" && message.requestId === "lane-start-screen") plane.broadcast({ ...GONE, type: "agent.state",
+      name: planeAgentCheckName(NONCE), parentAgentId: null, questionId: null, state: "starting", sessionId: null, inputReady: true, hasWorked: true });
+  } }, async world => {
+    plane = world.plane;
+    const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, world.runtime);
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(plane.received.filter(message => message.type === "occurrence.keys").length, 1);
+  });
 });

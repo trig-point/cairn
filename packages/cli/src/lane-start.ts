@@ -4,7 +4,7 @@ import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { FENCE_CEILING_MILLISECONDS, FENCE_NOT_READY, retryAfterFenceRefusal } from "./fence-retry.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { constants as osConstants } from "node:os";
-import { win32 } from "node:path";
+import { posix, win32 } from "node:path";
 import { readLaneBrief, LaneBriefError } from "./lane-brief.ts";
 import { parseArgs, promisify } from "node:util";
 import { ConfigResolutionError, loadConfig, resolveDispatchRosterPath, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
@@ -93,7 +93,7 @@ export async function startSetupPlaneAgent(plane: PlaneConnection,
   try {
     await submitBrief(plane, input, spawned, "Reply with READY. Do not use tools.",
       AbortSignal.any([signal, watch.signal]), promptStallClock, inputWaitSignal, watch.stop, async waitSignal => {
-        await watch.pause();
+        await watch.pause(inputWaitSignal);
         try { await refuseStartupScreen(plane, input, spawned, waitSignal, inputWaitSignal, promptStallClock); }
         finally { watch.resume(); }
       });
@@ -103,11 +103,11 @@ export async function startSetupPlaneAgent(plane: PlaneConnection,
   } finally { watch.stop(); }
 }
 
-function setupQuestion(code: (typeof SPAWN_PERSON_GATE_REASONS)[number], folder: string): string {
+function setupQuestion(code: (typeof SPAWN_PERSON_GATE_REASONS)[number], folder: string | undefined): string {
   switch (code) {
     case "claude-auto-default": return "asks about auto mode";
     case "hooks-review": return "asks to review hooks";
-    case "folder-trust": return `asks to trust ${folder}`;
+    case "folder-trust": return `asks to trust ${folder ?? "its folder"}`;
     case "custom-api-key": return "asks about an API key";
     case "codex-sign-in":
     case "claude-login": return "asks you to sign in";
@@ -118,11 +118,18 @@ function setupQuestion(code: (typeof SPAWN_PERSON_GATE_REASONS)[number], folder:
 }
 
 function setupQuestionFailure(input: { machine: string; kind: SetupFinalAgent; workingDirectory: string },
-  person: (typeof SPAWN_PERSON_GATE_REASONS)[number]): SetupCheckFailure {
+  person: (typeof SPAWN_PERSON_GATE_REASONS)[number], folder: string | undefined): SetupCheckFailure {
   const program = input.kind === "gemini" ? "agy" : input.kind;
-  const folder = person === "folder-trust" ? ` in ${input.workingDirectory}` : "";
+  const folderAction = person === "folder-trust" && folder !== undefined ? ` in ${folder}` : "";
   return new SetupCheckFailure("outside", person,
-    `${input.kind} on ${input.machine} ${setupQuestion(person, input.workingDirectory)}. Start ${program} there once${folder} and answer, then run cairn setup check`);
+    `${input.kind} on ${input.machine} ${setupQuestion(person, folder)}. Start ${program} there once${folderAction} and answer, then run cairn setup check`);
+}
+
+function setupStartFolder(plane: PlaneConnection, target: SetupTarget): string | undefined {
+  const state = plane.history().findLast(message => message.type === "agent.state" && message.nodeId === target.nodeId
+    && message.occurrenceId === target.occurrenceId && message.cwd !== undefined);
+  const folder = state?.type === "agent.state" ? state.cwd : undefined;
+  return folder !== undefined && (posix.isAbsolute(folder) || win32.isAbsolute(folder)) ? folder : undefined;
 }
 
 function waitStartupInterval(clock: ToolClock, signal: AbortSignal): Promise<void> {
@@ -135,7 +142,7 @@ function waitStartupInterval(clock: ToolClock, signal: AbortSignal): Promise<voi
 }
 
 function watchSetupStartup(plane: PlaneConnection, input: { machine: string; kind: SetupFinalAgent; workingDirectory: string }, target: SetupTarget,
-  signal: AbortSignal, clock: ToolClock): { signal: AbortSignal; stop: () => void; pause: () => Promise<void>; resume: () => void } {
+  signal: AbortSignal, clock: ToolClock): { signal: AbortSignal; stop: () => void; pause: (limit: () => AbortSignal) => Promise<void>; resume: () => void } {
   const gate = new AbortController();
   const stopped = new AbortController();
   const active = AbortSignal.any([signal, stopped.signal, gate.signal]);
@@ -153,7 +160,7 @@ function watchSetupStartup(plane: PlaneConnection, input: { machine: string; kin
       const code = await readSetupStartupScreen(plane, input, target, requestId, active);
       const person = SPAWN_PERSON_GATE_REASONS.find(reason => reason === code);
       if (person !== undefined && person === previous && !active.aborted) {
-        gate.abort(setupQuestionFailure(input, person));
+        gate.abort(setupQuestionFailure(input, person, setupStartFolder(plane, target)));
       }
       previous = person;
     } catch (error: unknown) {
@@ -167,7 +174,17 @@ function watchSetupStartup(plane: PlaneConnection, input: { machine: string; kin
   };
   schedule();
   return { signal: gate.signal, stop: () => { stopped.abort(); if (timer !== undefined) clock.clear(timer); },
-    pause: async () => { paused = true; if (timer !== undefined) clock.clear(timer); if (pending !== undefined) { await pending; active.throwIfAborted(); await waitStartupInterval(clock, active); } },
+    pause: async limit => {
+      paused = true; previous = undefined; if (timer !== undefined) clock.clear(timer);
+      if (pending !== undefined) {
+        const wait = AbortSignal.any([active, limit()]);
+        let abort = (): void => undefined;
+        try { await Promise.race([pending, new Promise<never>((_resolve, reject) => { abort = () => { reject(active.aborted && active.reason instanceof Error ? active.reason : new Error("Startup screen read timed out")); }; wait.addEventListener("abort", abort, { once: true }); if (wait.aborted) abort(); })]); }
+        finally { wait.removeEventListener("abort", abort); }
+        active.throwIfAborted(); await waitStartupInterval(clock, active);
+      }
+      previous = undefined;
+    },
     resume: () => { paused = false; schedule(); } };
 }
 
@@ -179,9 +196,11 @@ function readSetupStartupScreen(plane: PlaneConnection, input: { machine: string
     if (message.type !== "pane.recent") return null;
     const screen = message.text.split("\n").slice(-STARTUP_SCREEN_LINES).join("\n");
     const state = plane.history().findLast(frame => frame.type === "agent.state" && frame.nodeId === input.machine && frame.occurrenceId === target.occurrenceId);
-    const ready = state?.type === "agent.state" && (state.inputReady === true || state.hasWorked === true);
+    const ready = state?.type === "agent.state" && (state.hasWorked === true || input.kind === "codex"
+      && (state.inputReady === true || state.state === "waiting" && state.sessionId !== null));
+    const inputLine = readAgentInputLine(input.kind, screen);
     const found = message.nodeId === input.machine && message.paneId === target.paneId && !ready
-      && isKnownStartupScreen(screen) && readAgentInputLine(input.kind, screen).state !== "empty"
+      && (isKnownStartupScreen(screen) || inputLine.state === "text") && inputLine.state !== "empty"
       ? startupClassifiers.find(classifier => classifier.matches(screen))?.code : undefined;
     message.text = "";
     return found ?? null;
@@ -212,7 +231,7 @@ async function refuseStartupScreen(
     const person = SPAWN_PERSON_GATE_REASONS.find(reason => reason === first);
     if (person !== undefined) await waitStartupInterval(clock, AbortSignal.any([signal, wait]));
     if (person !== undefined && await read("lane-start-screen-confirm") === person) {
-      throw setupQuestionFailure(command, person);
+      throw setupQuestionFailure(command, person, setupStartFolder(plane, target));
     }
   } catch (error: unknown) {
     if (!signal.aborted && wait.aborted) return;
