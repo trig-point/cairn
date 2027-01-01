@@ -2042,12 +2042,15 @@ void test("the registered task limits include both rollback passes with Herdr st
 });
 
 void test("rollback refreshes a saved Herdr baseline after a reboot before restore", async (context) => {
-  const { paths, digest, io, events, before } = savedRollbackBaseline(context, "new boot");
+  const { paths, digest, io, events, before, path } = savedRollbackBaseline(context, "new boot");
   assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
   const receipt = receiptOf(paths);
   assert.equal(receipt.outcome, "ROLLED-BACK", receipt.reason);
   assert.deepEqual(receipt.herdrRollbackEntry, { ...before, panes: [] });
   assert.ok(events.includes("host-state restore"));
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), {
+    baseline: { pid: before.pid, createdAt: before.createdAt, panes: [] }, baselineBootId: "new boot",
+  });
 });
 
 void test("rollback refreshes a saved Herdr baseline after a reboot and completed restore", async (context) => {
@@ -2079,6 +2082,77 @@ void test("rollback keeps the saved Herdr baseline when the boot is unreadable",
     assert.equal(events.includes("host-state restore"), false);
     assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), saved);
   }
+});
+
+async function restoredRollbackWithFault(context: Parameters<typeof scratch>[0], fault: "drift" | "Herdr read" | "boot read" | "startup record") {
+  const boot = fault === "boot read" ? new Error("boot read failed") : "same boot";
+  const { paths, digest, io, events, path, factsPath, before, saved } = savedRollbackBaseline(context, boot, true);
+  const facts = JSON.parse(readFileSync(factsPath, "utf8")) as Record<string, unknown>;
+  writeFileSync(factsPath, encode({ ...facts, held: true }));
+  if (fault === "startup record") writeFileSync(path, "{} invalid");
+  if (fault === "boot read") writeFileSync(path, encode({ ...saved, baseline: { ...before, panes: [] } }));
+  const shell = io.powershell;
+  io.powershell = (script, env, timeout) => {
+    if (fault === "Herdr read" && script.includes("CairnRunnerJobList")) return Promise.reject(new Error("Herdr job read failed"));
+    return shell(script, env, timeout);
+  };
+  assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+  const receipt = receiptOf(paths);
+  assert.ok(events.some((event) => event.startsWith("start ")));
+  assert.partialDeepStrictEqual(receipt.served, { served: rollback, health: "ok" });
+  assert.equal(receipt.outcome, "FAILED");
+  const reasons = { drift: /Herdr identity or panes changed/u, "Herdr read": /Herdr job read failed/u,
+    "boot read": /boot read failed/u, "startup record": /Rollback startup record/u };
+  assert.match(receipt.reason ?? "", reasons[fault]);
+}
+
+void test("restored rollback starts the old release before reporting Herdr drift", (context) => restoredRollbackWithFault(context, "drift"));
+void test("restored rollback starts the old release before reporting an unreadable Herdr", (context) => restoredRollbackWithFault(context, "Herdr read"));
+void test("restored rollback starts the old release before reporting an unreadable boot", (context) => restoredRollbackWithFault(context, "boot read"));
+void test("restored rollback starts the old release before reporting a damaged baseline record", (context) => restoredRollbackWithFault(context, "startup record"));
+
+void test("restored rollback starts the old release when the restored Herdr task will not stop", async (context) => {
+  const { paths, digest, io, events, backup } = savedRollbackBaseline(context, "same boot", true);
+  writeFileSync(join(backup, "restore-done.json"), encode({ step: "files", completedLines: [HERDR_WENT_BACK] }));
+  const shell = io.powershell;
+  io.powershell = (script, env, timeout) => env.CAIRN_RUNNER_STOP === "cairn.herdr"
+    ? Promise.reject(new Error("Herdr stop failed")) : shell(script, env, timeout);
+  assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+  const receipt = receiptOf(paths);
+  assert.ok(events.some((event) => event.startsWith("start ")));
+  assert.partialDeepStrictEqual(receipt.served, { served: rollback, health: "ok" });
+  assert.equal(receipt.outcome, "FAILED");
+  assert.match(receipt.reason ?? "", /Herdr stop failed/u);
+});
+
+void test("rollback binds the first saved baseline to the known boot if a fresh read fails", async (context) => {
+  const { paths, digest, io, backup, before, factsPath } = interruptedHerdrRollback(context, new Error("boot read failed"));
+  const facts = JSON.parse(readFileSync(factsPath, "utf8")) as Record<string, unknown>;
+  writeFileSync(factsPath, encode({ ...facts, herdrAfter: before }));
+  assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+  assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
+  assert.partialDeepStrictEqual(JSON.parse(readFileSync(join(backup, "rollback-start.json"), "utf8")) as unknown, {
+    baselineBootId: "same boot", baseline: { pid: before.pid, createdAt: before.createdAt, panes: [] },
+  });
+});
+
+void test("rollback reports unverified pane survival when the restore plan already says files", async (context) => {
+  const { paths, digest, io, backup, events } = savedRollbackBaseline(context, "new boot");
+  writeFileSync(join(backup, runner.RESTORE_PLAN_FILE), encode({ step: "files" }));
+  assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+  const receipt = receiptOf(paths);
+  assert.equal(receipt.outcome, "ROLLED-BACK", receipt.reason);
+  assert.match(receipt.herdrRollbackComparison ?? "", /after file restore.*pane survival was not verified/u);
+  assert.equal(events.filter((event) => event === "host-state restore").length, 1);
+});
+
+void test("rollback reports a failed saved Herdr baseline read", async (context) => {
+  const { paths, digest, io } = savedRollbackBaseline(context, "same boot");
+  const shell = io.powershell;
+  io.powershell = (script, env, timeout) => script.includes("CairnRunnerJobList")
+    ? Promise.reject(new Error("Herdr job read failed")) : shell(script, env, timeout);
+  assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+  assert.match(receiptOf(paths).reason ?? "", /Herdr job read failed/u);
 });
 
 function recoveringWhileHerdrStarts(context: Parameters<typeof scratch>[0], boot: "same boot" | "new boot", starts: boolean) {
@@ -5306,6 +5380,9 @@ void test("retry after file restoration preserves the original Herdr pane check"
     if (args[2] === "restore") writeFileSync(join(backup, "restore-done.json"), JSON.stringify({ step: "files", completedLines: ["Files restored"] }));
     return undefined;
   } });
+  const shell = fake.io.powershell;
+  fake.io.powershell = (script, env, timeout) => script.includes("$bootIdentity")
+    ? Promise.resolve({ bootIdentity: "same boot" }) : shell(script, env, timeout);
   await assert.rejects(rollBack(run, checked, "bin.js", releaseDir, backup, fake.io), /Herdr identity or panes changed/u);
   await assert.rejects(rollBack({ ...run, receipt: {} }, checked, "bin.js", releaseDir, backup, fake.io), /Herdr identity or panes changed/u);
   assert.equal(fake.events.filter((event) => event === "host-state restore").length, 1);
