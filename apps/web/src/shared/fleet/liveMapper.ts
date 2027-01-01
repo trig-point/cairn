@@ -212,6 +212,7 @@ export function mapAgentStateMessage(
     ...(message.nativeRows === undefined ? {} : { nativeRows: message.nativeRows }),
     ...(message.nativeColumns === undefined ? {} : { nativeColumns: message.nativeColumns }),
     ...(message.paneSize === undefined ? {} : { paneSize: message.paneSize }),
+    ...(message.compactPress === undefined ? {} : { compactPress: message.compactPress }),
     ...inputReadyField(message.inputReady),
     ...hasWorkedField(message.hasWorked),
     ...reviewPullRequestField(message.reviewPullRequest),

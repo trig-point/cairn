@@ -28,6 +28,7 @@ import {
   JOIN_ANSWER_CAPABILITY,
   JOIN_ANSWER_ROLE_CAPABILITY,
   GEMINI_KIND_CAPABILITY,
+  AGENT_COMPACT_CAPABILITY,
   RAIL_GROUPS_CAPABILITY,
   TRACKED_WORK_SLICES_CAPABILITY,
   LEASE_RENEW_CAPABILITY,
@@ -143,6 +144,7 @@ export type StartSidecarOptions = Readonly<{
   releaseRoot?: string;
   railGroupsHosted?: boolean;
   sessionCommandsHosted?: boolean;
+  compactHosted?: boolean;
   transportDropsHosted?: boolean;
   agentProfile?: AgentProfileRoutes;
   hostMove?: HostMoveRoute | undefined;
@@ -285,6 +287,7 @@ export async function startSidecar(
       operatorEmailMissing: operatorEmailMissing && accessEmail !== undefined && automationExpiresAt === undefined && setupHostCurrent === undefined,
       railGroupsHosted: options.railGroupsHosted === true,
       sessionCommandsHosted: options.sessionCommandsHosted === true,
+      compactHosted: options.compactHosted === true,
       transportDropsHosted: options.transportDropsHosted === true,
       browserSocket: localSignIn !== undefined || (accessConfigured && (accessEmail !== undefined || request.headers["sec-fetch-mode"] === "websocket")),
       inputOrigin: setupHostCurrent === undefined && operatorAccess !== undefined ? "operator" : "automation",
@@ -441,6 +444,7 @@ export type BrowserSocketOptions = Readonly<{
   browserSocket?: boolean;
   railGroupsHosted?: boolean;
   sessionCommandsHosted?: boolean;
+  compactHosted?: boolean;
   transportDropsHosted?: boolean;
   setupHostCurrent?: () => boolean;
   /** An owner this connection already proved, which overrides any resume token. */
@@ -495,6 +499,7 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
       if (isLiveOperator(options)
         && hello.capabilities.includes(LEASE_RENEW_CAPABILITY)) supported.push(LEASE_RENEW_CAPABILITY);
       if (options.sessionCommandsHosted === true && options.automationExpiresAt === undefined && isLiveOperator(options)) supported.push(SESSION_COMMAND_CAPABILITY);
+      if (options.compactHosted === true && options.automationExpiresAt === undefined && isLiveOperator(options)) supported.push(AGENT_COMPACT_CAPABILITY);
       if (options.transportDropsHosted === true && canReportTransportDrop(options)
         && hello.capabilities.includes(TRANSPORT_DROP_CAPABILITY)) supported.push(TRANSPORT_DROP_CAPABILITY);
       if (options.railGroupsHosted === true && isLiveOperator(options)) supported.push(RAIL_GROUPS_CAPABILITY);
