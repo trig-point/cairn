@@ -502,7 +502,7 @@ void test("uninstall names the endpoints in the preview and before removal, only
   const record = (name: string, created = true) => ({ publicCaPath: "/unused", resources: [{ kind: "volume" as const, name, created }] });
   const stored = JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "local" }] } });
   const named = "Any Grok account is deleted too. Endpoints and their keys are deleted too: local.";
-  const mentions = (lines: readonly string[]) => lines.filter((line) => line.includes("ndpoints"));
+  const mentions = (lines: readonly string[]) => lines.filter((line) => line.includes("Grok account") || line.includes("ndpoints"));
   const present = gemini("cliproxyapi-data", stored);
   assert.deepEqual(mentions(await previewGateway(record("cliproxyapi-data"), present)), [named]);
   const printed: string[] = [];
@@ -511,7 +511,7 @@ void test("uninstall names the endpoints in the preview and before removal, only
   for (const [gateway, adapter, expected] of [
     [record("cliproxyapi-data", false), present, []], [record("codex-lb-data"), present, []],
     [record("cliproxyapi-data"), gemini("", stored), []], [record("cliproxyapi-data"), gemini("cliproxyapi-data", "{}"), ["Any Grok account, endpoints and paid OpenAI keys are deleted too."]],
-    [record("cliproxyapi-data"), gemini("cliproxyapi-data", JSON.stringify({ "api-keys": {} })), []],
+    [record("cliproxyapi-data"), gemini("cliproxyapi-data", JSON.stringify({ "api-keys": {} })), ["Any Grok account is deleted too."]],
     [record("cliproxyapi-data"), gemini("cliproxyapi-data", stored, 1), ["Any Grok account, endpoints and paid OpenAI keys are deleted too."]],
   ] as const) assert.deepEqual(mentions(await previewGateway(gateway, adapter)), expected);
 });

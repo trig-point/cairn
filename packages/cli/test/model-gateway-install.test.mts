@@ -18,6 +18,7 @@ import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-
 import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import { resolveGatewayMoveStatePath, saveGatewayMoveState } from "../src/gateway-move-state.ts";
 import { runModelGatewayStopCommand, stopRun, type GatewayStopContext } from "../src/model-gateway-stop.ts";
+import { runGrokClaimCommand } from "../src/cliproxy-endpoint-command.ts";
 import { releaseGateways, removeHeldGateways, stopGatewaysForMove, type HeldGateway } from "../src/model-gateway-move-stop.ts";
 import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
 import { validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
@@ -3463,6 +3464,17 @@ void test("setup's check reads the Gemini container itself", async () => withTem
   await writeInstallRecord(recordPath, finished);
   docker.containers.get("cliproxyapi")!.running = false;
   assert.deepEqual(await inspect(), { state: "absent" });
+}));
+
+void test("Grok claim names a stopped balancer without exposing the install record", async () => withTemporaryDirectory(async directory => {
+  const environment = { HOME: directory, XDG_STATE_HOME: directory };
+  const { adapter, docker, saved } = await geminiGateway(directory);
+  const { recordPath } = resolveHostInstallPaths(environment, "");
+  await writeInstallRecord(recordPath, await saved());
+  docker.containers.get("cliproxyapi")!.running = false;
+  const lines: string[] = [];
+  assert.equal(await runGrokClaimCommand(["claim"], { environment, adapter, print: line => lines.push(line) }), 1);
+  assert.deepEqual(lines, ["The Gemini balancer is stopped."]);
 }));
 
 /** What the install's own admission probe reads from a composed host whose fleet names these kinds. */

@@ -8865,8 +8865,29 @@ void test("the old gateway machine refuses every change by its own record, howev
   await ask("balancer.accounts", { balancer: "codex", op: "list" });
   assert.deepEqual(reached, ["store", "list"]);
   moving = false;
+  assert.partialDeepStrictEqual(await ask("balancer.providerKeys", { balancer: "codex", op: "add", name: "grok", key: "sk-made-up-test-key" }),
+    { outcome: "ok", result: { status: "unavailable", reason: "name-taken" } });
   await ask("balancer.accounts", { balancer: "codex", op: "remove", handle });
   assert.deepEqual(reached, ["store", "list", "write"]);
+});
+
+void test("Grok removal waits for a new request while a claim is in flight", async (context) => {
+  const done = { status: "done" } as const;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<typeof done>();
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: {
+    grok: { open: () => Promise.resolve({
+      list: () => Promise.resolve(done), remove: () => Promise.resolve(done),
+      claim: () => { entered.resolve(); return release.promise; },
+    }) },
+  } } });
+  world.executor.receive(actionRequest("balancer.accounts", { balancer: "gemini", op: "claim-grok" }, "claim"), world.link);
+  await entered.promise;
+  try {
+    const reply = await asking(world, context.signal)("balancer.accounts", { balancer: "gemini", op: "remove", account: "grok", handle: "a".repeat(43) });
+    assert.partialDeepStrictEqual(reply, { outcome: "ok", result: { status: "unavailable", reason: "busy" } });
+  } finally { release.resolve(done); }
+  await until(() => replies(world.link).length === 2, context.signal);
 });
 
 void test("a lane copy goes only from a folder no terminal stands in, and a Codex copy needs its trust entry", async () => {

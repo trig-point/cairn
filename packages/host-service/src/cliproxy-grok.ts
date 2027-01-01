@@ -48,7 +48,7 @@ export function createCliproxyGrok(manage: CliproxyManagement) {
     const subject = typeof file.sub === "string" ? file.sub.trim() : "";
     if (subject === "") return { kind: "missing-identity" };
     const handle = createHash("sha256").update(`${PROVIDER}\0${subject}`).digest("base64url");
-    const active = row!.status === "active" && row!.disabled !== true && row!.unavailable !== true;
+    const active = (row!.status === "active" || row!.status === "refreshing") && row!.disabled !== true && row!.unavailable !== true;
     const claimed = Object.entries(FIELDS).every(([key, value]) => file[key] === value);
     return { kind: "account", account: { name, handle, active, claimed } };
   }
@@ -96,13 +96,16 @@ export function createCliproxyGrok(manage: CliproxyManagement) {
         if (!active) return grokUnavailable("grok-inactive");
         if (claimed) return done(handle);
         sent = true;
-        await manage({ method: "PATCH", path: "/credentials/fields", body: { name, ...FIELDS } }, signal)
-          .catch((error: unknown) => cliproxyReadFailure(error));
+        const reply = await manage({ method: "PATCH", path: "/credentials/fields", body: { name, ...FIELDS } }, signal)
+          .catch((error: unknown) => ({ status: undefined, failure: cliproxyReadFailure(error) }));
+        if (reply.status === 400 || reply.status === 403) return unavailable("write-refused");
         const after = await inventory(signal);
         return after.kind === "account" && after.account.name === name && after.account.handle === handle
           && after.account.active && after.account.claimed && await guards(signal) === undefined ? done(handle) : unconfirmed;
       } catch (error) {
-        if (error instanceof CliproxyEndpointRefusal && !sent) return grokUnavailable("grok-guards-unconfirmed");
+        if (error instanceof CliproxyEndpointRefusal && !sent) {
+          return error.problem === "writeRefused" ? unavailable("write-refused") : grokUnavailable("grok-guards-unconfirmed");
+        }
         const failure = refused(error);
         return sent ? unconfirmed : failure;
       }
@@ -117,7 +120,9 @@ export function createCliproxyGrok(manage: CliproxyManagement) {
         if (before.account.handle !== handle) return unavailable("unknown-account");
         const path = `${CLIPROXY_CREDENTIALS_PATH}?${new URLSearchParams({ name: before.account.name })}` as const;
         sent = true;
-        await manage({ method: "DELETE", path }, signal).catch((error: unknown) => cliproxyReadFailure(error));
+        const reply = await manage({ method: "DELETE", path }, signal)
+          .catch((error: unknown) => ({ status: undefined, failure: cliproxyReadFailure(error) }));
+        if (reply.status === 400 || reply.status === 403) return unavailable("write-refused");
         return (await rows(signal)).length === 0 ? { status: "done" } : unconfirmed;
       } catch (error) {
         const failure = refused(error);

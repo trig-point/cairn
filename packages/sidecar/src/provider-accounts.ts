@@ -78,12 +78,13 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
 export function createOperatorPostHandler<
   Request extends Readonly<{ balancer: string; op: string }>, Result extends Readonly<{ status: string; reason?: string }>,
 >(
-  config: CairnConfig["sidecar"], { path, schema, label, dispatch, poll, guardedAction }: Readonly<{
+  config: CairnConfig["sidecar"], { path, schema, label, dispatch, poll, guardedAction, requirePersonCheck }: Readonly<{
     path: string;
     schema: Readonly<{ safeParse(value: unknown): { success: true; data: Request } | { success: false } }>;
     label: string;
     dispatch: (request: Request, live: () => boolean) => Promise<Result | undefined>;
     guardedAction?: (request: Request) => string | undefined;
+    requirePersonCheck?: (request: Request) => boolean;
     /** An operation the page repeats every few seconds, so of its requests only an end is logged. */
     poll?: Readonly<{ op: Request["op"]; ended: (result: Result) => boolean }>;
   }>, verifier: AccessAssertionVerifier | undefined, onDiagnostic: (message: string) => void,
@@ -92,6 +93,7 @@ export function createOperatorPostHandler<
   const diagnosticName = label.toLowerCase();
 
   async function dispatchGuarded(request: IncomingMessage, input: Request, live: () => boolean) {
+    if (requirePersonCheck?.(input) === true && !personCheckEnabled(verifier)) return { refusal: PERSON_CHECK_REFUSED };
     const action = personCheckEnabled(verifier) ? guardedAction?.(input) : undefined;
     if (action === undefined) return { result: await dispatch(input, live) };
     const header = request.headers[PERSON_CHECK_PROOF_HEADER];
@@ -157,6 +159,7 @@ export function createProviderAccountsHandler(
     path: PROVIDER_ACCOUNTS_PATH, schema: providerAccountsRequestSchema.refine((request) => request.op !== "usage" && request.op !== "muse-usage"),
     label: "Provider accounts", dispatch,
     guardedAction: request => request.op === "claim-grok" ? SAVE_PROVIDER_KEY : undefined,
+    requirePersonCheck: request => request.op === "claim-grok",
     poll: { op: "sign-in-status", ended: providerSignInEnded },
   }, verifier, onDiagnostic);
 }

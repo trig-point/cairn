@@ -1,11 +1,12 @@
 import type { ReadStream } from "node:tty";
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
+import { readGatewayMoveRefusal, readGatewayWritesPaused } from "@cairn/contract/host-record";
 import type { ProviderAccountsResult } from "@cairn/contract";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { CliproxyEndpointRefusal, createCliproxyEndpoints, validateCliproxyEndpoint,
   type CliproxyEndpoint, type CliproxyEndpointChange } from "@cairn/host-service/cliproxy-endpoints";
 import { openInstalledCliproxyManagement } from "@cairn/host-service/cliproxy-install";
+import { cliproxyReadFailure } from "@cairn/host-service/cliproxy-management";
 import { admissionClock } from "./admission-probe.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { cliproxyDiagnostic } from "./cliproxy-install.ts";
@@ -86,7 +87,9 @@ async function run(command: Command, context: Context): Promise<number> {
     if ("name" in command) validateCliproxyEndpoint(command);
     exitCode = await locked(command, context);
   } catch (error) {
-    context.print(command.action === "claim-grok" ? "Grok account claim failed." : problemLine(error));
+    const reason = cliproxyReadFailure(error);
+    context.print(command.action !== "claim-grok" ? problemLine(error) : error instanceof MemberHandoffPending ? error.message
+      : claimLine({ status: "unavailable", reason: reason === "container-stopped" ? reason : "read-failed" }));
   } finally {
     await emitCommandRun("cliproxy-endpoint-command.ts", started, exitCode, context.environment);
   }
@@ -110,7 +113,9 @@ async function locked(command: Command, context: Context): Promise<number> {
     if (command.action !== "list") {
       const refusal = await readGatewayMoveRefusal(context.environment);
       if (refusal !== undefined) {
-        context.print(refusal);
+        if (command.action === "claim-grok") {
+          context.print(await grokGatewayRefusal(context.environment));
+        } else context.print(refusal);
         return 1;
       }
     }
@@ -146,6 +151,11 @@ async function locked(command: Command, context: Context): Promise<number> {
   }
 }
 
+export async function grokGatewayRefusal(environment: ConfigEnvironment): Promise<string> {
+  return await readGatewayWritesPaused(environment) === true ? claimLine({ status: "unavailable", reason: "moving" })
+    : "Grok account claim is unavailable on this machine.";
+}
+
 function claimLine(result: ProviderAccountsResult): string {
   if (result.status === "done") return "Grok account claimed.";
   if (result.status === "grok-unavailable") {
@@ -158,7 +168,10 @@ function claimLine(result: ProviderAccountsResult): string {
   }
   if (result.status === "unavailable" && result.reason === "no-login") return "No Grok account found.";
   if (result.status === "unavailable" && result.reason === "duplicate-account") return "More than one Grok account found.";
-  return "Grok account claim not confirmed.";
+  if (result.status === "unavailable" && result.reason === "container-stopped") return "The Gemini balancer is stopped.";
+  if (result.status === "unavailable" && result.reason === "moving") return "The model gateway is moving.";
+  if (result.status === "unavailable" && result.reason === "write-refused") return "The balancer refused the Grok account claim.";
+  return result.status === "unconfirmed" ? "Grok account claim not confirmed." : "Could not read the Grok account.";
 }
 
 function printList(endpoints: readonly CliproxyEndpoint[], print: (line: string) => void): void {

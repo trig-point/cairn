@@ -41,7 +41,10 @@ export async function runModelGatewayCli(argumentList: readonly string[], signal
   const started = process.hrtime.bigint();
   const refusal = goesDuringMove(argumentList) ? undefined : await readGatewayMoveRefusal(environment);
   if (refusal !== undefined) {
-    warn(refusal);
+    if (argumentList[1] === "grok") {
+      const { grokGatewayRefusal } = await import("./cliproxy-endpoint-command.ts");
+      warn(await grokGatewayRefusal(environment));
+    } else warn(refusal);
     await emitCommandRun("model-gateway-cli.ts", started, 1, environment);
     return 1;
   }

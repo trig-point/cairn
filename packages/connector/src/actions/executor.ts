@@ -5,6 +5,8 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
+import { cliproxyReadFailure } from "@cairn/host-service/cliproxy-management";
+import { accountWriteGuard } from "../uplink/google-accounts.ts";
 import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
@@ -1423,6 +1425,7 @@ export class ActionExecutor {
   private readonly gatewaysMoving: ActionExecutorOptions["gatewaysMoving"];
   private readonly gatewaysClosed: ActionExecutorOptions["gatewaysClosed"];
   private readonly providerAccounts: BalancerAccounts | undefined;
+  private readonly grokWrite = accountWriteGuard();
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
   private readonly providerKeys: BalancerKeys | undefined;
   private readonly controlBufferedBytes: ActionControlBufferedBytes | undefined;
@@ -2225,7 +2228,8 @@ export class ActionExecutor {
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
     if (request.op === "claim-grok" || "account" in request) {
-      return await this.executeGrokAccounts(accounts.grok, request, signal);
+      const run = () => this.executeGrokAccounts(accounts.grok, request, signal);
+      return request.op === "list" ? await run() : await this.grokWrite(run);
     }
     const port = accounts[request.balancer];
     if (port === undefined) return { status: "unavailable", reason: "not-in-gateway" };
@@ -2256,13 +2260,15 @@ export class ActionExecutor {
     if (grok === undefined) return { status: "unavailable", reason: "not-in-gateway" };
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op !== "list" && await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
-    const store = await grok.open(signal).catch((error: unknown) => {
-      this.onDiagnostic(error instanceof Error ? "Grok account management failed." : "Grok account management failed without an error.");
-      return null;
-    });
-    if (store == null) return { status: "unavailable", reason: store === null ? "read-failed" : "not-in-gateway" };
-    if (request.op === "list") return await store.list(signal);
-    return request.op === "remove" ? await store.remove(request.handle, signal) : await store.claim(signal);
+    try {
+      const store = await grok.open(signal);
+      if (store === undefined) return { status: "unavailable", reason: "not-in-gateway" };
+      if (request.op === "list") return await store.list(signal);
+      return request.op === "remove" ? await store.remove(request.handle, signal) : await store.claim(signal);
+    } catch (error) {
+      const reason = cliproxyReadFailure(error);
+      return { status: "unavailable", reason: reason === "container-stopped" ? reason : "read-failed" };
+    }
   }
 
   private async executeBalancerEndpoints(
