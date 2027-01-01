@@ -58,7 +58,6 @@ void test("a sessionless Codex needs its empty prompt before input is ready", as
         assert.equal(observed.state, "starting");
         assert.equal(observed.sessionId, null);
         assert.equal(observed.inputReady, screen === promptScreen, `screen ${sequence}`);
-        assert.equal(harness.consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), sequence > 0 && screen !== promptScreen);
       }
       const readsBeforeDiscovery = harness.reader.requests.length;
       await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
@@ -359,10 +358,12 @@ void test("a backward wall-clock step cannot hide a newly ambiguous Gemini strip
       harness.source.emit(snapshot);
       await clock.flush();
       assert.equal(harness.reader.requestCountFor(PANE_ID), reads + 1);
-      assert.equal(latestAgentStateFrame(harness)?.unknownReason, "prompt-unrecognized");
+      assert.equal(latestAgentStateFrame(harness)?.state, "waiting");
       harness.source.emit(snapshot);
       await clock.flush();
       assert.equal(harness.reader.requestCountFor(PANE_ID), reads + 1);
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+      assert.equal(latestAgentStateFrame(harness)?.unknownReason, "prompt-unrecognized");
     } finally {
       harness.close();
     }

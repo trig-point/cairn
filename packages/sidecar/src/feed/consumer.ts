@@ -317,13 +317,13 @@ function readPromptOutcome(paneText: string, kind: SupportedAgentKind | undefine
   return recognizeEmptyPrompt(paneText, kind, gemini) ? EMPTY_PROMPT : PROMPT_UNRECOGNIZED;
 }
 
-function recordPromptOutcome(state: PaneQuestionState, outcome: ScreenReadOutcome | "unclear", now: number): void {
-  const badRead = outcome === PROMPT_UNRECOGNIZED || outcome === READ_FAILED;
-  if (!badRead) state.idleRead = outcome === "unclear" && state.idleRead !== undefined ? { kind: "unconfirmed" } : undefined;
+function recordPromptOutcome(state: PaneQuestionState, outcome: ScreenReadOutcome | "unclear", now: number, sessionId: string | undefined): void {
+  const badRead = outcome === PROMPT_UNRECOGNIZED || outcome === READ_FAILED || outcome === "unclear";
+  if (!badRead) state.idleRead = undefined;
   else if (state.idleRead?.kind === "holding" && state.idleRead.read === "pending") {
     state.idleRead = { ...state.idleRead, read: "missed" };
   } else if (state.idleRead !== undefined) state.idleRead = { kind: "unconfirmed" };
-  else if (state.readOutcome === EMPTY_PROMPT && isResting(state.status)) {
+  else if (sessionId !== undefined && state.readOutcome === EMPTY_PROMPT && isResting(state.status)) {
     state.idleRead = { kind: "holding", read: "missed", deadline: now + QUESTION_TRACKING_INTERVAL_MS };
   }
   state.readOutcome = outcome === "unclear" ? PROMPT_UNRECOGNIZED : outcome;
@@ -334,7 +334,7 @@ function isResting(status: DaemonAgentStatus): boolean {
 }
 
 function refusesUnconfirmedIdle(snapshot: RawAgentSnapshot, read: IdleRead | undefined): boolean {
-  return read !== undefined && (isResting(snapshot.agent_status) || usableSessionId(snapshot) === undefined);
+  return read !== undefined && isResting(snapshot.agent_status) && usableSessionId(snapshot) !== undefined;
 }
 
 /** What a completing read must still match before it may touch the tracker. */
@@ -2138,7 +2138,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (!state.waiting) {
       this.beginQuestionDiscovery(machine, state, readMode);
     } else if (repaintedWhileWaiting || statusChangedWhileWaiting) {
-      if (sessionlessCodex) this.resetStartupRead(state);
+      if (sessionlessCodex) state.readOutcome = NOT_READ;
       this.issueQuestionRead(machine, state);
     }
     this.rereadAfterDiscovery(machine, state);
@@ -2147,11 +2147,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       this.beginQuestionTracking(machine, state);
     }
     return this.currentReadOutcome(state);
-  }
-
-  private resetStartupRead(state: PaneQuestionState): void {
-    if (state.readOutcome === EMPTY_PROMPT) state.idleRead = { kind: "unconfirmed" };
-    state.readOutcome = NOT_READ;
   }
 
   private movedIdleRead(machine: MachineState, previous: InternalAgentRecord | undefined, snapshot: RawAgentSnapshot, agentId: string, occurrenceId: string): IdleRead | undefined {
@@ -2476,7 +2471,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       const idleDraft = outcome === PROMPT_UNRECOGNIZED && gemini !== undefined
         && (state.readOutcome === EMPTY_PROMPT || state.idleRead?.kind === "holding") && recognizeGeminiIdleDraft(gemini);
       const record = machine.agents.get(state.agentId);
-      recordPromptOutcome(state, idleDraft ? EMPTY_PROMPT : outcome, Date.parse(this.now()));
+      recordPromptOutcome(state, idleDraft ? EMPTY_PROMPT : outcome, Date.parse(this.now()), record?.sessionId);
       state.knownStartupScreen = this.matchesStartupScreen(state.readOutcome, record, paneText);
     } else {
       state.idleRead = undefined;
@@ -2494,7 +2489,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   }
 
   private handleFailedQuestionRead(machine: MachineState, state: PaneQuestionState): void {
-    recordPromptOutcome(state, READ_FAILED, Date.parse(this.now()));
+    recordPromptOutcome(state, READ_FAILED, Date.parse(this.now()), machine.agents.get(state.agentId)?.sessionId);
     if (state.timer === null && !state.readAgain) {
       this.questionState?.observer.loseContinuity(machine.source.nodeId, state.paneId);
     }

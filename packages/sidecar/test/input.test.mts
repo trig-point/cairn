@@ -933,7 +933,7 @@ for (const route of ["session.prompt", "occurrence.keys"] as const) {
   });
 }
 
-void test("an automated first prompt refuses unconfirmed starting input", async () => {
+void test("an automated first prompt reaches a sessionless agent after a bad read", async () => {
   const registry = createRegistry();
   const port = new FakePort();
   const occurrenceId = "occurrence-a";
@@ -947,6 +947,6 @@ void test("an automated first prompt refuses unconfirmed starting input", async 
   const response = await handler.deliverOccurrenceKeys({ type: "occurrence.keys", requestId: "send", nodeId: LEASE_KEY.nodeId,
     occurrenceId, agentId: "agent-a", epoch: claim.epoch, data: "do it\r" }, "desktop", undefined, undefined, undefined,
   "automation");
-  assert.partialDeepStrictEqual(response, { type: "error", code: "operator-session-required", message: "Agent input is being checked" });
-  assert.deepEqual([port.promptCalls, port.textCalls], [[], []]);
+  assert.equal(response.type, "keys.accepted");
+  assert.deepEqual(port.promptCalls, [{ nodeId: LEASE_KEY.nodeId, paneId: "pane-a", prompt: "do it" }]);
 });

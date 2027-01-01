@@ -193,7 +193,7 @@ export class ReportPrompts {
       return () => clearTimeout(timer);
     });
     this.unsubscribe = [options.leases.onLeaseEvent(() => this.wake()), options.feed.onRosterComplete(nodeId => {
-      this.followHeldReports(nodeId);
+      this.followQueuedReports(nodeId);
       this.wake();
     }), options.feed.subscribe(() => this.wake()),
       options.authority.onFenceAcknowledged(() => this.wake()), options.authority.onControlAdmitted(() => this.wake())];
@@ -424,11 +424,11 @@ export class ReportPrompts {
     });
   }
 
-  private followHeldReports(nodeId: string): void {
+  private followQueuedReports(nodeId: string): void {
     for (const queue of this.queues.values()) {
       for (const attempt of queue) {
         const { message } = attempt;
-        if (message.nodeId !== nodeId || attempt.record.held !== true || attempt.started || message.occurrenceId === undefined) continue;
+        if (message.nodeId !== nodeId || message.occurrenceId === undefined) continue;
         const occurrenceId = this.options.feed.occurrenceAfterReconnect(nodeId, message.occurrenceId);
         if (occurrenceId !== undefined && this.options.feed.locateOccurrence(nodeId, occurrenceId)?.sessionId === message.sessionId) {
           attempt.message = { ...message, occurrenceId };
@@ -518,6 +518,7 @@ export class ReportPrompts {
 
   private deliver(key: string, attempt: ReportAttempt, epoch: number, occurrenceId: string): void {
     attempt.started = true;
+    delete attempt.awaitingInputConfirmation;
     const message = { ...attempt.message, requestId: attempt.record.id, epoch, occurrenceId };
     const wanted = () => {
       if (attempt.record.status !== "queued" || attempt.notice?.wanted?.() !== false) return true;

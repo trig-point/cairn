@@ -510,7 +510,7 @@ void test("reports and notices refused during idle confirmation are retried once
     const outcomes: string[] = [];
     const replies: ServerMessage[] = [];
     reports.onReportAttempts({ queued: () => undefined, settled: (_id, outcome) => outcomes.push(outcome) });
-    if (delivery === "notice") reports.submitNotice(noticeTarget, noticeText, { settled: outcome => outcomes.push(outcome) });
+    if (delivery === "notice") reports.submitNotice(noticeTarget, noticeText, { written: () => undefined, settled: outcome => outcomes.push(outcome) });
     else reports.submit(reportMessage, { ...senderContext, send: reply => { replies.push(reply); } });
     await drainMicrotasks();
     held.push({ delivery, pane, payloads, outcomes, leases, clock, replies, before: [payloads.length, outcomes.length, leases.heldLeases().length] });
@@ -541,16 +541,16 @@ void test("held reports and notices follow two reconnects and send once in pane 
     const { reports, payloads, clock, reconnect } = noticeReportPath("", false, true, () => [], pane);
     const outcomes: string[] = [];
     reports.onReportAttempts({ queued: () => undefined, settled: (_id, outcome) => outcomes.push(outcome) });
-    const receipts = { settled: (outcome: string) => outcomes.push(outcome) };
+    const receipts = { written: () => undefined, settled: (outcome: string) => outcomes.push(outcome) };
     if (first === "notice") reports.submitNotice(noticeTarget, noticeText, receipts);
     else reports.submit(reportMessage, senderContext);
     await drainMicrotasks();
+    reports.submitNotice(noticeTarget, "Later notice", receipts);
     for (const occurrenceId of ["occurrence-b", "occurrence-c"]) {
       reconnect(occurrenceId);
       await drainMicrotasks();
     }
     pane.unconfirmed = false;
-    reports.submitNotice({ ...noticeTarget, occurrenceId: "occurrence-c" }, "Later notice", receipts);
     await drainMicrotasks();
     assert.deepEqual([payloads, outcomes], [[], []], first);
     clock.advance(OCCUPIED_LINE_RETRY_MS);
@@ -558,6 +558,29 @@ void test("held reports and notices follow two reconnects and send once in pane 
     assert.deepEqual(payloads, [first === "notice" ? { paneId: PANE_ID, text: noticeText } : sentReport, { paneId: PANE_ID, text: "Later notice" }], first);
     assert.deepEqual(outcomes, ["written", "written"], first);
   }
+});
+
+void test("a report in delivery takes its new occurrence when it must retry after reconnect", hang, async () => {
+  const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: false };
+  const startedRead = Promise.withResolvers<void>();
+  const finishRead = Promise.withResolvers<string>();
+  const { reports, payloads, clock, reconnect } = noticeReportPath("", false, true, () => [], {
+    ...pane, unconfirmed: () => pane.unconfirmed,
+    read: () => { startedRead.resolve(); return finishRead.promise; },
+  });
+  const outcomes: string[] = [];
+  reports.onReportAttempts({ queued: () => undefined, settled: (_id, outcome) => outcomes.push(outcome) });
+  reports.submit(reportMessage, senderContext);
+  await startedRead.promise;
+  reconnect("occurrence-b");
+  pane.unconfirmed = true;
+  finishRead.resolve(CLAUDE_EMPTY);
+  await drainMicrotasks();
+  assert.deepEqual([payloads, outcomes], [[], []]);
+  pane.unconfirmed = false;
+  clock.advance(OCCUPIED_LINE_RETRY_MS);
+  await drainMicrotasks();
+  assert.deepEqual([payloads, outcomes], [[sentReport], ["written"]]);
 });
 
 void test("a working turn permits prompts and reports even when its last idle read failed", hang, () => withFakeClock(async clock => {
