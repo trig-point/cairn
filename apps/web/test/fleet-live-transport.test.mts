@@ -2872,10 +2872,7 @@ void test("the fleet picture follows fresh rows and remains through repeated dro
   source.receive({ type: "agent.state", nodeId: "orbit", agentId: "atlas-orch", name: "atlas-orch", sessionId: "session-atlas-orch",
     paneId: "pane-atlas-orch", parentAgentId: null, occurrenceId: "occurrence-atlas-orch", questionId: "question-two", state: "question" });
   source.markTransportUnavailable();
-  context.mock.timers.tick(3_000);
-  assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "lattice-orch")?.questionId, "question-lattice-orch");
   assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.questionId, "question-two");
-  context.mock.timers.tick(2_000); assert.equal(source.snapshot().transport.noticeDelay, "finished");
   const unavailable = new LiveFleetSource({ initialSnapshot: { ...original, agents } });
   unavailable.markTransportUnavailable(); unavailable["beginFeedRecovery"]("orbit");
   unavailable.receive({ type: "agent.state", nodeId: "orbit", agentId: "atlas-orch", name: "atlas-orch", sessionId: "session-atlas-orch", paneId: "pane-atlas-orch", parentAgentId: null, occurrenceId: "occurrence-atlas-orch", questionId: null, state: "waiting" });

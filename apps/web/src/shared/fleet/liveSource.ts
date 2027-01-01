@@ -320,7 +320,7 @@ export class LiveFleetSource implements FleetSource {
       // Coming back from a lost connection is the host answering again.
       const update = currentTransport.state === "live" ? currentTransport.update : undefined;
       if (update === undefined) { this.cancelLate?.(); this.cancelLate = undefined; }
-      this.currentSnapshot = { ...this.currentSnapshot, transport: { state: "live", since: null, reason: null, ...(update === undefined ? {} : { update }), ...(this.heldPicture.size > 0 && currentTransport.noticeDelay !== undefined ? { noticeDelay: currentTransport.noticeDelay } : {}) } };
+      this.currentSnapshot = { ...this.currentSnapshot, transport: { state: "live", since: null, reason: null, ...(update === undefined ? {} : { update }), ...this.recoveryNotice(currentTransport) } };
       this.publish();
       return;
     }
@@ -330,7 +330,7 @@ export class LiveFleetSource implements FleetSource {
     if (dropUpdate) { this.cancelLate?.(); this.cancelLate = undefined; }
     const nextUpdate = dropUpdate ? undefined : currentTransport.update;
     if (currentTransport.state === state && currentTransport.since === since && currentTransport.reason === nextReason && currentTransport.update === nextUpdate) return;
-    const noticeDelay = this.updateDisplayForTransport(state, currentTransport, options?.picture);
+    const noticeFields = this.updateDisplayForTransport(state, currentTransport, options?.picture);
     this.currentSnapshot = {
       ...this.currentSnapshot,
       // A lost browser connection cannot establish that its last machine sample is still current.
@@ -342,25 +342,29 @@ export class LiveFleetSource implements FleetSource {
           ...(withdrawn.harness === undefined ? {} : { harness: { ...withdrawn.harness, freshness: "stale" } }),
         };
       }),
-      transport: { state, since, reason: nextReason, ...(nextUpdate === undefined ? {} : { update: nextUpdate }), ...(noticeDelay === undefined ? {} : { noticeDelay }) },
+      transport: { state, since, reason: nextReason, ...(nextUpdate === undefined ? {} : { update: nextUpdate }), ...noticeFields },
     };
     this.publish();
   }
 
-  private updateDisplayForTransport(state: FleetTransportState, currentTransport: FleetTransport, picture: FleetSnapshot | null | undefined): FleetTransport["noticeDelay"] {
+  private recoveryNotice(transport: FleetTransport): Partial<FleetTransport> {
+    return this.heldPicture.size > 0 && transport.noticeDelay !== undefined ? { noticeDelay: transport.noticeDelay } : {};
+  }
+
+  private updateDisplayForTransport(state: FleetTransportState, currentTransport: FleetTransport, picture: FleetSnapshot | null | undefined): Partial<FleetTransport> {
     if (state === "unauthenticated") {
       this.cancelTransportNotice?.();
       this.cancelTransportNotice = undefined;
       this.noticeDeadline = undefined;
       this.heldPicture.clear();
       this.browserReplay.clear();
-      return undefined;
+      return {};
     }
-    if (currentTransport.state !== "live") return currentTransport.noticeDelay;
+    if (currentTransport.state !== "live") return currentTransport.noticeDelay === undefined ? {} : { noticeDelay: currentTransport.noticeDelay };
     if (this.heldPicture.size === 0) this.noticeDeadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
     if (picture !== null) this.recordDisplayPicture(picture ?? this.snapshot());
     this.scheduleTransportNotice();
-    return this.noticeDeadline !== undefined && this.monotonicNow() >= this.noticeDeadline ? "finished" : "waiting";
+    return { noticeDelay: this.noticeDeadline !== undefined && this.monotonicNow() >= this.noticeDeadline ? "finished" : "waiting" };
   }
 
   private displayPicture(snapshot: FleetSnapshot): FleetPicture {
