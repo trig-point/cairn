@@ -5,6 +5,8 @@ import { aheadIn, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, resolvePr
 
 type StepCompletion = Readonly<{ summary: NonNullable<ProgramRun["summary"]>; report?: string }>;
 
+export class RemovalNeedsVerification extends Error {}
+
 /** One step of a run. A break can come at any moment, so each function must be safe to call again. */
 export type ProgramStep = Readonly<{
   name: string;
@@ -99,10 +101,17 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
     if (journal.recordAt !== undefined) throw new Error("The journal belongs to another recorded yes.");
     return save({ recordAt: at });
   };
-  // The machine ahead stays named until the step works: a later failure may only mean that nobody answered.
-  const mark = (index: number, state: ProgramRun["steps"][number]["state"], reason: string | null = null, error?: unknown): Pick<ProgramRun, "steps"> => ({
-    steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, ahead: state === "finished" || state === "undone" ? undefined : aheadIn(error) ?? step.ahead, at: step.state === state ? step.at : new Date().toISOString() } : step),
-  });
+  // A later failure may only mean that nobody answered, so keep earlier failures until the step works.
+  const mark = (index: number, state: ProgramRun["steps"][number]["state"], reason: string | null = null, error?: unknown): Pick<ProgramRun, "steps"> => {
+    const settled = state === "finished" || state === "undone";
+    const needsVerification = error instanceof RemovalNeedsVerification;
+    const ahead = aheadIn(needsVerification ? error.cause : error);
+    return { steps: journal.steps.map((step, position) => position === index ? {
+      ...step, state, reason, ahead: settled ? undefined : ahead ?? step.ahead,
+      removalNeedsVerification: state !== "begun" ? undefined : needsVerification ? true : step.removalNeedsVerification,
+      at: step.state === state ? step.at : new Date().toISOString(),
+    } : step) };
+  };
   const recordFailure = (index: number, state: "begun" | "undoing", error: unknown) => save(mark(index, state, text(error), error));
   const pastNoWayBack = () => steps.some(({ noWayBack }, index) => noWayBack === true && journal.steps[index]!.state === "finished");
 

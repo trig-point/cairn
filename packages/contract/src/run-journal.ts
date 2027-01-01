@@ -14,6 +14,7 @@ type JournalStep = {
   at: string | null;
   reason: string | null;
   ahead?: JournalAhead | undefined;
+  removalNeedsVerification?: true | undefined;
 };
 
 export type RunJournal = {
@@ -63,10 +64,12 @@ function isAhead(value: unknown): boolean {
 }
 
 function isStep(value: unknown): value is JournalStep {
-  return fields(value, ["name", "state", "at", "reason", "ahead"]) && isJournalName(value.name)
+  return fields(value, ["name", "state", "at", "reason", "ahead", "removalNeedsVerification"]) && isJournalName(value.name)
     && ["waiting", "begun", "finished", "undoing", "undone"].some(state => state === value.state)
     && (value.at === null || timestamp(value.at)) && reason(value.reason)
-    && (value.ahead === undefined || isAhead(value.ahead));
+    && (value.ahead === undefined || isAhead(value.ahead))
+    && (value.removalNeedsVerification === undefined
+      || (value.name === "remove-source" && value.state === "begun" && value.removalNeedsVerification === true));
 }
 
 function isHandoffAgent(value: unknown): boolean {

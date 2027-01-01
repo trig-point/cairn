@@ -289,6 +289,14 @@ void test("a move journal keeps the record timestamp and rejects a malformed one
   const path = resolveProgramRunPath(opened.run, environment);
   await writeFile(path, JSON.stringify({ ...ended, recordAt: "invalid" }));
   assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path });
+  const blockedRemoval = { name: "remove-source", state: "begun", at: START, reason: "Removal refused.", removalNeedsVerification: true } as const;
+  const removing = { ...opened, id: "gateways-2", recordAt: START, steps: [blockedRemoval] };
+  await saveProgramRun(removing, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: removing });
+  for (const step of [{ ...blockedRemoval, removalNeedsVerification: false }, { ...blockedRemoval, name: "start" }, { ...blockedRemoval, state: "finished" }]) {
+    await writeFile(path, JSON.stringify({ ...removing, steps: [step] }));
+    assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path });
+  }
 });
 
 void test("a move journal keeps the agents that ended without a handoff", async context => {

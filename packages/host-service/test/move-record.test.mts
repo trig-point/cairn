@@ -158,6 +158,7 @@ void test("only a silent old gateway with a finished hold is recorded as owed", 
       assert.equal((await made.ahead())?.machine, THREE.old);
       made.state.offline = THREE.old;
       assert.equal(await made.start(), "again");
+      assert.equal((await made.waitsFor())?.reason, "Waiting for old: old not reached");
       assert.deepEqual(await removalJournal(made.environment), { step, kept });
       assert.equal(made.log.includes("start-new"), false);
     }
@@ -192,6 +193,46 @@ void test("a retry preserves the removal decision on either side of the journal 
     assert.equal(made.log.filter(line => line === "start-new").length, 1);
     assert.equal(made.log.includes("start old again"), false);
   }
+});
+
+void test("a failed removal answer survives silence and clears only after verified removal", async (context) => {
+  for (const answer of ["refused", "unverified"] as const) {
+    const made = await move(await machines(context), THREE, { holdSource: true, removeSource: () =>
+      answer === "refused" ? Promise.reject(new Error("The source has run since the stop.")) : Promise.resolve(false) });
+    assert.equal(await made.start(), "again", answer);
+    made.state.offline = THREE.old;
+    assert.equal(await made.start(), "again", answer);
+    assert.deepEqual(await removalJournal(made.environment), { step: "begun", kept: undefined }, answer);
+    assert.equal(made.log.includes("start-new"), false, answer);
+    const readStep = async () => {
+      const reading = await readProgramRun("role-move", made.environment);
+      assert.equal(reading.kind, "run");
+      return reading.run.steps.find(({ name }) => name === "remove-source");
+    };
+    assert.equal((await readStep())?.removalNeedsVerification, true, answer);
+    made.state.offline = undefined;
+    made.parts.removeSource = () => Promise.resolve(true);
+    assert.equal(await made.start(), "completed", answer);
+    assert.equal((await readStep())?.removalNeedsVerification, undefined, answer);
+    assert.deepEqual(await removalJournal(made.environment), { step: "finished", kept: false }, answer);
+    assert.equal(made.log.filter(line => line === "start-new").length, 1, answer);
+  }
+});
+
+void test("a gateway source that is also the host must verify removal locally", async (context) => {
+  const made = await move(await machines(context), OF_HOST, { holdSource: true, removeSource: () =>
+    Promise.reject(new MachineNotReached("Local removal did not answer.")) });
+  assert.equal(await made.start(), "again");
+  assert.deepEqual(await removalJournal(made.environment), { step: "begun", kept: undefined });
+  assert.equal(made.log.includes("start-new"), false);
+  made.parts.removeSource = async (started) => {
+    assert.equal(started.outcome, "started");
+    assert.equal(await outcomeOf(made.parts.copies.host, ENTRY), "started");
+    return true;
+  };
+  assert.equal(await made.start(), "completed");
+  assert.deepEqual(await removalJournal(made.environment), { step: "finished", kept: false });
+  assert.deepEqual(made.saves.filter(save => save.endsWith(": started")), ["old: started", "new: started"]);
 });
 
 void test("a host move ignores a gateway source removal callback", async (context) => {

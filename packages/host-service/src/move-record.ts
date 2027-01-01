@@ -2,7 +2,7 @@ import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/co
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { followRecord, isSameMove, readRecordEntries, RecordMisfit, resolveHostRecordPaths, saveRecordCopy, withOutcome, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
 import { aheadIn, canStillStartASide, journalMatchesMove, MachineAhead, OPERATOR_GO_BACK_REASON, programRunProgress, readProgramRun, ROLE_MOVE_RUN, roleMoveStarted, saveProgramRun, type ProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
-import { continueProgramRun, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
+import { continueProgramRun, RemovalNeedsVerification, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 import { readRunningInstall, withMoveInstallLocks, withMoveRestartLocks } from "./running-install.ts";
 
 export type { MoveReference } from "@cairn/contract/host-record";
@@ -231,14 +231,12 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
         throw new Error("Source removal needs the host's started record for this move.");
       }
       await confirmHostOutcome(started);
-      if (journal.steps.some(({ ahead }) => ahead?.machine === old.machine)) {
-        throw new Error(`Waiting for ${old.machine}: its record was ahead.`);
-      }
       try {
         if (old.machine !== host.machine) await followHost(old, entries, reference, true);
-        if (await ask(old, () => removeSource(started)) !== true) throw new Error(`Removal on ${old.machine} was not verified.`);
+        await verifySourceRemoval(old, () => removeSource(started));
       } catch (error) {
-        if (!(error instanceof MachineNotReached) || old.machine === host.machine || !journal.steps.some(
+        const needsVerification = journal.steps.some(({ name, removalNeedsVerification }) => name === "remove-source" && removalNeedsVerification);
+        if (!(error instanceof MachineNotReached) || old.machine === host.machine || needsVerification || !journal.steps.some(
           ({ name, state, at, reason }) => name === "hold-source" && state === "finished" && at !== null && reason === null,
         )) throw error;
         return { summary: { oldCopyKept: true }, report: `${old.machine}: source removal is owed. ${error.message}` };
@@ -327,6 +325,17 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
 }
 
 const findMove = (entries: Entries, { role, number }: MoveReference) => entries.find((entry) => entry.role === role && entry.number === number);
+
+async function verifySourceRemoval(old: RecordCopy, remove: () => Promise<boolean>): Promise<void> {
+  let verified: boolean;
+  try {
+    verified = await ask(old, remove);
+  } catch (error) {
+    if (error instanceof MachineNotReached) throw error;
+    throw new RemovalNeedsVerification(text(error), { cause: error });
+  }
+  if (verified !== true) throw new RemovalNeedsVerification(`Removal on ${old.machine} was not verified.`);
+}
 
 /** Safe to repeat, so it runs at every try and counts as done once it worked. */
 function repeatable(name: string, work: ProgramStep["run"]): ProgramStep {
