@@ -1,3 +1,4 @@
+import { withSystemHome } from "@cairn/contract/config";
 import { isDeepStrictEqual } from "node:util";
 import { win32 } from "node:path";
 import { isIP } from "node:net";
@@ -10,9 +11,12 @@ import type { ReadinessResult, ReadinessRuntime } from "./setup-readiness-spec.t
 import type { SetupToolCheck, SetupToolContext } from "./setup-tool-spec.ts";
 import { SetupStepFailed } from "./setup-types.ts";
 import { createSetupCommandRunner } from "./setup-command-runner.ts";
-import { dockerGroupHint } from "./model-gateway-install.ts";
+import { dockerGroupHint, findGatewayDocker, recordedGatewayContainerIds } from "./model-gateway-install.ts";
 import { wslDockerPermissionHint } from "./setup-prerequisites.ts";
-import { configuredGatewayDockerEndpoint } from "./gateway-docker-endpoint.ts";
+import { configuredGatewayDockerEndpoint, readGatewayDockerRecord } from "./gateway-docker-endpoint.ts";
+import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
+import { withinGatewayReadiness } from "./model-gateway-dashboard.ts";
+import { WSL_HOLDER_START_MILLISECONDS } from "./outside-command-limits.ts";
 import { wslHolderArguments } from "./uninstall-wsl-holder.ts";
 
 export const WSL_HOLDER_TASK = "cairn-wsl-holder";
@@ -134,8 +138,9 @@ function localDockerAddress(address: string, windowsNative: boolean): boolean | 
 }
 
 export function createSetupReadinessRuntime(context: SetupToolContext, createTaskManager: typeof createWindowsTaskServiceManager = createWindowsTaskServiceManager,
-  gatewayEndpoint: () => string | undefined = () => configuredGatewayDockerEndpoint(context.environment)): ReadinessRuntime {
-  const capture = (program: string, argumentsList: readonly string[]) => captureReadinessProgram(context, program, argumentsList);
+  gatewayEndpoint: () => string | undefined = () => configuredGatewayDockerEndpoint(context.environment),
+  { captureProgram = captureReadinessProgram, clock = admissionClock }: { captureProgram?: typeof captureReadinessProgram; clock?: AdmissionClock } = {}): ReadinessRuntime {
+  const capture = (program: string, argumentsList: readonly string[]) => captureProgram(context, program, argumentsList);
   const windowsHolder = () => createWslHolderRuntime(createWslHolderManager(context, createSetupCommandRunner(context), createTaskManager),
     wslHolderSpec(context));
   const docker = async () => {
@@ -157,6 +162,17 @@ export function createSetupReadinessRuntime(context: SetupToolContext, createTas
     };
     try {
       const configured = gatewayEndpoint();
+      if (context.platform === "win32" && configured === undefined) {
+        const reading = await withinGatewayReadiness(clock, clock.now() + WSL_HOLDER_START_MILLISECONDS,
+          () => readGatewayDockerRecord(withSystemHome(context.environment)), false, context.signal);
+        if ("error" in reading) throw reading.error;
+        const ids = recordedGatewayContainerIds(reading.gateway);
+        if (ids.size > 0) {
+          const located = await findGatewayDocker((program, args, _mode, signal) =>
+            captureProgram({ ...context, signal: signal ?? context.signal }, program, args), ids, clock, context.signal);
+          if (located.kind === "found") return await inspect(located.backend);
+        }
+      }
       const native = await inspect("native", configured);
       return native.state === "absent" && context.platform === "win32" && configured === undefined ? await inspect("wsl") : native;
     } catch { return { state: "unknown" as const, reason: "Cannot check Docker server" }; }

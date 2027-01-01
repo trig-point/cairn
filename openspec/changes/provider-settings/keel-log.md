@@ -189,3 +189,4 @@
 - 2027-01-01 | 10.30 | added | split | The source and destination retain separate engine IDs through a move.
 - 2027-01-01 | 10.31 | added | split | 10.23 finds Docker by recorded container ID. Engine ID storage, CLI refusal and confirmation get their own ticket.
 - 2027-01-01 | 10.13 | dependency | split | The move waits for engine IDs to stay with their own machines.
+- 2027-01-01 | 10.32 | added | split | Setup's WSL holder check follows the gateway Docker lookup that has landed.

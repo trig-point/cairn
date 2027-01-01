@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import test, { mock } from "node:test";
 import type { ReadinessResult } from "../src/setup-readiness-spec.ts";
 import type { SetupToolContext } from "../src/setup-tool-spec.ts";
 
 const contexts = new Map([["default", "npipe:////./pipe/docker_engine"], ["local", "unix:///var/run/docker.sock"], ["remote", "ssh://remote.example"]]);
-let fixture: { native: string; wsl: string; fail?: string | undefined; wslLocal?: boolean; calls: string[] };
+const containerId = "a".repeat(64);
+let fixture: { owns?: "native" | "wsl"; native: string; wsl: string; fail?: string | undefined; wslLocal?: boolean; calls: string[] };
 const answer = (exitCode: number, stdout = ""): ReadinessResult => ({ exitCode, stdout, stderr: "" });
 function dockerAnswer(status: string, args: readonly string[], environment: NodeJS.ProcessEnv): ReadinessResult {
   if (args[0] === "context") {
@@ -31,12 +37,13 @@ mock.module("../src/setup-tool-process.ts", { namedExports: {
     if (!wsl && fixture.fail === args[0]) return Promise.reject(new Error("fixture capture failed"));
     if (status === "missing" || status === "no-distro") return Promise.resolve(answer(wsl ? 1 : 127));
     if (status === "no-docker") return Promise.resolve(answer(127));
+    if (args[0] === "container") return Promise.resolve(answer(0, fixture.owns === (wsl ? "wsl" : "native") ? containerId : ""));
     return Promise.resolve(dockerAnswer(status, args, environment));
   },
 } });
 const { createSetupReadinessRuntime } = await import("../src/setup-readiness-runtime.ts");
 const { checkSetupReadiness, createSetupReadinessSteps } = await import("../src/setup-readiness.ts");
-const context: SetupToolContext = { platform: "win32", architecture: "x64", environment: { SystemRoot: "C:\\Windows" }, signal: new AbortController().signal };
+const context: SetupToolContext = { platform: "win32", architecture: "x64", environment: { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME, SystemRoot: "C:\\Windows" }, signal: new AbortController().signal };
 
 void test("Docker endpoint table covers all host/context combinations in native and WSL", { skip: process.platform === "win32" }, async (testContext) => {
   const hosts = [
@@ -80,6 +87,51 @@ void test("a configured gateway endpoint is the only engine setup readiness asks
     assert.equal(reading.state, expected);
     assert.deepEqual(fixture.calls, ["native:--host"]);
   }
+});
+
+void test("setup selects the Docker holding the recorded gateways and checks that engine's readiness", async testContext => {
+  const home = await mkdtemp(join(tmpdir(), "setup-gateway-docker-"));
+  testContext.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { ...context.environment, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_STATE_HOME: home };
+  const record = resolveHostInstallPaths(environment, "").recordPath;
+  await mkdir(dirname(record), { recursive: true });
+  const save = (id?: string) => writeFile(record, JSON.stringify({ version: 1, services: {}, pendingRestarts: [], tunnelDigest: null,
+    modelGateway: { publicCaPath: resolve("/fixture"), resources: [{ kind: "container", name: "codex-lb", created: true,
+      image: MODEL_GATEWAY_IMAGES.codex.reference, volume: "codex-lb", ports: [2455], containerId: id }] } }));
+  const runtime = createSetupReadinessRuntime({ ...context, environment });
+  fixture = { native: "running", wsl: "running", owns: "wsl", calls: [] };
+  assert.equal((await runtime.docker()).backend, "native");
+  await save();
+  assert.equal((await runtime.docker()).backend, "native");
+  assert.ok(!fixture.calls.includes("wsl:container"));
+  await save(containerId);
+  assert.equal((await runtime.docker()).backend, "wsl");
+  const holder = { state: "absent", reason: "Install WSL holder" } as const;
+  assert.deepEqual(await checkSetupReadiness("wsl-holder", context, { ...runtime, holder: () => Promise.resolve(holder) }), holder);
+  fixture.wsl = "malformed";
+  assert.equal((await runtime.docker()).state, "unknown");
+  delete fixture.owns;
+  fixture.wsl = "stopped";
+  assert.equal((await runtime.docker()).backend, "native");
+  fixture.owns = "wsl";
+  fixture.calls.length = 0;
+  for (const platform of ["darwin", "linux"] as const) {
+    assert.equal((await createSetupReadinessRuntime({ ...context, environment, platform }).docker()).backend, "native");
+  }
+  assert.equal((await createSetupReadinessRuntime({ ...context, environment }, undefined, () => "ssh://cairn@gateway-guest").docker()).backend, "native");
+  assert.ok(!fixture.calls.some(call => call.endsWith(":container")));
+  const clock = { now: () => 0, schedule: (expire: () => void) => { queueMicrotask(expire); return () => undefined; },
+    wait: () => assert.fail("Readiness does not poll the record") };
+  fixture.calls.length = 0;
+  assert.equal((await createSetupReadinessRuntime({ ...context, environment }, undefined, undefined, { clock }).docker()).state, "unknown");
+  assert.deepEqual(fixture.calls, []);
+  delete fixture.owns;
+  fixture.fail = "container";
+  fixture.native = "stopped";
+  assert.equal((await runtime.docker()).state, "absent");
+  await rm(record);
+  await mkdir(record);
+  assert.equal((await runtime.docker()).state, "unknown");
 });
 
 async function assertWslDockerReadiness(wsl: "socket-refused" | "stopped", state: "conflicting" | "absent", reason: string) {
