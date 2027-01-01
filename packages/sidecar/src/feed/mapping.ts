@@ -145,6 +145,7 @@ export function mapRawAgentSnapshot(
     return undefined;
   }
   const sessionId = usableSessionId(snapshot);
+  if (sessionId !== undefined && classifyRawAgent(snapshot) === "none" && !includeUnknown) return undefined;
   const message = sessionId === undefined
     ? startingStateMessage(snapshot, occurrenceId, readOutcome, changedAt, sidecarNow, mappingContext)
     : liveStateMessage(
@@ -155,7 +156,6 @@ export function mapRawAgentSnapshot(
         changedAt,
         sidecarNow,
         mappingContext,
-        includeUnknown,
       );
   if (message === undefined) {
     return undefined;
@@ -289,10 +289,8 @@ function liveStateMessage(
   changedAt: string | undefined,
   sidecarNow: string | undefined,
   mappingContext: SnapshotMappingContext | undefined,
-  includeUnknown: boolean,
 ): AgentStateMessage | undefined {
   const state = classifyRawAgent(snapshot);
-  if (state === "none" && !includeUnknown) return undefined;
   const identity = {
     type: "agent.state",
     agentId: snapshot.terminal_id,
