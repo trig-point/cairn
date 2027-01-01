@@ -222,13 +222,6 @@ async function unpackFile(inputs: UnpackGatewayInputs, read: ReadFrame, file: Un
   if ("name" in file) await readItem(read, inputs.signal, file.name, (bytes) => { parts.push(bytes); });
   const bytes = "content" in file ? Buffer.from(file.content) : Buffer.concat(parts);
   if (sha256(bytes) !== sum) throw damaged(basename(path));
-  await writeUnpackedFile(inputs, file, bytes).catch((cause: unknown) => {
-    throw new PackProblem(`Could not write ${basename(path)}.`, { cause });
-  });
-}
-
-async function writeUnpackedFile(inputs: UnpackGatewayInputs, file: UnpackFile, bytes: Buffer): Promise<void> {
-  const { path, sha256: sum } = file;
   const windows = inputs.platform === "win32";
   // On Windows this makes the folder itself: one that `mkdir` made would inherit rights, and then be refused.
   if (windows) await (inputs.securePrivateDirectory ?? securePrivateDirectory)(dirname(path));
@@ -382,7 +375,10 @@ export async function unpackGateway(inputs: UnpackGatewayInputs, stage?: StagePa
         progress(`Unpacking ${target.volume}`);
         await unpackVolume(inputs, read, target, stays, journal);
       }
-      for await (const file of restoredFiles()) await unpackFile(inputs, read, file);
+      for await (const file of restoredFiles()) await unpackFile(inputs, read, file).catch((cause: unknown) => {
+        if (cause instanceof PackProblem) throw cause;
+        throw new PackProblem(`Could not write ${basename(file.path)}.`, { cause });
+      });
       signal.throwIfAborted();
       finalizing = true;
       await inputs.save({ ...made, complete: true });
