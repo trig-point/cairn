@@ -1,5 +1,5 @@
-import { UNRECORDED_LAUNCH_VALUE, type AgentEffortLevel } from "@cairn/contract";
-import type { RawObservedLaunch } from "@cairn/contract/fleet";
+import { UNRECORDED_LAUNCH_VALUE, type AgentEffortLevel, type AgentPermissionMode } from "@cairn/contract";
+import type { HarnessSwitchSource, RawObservedLaunch } from "@cairn/contract/fleet";
 
 export type AgentLaunchRecord = Readonly<{
   /** The pane is created before the agent, so this key exists before any feed frame names it. */
@@ -7,6 +7,7 @@ export type AgentLaunchRecord = Readonly<{
   harness: string;
   model?: string;
   effort?: AgentEffortLevel;
+  waitingStart?: Readonly<{ source: HarnessSwitchSource; workingDirectory: string; permissionMode: AgentPermissionMode }>;
 }>;
 
 /** What the browser reads for an agent this process never spawned, such as a herdr CLI launch. */

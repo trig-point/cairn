@@ -51,6 +51,70 @@ void test("a start-only pane releases ownership when close dispatch throws", asy
 const PASS_THROUGH_DIRECTORY_RESOLVER: SpawnDirectoryResolver = {
   resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }),
 };
+
+void test("a waiting harness start shares one management slot and recovers a lost reply without starting twice", async () => {
+  const source = { nodeId: SPAWN_NODE_ID, paneId: "old-pane", terminalId: "old-terminal",
+    cairnAgentId: "11111111-1111-4111-8111-111111111111", occurrenceId: "old-occurrence" };
+  const replacementId = "22222222-2222-4222-8222-222222222222";
+  const newCairnId = "33333333-3333-4333-8333-333333333333";
+  const session = "44444444-4444-4444-8444-444444444444";
+  const rule = "─".repeat(80);
+  const empty = [rule, " \u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", rule].join("\n");
+  const cases = [
+    { kind: "waiting", screen: empty },
+    { kind: "trust", screen: "Trust this folder?" },
+    { kind: "sign-in", screen: "OpenAI Codex: Sign in with ChatGPT" },
+    { kind: "wait", screen: [rule, " › a draft", rule].join("\n") },
+    { kind: "wait", screen: empty, recorded: false },
+    { kind: "wait", screen: empty, folder: "/somewhere-else" },
+  ] as const;
+  for (const row of cases) {
+    const pool = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+    try {
+      const target = { nodeId: SPAWN_NODE_ID, generation: 1, management: true };
+      const oldLaunch = pool.beginLaunch(target, { agentName: "old-agent", harness: "claude" });
+      assert.ok(oldLaunch);
+      assert.ok(pool.launches.bind(oldLaunch, source.paneId, source.terminalId));
+      assert.ok(pool.launches.arm(oldLaunch, source.paneId, source.cairnAgentId));
+      pool.launches.live(oldLaunch, source.paneId, source.terminalId, source.cairnAgentId);
+      const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION,
+        launchTracking: { reservations: pool, target: () => target } });
+      harness.capabilities.add("pane.read");
+      harness.records.retain(harness.observation({ pane_id: source.paneId, terminal_id: source.terminalId,
+        name: "old-agent", agent: "claude", agent_status: "working", cwd: WORKING_DIRECTORY,
+        agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: session },
+        cairn_agent_id: source.cairnAgentId, cairn_agent_id_status: "bound" }, source.occurrenceId));
+      const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true },
+        port: harness.port, reservations: pool, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
+        startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, mintCairnAgentId: () => newCairnId });
+      harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "deadline" });
+      harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "occupied" } });
+      assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "wait");
+      const start = harness.dispatcher.payloads[harness.dispatcher.actions.indexOf("agent.start")] as { name: string };
+      assert.partialDeepStrictEqual(start, { waitingStart: { terminalId: "terminal-1" }, workingDirectory: WORKING_DIRECTORY,
+        cairnAgentId: newCairnId, permissionMode: "default", agentRole: null, parentAgentId: null, args: [] });
+      assert.ok(start.name.startsWith("switch-"));
+      assert.throws(() => pool.beginLaunch(target, { agentName: "third-agent", harness: "codex" }), /already has a launch/u);
+      assert.throws(() => pool.beginLaunch(target, { agentName: "other-switch", harness: "muse" },
+        { id: "other-attempt", source }), /already has a launch/u);
+      assert.equal(pool.launches.read(oldLaunch.id)?.phase, "live");
+      const live = harness.observation({ name: start.name, cwd: "folder" in row ? row.folder : WORKING_DIRECTORY,
+        agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: session },
+        ...("recorded" in row ? {} : { cairn_agent_id: newCairnId, cairn_agent_id_status: "bound" }) });
+      harness.records.emit(live);
+      harness.dispatcher.queue("pane.read", { outcome: "ok", result: { text: row.screen, truncated: false } });
+      const answer = await handler.startWaiting(replacementId, source, "codex");
+      assert.equal(answer.kind, row.kind, JSON.stringify(answer));
+      if (answer.kind === "waiting") assert.equal(answer.agent.cairnAgentId, newCairnId);
+      assert.equal(harness.dispatcher.actions.filter(action => action === "workspace.create").length, 1);
+      assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1);
+      assert.ok(harness.dispatcher.actions.every(action => action !== "pane.close" && action !== "agent.prompt"));
+    } finally {
+      pool.close();
+    }
+  }
+});
+
 // Built per start: a deadline taken at file load runs out under the later cases.
 const startOptions = () => ({
   name: "agent-one",

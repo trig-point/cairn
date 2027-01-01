@@ -803,7 +803,7 @@ function retryScreenReading(kind: "claude" | "codex", screen: string): string {
   return state === "empty" && codexComposerRows(screen) === 1 ? "ready" : "unconfirmed";
 }
 
-function idleComposerReading(kind: SupportedAgentKind, screen: string): string {
+export function idleComposerReading(kind: SupportedAgentKind, screen: string): string {
   switch (kind) {
     case "claude":
       return readIdleEmptyComposer(screen);
@@ -7422,6 +7422,7 @@ export class ActionExecutor {
   }
 
   private async githubLaneDecision(entry: PendingAction, cwd: string | undefined, resume: ResumeTarget | undefined): Promise<GitHubLaneDecision> {
+    if (entry.request.action === "agent.start" && entry.request.payload.waitingStart !== undefined) return { kind: "none" };
     const directory = this.githubLaneCommands;
     if (directory === undefined) return await this.githubWorktreeStep(() => this.withoutRepository());
     const stored = resume === undefined ? undefined : await this.identities?.read();
@@ -7777,7 +7778,9 @@ export class ActionExecutor {
   }
 
   private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string; kind?: string }>): AgentStartEnvironment {
-    return agentStartEnvironment({ name: payload.name, kind: payload.kind, agentRole: entry.startRole });
+    const environment = agentStartEnvironment({ name: payload.name, kind: payload.kind, agentRole: entry.startRole });
+    return entry.request.action === "agent.start" && entry.request.payload.waitingStart !== undefined
+      ? { ...environment, CAIRN_AGENT_KIND: undefined } : environment;
   }
 
   private startedRole(entry: PendingAction, payload: Readonly<{ name: string }>): Pick<SavedLaunchSettings, "startedRole"> {
@@ -7898,6 +7901,11 @@ export class ActionExecutor {
     if (!launchArgs.accepted) {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${launchArgs.reason}`);
       throw new ActionRefusalError("invalid-payload", launchArgs.reason);
+    }
+    if (request.payload.waitingStart !== undefined && permissionMode === "default") {
+      if (request.payload.kind === "codex") return ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"];
+      if (request.payload.kind === "claude") return ["--permission-mode", "manual"];
+      if (request.payload.kind === "muse") return ["--permission-profile", ":ask-me"];
     }
     // Claude's option: agy prints its usage and exits on it.
     const named = request.payload.kind === "claude" ? namedClaudeMode(this.localResumes.get(request.requestId)) : undefined;
@@ -8181,6 +8189,7 @@ export class ActionExecutor {
     verifyCodexInvocation(profile, routeFlags, profileFlags, resume);
     if (pinned !== undefined && resume === undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
     const pinFlags = await this.codexPinFlags(entry, request, pinned, profileFlags);
+    const waitingTrust = await this.checkWaitingTrust(entry, request);
     const identity = resume === undefined
       // The identity store takes no empty repository: one would make the whole store unreadable.
       ? await this.prepareLaunchIdentity(entry, launch, route, profile, profileFlags, repo || undefined, hiddenSkills)
@@ -8191,7 +8200,7 @@ export class ActionExecutor {
     let finishGit: FinishGitHubWorktree | undefined;
     let keepGit = false;
     try {
-      trustSeeded = profile === undefined ? await this.seedWorkspaceTrust(request) : "already-trusted";
+      trustSeeded = await this.launchTrust(request, profile, waitingTrust);
       if (request.payload.kind === "claude" && trustSeeded === "not-applicable") this.refuseClaudeHomeFolder(entry);
       // Ahead of the gate below, which must see a copy that could not be made.
       const flags = [...routeFlags, ...request.payload.args, ...harnessFlags];
@@ -8271,7 +8280,7 @@ export class ActionExecutor {
     const verifyMuse = museLaunchCheck(route);
     this.noteMuseEndpoint(request.requestId, route.muse);
     const startEnvironment = { ...this.startEnvironment(entry, request.payload), ...route.muse?.env };
-    const announce = resumeSessionId === undefined;
+    const announce = resumeSessionId === undefined && request.payload.waitingStart === undefined;
     const receipt = managedStartReceipt(request.payload, identity, resumeSessionId, trustSeeded, repo);
     if (route.childEnv !== undefined) {
       const gateway = await this.gatewayReceipt(request, receipt);
@@ -8309,7 +8318,12 @@ export class ActionExecutor {
       paneId, terminalId: attempt.terminalId, name, receipt,
     };
     await this.settleTypedShell(entry, paneId);
-    const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, verifyMuse ?? probe?.verify);
+    const verifyRoute = verifyMuse ?? probe?.verify;
+    const beforeWrite = request.payload.waitingStart === undefined ? verifyRoute : async () => {
+      await verifyRoute?.();
+      await this.checkWaitingTrust(entry, request);
+    };
+    const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, beforeWrite);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
   }
@@ -8746,7 +8760,8 @@ export class ActionExecutor {
     let written = false;
     try {
       return await this.writeManagedStart(entry, request, "agent.start", {
-        params, terminalId: fallback?.terminalId ?? this.localResumes.get(request.requestId)?.target.terminalId, receipt: fallback?.receipt, retry, beforeWrite,
+        params, terminalId: fallback?.terminalId ?? request.payload.waitingStart?.terminalId
+          ?? this.localResumes.get(request.requestId)?.target.terminalId, receipt: fallback?.receipt, retry, beforeWrite,
         ...(retry === undefined ? {} : { deadline: retry.cutoff }),
         onWritten: () => {
           entry.fallbackBusy = undefined;
@@ -9954,6 +9969,25 @@ export class ActionExecutor {
     return { flags, trustSeeded: "failed" as const };
   }
 
+  private async launchTrust(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    profile: CodexProfileLaunch | undefined, waitingTrust: "already-trusted" | undefined): Promise<TrustSeedOutcome | undefined> {
+    return waitingTrust ?? (profile === undefined ? await this.seedWorkspaceTrust(request) : "already-trusted");
+  }
+
+  private async checkWaitingTrust(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>): Promise<"already-trusted" | undefined> {
+    const { kind, paneId, workingDirectory, permissionMode, waitingStart } = request.payload;
+    if (waitingStart === undefined) return undefined;
+    let folder: unknown;
+    const terminalId = await this.readPaneTerminalId(entry, paneId, pane => { folder = pane.cwd; });
+    if (terminalId !== waitingStart.terminalId || workingDirectory === undefined || workingDirectory !== folder) throw switchRefusal("folderUnavailable");
+    const reason = kind === "codex" ? "codexTrust" : kind === "muse" ? "museTrust" : "trust";
+    const outcome = await this.switchCheck(reason, async () => await this.seedTrust?.({
+      kind, workingDirectory, checkOnly: true, readTrusted: true, ...(permissionMode === undefined ? {} : { permissionMode }),
+    }));
+    if (outcome !== "already-trusted") throw switchRefusal(reason);
+    return outcome;
+  }
+
   private async seedWorkspaceTrust(
     request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     pinnedClaude?: Readonly<{ cwd: string; environment: NodeJS.ProcessEnv }>,
@@ -9988,7 +10022,7 @@ export class ActionExecutor {
     cairnAgentId: string | undefined,
     restoring = false,
   ): Promise<Pick<AgentStartActionResult, "groupingStatus" | "groupingReason">> {
-    if (this.rosterMutation === undefined) {
+    if (this.rosterMutation === undefined || request.payload.waitingStart !== undefined) {
       return {};
     }
     try {

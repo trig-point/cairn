@@ -146,6 +146,7 @@ export {
   CONNECTOR_PROTOCOL_VERSION_MIN,
   ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION,
   supportsExpectedRepository,
+  WAITING_START_PROTOCOL_VERSION,
   EXPECTED_REPOSITORY_REFUSALS,
   GITHUB_WITHOUT_REPOSITORY_REFUSALS,
   type HelloBypass,
@@ -422,8 +423,9 @@ export {
   type KnowledgeNameReceipt, type KnowledgeNameTopicInput,
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";
-export { AGENT_SWITCH_REFUSALS } from "./agent-switch.ts";
-export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason, ModelPair, SwitchLaunch } from "./agent-switch.ts";
+export { AGENT_SWITCH_REFUSALS, isWaitingHarness, isWaitingStartName, waitingStartName } from "./agent-switch.ts";
+export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason, HarnessSwitchSource,
+  ModelPair, SwitchLaunch, WaitingHarness, WaitingStartAnswer } from "./agent-switch.ts";
 export { managedRouteSchema } from "./fleet/spawn-relay.ts";
 export {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,

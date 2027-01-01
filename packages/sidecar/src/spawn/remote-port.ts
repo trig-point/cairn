@@ -1,12 +1,18 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
+import { idleComposerReading } from "@cairn/connector";
+import { SIGN_IN_START_REFUSALS, WAITING_START_PROTOCOL_VERSION, maxPaneReadLines,
+  type HarnessSwitchSource, type WaitingHarness, type WaitingStartAnswer } from "@cairn/contract/fleet";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { LaneCopyActionPayload, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { LaneCopyAnswer } from "./own-copy.ts";
 import { LANE_COPY_REFUSALS, MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, geminiModelMismatchLine, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, isGeminiModelUnlistedCause, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
-import type { LaunchKey, LaunchTarget } from "./launches.ts";
+import type { LaunchKey, LaunchOccupant, LaunchTarget } from "./launches.ts";
+import { startupClassifiers } from "../spawn-relay.ts";
+import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
 import { randomBytes, randomUUID } from "node:crypto";
+import { stripVTControlCharacters } from "node:util";
 import { Deadline } from "@cairn/herdr-client";
 import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
 import { isProfileSpawnRefusal,
@@ -261,6 +267,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
             const readiness = this.#authority.controlReadiness(nodeId);
             if (readiness.leg !== undefined && readiness.acknowledgedFence === undefined) return { kind: "retry-fence" };
             const version = this.#protocolFor?.(nodeId);
+            const replacement = this.replacementLaunch(nodeId, requester, version);
             const resumeSessionId = requester.codexResumeSessionId;
             if (resumeSessionId !== undefined && (readiness.leg === undefined || version === undefined)) {
               throw new SpawnProfileFailure("profile-unsupported");
@@ -295,6 +302,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
                 deadline: Deadline.after(canaryStartBudget(requester, this.#callDeadlineMs), this.#clock), mutation: true, onSent: () => { sent = true; },
                 beforeDispatch: () => {
                   requester.checkPlacement?.();
+                  this.checkReplacement(requester);
                   this.requireManagedRoute(nodeId, requester);
                   const record = requester.launchRecord;
                   const target = this.#launchTracking?.target(nodeId);
@@ -304,8 +312,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
                   reservation?.beforeCreate(requester.replyFields, workingDirectory, requester.oneShot,
                     target === undefined || record === undefined ? undefined : { target, record });
                   if (target !== undefined && record !== undefined && store !== undefined) {
-                    const key = reservation === undefined ? store.beginLaunch(target, record) : { id: reservation.id, ...target };
-                    if (key !== undefined) launch = { ...key, management: target.management };
+                    const key = reservation === undefined ? store.beginLaunch(target, record, replacement) : { id: reservation.id, ...target };
+                    if (key !== undefined) launch = this.trackLaunch(key, target, replacement);
                   }
                 },
               },
@@ -403,6 +411,23 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     } finally {
       this.#reservedCreates -= 1;
     }
+  }
+
+  private replacementLaunch(nodeId: string, requester: SpawnRequester, version: number | undefined) {
+    if (requester.waitingStart === undefined) return undefined;
+    if (requester.requestId === undefined || this.#launchTracking?.reservations === undefined
+      || this.#launchTracking.target(nodeId) == null || version === undefined || version < WAITING_START_PROTOCOL_VERSION) {
+      throw new ReservationRefused("Waiting start unavailable");
+    }
+    return { id: requester.requestId, source: requester.waitingStart.source };
+  }
+
+  private checkReplacement(requester: SpawnRequester): void {
+    if (requester.waitingStart !== undefined) requester.checkDecision?.();
+  }
+
+  private trackLaunch(key: LaunchKey, target: LaunchTarget, replacement: object | undefined): RemoteEntry["launch"] {
+    return { ...key, management: target.management || replacement !== undefined };
   }
 
   public async isPaneReady(
@@ -524,7 +549,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         entry,
         "agent.start",
         {
-          ...agentStartPayload(entry, options),
+          ...agentStartPayload(entry, options, requester),
           ...laneTicketField(requester, nodeId, this.#protocolFor?.(nodeId) ?? 0),
           ...expectedRouteField(requester.expectedRoute?.route),
           ...(requester.paidCodexKey === undefined ? {} : { paidKey: requester.paidCodexKey }),
@@ -689,6 +714,15 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
 
   private startRefusal(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
     name: string, forbidden: ReadonlySet<string>, gemini: boolean): SpawnAdapterFailure {
+    if (requester.waitingStart !== undefined && result.cause === "reply" && result.outcome === "refused") {
+      const cause = typeof result.reason === "object" && result.reason !== null && "cause" in result.reason ? result.reason.cause : undefined;
+      const code = actionRefusalCode(result.reason);
+      const reason = cause === AGENT_SWITCH_REFUSALS.trust || cause === AGENT_SWITCH_REFUSALS.codexTrust
+        || cause === AGENT_SWITCH_REFUSALS.museTrust ? cause : code;
+      if (reason !== undefined && (reason !== code || SIGN_IN_START_REFUSALS.some(signIn => signIn === code))) {
+        return new SpawnAdapterFailure(reason, { code: reason, agentPresent: false, dispatch: NOT_DISPATCHED });
+      }
+    }
     if (requester.startOnly === undefined) return startFailure(result, entry.claudeProfilePinned === true, entry.nodeId, gemini, entry.paneId);
     const observed = this.currentRecord(entry.nodeId, entry.terminalId);
     const occurrenceId = observed !== undefined && observed.generation === entry.feedGeneration
@@ -1201,6 +1235,62 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     return rows.length === 1 ? rows[0] : undefined;
   }
 
+  public waitingSource(source: HarnessSwitchSource, kind: WaitingHarness): NonNullable<AgentLaunchRecord["waitingStart"]>
+    | Extract<WaitingStartAnswer, { reason: string }> {
+    const { nodeId, terminalId } = source;
+    const protocol = this.#protocolFor?.(nodeId);
+    if (protocol === undefined || protocol < WAITING_START_PROTOCOL_VERSION || !this.#capabilitiesFor(nodeId).includes("pane.read")) {
+      return { kind: "refused", reason: "Waiting start unavailable" };
+    }
+    const observed = this.currentRecord(nodeId, terminalId);
+    const record = observed?.record;
+    if (observed?.generation === undefined || observed.generation !== this.#feedGenerationFor(nodeId)
+      || observed.occurrenceId !== source.occurrenceId || record?.pane_id !== source.paneId
+      || record.cairn_agent_id_status !== "bound" || record.cairn_agent_id !== source.cairnAgentId
+      || usableSessionId(record) === undefined) return { kind: "refused", reason: "Source agent changed" };
+    if (agentKindForSnapshot(record) === kind) return { kind: "refused", reason: "Choose another harness" };
+    const workingDirectory = record.foreground_cwd ?? record.cwd;
+    if (!workingDirectory) return { kind: "refused", reason: AGENT_SWITCH_REFUSALS.folderUnavailable };
+    const permissionMode = record.live_permission_mode ?? "default";
+    if (permissionMode !== "default" && permissionMode !== "bypass") return { kind: "refused", reason: "Permission mode cannot be carried over" };
+    return { source, workingDirectory, permissionMode };
+  }
+
+  public async inspectWaiting(nodeId: string, launch: LaunchOccupant, kind: WaitingHarness,
+    request: NonNullable<AgentLaunchRecord["waitingStart"]>): Promise<WaitingStartAnswer> {
+    const { paneId, terminalId } = launch;
+    const before = this.currentRecord(nodeId, terminalId);
+    const control = this.#authority.controlReadiness(nodeId);
+    const caller = spawnCaller(nodeId, { ownerId: "harness-switch", requestId: launch.cairnAgentId });
+    const read = this.#authority.dispatch(nodeId, caller, "pane.read", {
+      paneId, expectedTerminalId: terminalId, source: "visible", lines: maxPaneReadLines("visible"),
+    }, { deadline: this.callDeadline(), mutation: false });
+    const result = read.kind === "refused" ? undefined : await read.settled;
+    const current = this.currentRecord(nodeId, terminalId);
+    const after = this.#authority.controlReadiness(nodeId);
+    if (result?.settlement.outcome !== "ok" || control.leg !== after.leg || control.daemonGeneration !== after.daemonGeneration
+      || before?.occurrenceId !== current?.occurrenceId) {
+      return { kind: "wait", reason: "Composer unreadable" };
+    }
+    const screen = result.settlement.result.text;
+    const visible = stripVTControlCharacters(screen).replace(/\s+/gu, " ");
+    const reason = startupClassifiers.find(classifier => classifier.matches(visible))?.code;
+    if (reason === "folder-trust") return { kind: "trust", reason };
+    if (reason === "claude-login" || reason === "codex-sign-in" || (kind === "muse" && /\b(?:sign in|log in) (?:to|with)\b/iu.test(visible))) {
+      return { kind: "sign-in", reason: AGENT_SWITCH_REFUSALS.signIn };
+    }
+    const record = current?.record;
+    if (current?.generation === undefined || current.generation !== this.#feedGenerationFor(nodeId)
+      || record?.pane_id !== paneId || record.cairn_agent_id_status !== "bound" || record.cairn_agent_id !== launch.cairnAgentId
+      || agentKindForSnapshot(record) !== kind || record.role !== undefined || record.started_role !== undefined
+      || (record.foreground_cwd ?? record.cwd) !== request.workingDirectory
+      || (record.live_permission_mode ?? record.permission_mode ?? "default") !== request.permissionMode
+      || usableSessionId(record) === undefined || (record.agent_status !== "idle" && record.agent_status !== "done")
+      || idleComposerReading(kind, screen) !== "ready") return { kind: "wait", reason: "Waiting agent unconfirmed" };
+    return { kind: "waiting", agent: { ...launch, nodeId, occurrenceId: current.occurrenceId },
+      workingDirectory: request.workingDirectory, permissionMode: request.permissionMode };
+  }
+
   /** Whichever comes first: the next feed record, the settlement read, or the time to read again. */
   private async nextStartStep(
     waiting: Promise<RawRecordObservation | undefined>,
@@ -1441,9 +1531,10 @@ function expectedRepositoryField(requester: SpawnRequester, nodeId: string, vers
   return { expectedRepository };
 }
 
-function agentStartPayload(entry: RemoteEntry, options: StartAgentOptions) {
+function agentStartPayload(entry: RemoteEntry, options: StartAgentOptions, requester: SpawnRequester) {
   return {
     paneId: entry.paneId,
+    ...(requester.waitingStart === undefined ? {} : { waitingStart: { terminalId: entry.terminalId } }),
     ...(entry.profileReceipt === undefined ? {} : { profileHandoff: { marker: entry.marker, receipt: entry.profileReceipt } }),
     name: options.name,
     kind: options.kind,

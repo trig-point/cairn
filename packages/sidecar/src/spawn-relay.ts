@@ -243,7 +243,7 @@ export const STARTUP_SCREEN_LINES = 80;
 export const startupClassifiers: readonly Readonly<{ code: StartupReason; matches: (text: string) => boolean }>[] = [
   { code: "hooks-review", matches: text => /hooks need review/iu.test(text) },
   { code: "custom-api-key", matches: text => /detected a custom api key/iu.test(text) && /use this (?:api )?key/iu.test(text) },
-  { code: "folder-trust", matches: text => /trust (?:this folder|the files in this folder|this workspace)/iu.test(text) || /(?:trust|safety check)[\s\S]*yes, i trust this folder/iu.test(text) },
+  { code: "folder-trust", matches: text => /trust (?:this folder|the files in this folder|this workspace|this repository)/iu.test(text) || /(?:trust|safety check)[\s\S]*yes, i trust this folder/iu.test(text) },
   { code: "agent-command-not-found", matches: text => /(?:zsh|bash|sh|fish): (?:command not found: (?:claude|codex|agy)|(?:claude|codex|agy): command not found)/iu.test(text)
     || /['"]?(?:claude|codex|agy)['"]? is not recognized as an internal or external command/iu.test(text)
     || /the term ['"](?:claude|codex|agy)['"] is not recognized/iu.test(text) },

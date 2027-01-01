@@ -4,10 +4,12 @@ import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 
 export type LaunchTarget = Readonly<{ nodeId: string; generation: number; management: boolean }>;
 export type LaunchKey = Readonly<{ id: string; nodeId: string; generation: number }>;
+export type LaunchOccupant = Readonly<{ paneId: string; terminalId: string; cairnAgentId: string }>;
 type Phase = "pending" | "uncertain" | "live" | "ended";
 type LaunchRow = LaunchKey & Readonly<{
   name: string; kind: string; phase: Phase; management: number; held: number;
-  paneId: string | null; terminalId: string | null; armed: number;
+  paneId: string | null; terminalId: string | null; armed: number; cairnAgentId: string | null;
+  record: string;
 }>;
 
 export class LaunchSlotOccupied extends Error {
@@ -15,7 +17,7 @@ export class LaunchSlotOccupied extends Error {
 }
 
 const SELECT_LAUNCH = `SELECT id, node_id AS nodeId, generation, name, kind, phase, management, held,
-  pane_id AS paneId, terminal_id AS terminalId, armed FROM launches`;
+  pane_id AS paneId, terminal_id AS terminalId, armed, agent_identity AS cairnAgentId, launch AS record FROM launches`;
 
 export class Launches {
   readonly #database: DatabaseSync;
@@ -50,14 +52,19 @@ export class Launches {
     }
   }
 
-  public requireSlot(target: LaunchTarget): void {
-    if (target.management && this.#database.prepare("SELECT 1 FROM launches WHERE node_id = ? AND held = 1 LIMIT 1")
-      .get(target.nodeId) !== undefined) throw new LaunchSlotOccupied();
+  public requireSlot(target: LaunchTarget, source?: LaunchOccupant): void {
+    if (!target.management) return;
+    const held = this.held(target.nodeId);
+    if (held.length === 0) return;
+    if (held.length === 1 && source !== undefined && held.some(launch => launch.phase === "live"
+      && launch.generation === target.generation && launch.paneId === source.paneId
+      && launch.terminalId === source.terminalId && launch.cairnAgentId === source.cairnAgentId)) return;
+    throw new LaunchSlotOccupied();
   }
 
-  public insert(id: string, target: LaunchTarget, record: AgentLaunchRecord): LaunchKey {
+  public insert(id: string, target: LaunchTarget, record: AgentLaunchRecord, source?: LaunchOccupant): LaunchKey {
     if (!this.#database.isTransaction) throw new Error("Launch insert requires a transaction");
-    this.requireSlot(target);
+    this.requireSlot(target, source);
     const { nodeId, generation, management } = target;
     this.#database.prepare(`INSERT INTO launches (id, node_id, generation, name, kind, launch, management, held, phase)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`).run(id, nodeId, generation, record.agentName, record.harness,
@@ -78,6 +85,11 @@ export class Launches {
 
   public read(id: string): LaunchRow | undefined {
     return this.#database.prepare(`${SELECT_LAUNCH} WHERE id = ?`).get(id) as LaunchRow | undefined;
+  }
+
+  public clearRefusedReplacement(id: string): void {
+    this.#database.prepare(`DELETE FROM launches WHERE id = ? AND phase = 'ended' AND held = 0
+      AND json_type(launch, '$.waitingStart') = 'object'`).run(id);
   }
 
   public held(nodeId: string): LaunchRow[] {

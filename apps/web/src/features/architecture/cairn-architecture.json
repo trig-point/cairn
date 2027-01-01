@@ -731,7 +731,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "Checks machine, directory and gateway account, refuses Muse bypass and orchestrators where Muse is unreadable, picks a machine if asked, gives a fresh ticket its own worktree, opens a workspace, waits for shell, starts the agent and watches the feed. With the switch on, a start can wait up to 11 seconds and be refused. A failed step closes an empty pane and says why. An agent not ready after 2 minutes (5 if writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane with an undelivered brief notifies its parent.",
+      "details": "Checks machine, directory and account, picks a machine if asked, and gives a fresh ticket its own worktree. Starts the agent once the shell is ready and watches the feed. The internal harness-switch start shares the current agent's folder and management-machine slot. It reads trust without accepting it and proves the new agent has a recorded ID and an empty composer. A failed step closes an empty pane. An agent still starting after 2 minutes (5 if writing) prompts the operator. A ready, idle lane with an undelivered brief notifies its parent.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1589,7 +1589,7 @@
       "from": "sidecar-spawn",
       "to": "sidecar-uplink",
       "kind": "call",
-      "label": "workspace.create, agent.start",
+      "label": "workspace.create, agent.start, pane.read",
       "pointers": [
         {
           "path": "packages/sidecar/src/spawn/remote-port.ts",
