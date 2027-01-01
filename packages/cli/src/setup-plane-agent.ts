@@ -312,12 +312,41 @@ async function cleanupFailedCheck(plane: PlaneConnection | undefined, target: Ta
     note("No kill attempted: spawned identity is unavailable.");
     return { kind: "unconfirmed" };
   }
+  const departure = () => plane.history().find(message => message.type === "agent.gone"
+    && sameTarget(message, currentTarget(plane, target)));
+  const alreadyGone = departure();
+  if (alreadyGone !== undefined) {
+    evidence.push(alreadyGone);
+    return { kind: "gone" };
+  }
+  const stop = new AbortController();
+  const cleanupSignal = AbortSignal.any([signal(), stop.signal]);
+  const killing = killAndObserve(plane, target, kill, cleanupSignal, () => undefined, evidence, note, wait)
+    .then(() => ({ kind: "killed" as const }), (error: unknown) => ({ kind: "failed" as const, error }));
+  const watching = plane.waitFor(message => message.type === "agent.gone" && sameTarget(message, currentTarget(plane, target))
+    ? message : undefined, cleanupSignal).then(message => ({ kind: "reported" as const, message }),
+    (error: unknown) => ({ kind: "watch-failed" as const, error }));
   try {
-    await killAndObserve(plane, target, kill, signal(), () => undefined, evidence, note, wait);
+    const first = await Promise.race([watching, killing]);
+    const outcome = first.kind === "watch-failed" ? await killing : first;
+    if (outcome.kind === "reported") evidence.push(outcome.message);
+    if (outcome.kind === "failed") throw outcome.error;
     return { kind: "gone" };
   } catch (error) {
+    let gone = departure();
+    if (gone === undefined && error instanceof SetupCheckFailure && kill.request === undefined
+      && error.message.startsWith("Kill lease not granted:") && (error.code === "not-found" || error.code === "no-lease")) {
+      const outcome = await watching;
+      if (outcome.kind === "reported") gone = outcome.message;
+    }
+    if (gone !== undefined) {
+      evidence.push(gone);
+      return { kind: "gone" };
+    }
     note(error instanceof Error ? error.message : "Cleanup unconfirmed.");
     return { kind: "unconfirmed", error };
+  } finally {
+    stop.abort();
   }
 }
 
