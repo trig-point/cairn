@@ -439,6 +439,7 @@ async function openRawControlLeg(
     capabilities?: readonly UplinkActionName[];
     protocolVersion?: number;
     managedPlacement?: true;
+    terminals?: true;
     os?: MachineOs;
     onFrame?: (frame: SidecarToConnectorFrame, socket: WebSocket) => void;
   }> = {},
@@ -461,6 +462,7 @@ async function openRawControlLeg(
       forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
       daemonProtocolVersion: 20,
       ...(options.managedPlacement === true ? { managedPlacement: 1 as const } : {}),
+      ...(options.terminals === true ? { terminals: true as const } : {}),
       ...(options.os === undefined ? {} : { os: options.os }),
       ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     }));
@@ -1533,6 +1535,56 @@ void test("load-timer recovery clears the slot after an operator releases a laun
           try { await sidecar?.close(); } finally { await daemon.close(); }
         }
       }
+    }
+  });
+});
+
+void test("launch recovery keeps a waiting replacement whose terminal moved", async context => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  await withLocalWorld(async world => {
+    const composed = await composeWith(world, [world.remoteRow]);
+    const database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+    const launches = new Launches(database);
+    const source = { nodeId: REMOTE_NODE_ID, paneId: "source-pane", terminalId: "source-terminal",
+      cairnAgentId: crypto.randomUUID(), occurrenceId: "source-occurrence" };
+    const launch = launches.transaction(() => launches.insert(crypto.randomUUID(),
+      { nodeId: REMOTE_NODE_ID, generation: 1, management: true }, { agentName: "replacement", harness: "codex",
+        waitingStart: { source, workingDirectory: world.root, permissionMode: "default", repository: "example/repo" } }, source));
+    launches.bind(launch, "old-pane", "new-terminal");
+    launches.arm(launch, "old-pane", crypto.randomUUID());
+    launches.finish(launch);
+    const reads: SidecarToConnectorFrame[] = [];
+    let remote: RawControlLeg | undefined;
+    try {
+      remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "moved-terminal", {
+        capabilities: ["pane.occupancy"], terminals: true,
+        onFrame(frame, socket) {
+          if (frame.type === "connector.fence") {
+            socket.send(serializeFrame({ type: "connector.fence.ack", fence: frame.fence, legId: "moved-terminal", daemonGeneration: 1 }));
+          }
+          if (frame.type !== "connector.action.request") return;
+          if (frame.action === "terminal.list" || frame.action === "pane.occupancy") reads.push(frame);
+          if (frame.action === "terminal.list") socket.send(serializeFrame({ type: "connector.action.reply", requestId: frame.requestId,
+            action: frame.action, outcome: "ok", result: { terminals: [], panes: [
+              { paneId: "old-pane", state: "gone", movedTo: { paneId: "moved-pane", workspaceId: "workspace" } }] } }));
+          if (frame.action === "pane.occupancy") socket.send(serializeFrame({ type: "connector.action.reply", requestId: frame.requestId,
+            action: frame.action, outcome: "refused", reason: { code: "not-found" } }));
+        },
+      });
+      remote.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [] } }));
+      await waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy === 0, "known empty inventory");
+      const waitForRead = (count: number) => waitForCondition(() => {
+        context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
+        return reads.length >= count;
+      }, `recovery read ${count} of the replacement`);
+      await waitForRead(1);
+      assert.partialDeepStrictEqual(reads[0], { action: "terminal.list", payload: { panes: [{ paneId: "old-pane", terminalId: "new-terminal" }] } });
+      await waitForRead(2);
+      assert.partialDeepStrictEqual(launches.read(launch.id), { phase: "uncertain", held: 1 });
+    } finally {
+      remote?.socket.terminate();
+      database.close();
+      await composed.close();
     }
   });
 });

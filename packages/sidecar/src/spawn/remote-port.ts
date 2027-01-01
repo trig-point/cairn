@@ -1,7 +1,7 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { idleComposerReading } from "@cairn/connector";
-import { SIGN_IN_START_REFUSALS, maxPaneReadLines, supportsWaitingStart,
-  type HarnessSwitchSource, type WaitingHarness, type WaitingStartAnswer } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, SIGN_IN_START_REFUSALS, maxPaneReadLines, supportsWaitingStart,
+  type HarnessSwitchSource, type TerminalPaneRef, type WaitingHarness, type WaitingStartAnswer } from "@cairn/contract/fleet";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { LaneCopyActionPayload, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { LaneCopyAnswer } from "./own-copy.ts";
@@ -717,6 +717,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     if (requester.waitingStart !== undefined && result.cause === "reply" && result.outcome === "refused") {
       const cause = typeof result.reason === "object" && result.reason !== null && "cause" in result.reason ? result.reason.cause : undefined;
       const code = actionRefusalCode(result.reason);
+      const refusal = code === "launch-precondition-failed" ? waitingLaunchRefusal(cause) : undefined;
+      if (refusal !== undefined) return this.rememberWaitingRefusal(entry.launch, refusal);
       const reason = cause === AGENT_SWITCH_REFUSALS.trust || cause === AGENT_SWITCH_REFUSALS.codexTrust
         || cause === AGENT_SWITCH_REFUSALS.museTrust || cause === AGENT_SWITCH_REFUSALS.hooksReview ? cause : code;
       if (reason !== undefined && (reason !== code || SIGN_IN_START_REFUSALS.some(signIn => signIn === code))) {
@@ -730,6 +732,13 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       && !forbidden.has(observed.occurrenceId) ? observed.occurrenceId : undefined;
     return new SpawnAdapterFailure(`agent.start ${result.outcome}`, { dispatch: result.dispatch, ...failureCodeField(result),
       ...(occurrenceId === undefined ? {} : { occurrenceId }) });
+  }
+
+  private rememberWaitingRefusal(launch: RemoteEntry["launch"], reason: string): SpawnAdapterFailure {
+    if (launch !== undefined) {
+      this.#launchTracking?.reservations?.withLaunchStore(false, launches => launches.recordWaitingRefusal(launch, reason));
+    }
+    return new SpawnAdapterFailure(reason, { code: reason, agentPresent: false, dispatch: NOT_DISPATCHED });
   }
 
   private setStartLifecycle(entry: RemoteEntry, requester: SpawnRequester, lifecycle: RemoteEntry["lifecycle"]): void {
@@ -1253,6 +1262,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     const workingDirectory = record.foreground_cwd ?? record.cwd;
     if (!workingDirectory) return { kind: "refused", reason: AGENT_SWITCH_REFUSALS.folderUnavailable };
     const permissionMode = record.live_permission_mode;
+    if (permissionMode === undefined) return { kind: "refused", reason: AGENT_SWITCH_REFUSALS.modeUnread };
     if (permissionMode !== "bypass" && (permissionMode !== "default" || agentKindForSnapshot(record) === "codex")) {
       return { kind: "refused", reason: "Source permission mode cannot be carried over" };
     }
@@ -1266,7 +1276,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     const { paneId, terminalId } = launch;
     const before = this.currentRecord(nodeId, terminalId);
     const caller = spawnCaller(nodeId, { ownerId: "harness-switch", requestId: launch.cairnAgentId });
-    if (before === undefined) return await this.checkWaitingPane(nodeId, launch, caller);
+    if (before === undefined) return await this.checkWaitingPane(nodeId, launch, caller, request.refusal);
     if (before.record.pane_id !== paneId || before.record.name !== launch.name || agentKindForSnapshot(before.record) !== kind
       || (before.record.cairn_agent_id != null && before.record.cairn_agent_id !== launch.cairnAgentId)
       || before.generation !== this.#feedGenerationFor(nodeId)) return { kind: "wait", reason: "Waiting agent unconfirmed" };
@@ -1296,22 +1306,13 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       workingDirectory: request.workingDirectory, permissionMode: request.permissionMode };
   }
 
-  private async checkWaitingPane(nodeId: string, { paneId, terminalId, cairnAgentId }: LaunchOccupant, caller: AuthorityCaller): Promise<WaitingStartAnswer> {
-    const control = this.#authority.controlReadiness(nodeId);
+  private async checkWaitingPane(nodeId: string, launch: LaunchOccupant, caller: AuthorityCaller, refusal?: string): Promise<WaitingStartAnswer> {
     const generation = this.#launchTracking?.target(nodeId)?.generation;
-    const read = this.#authority.dispatch(nodeId, caller, "terminal.list", { panes: [{ paneId, terminalId }] },
-      { deadline: this.callDeadline(), mutation: false });
-    if (read.kind === "dispatched") {
-      const { settlement } = await read.settled;
-      const target = this.#launchTracking?.target(nodeId);
-      const store = this.#launchTracking?.reservations;
-      const current = this.#authority.controlReadiness(nodeId);
-      if (target != null && target.generation === generation && control.leg === current.leg && control.daemonGeneration === current.daemonGeneration
-        && store !== undefined && settlement.outcome === "ok" && settlement.result.panes.some(
-        pane => pane.paneId === paneId && pane.state === "gone" && pane.movedTo === undefined) && this.currentRecord(nodeId, terminalId) === undefined) {
-        const ended = store.withLaunchStore(true, launches => launches.endReplacement(target, { paneId, terminalId, cairnAgentId }));
-        if (ended === true) return { kind: "refused", reason: "Replacement launch ended" };
-      }
+    const state = await checkWaitingLaunchPane(this.#authority, nodeId, caller, launch, this.callDeadline(), this.#fenceReadinessTimer);
+    const target = this.#launchTracking?.target(nodeId);
+    if (state === "missing" && target != null && target.generation === generation && this.currentRecord(nodeId, launch.terminalId) === undefined) {
+      const ended = this.#launchTracking?.reservations?.withLaunchStore(true, launches => launches.endReplacement(target, launch));
+      if (ended === true) return { kind: "refused", reason: refusal ?? "Replacement launch ended" };
     }
     return { kind: "wait", reason: "Waiting agent unconfirmed" };
   }
@@ -1553,6 +1554,49 @@ function laneTicketField(requester: SpawnRequester, nodeId: string, version: num
     throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${ticket}`, { dispatch: "not dispatched" });
   }
   return { ticket };
+}
+
+function waitingLaunchRefusal(cause: unknown): string | undefined {
+  if (cause === AGENT_SWITCH_REFUSALS.folderUnavailable) return cause;
+  return Object.values(EXPECTED_REPOSITORY_REFUSALS).find(reason => reason === cause);
+}
+
+export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry, nodeId: string, caller: AuthorityCaller,
+  pane: TerminalPaneRef, deadline: Deadline, timer: FenceReadinessTimer): Promise<"live" | "missing" | "unknown"> {
+  const { leg, daemonGeneration } = authority.controlReadiness(nodeId);
+  if (leg === undefined || daemonGeneration === undefined) return "unknown";
+  const readTerminal = async () => {
+    const { acknowledgedFence } = authority.controlReadiness(nodeId);
+    if (acknowledgedFence === undefined || !authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)) return undefined;
+    const read = authority.dispatch(nodeId, caller, "terminal.list", { panes: [{ paneId: pane.paneId, terminalId: pane.terminalId }] },
+      { deadline, mutation: false });
+    if (read.kind === "refused") return undefined;
+    const { settlement } = await read.settled;
+    if (settlement.outcome !== "ok" || !authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)) return undefined;
+    return settlement.result.panes.find(row => row.paneId === pane.paneId);
+  };
+  const terminal = await readTerminal();
+  if (terminal === undefined) return "unknown";
+  if (terminal.movedTo !== undefined) return "live";
+  if (terminal.state !== "live") return "missing";
+
+  // An empty shell can still have a start waiting at the daemon.
+  authority.flushUnresolvedMutations(nodeId, "launch-recovery");
+  const empty = await withCurrentFenceReadiness<boolean | Promise<boolean>>({
+    authority, nodeId, deadline, timer, onTimedOut: () => false, onWaitRejected: () => false,
+    runReady: async () => {
+      const { acknowledgedFence } = authority.controlReadiness(nodeId);
+      if (acknowledgedFence === undefined || !authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)) return false;
+      const read = authority.dispatch(nodeId, caller, "pane.occupancy", { paneId: pane.paneId }, { deadline, mutation: false });
+      if (read.kind === "refused") return false;
+      const { settlement } = await read.settled;
+      return settlement.outcome === "ok" && settlement.result.status === "empty"
+        && authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration);
+    },
+  });
+  if (!empty) return "unknown";
+  const after = await readTerminal();
+  return after === undefined ? "unknown" : after.movedTo === undefined ? "missing" : "live";
 }
 
 // A member below 61 would drop the field and start in whatever the folder holds.

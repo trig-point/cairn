@@ -1004,8 +1004,10 @@ export class SpawnHandler {
         return { kind: "refused", reason: "Start ID already used" };
       }
       const { paneId, terminalId, cairnAgentId } = saved;
-      if (saved.phase === "ended" && saved.held === 0) return { kind: "refused", reason: "Replacement launch ended" };
-      if (paneId === null || terminalId === null || cairnAgentId === null || record.waitingStart === undefined) {
+      if (saved.phase === "ended" && saved.held === 0) {
+        return { kind: "refused", reason: record.waitingStart?.refusal ?? "Replacement launch ended" };
+      }
+      if (saved.phase === "pending" || paneId === null || terminalId === null || cairnAgentId === null || record.waitingStart === undefined) {
         return { kind: "wait", reason: "Launch unconfirmed" };
       }
       return await this.#port.inspectWaiting?.(nodeId, { paneId, terminalId, cairnAgentId, name }, kind, record.waitingStart)
@@ -1032,6 +1034,7 @@ export class SpawnHandler {
         const rejection = waitingStartRefusal(result);
         if (rejection.kind === "trust" || rejection.kind === "sign-in" || rejection.kind === "hooks-review") return rejection;
         const recorded = await replay();
+        if (recorded?.kind === "refused" && recorded.reason === result.daemonCode) return recorded;
         return rejection.kind === "wait" || recorded?.kind === "waiting" ? recorded ?? rejection : rejection;
       }
       return await replay() ?? { kind: "wait", reason: "Launch unconfirmed" };

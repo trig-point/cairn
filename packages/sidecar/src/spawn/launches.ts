@@ -13,7 +13,7 @@ type LaunchRow = LaunchKey & Readonly<{
 }>;
 
 export class LaunchSlotOccupied extends Error {
-  public constructor() { super("Machine already has a launch"); }
+  public constructor(reason = "Machine already has a launch") { super(reason); }
 }
 
 const SELECT_LAUNCH = `SELECT id, node_id AS nodeId, generation, name, kind, phase, management, held,
@@ -53,6 +53,10 @@ export class Launches {
   }
 
   public requireSlot(target: LaunchTarget, source?: LaunchOccupant): void {
+    if (source !== undefined && this.#database.prepare(`SELECT 1 FROM launches WHERE node_id = ? AND phase <> 'ended'
+      AND json_extract(launch, '$.waitingStart.source.cairnAgentId') = ? LIMIT 1`).get(target.nodeId, source.cairnAgentId)) {
+      throw new LaunchSlotOccupied(target.management ? undefined : "Source already has a waiting start");
+    }
     if (!target.management) return;
     const held = this.held(target.nodeId);
     if (held.length === 0) return;
@@ -94,14 +98,20 @@ export class Launches {
   }
 
   public recoverable(nodeId: string): LaunchRow[] {
-    return this.#database.prepare(`${SELECT_LAUNCH} WHERE node_id = ? AND held = 1 AND pane_id IS NOT NULL
-      AND (phase IN ('live', 'ended') OR (phase = 'uncertain' AND json_type(launch, '$.waitingStart') = 'object'))`)
+    return this.#database.prepare(`${SELECT_LAUNCH} WHERE node_id = ? AND pane_id IS NOT NULL
+      AND ((held = 1 AND phase IN ('live', 'ended'))
+        OR (phase IN ('live', 'uncertain') AND json_type(launch, '$.waitingStart') = 'object'))`)
       .all(nodeId) as LaunchRow[];
+  }
+
+  public recordWaitingRefusal({ id, nodeId, generation }: LaunchKey, reason: string): void {
+    this.#database.prepare(`UPDATE launches SET launch = json_set(launch, '$.waitingStart.refusal', ?)
+      WHERE id = ? AND node_id = ? AND generation = ? AND phase <> 'ended'`).run(reason, id, nodeId, generation);
   }
 
   public endReplacement(target: LaunchTarget, { paneId, terminalId, cairnAgentId }: LaunchOccupant): boolean {
     return this.#database.prepare(`UPDATE launches SET phase = 'ended', held = 0 WHERE node_id = ? AND generation = ?
-      AND pane_id = ? AND terminal_id = ? AND agent_identity = ? AND json_type(launch, '$.waitingStart') = 'object'`)
+      AND pane_id = ? AND terminal_id = ? AND agent_identity = ? AND phase <> 'pending' AND json_type(launch, '$.waitingStart') = 'object'`)
       .run(target.nodeId, target.generation, paneId, terminalId, cairnAgentId).changes === 1;
   }
 

@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_REFUSALS, type StartRefusalCause } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_REFUSALS, type StartRefusalCause } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,7 +26,7 @@ import { RemoteSpawnPort } from "../src/spawn/remote-port.ts";
 import { makeOwnCopy } from "../src/spawn/own-copy.ts";
 import { READY_SETTLEMENT_RETRY_MS } from "../src/spawn/remote-port.ts";
 import {
-  SPAWN_NODE_ID,
+  acknowledgeFence, SPAWN_NODE_ID,
   SPAWN_REQUESTER,
   realFleetSpawnHarness,
   spawnHarness, steppedTimers,
@@ -92,7 +92,8 @@ void test("a waiting harness start shares one management slot and recovers a los
       const answer = await handler.startWaiting(replacementId, source, "codexSource" in row ? "claude" : "codex");
       assert.equal(answer.kind, "refused", JSON.stringify(answer));
       if ("codexSource" in row || "permissionUnknown" in row) {
-        assert.deepEqual(answer, { kind: "refused", reason: "Source permission mode cannot be carried over" });
+        assert.deepEqual(answer, { kind: "refused", reason: "permissionUnknown" in row
+          ? AGENT_SWITCH_REFUSALS.modeUnread : "Source permission mode cannot be carried over" });
       }
       assert.deepEqual(harness.dispatcher.actions.filter(action => action === "agent.start"), []);
       if ("changedBeforeCreate" in row) assert.deepEqual(harness.dispatcher.actions, []);
@@ -188,6 +189,91 @@ void test("a waiting harness start shares one management slot and recovers a los
     }
   };
   for (const row of cases) await run(row);
+});
+
+void test("waiting start recovery keeps one start per source and remembers how it ended", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await mkdtemp(join(tmpdir(), "waiting-recovery-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const source = { nodeId: SPAWN_NODE_ID, paneId: "source-pane", terminalId: "source-terminal",
+    cairnAgentId: "11111111-1111-4111-8111-111111111111", occurrenceId: "source-occurrence" };
+  const replacementId = "22222222-2222-4222-8222-222222222222";
+  const newCairnId = "33333333-3333-4333-8333-333333333333";
+  const target = { nodeId: SPAWN_NODE_ID, generation: 1, management: false };
+  const rows = [
+    { name: "second ID", duplicate: true },
+    { name: "empty shell", state: "live" },
+    { name: "replaced terminal", state: "replaced" },
+    { name: "folder refusal", refusal: AGENT_SWITCH_REFUSALS.folderUnavailable },
+    { name: "repository refusal", refusal: EXPECTED_REPOSITORY_REFUSALS.otherRepository },
+  ] as const;
+  await Promise.allSettled(rows.map(async row => {
+    const path = join(root, row.name + ".sqlite");
+    const openPool = () => LaneReservations.open(path, undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+    let pool = openPool();
+    const makeHost = () => {
+      const time = steppedTimers();
+      const harness = spawnHarness(SPAWN_NODE_ID, { clock: time.clock, timer: time.timer, protocolFor: () => CONNECTOR_PROTOCOL_VERSION,
+        launchTracking: { reservations: pool, target: () => target } });
+      harness.capabilities.add("pane.read");
+      harness.records.retain(harness.observation({ name: "source", pane_id: source.paneId, terminal_id: source.terminalId,
+        agent: "claude", agent_status: "working", cairn_agent_id: source.cairnAgentId, cairn_agent_id_status: "bound", cwd: WORKING_DIRECTORY,
+        agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: "source-session" },
+        live_permission_mode: "bypass", github_repo: "example/worktree" }, source.occurrenceId));
+      const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true },
+        port: harness.port, reservations: pool, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
+        clock: time.clock, timer: time.timer, bypassFor: () => "allowed",
+        startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, mintCairnAgentId: () => newCairnId });
+      return { harness, handler };
+    };
+    try {
+      const first = makeHost();
+      const { dispatcher } = first.harness;
+      if ("refusal" in row) dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "launch-precondition-failed", cause: row.refusal } });
+      else {
+        dispatcher.queue("agent.start", { outcome: "unknown", cause: "deadline" });
+        dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "occupied" } });
+      }
+      const answer = await first.handler.startWaiting(replacementId, source, "codex");
+      assert.equal(answer.kind, "refusal" in row ? "refused" : "wait", row.name);
+      assert.partialDeepStrictEqual(dispatcher.payloads[dispatcher.actions.indexOf("agent.start")], {
+        expectedRepository: "example/worktree", permissionMode: "bypass" });
+      pool.close();
+      pool = openPool();
+      const { harness, handler } = makeHost();
+      if ("duplicate" in row) {
+        const secondId = "55555555-5555-4555-8555-555555555555";
+        harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "deadline" });
+        assert.equal((await handler.startWaiting(secondId, source, "codex")).kind, "refused", "second ID");
+        assert.deepEqual(harness.dispatcher.actions, []);
+        return;
+      }
+      if ("state" in row) {
+        assert.ok(pool.launches.recoverable(SPAWN_NODE_ID).some(launch => launch.id === replacementId), row.name);
+        const list = { outcome: "ok", result: { terminals: [], panes: [{ paneId: "pane-1", state: row.state }] } } as const;
+        harness.dispatcher.queue("terminal.list", list);
+        if (row.state === "live") {
+          const wait = harness.authority.waitForCurrentFenceAcknowledgement.bind(harness.authority);
+          harness.authority.waitForCurrentFenceAcknowledgement = nodeId => {
+            const pending = wait(nodeId);
+            acknowledgeFence(harness);
+            return pending;
+          };
+          harness.dispatcher.queue("terminal.list", list);
+          harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
+        }
+      }
+      const expected = { kind: "refused", reason: "refusal" in row ? row.refusal : "Replacement launch ended" };
+      assert.deepEqual(await handler.startWaiting(replacementId, source, "codex"), expected, row.name);
+      assert.partialDeepStrictEqual(pool.launches.read(replacementId), { phase: "ended", held: 0 });
+      assert.deepEqual(await handler.startWaiting(replacementId, source, "codex"), expected, row.name);
+      assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
+    } finally {
+      pool.close();
+    }
+  })).then(results => {
+    const failures = results.flatMap(result => result.status === "rejected" ? [String(result.reason)] : []);
+    assert.deepEqual(failures, []);
+  });
 });
 
 // Built per start: a deadline taken at file load runs out under the later cases.
