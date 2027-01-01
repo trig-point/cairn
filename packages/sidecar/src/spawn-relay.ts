@@ -457,7 +457,7 @@ export class SpawnRelay {
       const reasonCode = diagnosis?.reasonCode;
       this.#options.onDiagnostic?.(new Error(JSON.stringify({ action: "spawn-relay-failed", source, target: frame.nodeId, kind: frame.kind, permissionMode: frame.permissionMode ?? "default", ...diagnosis }), { cause }));
       return this.tellBrief(frame.nodeId, spawned.occurrenceId,
-        { ...facts, outcome: sent ? "delivery-unconfirmed" : "started-not-delivered", ...(reasonCode === undefined ? {} : { reasonCode }) });
+        { ...facts, ...(reasonCode === undefined ? {} : { reasonCode }), ...(sent ? { outcome: "delivery-unconfirmed" as const } : { outcome: "started-not-delivered" as const }) });
     } finally { stopGateWatch(); release(); stopLeaseTracking(); signal.removeEventListener("abort", release); }
   }
 
