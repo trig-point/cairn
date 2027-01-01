@@ -31,7 +31,7 @@ CAI-3826 is tracked in the Setup, uninstall and deploys project for Installed pr
 - [x] 2.1 Fix the Windows lane-start test file timeout
   - CAI-4405. Measure the full existing file and attribute the excess to a case or fixture before editing. Keep its assertions and the 150-second ceiling. Record the affected candidate's Windows nightly proof and the Linux result.
 
-## 3. Other test failures
+## 3. Flaky tests of agent starts, connections and moves
 
 - [x] 3.1 Fix the Linux journey harness sidecar port collision
   - CAI-3861. Reuse CAI-3379's bind or ownership pattern. The existing real-sidecar harness case must keep both admitted members and a readable reply under contention. Prove it is independent of a released port, with no retry.
