@@ -1136,19 +1136,23 @@ void test("Gemini skips the birth read when explicit arguments match the answer"
   assert.deepEqual(row().live_launch, { model: "gemini-test", effort: "high" });
 });
 
-void test("Gemini shows the old answer while changing and settles on the first new answer", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+void test("Gemini shows the old answer while changing and settles on the first new answer", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   let answer = { model: "gemini-test", effort: "low" as const, answerAtMs: 10 };
+  const transcript = context.mock.fn(() => Promise.resolve(answer));
   const row = geminiRows({
     readProcessInfo: () => Promise.resolve(geminiProcessInfo(["agy", "--model", "gemini-next"])),
-    readGeminiSessionVersion: () => Promise.resolve("same"),
-    readGeminiSessionLaunch: () => Promise.resolve(answer),
+    readGeminiSessionVersion: () => Promise.resolve(String(answer.answerAtMs)),
+    readGeminiSessionLaunch: transcript,
     readProcessStartedAt: () => Promise.resolve(20),
   });
   while (row().observed_launch === undefined) await settle();
   assert.deepEqual(row().live_launch, { model: "gemini-test", effort: "low", switching: true });
   answer = { ...answer, model: "gemini-next", answerAtMs: 30 };
   await settle();
+  row();
+  await settle();
   assert.deepEqual(row().live_launch, { model: "gemini-next", effort: "low" });
+  assert.equal(transcript.mock.callCount(), 2);
 });
 
 void test("Gemini drops old answers without a model flag and ignores missing answer times", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
@@ -1190,9 +1194,14 @@ void test("a noted Gemini switch refreshes argv and birth even when Windows reus
 });
 
 void test("the first list after Gemini switch confirmation already shows the changing model", async () => {
+  let version = 0;
+  let fail = false;
+  let birth: number | undefined = 20;
   const readback = new LaunchReadback({
-    readProcessInfo: () => Promise.resolve(undefined),
-    readGeminiSessionLaunch: () => Promise.resolve({ model: "gemini-before", answerAtMs: 10 }),
+    readProcessInfo: () => Promise.resolve(info),
+    readProcessStartedAt: () => Promise.resolve(birth),
+    readGeminiSessionVersion: () => Promise.resolve(String(version)),
+    readGeminiSessionLaunch: () => fail ? Promise.reject(new Error("unread")) : Promise.resolve({ model: "gemini-before", answerAtMs: 10 }),
   });
   const running = lane({ agent: "agy" });
   const snapshot = { ...running, agent_switch: { id: "switch", permissionMode: "default", state: "starting",
@@ -1200,9 +1209,21 @@ void test("the first list after Gemini switch confirmation already shows the cha
   const info = geminiProcessInfo(["agy", "--model", "gemini-after"]);
   const stage = await readback.prepareGeminiSwitch(snapshot, info, { pid: GEMINI_PID, startedAtMs: 20 }, "switch");
   stage?.();
-  readback.apply({ event: "agent.list", agents: [snapshot] });
-  const [row] = agentsOf(readback.apply({ event: "agent.list", agents: [running] }));
-  assert.deepEqual(row?.live_launch, { model: "gemini-before", effortUnnamed: true, switching: true });
+  const row = (agent = running) => agentsOf(readback.apply({ event: "agent.list", agents: [agent] }))[0];
+  row(snapshot);
+  await settle();
+  assert.equal(row(snapshot)?.live_launch, undefined);
+  assert.deepEqual(row()?.live_launch, { model: "gemini-before", effortUnnamed: true, switching: true });
+  version += 1;
+  birth = undefined;
+  fail = true;
+  await settle();
+  row();
+  await settle();
+  assert.equal(row()?.live_launch?.switching, true);
+  fail = false;
+  await settle();
+  assert.equal(row()?.live_launch?.switching, true);
 });
 
 void test("a Claude menu switch checks an unchanged file and discards an answer read in the old pane", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
@@ -1238,7 +1259,7 @@ void test("a Claude menu switch checks an unchanged file and discards an answer 
 void test("a waiting Gemini switch rechecks an unchanged transcript once per process", async (context) => {
   let startedAtMs = 20;
   let model = "gemini-next";
-  let answer = { model: "gemini-before", answerAtMs: 10 };
+  let answer: { model?: string; answerAtMs: number } = { model: "gemini-before", answerAtMs: 10 };
   const processInfo = context.mock.fn(() => Promise.resolve(geminiProcessInfo(["agy", "--model", model])));
   const transcript = context.mock.fn(() => Promise.resolve(answer));
   const readback = new LaunchReadback({
@@ -1259,17 +1280,22 @@ void test("a waiting Gemini switch rechecks an unchanged transcript once per pro
     assert.equal(row().live_launch?.switching, true);
     await settle();
   }
-  assert.deepEqual(counts(), [2, 2]);
+  assert.deepEqual(counts(), [1, 1]);
   startedAtMs = 30;
   model = "gemini-replacement";
   row();
   await settle();
   assert.equal(row().observed_launch?.model, model);
   await settle();
-  assert.deepEqual(counts(), [4, 4]);
+  assert.deepEqual(counts(), [2, 2]);
   answer = { model, answerAtMs: 40 };
   row();
   await settle();
   assert.deepEqual(row().live_launch, { model });
-  assert.deepEqual(counts(), [5, 5]);
+  assert.deepEqual(counts(), [3, 3]);
+  answer = { answerAtMs: 50 };
+  await settle();
+  row();
+  await settle();
+  assert.deepEqual(row().live_launch, { model });
 });

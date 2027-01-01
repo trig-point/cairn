@@ -516,7 +516,7 @@ type ModelSwitchMark = Readonly<{ sessionId: string; at: number }>;
 /** `live` is the last answer's values. `shown` and `live` stay on the row while a re-read is in flight. */
 type CacheEntry =
   | Readonly<{ kind: "pending"; shown: ReadLaunch | undefined; live: MuseRecordedLaunch | undefined; switching?: boolean }>
-  | Readonly<{ kind: "read"; launch: ReadLaunch; settled: boolean; live?: MuseRecordedLaunch; recheck?: SessionRecheck; switching?: boolean; checkedSwitch?: ModelSwitchMark; geminiSwitchChecked?: true }>;
+  | Readonly<{ kind: "read"; launch: ReadLaunch; settled: boolean; live?: MuseRecordedLaunch; recheck?: SessionRecheck; switching?: boolean; checkedSwitch?: ModelSwitchMark; geminiPid?: number; noGeminiAnswer?: true }>;
 
 type ReadEntry = Extract<CacheEntry, { kind: "read" }>;
 
@@ -526,7 +526,7 @@ type ReadTarget = Readonly<{
   agentKind: SupportedAgentKind;
   sessionId: string | undefined;
   cwd: string | undefined;
-  otherGeminiModel: boolean;
+  savedSwitch?: RawAgentSnapshot["agent_switch"];
 }>;
 
 function supportedKind(agent: string | undefined): SupportedAgentKind | undefined {
@@ -554,7 +554,7 @@ export class LaunchReadback {
   /** Switches a read has seen answered; each mark drops once a read's values are stored. */
   readonly #answeredSwitches = new WeakMap<ReadTarget, ModelSwitchMark>();
   readonly #geminiSwitches = new Map<string, string>();
-  readonly #confirmedGemini = new Map<string, Readonly<{ key: string; switchId: string; entry: ReadEntry }>>();
+  readonly #confirmedGemini = new Map<string, Readonly<{ key: string; switchId: string; entry: ReadEntry; birth: ProcessIdentity }>>();
   // A moved pane gets a new ID and keeps its terminal.
   #terminals: ReadonlyMap<string, string> = new Map();
 
@@ -576,9 +576,9 @@ export class LaunchReadback {
     if (argv === undefined || agentProcessId(info) !== birth.pid) return;
     const { pane_id: paneId, terminal_id: terminalId } = snapshot;
     const cwd = harnessCwd(info, this.#options.platform ?? process.platform) ?? snapshot.cwd ?? undefined;
-    const target = { paneId, terminalId, cwd, sessionId: sessionIdOf(snapshot), agentKind: "gemini" as const, otherGeminiModel: false };
+    const target = { paneId, terminalId, cwd, sessionId: sessionIdOf(snapshot), agentKind: "gemini" as const };
     const entry = await this.#readGeminiLaunch(target, argv, cwd, birth.pid, () => true, birth.startedAtMs);
-    return () => { this.#confirmedGemini.set(terminalId, { key: occupantKey(snapshot, "gemini"), switchId, entry }); };
+    return () => { this.#confirmedGemini.set(terminalId, { key: occupantKey(snapshot, "gemini"), switchId, entry, birth }); };
   }
 
   public apply(event: RawFeedEvent, processReading?: ProcessReadings): RawFeedEvent {
@@ -614,7 +614,10 @@ export class LaunchReadback {
       const confirmed = this.#confirmedGemini.get(snapshot.terminal_id);
       if (confirmed !== undefined && (saved === undefined || saved.id !== confirmed.switchId || saved.state === "closed")) {
         this.#confirmedGemini.delete(snapshot.terminal_id);
-        if (saved === undefined && confirmed.key === key) this.#cache.set(key, confirmed.entry);
+        if (saved === undefined && confirmed.key === key) {
+          this.#processStarts.set(snapshot.terminal_id, confirmed.birth);
+          this.#cache.set(key, confirmed.entry);
+        }
       }
       liveKeys.add(key);
       const entry = this.#cache.get(key);
@@ -624,7 +627,7 @@ export class LaunchReadback {
         agentKind,
         sessionId: sessionIdOf(snapshot),
         cwd: snapshot.cwd ?? undefined,
-        otherGeminiModel: saved?.reason === "other-model",
+        savedSwitch: saved,
       };
       const marks = {
         unconfirmed: agentKind === "claude" && this.#effortKeys.has(snapshot.terminal_id),
@@ -685,7 +688,8 @@ export class LaunchReadback {
       (error: unknown) => {
         // Uncached, so the next list retries; the diagnostic keeps a daemon that never answers visible.
         if (isCurrent()) {
-          this.#cache.delete(key);
+          if (target.agentKind === "gemini" && previous?.live !== undefined) this.#cache.set(key, { ...previous, settled: false });
+          else this.#cache.delete(key);
         }
         this.#options.onDiagnostic?.(`pane.process_info ${target.paneId} failed; launch stays unknown`, error);
       },
@@ -693,11 +697,10 @@ export class LaunchReadback {
   }
 
   async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined, isCurrent: () => boolean): Promise<CacheEntry> {
-    const geminiSwitchUnchecked = previous?.switching === true && previous.geminiSwitchChecked !== true;
     if (previous?.recheck !== undefined) {
       const switched = this.#modelSwitches.get(target.terminalId);
       const version = await this.#readVersion(previous.recheck);
-      if (version !== undefined && version === previous.recheck.version && !geminiSwitchUnchecked
+      if (version !== undefined && version === previous.recheck.version
         && (switched === undefined || previous.checkedSwitch === switched)) {
         return previous;
       }
@@ -712,8 +715,10 @@ export class LaunchReadback {
       return recorded?.model === undefined ? previous : { ...previous, live: answerValues(recorded) };
     }
     const next = await this.#readLaunch(target, isCurrent);
-    if (target.agentKind === "gemini") return next.kind === "read" && (geminiSwitchUnchecked || previous?.geminiSwitchChecked === true)
-      ? { ...next, geminiSwitchChecked: true } : next;
+    if (target.agentKind === "gemini") {
+      return next.kind === "read" && next.noGeminiAnswer && next.geminiPid === previous?.geminiPid && previous?.live !== undefined
+        ? { ...next, live: previous.live, switching: previous.switching === true, ...(!next.recheck && previous.recheck ? { recheck: previous.recheck } : {}) } : next;
+    }
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
   }
 
@@ -807,7 +812,8 @@ export class LaunchReadback {
       try {
         recorded = await readSessionLaunch(session);
       } catch (error: unknown) {
-        this.#options.onDiagnostic?.(`session ${target.sessionId} transcript unreadable; model stays unknown`, error);
+        recheck = undefined;
+        this.#options.onDiagnostic?.(`session ${target.sessionId} transcript unreadable; retrying`, error);
       }
     }
     const { fromArgv, current, live, switching } = await this.#geminiAnswerForProcess(target, argv, recorded, pid, isCurrent, confirmedBirth);
@@ -830,6 +836,7 @@ export class LaunchReadback {
     // When a version token is available, keep rechecking cheaply so /model and /effort updates appear live.
     const settled = recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
     return { kind: "read", launch, settled, switching, ...(live === undefined ? {} : { live }),
+      ...(pid === undefined ? {} : { geminiPid: pid }), ...(recorded.model === undefined ? { noGeminiAnswer: true } : {}),
       ...(recheck === undefined ? {} : { recheck }) };
   }
 
@@ -842,8 +849,8 @@ export class LaunchReadback {
     const differs = explicit === undefined || answer === undefined || !sameGeminiPair(explicit, answer);
     const sinceMs = differs ? confirmedBirth ?? await this.#geminiProcessStart(target.terminalId, pid, isCurrent) : undefined;
     const older = sinceMs !== undefined && recorded.answerAtMs !== undefined && recorded.answerAtMs < sinceMs;
-    const switching = older && explicit !== undefined && !target.otherGeminiModel;
-    const current = older || (target.otherGeminiModel && recorded.answerAtMs === undefined) ? {} : recorded;
+    const switching = older && explicit !== undefined && target.savedSwitch === undefined;
+    const current = older || (target.savedSwitch?.reason === "other-model" && recorded.answerAtMs === undefined) ? {} : recorded;
     const live = switching ? { ...answerValues(recorded), ...(recorded.effort === undefined ? { effortUnnamed: true as const } : {}) }
       : liveOf(current).live;
     return { fromArgv, current, switching, live };

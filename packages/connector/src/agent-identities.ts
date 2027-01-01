@@ -1,6 +1,7 @@
-import { chosenSwitchModel, managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute } from "@cairn/contract/fleet";
+import { chosenSwitchModel, managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute, type ModelPair } from "@cairn/contract/fleet";
 import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { dirname, join } from "node:path";
 
 import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, isCodexSpeed, isResumeSessionId, isSafeLaneSkillName, paidKeyName, supportedAgentKindFor, type AgentEffortLevel, type AgentRole, type CodexSpeed } from "@cairn/contract";
@@ -651,12 +652,12 @@ export function without<T extends object, K extends keyof T>(value: T, ...keys: 
 }
 
 /** Where the switched agent was found running. */
-export type SwitchedLaunch = Readonly<{ paneId: string; terminalId: string; process: ProcessIdentity }>;
+export type SwitchedLaunch = Readonly<{ paneId: string; terminalId: string; process: ProcessIdentity; modelPair?: ModelPair }>;
 
 /** A confirmed model switch's pair replaces the record's, effort and all. */
-function switchedSettings(settings: SavedLaunchSettings | undefined, launch: SavedSwitch["launch"]) {
-  if (launch === undefined) return settings;
-  const { model, effort } = chosenSwitchModel(launch);
+function switchedSettings(settings: SavedLaunchSettings | undefined, pair: ModelPair | undefined) {
+  if (pair === undefined) return settings;
+  const { model, effort } = pair;
   return { ...(settings === undefined ? {} : without(settings, "model", "effort", "effortAuto")), model,
     ...(effort === null ? {} : { effort }) };
 }
@@ -667,6 +668,9 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     if (found?.[1].switch === undefined) return false;
     const { permissionMode, launch, codexSpeed } = found[1].switch;
+    if (!isDeepStrictEqual(launch === undefined ? undefined : chosenSwitchModel(launch), launched.modelPair)) {
+      throw new Error("Saved switch model changed");
+    }
     const record = without(found[1], "switch", "permissionMode", "defaultModeSession");
     // Only Claude takes its default mode by name, so only its record says that it was chosen.
     const named = record.agentKind === "claude" ? defaultChoice(found[1], found[1].switch) : {};
@@ -675,7 +679,7 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
     const { paneId: launchPaneId, terminalId: launchTerminalId, process: launchProcess } = launched;
     // A record that has moved on keeps its own conversation's mode.
     records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
-      : { ...record, launchSettings: { ...switchedSettings(record.launchSettings, launch), permissionMode,
+      : { ...record, launchSettings: { ...switchedSettings(record.launchSettings, launched.modelPair), permissionMode,
         ...(codexSpeed === undefined ? {} : { codexSpeed }) }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
     return true;
   });

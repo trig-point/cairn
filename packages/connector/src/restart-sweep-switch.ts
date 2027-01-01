@@ -305,7 +305,8 @@ export class SwitchStarts {
       progress.look = waited;
       return;
     }
-    await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
+    await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth,
+      ...(saved.launch === undefined ? {} : { modelPair: chosenSwitchModel(saved.launch) }) });
     this.sweep.log(`switch ${saved.id}: switched`);
     await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
   }

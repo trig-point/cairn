@@ -981,7 +981,7 @@ void test("the record keeps the old pair until a model switch is confirmed, then
       return [stored.records[0]?.launchSettings, stored.records[0]?.switch?.launch?.to];
     };
     assert.deepEqual(await settings(), [{ model: "gemini-4-neon", effort: "low", permissionMode: "default" }, to]);
-    await completeAgentSwitch(path, "switch-1", { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 } });
+    await completeAgentSwitch(path, "switch-1", { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 }, modelPair: to });
     assert.deepEqual(await settings(), [{ model: to.model, ...(to.effort === null ? {} : { effort: to.effort }),
       permissionMode: "default" }, undefined]);
   }
@@ -1002,7 +1002,8 @@ void test("a model switch keeps role and bypass, and a restart for the role keep
     const stored = await readAgentIdentities(path);
     assert.ok(stored.kind === "ok");
     assert.deepEqual([shown.permissionMode, stored.records[0]?.switch?.agentRole], ["bypass", "lane"], name);
-    await completeAgentSwitch(path, "switch-1", { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 } });
+    await completeAgentSwitch(path, "switch-1", { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 },
+      ...("launch" in asked ? { modelPair: pair } : {}) });
     const completed = await readAgentIdentities(path);
     assert.ok(completed.kind === "ok");
     assert.deepEqual(completed.records[0]?.launchSettings, { ...pair, permissionMode: "bypass" }, name);
@@ -1072,7 +1073,7 @@ void test("Codex speed save refuses unsafe input and unread, unchanged or alread
 
 void test("Start can select the old saved model only when it is known", async (context) => {
   for (const known of [true, false]) {
-    const { deps } = await scratch(context, { ...geminiProcess(...(known ? ["--model", "gemini-4-neon-low"] : [])), model: quiet });
+    const { path, deps } = await scratch(context, { ...geminiProcess(...(known ? ["--model", "gemini-4-neon-low"] : [])), model: quiet });
     const { switch: saved } = await runAgentSwitch(modelSave, deps);
     await deps.identities.updateSwitch!(saved.id, current => ({ ...current, state: "stopped", goneAtMs: 10 }));
     const start = { step: "start", switchId: saved.id, next: "from" } as const;
@@ -1083,5 +1084,9 @@ void test("Start can select the old saved model only when it is known", async (c
     const { switch: started } = await runAgentSwitch(start, deps);
     assert.equal(started.state, "starting");
     assert.deepEqual(started.launch, { ...saved.launch, next: "from" });
+    const launched = { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 }, modelPair: saved.launch!.to };
+    await assert.rejects(completeAgentSwitch(path, saved.id, launched), /Saved switch model changed/u);
+    await deps.identities.updateSwitch!(saved.id, current => ({ ...current, state: "stopped" }));
+    assert.deepEqual((await runAgentSwitch({ step: "start", switchId: saved.id }, deps)).switch.launch, saved.launch);
   }
 });

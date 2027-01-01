@@ -118,6 +118,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     now: 0, ready: true, takes: 0, renamed: [] as string[], listed: undefined as Readonly<{ name?: string; sessionId?: string }> | undefined, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
+    stageGemini: (): void => undefined,
     sessionFiles: {} as Record<string, string>,
     wallClock: FIRST_SEEN,
     /** What `pane.get` answers right before a switch's first key. */
@@ -167,7 +168,11 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     log: (message) => state.lines.push(message),
     switches: {
       update: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
-      complete: async (switchId, launched) => await completeAgentSwitch(path, switchId, launched),
+      complete: async (switchId, launched) => {
+        if (launched.modelPair !== undefined) state.lines.push("complete Gemini");
+        await completeAgentSwitch(path, switchId, launched);
+      },
+      prepareGeminiSwitch: () => Promise.resolve(() => state.stageGemini()),
       readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 500 }),
       read: async (switchId) => {
         const store = await readAgentIdentities(path);
@@ -2898,7 +2903,9 @@ void test("a retry of the old Gemini model finds either late process before typi
       { geminiBack: () => Promise.resolve(true), geminiHeld: () => Promise.resolve(true) }, [gemini]);
     made.state.processes.set("w1:p1", { shell_pid: 10, foreground_process_group_id: 20,
       foreground_processes: [{ pid: 20, argv: ["agy", "--conversation", sessionOf(1), "--model", `gemini-4-neon-${effort}`] }] });
+    made.state.stageGemini = () => { made.state.lines.push("stage Gemini"); };
     await made.list([shellPane()], [{ ...agent(1, "new-1"), agent: "agy", agent_session: tuple }]);
+    assert.deepEqual(made.state.lines.filter(line => line.endsWith(" Gemini")), reason === undefined ? ["stage Gemini", "complete Gemini"] : []);
     const stored = await made.stored();
     assert.deepEqual([stored.switch?.reason, made.state.started], [reason, []]);
     if (reason === undefined) assert.equal(stored.launchSettings?.effort, "low");
