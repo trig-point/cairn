@@ -291,6 +291,25 @@ async function lateSpawnedTarget(plane: PlaneConnection, requestId: string | und
 }
 
 type CleanupResult = { kind: "gone" | "not-needed" } | { kind: "unconfirmed"; error?: unknown };
+type DepartureWatch = Promise<{ kind: "reported"; message: ServerMessage } | { kind: "watch-failed"; error: unknown }>;
+
+function recordDeparture(evidence: ServerMessage[], message: ServerMessage): void {
+  if (!evidence.includes(message)) evidence.push(message);
+}
+
+async function waitForDeparture(watching: DepartureWatch, wait: Wait, signal: AbortSignal, nodeId: string): Promise<ServerMessage | undefined> {
+  for (;;) {
+    const progress = wait(signal, nodeId)
+      .then(() => ({ kind: "tick" as const }), (error: unknown) => ({ kind: "wait-failed" as const, error }));
+    const outcome = await Promise.race([watching, progress]);
+    if (outcome.kind === "reported") return outcome.message;
+    if (outcome.kind === "wait-failed") {
+      const observed = await watching;
+      return observed.kind === "reported" ? observed.message : undefined;
+    }
+    if (outcome.kind !== "tick") return undefined;
+  }
+}
 
 function cleanupFailure(result: CleanupResult, prior: unknown): unknown {
   return result.kind === "unconfirmed" && result.error instanceof SetupCheckFailure && result.error.code === "machine-not-connected"
@@ -314,12 +333,12 @@ async function cleanupFailedCheck(plane: PlaneConnection | undefined, target: Ta
   }
   const ended = (message: ServerMessage): boolean => {
     if (message.type !== "agent.gone") return false;
-    return message.replacedBy === undefined && message.switched === undefined && sameTarget(message, currentTarget(plane, target));
+    return message.reason === "pane-closed" && sameTarget(message, currentTarget(plane, target));
   };
   const departure = () => plane.history().find(ended);
   const alreadyGone = departure();
   if (alreadyGone !== undefined) {
-    evidence.push(alreadyGone);
+    recordDeparture(evidence, alreadyGone);
     return { kind: "gone" };
   }
   const stop = new AbortController();
@@ -332,18 +351,23 @@ async function cleanupFailedCheck(plane: PlaneConnection | undefined, target: Ta
   try {
     const first = await Promise.race([watching, killing]);
     const outcome = first.kind === "watch-failed" ? await killing : first;
-    if (outcome.kind === "reported") evidence.push(outcome.message);
+    if (outcome.kind === "reported") {
+      stop.abort();
+      await killing;
+      recordDeparture(evidence, outcome.message);
+    }
     if (outcome.kind === "failed") throw outcome.error;
     return { kind: "gone" };
   } catch (error) {
     let gone = departure();
     if (gone === undefined && error instanceof SetupCheckFailure && kill.request === undefined
       && error.message.startsWith("Kill lease not granted:") && (error.code === "not-found" || error.code === "no-lease")) {
-      const outcome = await watching;
-      if (outcome.kind === "reported") gone = outcome.message;
+      gone = await waitForDeparture(watching, wait, cleanupSignal, target.nodeId);
     }
     if (gone !== undefined) {
-      evidence.push(gone);
+      stop.abort();
+      await killing;
+      recordDeparture(evidence, gone);
       return { kind: "gone" };
     }
     note(error instanceof Error ? error.message : "Cleanup unconfirmed.");
