@@ -13,6 +13,7 @@ import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
 import { notFound } from "./tracked-work-linear-fake.mts";
 import { crewNoticeTargets } from "../src/crew-notice.ts";
+import { readFleet } from "../src/tracked-work-owners.ts";
 import { FeedConsumer } from "../src/feed/consumer.ts";
 import { ScriptedFeedSource, agentList, rawAgent } from "./feed-question-harness.mts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
@@ -28,7 +29,7 @@ void test("director notices batch linked tickets and rearm only after confirmed 
     receipt: { kind: "none", reason: "test", conversation: "test" }, writtenAt: "date", saidAt: "date",
   }, check: { result: "found" } });
   const decisions = [entry("first", ["CAI-1", "CAI-2"]), entry("second", ["CAI-1", "CAI-3"]), entry("empty", [])];
-  let state: DesignDecisionTicketState = "unread", fail = false, directorFails = false, failSecond = false;
+  let state: DesignDecisionTicketState = "unread", fail = false, directorFails = false, failSecond = false, decisionsUnread = false, directorSession = "director";
   const calls: string[][] = [], sent: { text: string; receipts: NoticeReceipts }[] = [], errors: unknown[] = [];
   const driver = new LinearDriver({ connectionId: "linear", connection: { reviewStates: {}, pullRequestConnectionId: "github", refreshIntervalSeconds: 900 },
     keySource: () => Promise.resolve({ kind: "key", key: "fixture" }), quota: new LinearQuota(() => new Date()),
@@ -49,8 +50,8 @@ void test("director notices batch linked tickets and rearm only after confirmed 
     },
   });
   const make = () => designDecisionNotices({
-    statePath: join(folder, "state"), decisions: () => ({ kind: "read", decisions }),
-    recipients: () => { if (directorFails || (failSecond && sent.length === 1)) throw new Error("Director read failed"); return { director: { nodeId: "host", sessionId: "director", occurrenceId: "one" }, directed: true, unknown: false, unread: false }; },
+    statePath: join(folder, "state"), decisions: () => decisionsUnread ? ({ kind: "unreadable" }) : ({ kind: "read", decisions }),
+    recipients: () => { if (directorFails || (failSecond && sent.length === 1)) throw new Error("Director read failed"); return { director: { nodeId: "host", sessionId: directorSession, occurrenceId: "one" }, directed: true, unknown: false, unread: false }; },
     reports: { submitNotice: (_target, text, receipts) => {
       assert.ok(receipts);
       if (fail) { receipts.settled("not-written"); throw new Error("Queue failed"); }
@@ -73,10 +74,18 @@ void test("director notices batch linked tickets and rearm only after confirmed 
     'Automated notice: nobody builds this design decision ("first").',
     'Automated notice: nobody builds this design decision ("second").',
   ]);
-  directorFails = true; assert.equal(sent[0]!.receipts.wanted?.(), false); directorFails = false;
+  directorFails = true; assert.equal(sent[0]!.receipts.wanted?.(), "wait"); directorFails = false;
   assert.equal(errors.length, 4);
   assert.equal(sent[0]!.receipts.wanted?.(), true);
   await poll(); assert.equal(sent.length, 2);
+  state = "unread"; await poll(); assert.equal(sent[0]!.receipts.wanted?.(), "wait");
+  directorSession = "replacement"; assert.equal(sent[0]!.receipts.wanted?.(), false); directorSession = "director";
+  assert.equal(sent[0]!.receipts.wanted?.(), "wait");
+  state = "canceled"; await poll(); assert.equal(sent[0]!.receipts.wanted?.(), true);
+  decisionsUnread = true; await poll(); assert.equal(sent[0]!.receipts.wanted?.(), "wait");
+  decisionsUnread = false;
+  const firstDecision = decisions.shift()!; assert.equal(sent[0]!.receipts.wanted?.(), false); decisions.unshift(firstDecision);
+  assert.equal(sent[0]!.receipts.wanted?.(), "wait"); await poll(); assert.equal(sent[0]!.receipts.wanted?.(), true);
   const db = database = new DatabaseSync(join(folder, "state") + DESIGN_DECISION_NOTICES_SUFFIX);
   assert.equal(db.prepare("SELECT count(*) AS total FROM notices WHERE outcome = 'possibly-written'").get()?.total, 2);
   const original = notices;
@@ -110,6 +119,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
   context.after(() => rmSync(folder, { recursive: true, force: true }));
   const source = new ScriptedFeedSource("node-crew"), manager = new ScriptedFeedSource("node-director"), away = new ScriptedFeedSource("node-away");
   const feed = new FeedConsumer([source, manager, away], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const readers = { fleet: () => readFleet(feed, () => undefined), policyFor: () => ({ derive: { refreshIntervalMs: { project: Infinity, membership: Infinity }, reviewStates: new Map<string, never>() }, staleAfterMs: null }) };
   const crew = rawAgent("crew", { name: "crew-one", role: "orchestrator", agent_status: "idle" });
   const lane = rawAgent("lane", { name: "writer", role: "lane", parent_agent_id: crew.terminal_id });
   const director = rawAgent("director", { name: "director", role: "director", agent_status: "idle" });
@@ -146,6 +156,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
       { name: "found project with no crew beside unread project", crews: [], expected: ["session-director"], gone: true, unnamed: true, unreadMembership: true, knownProject: true, unknown: true },
       { name: "directed", crews: ["crew-one"], expected: ["session-crew", "session-director"] },
       { name: "foreign", crews: [], expected: ["session-crew"] },
+      { name: "saved crew permits later director", crews: [], expected: ["session-crew"], laterDirector: true },
       { name: "foreign writer with another machine away", crews: [], expected: ["session-crew"], thirdAway: true },
       { name: "unparented foreign writer with another machine away", crews: [], expected: ["session-crew"], unparented: true, thirdAway: true },
       { name: "read foreign project beside unread project", crews: [], expected: ["session-crew"], gone: true, unreadMembership: true, knownProject: true },
@@ -194,10 +205,11 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
     }
     function ticketsFor(scenario: typeof scenarios[number]) {
       if ("shared" in scenario) return ["FOX-1"];
+      if ("unreadMembership" in scenario && !("knownProject" in scenario)) return ["FOX-4"];
       if ("earlier" in scenario) return ["FOX-2", "FOX-1"];
       if ("twoCrews" in scenario) return ["FOX-1", "FOX-2"];
       if ("unknown" in scenario && !("duplicate" in scenario) && !("unnamed" in scenario) && !("abandoned" in scenario) && !("membershipAbsent" in scenario)) return ["FOX-2"];
-      if (("missingRoster" in scenario && !("knownProject" in scenario)) || "missingStore" in scenario || "noNamedProject" in scenario || ("unreadMembership" in scenario && !("knownProject" in scenario))) return ["FOX-2"];
+      if (("missingRoster" in scenario && !("knownProject" in scenario)) || "missingStore" in scenario || "noNamedProject" in scenario) return ["FOX-2"];
       return ["FOX-1"];
     }
     function prepareScenario(scenario: typeof scenarios[number]): string | undefined {
@@ -230,20 +242,30 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
       const tickets = ticketsFor(scenario);
       const entry: CheckedDesignDecision = { entry: { id: scenario.name, tickets, words: "Words", covers: "work", proof: "test", node: source.nodeId,
         writtenBy: "gone" in scenario || ("unknown" in scenario && !("duplicate" in scenario)) ? "missing" : "writer", receipt: { kind: "none", reason: "test", conversation: "test" }, writtenAt: "date", saidAt: "date" }, check: { result: "found" } };
-      let current = entry;
-      let unread = "unread" in scenario;
+      let current = entry, active = true, crews: readonly string[] = scenario.crews;
+      let unread = "unread" in scenario, recipientFails = false, newOccurrence = false;
       const sent: { sessionId: string; text: string; receipts: NoticeReceipts }[] = [], errors: unknown[] = [];
       let recipientCalls = 0;
-      const make = () => designDecisionNotices({ statePath: join(folder, scenario.name), decisions: () => ({ kind: "read", decisions: [current] }),
-        recipients: subject => { recipientCalls++; return crewNoticeTargets(feed, subject, () => designation, () => { if (unread) throw new Error("Crew list unreadable"); return scenario.crews; }, "missingStore" in scenario ? undefined : store, error => errors.push(error)); },
+      const make = () => designDecisionNotices({ statePath: join(folder, scenario.name), decisions: () => ({ kind: "read", decisions: active ? [current] : [] }),
+        recipients: subject => {
+          recipientCalls++; if (recipientFails) throw new Error("Recipients unreadable");
+          const targets = crewNoticeTargets(feed, subject, () => designation, () => { if (unread) throw new Error("Crew list unreadable"); return crews; }, "missingStore" in scenario ? undefined : store, error => errors.push(error), readers);
+          return newOccurrence && targets.crew !== undefined ? { ...targets, crew: { ...targets.crew, occurrenceId: "reconnected" } } : targets;
+        },
         reports: { submitNotice: (target, text, receipts) => { assert.ok(receipts); sent.push({ sessionId: target.sessionId, text, receipts }); } }, diagnostics: error => errors.push(error) });
       let notices = make();
       const poll = () => notices(() => ({ reader } as never), new AbortController().signal);
       await poll();
       assert.deepEqual(sent.map(notice => notice.sessionId), scenario.expected, scenario.name);
       assert.equal(sent.some(notice => notice.text.includes("No crew could be determined")), "unknown" in scenario, scenario.name);
+      if (scenario.name === "directed") {
+        active = false; assert.equal(sent[0]!.receipts.wanted?.(), false); active = true;
+      }
       if (scenario.name === "foreign") {
         assert.equal(sent[0]!.receipts.wanted?.(), true);
+        unread = true; assert.equal(sent[0]!.receipts.wanted?.(), "wait"); unread = false;
+        recipientFails = true; assert.equal(sent[0]!.receipts.wanted?.(), "wait"); recipientFails = false;
+        newOccurrence = true; assert.equal(sent[0]!.receipts.wanted?.(), true); newOccurrence = false;
         source.emit(agentList([rawAgent("replacement", { name: "crew-one", role: "orchestrator" }), lane]));
         assert.equal(sent[0]!.receipts.wanted?.(), false);
         sent[0]!.receipts.settled("not-written");
@@ -259,6 +281,10 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
       if (scenario.name === "directed") {
         const before = recipientCalls; notices = make(); await poll();
         assert.equal(recipientCalls, before, "saved crew and director receipts skip recipients after restart");
+      }
+      if ("laterDirector" in scenario) {
+        notices = make(); crews = ["crew-one"]; await poll();
+        assert.deepEqual(sent.map(notice => notice.sessionId), ["session-crew", "session-director"]);
       }
       if ("missingRoster" in scenario) {
         const database = new DatabaseSync(join(folder, scenario.name) + DESIGN_DECISION_NOTICES_SUFFIX);
@@ -278,7 +304,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
         assert.deepEqual(sent.map(notice => notice.sessionId), ["session-crew", "session-director"]);
       }
       await poll();
-      assert.equal(sent.length, scenario.expected.length + ("unread" in scenario || "missingRoster" in scenario || "returnCrew" in scenario || scenario.name === "foreign" ? 1 : 0), scenario.name);
+      assert.equal(sent.length, scenario.expected.length + ("unread" in scenario || "missingRoster" in scenario || "returnCrew" in scenario || "laterDirector" in scenario || scenario.name === "foreign" ? 1 : 0), scenario.name);
       if ("offline" in scenario && scenario.crews.length === 0) {
         assert.equal(errors.filter(error => /not sent.*foreign/u.test(String(error))).length, 1);
         current = { ...entry, entry: { ...entry.entry, tickets: ["FOX-1", "FOX-2"] } };

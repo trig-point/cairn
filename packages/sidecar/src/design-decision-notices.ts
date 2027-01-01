@@ -10,6 +10,7 @@ import { isOpen } from "./tracked-work-state.ts";
 import type { CrewNoticeResult, CrewNoticeSubject } from "./crew-notice.ts";
 
 type States = Map<string, WorkflowCategory | "not-found">;
+type Wanted = Readonly<{ hash: string; kind: "send" | "wait" }>;
 type Choose = (team: string) => ReturnType<typeof chooseTicketConnection>;
 type ReadStates = Pick<LinearDriver, "readDecisionTicketStates">;
 const schema = "CREATE TABLE IF NOT EXISTS notices (decision_id TEXT NOT NULL, tickets_hash TEXT NOT NULL, outcome TEXT NOT NULL CHECK (outcome IN ('written', 'possibly-written')), PRIMARY KEY (decision_id, tickets_hash)) STRICT";
@@ -52,7 +53,10 @@ export function designDecisionNotices({ statePath, decisions, recipients, report
   const pending = new Map<string, { id: string }>();
   const receipts = new Map<string, { id: string; hash: string; outcome: ReportOutcome }>();
   const logged = new Map<string, string>();
-  let wanted = new Map<string, string>(), reading = false;
+  let wanted = new Map<string, Wanted>(), reading = false;
+  function waitForReads() {
+    for (const [id, entry] of wanted) wanted.set(id, { ...entry, kind: "wait" });
+  }
   function withStore<Value>(run: (db: ReturnType<typeof openWalStore>) => Value): Value {
     const db = openWalStore(statePath + DESIGN_DECISION_NOTICES_SUFFIX, "design decision notices", schema);
     try { return run(db); } finally { db.close(); }
@@ -94,15 +98,18 @@ export function designDecisionNotices({ statePath, decisions, recipients, report
       reports.submitNotice(target, `Automated notice: nobody builds this design decision (${JSON.stringify(id)}).${unknown ? " No crew could be determined." : ""}`, {
         wanted: () => {
           try {
-            if (signal.aborted || pending.get(key) !== attempt || wanted.get(id) !== hash) return false;
+            const currentWanted = wanted.get(id);
+            if (signal.aborted || pending.get(key) !== attempt || currentWanted?.hash !== hash) return false;
             const current = decisions();
-            if (current.kind !== "read") return false;
+            if (current.kind !== "read") return "wait";
             const entry = current.decisions.find(decision => decision.entry.id === id)?.entry;
-            if (entry === undefined || ticketsHash(entry.tickets) !== hash) return false;
-            const pane = recipients({ node: entry.node, name: entry.writtenBy, tickets: entry.tickets })[audience];
-            return pane?.nodeId === target.nodeId && pane.sessionId === target.sessionId && pane.occurrenceId === target.occurrenceId &&
-              entry.node === subject.node && entry.writtenBy === subject.name;
-          } catch (error) { diagnostics(error); return false; }
+            if (entry === undefined || ticketsHash(entry.tickets) !== hash || entry.node !== subject.node || entry.writtenBy !== subject.name) return false;
+            const reading = recipients({ node: entry.node, name: entry.writtenBy, tickets: entry.tickets });
+            if (reading.unread) return "wait";
+            const pane = reading[audience];
+            if (pane?.nodeId !== target.nodeId || pane.sessionId !== target.sessionId) return false;
+            return currentWanted.kind === "wait" ? "wait" : true;
+          } catch (error) { diagnostics(error); return "wait"; }
         },
         written: () => finish("written"),
         settled: finish,
@@ -115,12 +122,12 @@ export function designDecisionNotices({ statePath, decisions, recipients, report
     reading = true;
     try {
       const first = decisions();
-      if (first.kind !== "read") { wanted.clear(); return; }
+      if (first.kind !== "read") { waitForReads(); return; }
       const keys = first.decisions.flatMap(({ entry }) => entry.tickets);
       const states = await readStates(keys, choose, signal);
       if (signal.aborted) return;
-      const current = decisions(), next = new Map<string, string>();
-      if (current.kind !== "read") { wanted.clear(); return; }
+      const current = decisions(), next = new Map<string, Wanted>();
+      if (current.kind !== "read") { waitForReads(); return; }
       const compared = new Map(first.decisions.map(({ entry }) => [entry.id, ticketsHash(entry.tickets)]));
       withStore(db => {
         prune(db, new Set(current.decisions.map(({ entry }) => entry.id)));
@@ -133,12 +140,15 @@ export function designDecisionNotices({ statePath, decisions, recipients, report
           if (answers.some(state => state !== undefined && state !== "not-found" && isOpen(state))) {
             db.prepare("DELETE FROM notices WHERE decision_id = ?").run(id);
             for (const [key, attempt] of pending) if (attempt.id === id) pending.delete(key);
-          } else if (answers.every(state => state === "canceled" || state === "not-found")) next.set(id, hash);
+          } else if (answers.every(state => state === "canceled" || state === "not-found")) next.set(id, { hash, kind: "send" });
+          else if (answers.some(state => state === undefined) && wanted.get(id)?.hash === hash) next.set(id, { hash, kind: "wait" });
         }
       });
       wanted = next;
-      for (const [id, hash] of next) {
+      for (const [id, { hash, kind }] of next) {
+        if (kind === "wait") continue;
         try {
+          if (withStore(db => db.prepare("SELECT 1 FROM notices WHERE decision_id = ? AND tickets_hash = ? AND EXISTS (SELECT 1 FROM notices WHERE decision_id = ? AND tickets_hash = ?)").get(id, hash, id, `${hash}:crew`)) !== undefined) continue;
           const entry = current.decisions.find(decision => decision.entry.id === id)!.entry;
           const subject = { node: entry.node, name: entry.writtenBy, tickets: entry.tickets };
           const targets = recipients(subject);
@@ -148,7 +158,7 @@ export function designDecisionNotices({ statePath, decisions, recipients, report
           logMissing(id, hash, targets);
         } catch (error) { diagnostics(error); }
       }
-    } catch (error) { wanted.clear(); diagnostics(error); }
+    } catch (error) { waitForReads(); diagnostics(error); }
     finally { reading = false; }
   };
 }
