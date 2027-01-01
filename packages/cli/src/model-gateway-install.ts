@@ -318,16 +318,14 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
   let checkSignal: AbortSignal | undefined;
   const chooseBackend = createDockerBackendSelector((program, argumentsList) => runner(program, argumentsList, "capture", checkSignal));
   const discover = (signal?: AbortSignal): Promise<DockerCommandResult | undefined> => selection ??= (async () => {
-    const gateway = (await readGateway?.())?.gateway;
+    const gateway = readGateway === undefined ? undefined : (await readGateway()).gateway;
     const ids = new Set(gateway?.resources.flatMap(entry => entry.kind === "container" && entry.containerId !== undefined ? [entry.containerId] : []));
-    if (ids.size > 0) {
-      const located = await findGatewayDocker(runner, ids, clock, signal);
-      signal?.throwIfAborted();
-      if (located.kind === "found") {
-        backend = located.backend;
-        unavailableReason = failedServerProbes = undefined;
-        return undefined;
-      }
+    const located = ids.size > 0 ? await findGatewayDocker(runner, ids, clock, signal) : undefined;
+    signal?.throwIfAborted();
+    if (located?.kind === "found") {
+      backend = located.backend;
+      unavailableReason = failedServerProbes = undefined;
+      return undefined;
     }
     const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
     checkSignal = signal === undefined ? ceiling : AbortSignal.any([signal, ceiling]);
@@ -351,6 +349,11 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
     return Promise.race([pending, cancelled.promise]).finally(() => listener[Symbol.dispose]());
   };
   return {
+    settleDocker: async signal => {
+      if (platform !== "win32") return;
+      await select(signal).catch((cause: unknown) => ({ cause }));
+      signal?.throwIfAborted();
+    },
     get commandPrefix() { return backend === "wsl" ? "wsl.exe --exec docker" : "docker"; },
     get unavailableReason() { return unavailableReason; },
     get failedServerProbes() { return failedServerProbes; },
@@ -541,13 +544,14 @@ export async function installModelGateway(inputs: Readonly<{
 }
 
 // The host announces Gemini in its config before this install runs, so stopping short of its container must be stated.
-async function reportGeminiNotRunning(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "balancers" | "planOverride" | "sidecarPort" | "stateDirectory" | "rerunCommand" | "print" | "clock">): Promise<void> {
+async function reportGeminiNotRunning(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "balancers" | "planOverride" | "sidecarPort" | "stateDirectory" | "rerunCommand" | "print" | "clock" | "signal">): Promise<void> {
   const balancers = inputs.balancers ?? inputs.record.modelGateway?.balancers;
   const plan = balancers?.includes("gemini") ? buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort) : undefined;
   // Settings and debug refusals promise no Docker call.
   if (plan === undefined || !await cliproxyDebugSafe()) return;
   const clock = inputs.clock ?? admissionClock;
-  const live = await withinGatewayReadiness(clock, clock.now() + 5_000, (signal) => inspectContainer(inputs.adapter, plan.cliproxy, signal));
+  await inputs.adapter.settleDocker?.(inputs.signal);
+  const live = await withinGatewayReadiness(clock, clock.now() + 5_000, signal => inspectContainer(inputs.adapter, plan.cliproxy, signal), false, inputs.signal);
   if (!("reason" in live) && (!live.exists || !live.running)) inputs.print(`Gemini is configured but not running. Finish it with: ${inputs.rerunCommand}`);
 }
 
@@ -736,6 +740,7 @@ export async function inspectGatewayContainers(inputs: Readonly<{ adapter: Model
   if (!containers.every((container) => findResource(inputs.record, "container", container.name) !== undefined)) return { state: "absent" };
   const clock = inputs.clock ?? admissionClock;
   try {
+    await inputs.adapter.settleDocker?.(inputs.signal);
     return await withinGatewayReadiness(clock, clock.now() + 5_000, async (signal) => {
       for (const container of containers) {
         const observed = await inspectContainer(inputs.adapter, container, signal);
@@ -2485,10 +2490,11 @@ async function printBlockedEarlierPins(inputs: ModelGatewayResourceInputs, plan:
 }
 
 /** What an upgrade that does not touch the gateway says about balancers on earlier pins. A read that fails says nothing. */
-export async function earlierGatewayPinLines(adapter: ModelGatewayDockerAdapter, record: InstallRecord, clock: AdmissionClock): Promise<string[]> {
+export async function earlierGatewayPinLines(adapter: ModelGatewayDockerAdapter, record: InstallRecord, clock: AdmissionClock, caller?: AbortSignal): Promise<string[]> {
   const containers = (record.modelGateway?.resources ?? []).filter((entry) => entry.kind === "container");
   if (containers.length === 0) return [];
   if (openGatewayMove(record.modelGateway)) return [GATEWAY_MOVE_OPEN];
+  await adapter.settleDocker?.(caller);
   const [read] = await Promise.allSettled([withinGatewayReadiness(clock, clock.now() + 5_000, async (signal) => {
     const found = new Set<string>();
     for (const { name, image } of containers) {
@@ -2499,7 +2505,7 @@ export async function earlierGatewayPinLines(adapter: ModelGatewayDockerAdapter,
       if (line !== undefined) found.add(line);
     }
     return [...found];
-  })]);
+  }, false, caller)]);
   return read.status === "fulfilled" ? read.value : [];
 }
 

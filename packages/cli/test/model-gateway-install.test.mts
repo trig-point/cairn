@@ -11,7 +11,7 @@ import { PassThrough, Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { ReadStream } from "node:tty";
 import { constants, runInNewContext, runInThisContext } from "node:vm";
-import { addGeminiPage, inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, findGatewayDocker, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
+import { addGeminiPage, inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, inspectGatewayContainers, createModelGatewayDockerAdapter, findGatewayDocker, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
 import { createConfiguredGatewayDockerAdapter } from "../src/gateway-docker-endpoint.ts";
 import { WSL_HOLDER_START_MILLISECONDS } from "../src/outside-command-limits.ts";
 import { WindowsPasteCancelled } from "../src/setup-handoffs.ts";
@@ -1998,13 +1998,14 @@ function gatewayDockerRecord(directory: string, containerId?: string): NonNullab
     created: true, volume: "codex-lb-data", ports: [2455, 1455], ...(containerId === undefined ? {} : { containerId }) }] };
 }
 
-for (const state of ["stopped", "missing record", "invalid record"] as const) void test(`configured Windows Docker reads the gateway record: ${state}`, async () =>
+for (const state of ["stopped", "missing record", "invalid record", "unreadable record"] as const) void test(`configured Windows Docker reads the gateway record: ${state}`, async () =>
   withTemporaryDirectory(async directory => {
     const environment = { HOME: directory, USERPROFILE: directory, LOCALAPPDATA: directory, XDG_STATE_HOME: directory };
     const { recordPath } = resolveHostInstallPaths(environment, "");
     await mkdir(dirname(recordPath), { recursive: true });
     if (state === "stopped") await writeInstallRecord(recordPath, { ...emptyRecord(), modelGateway: gatewayDockerRecord(directory, RECORDED_GATEWAY) });
     if (state === "invalid record") await writeFile(recordPath, "{");
+    if (state === "unreadable record") await mkdir(recordPath);
     const container = { ...codexContainer(), running: false };
     const calls: string[] = [];
     const adapter = createConfiguredGatewayDockerAdapter("win32", environment, (program, args) => {
@@ -2099,6 +2100,39 @@ void test("an interrupted Windows container search leaves Docker discovery retry
   assert.deepEqual(calls, [["docker", ...GATEWAY_LIST]]);
   assert.equal((await adapter.run(DOCKER_VERSION)).stdout, "native");
   assert.deepEqual([adapter.unavailableReason, adapter.failedServerProbes], [undefined, undefined]);
+});
+
+void test("Windows setup settles Docker before checking gateway containers", async () => {
+  const docker = new FakeDockerAdapter();
+  docker.containers.set("codex-lb", codexContainer());
+  const clock = new SteppedAdmissionClock();
+  const gateway = gatewayDockerRecord("/fixture", fakeContainerId("codex-lb", 2));
+  const adapter = createModelGatewayDockerAdapter("win32", (program, args, mode) => {
+    if (args.at(-1) === "{{.ID}}") {
+      if (program === "wsl.exe") clock.step(8_000);
+      return Promise.resolve({ exitCode: 0, stdout: RECORDED_GATEWAY });
+    }
+    if (args[0] === "info") return Promise.resolve({ exitCode: 0, stdout: "native" });
+    return docker.run(args, mode);
+  }, undefined, undefined, undefined, undefined, () => Promise.resolve({ gateway }), clock);
+  const signal = new AbortController().signal;
+  assert.deepEqual(await inspectGatewayContainers({ adapter, clock, signal, stateDirectory: "/fixture",
+    record: { ...emptyRecord(), modelGateway: gateway }, kinds: ["codex"] }), { state: "done-and-ours" });
+});
+
+void test("Windows Docker discovery aborts when the record read is cancelled", async () => {
+  const caller = new AbortController();
+  const stopped = new Error("record read cancelled");
+  const calls: string[] = [];
+  const adapter = createModelGatewayDockerAdapter("win32", program => {
+    calls.push(program);
+    return Promise.resolve({ exitCode: 0, stdout: "native" });
+  }, undefined, undefined, undefined, undefined, () => {
+    caller.abort(stopped);
+    return Promise.resolve({});
+  });
+  await assert.rejects(adapter.run(DOCKER_VERSION, "capture", caller.signal), stopped);
+  assert.deepEqual(calls, []);
 });
 
 void test("Windows guided setup uses interactive login and filtered dashboard guidance", async () => {
