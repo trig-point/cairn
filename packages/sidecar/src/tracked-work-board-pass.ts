@@ -19,6 +19,7 @@ import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the host hands in. Every source is read-only. */
 export type BoardPassReaders = Pick<BoardSources, "sessions" | "starts"> & Readonly<{ fleet: () => FleetReading; questions: () => BoardSources["questions"]; agents?: () => BoardSources["workersOf"] }>;
+const isSinceStart = (read: Readonly<{ startedAt: string }> | null, startedAt: number): boolean => read !== null && Date.parse(read.startedAt) >= startedAt;
 export function stalledReader(readers: BoardPassReaders, access: TrackedWorkAccess | undefined, boardStartedAt: number, diagnostics: (message: unknown) => void) {
   if (access === undefined) return undefined;
   return (store: TrackedWorkStore, input: PageInput, detail: SummaryDetail): Exclude<SummaryDetail["stalled"], undefined> => {
@@ -27,7 +28,7 @@ export function stalledReader(readers: BoardPassReaders, access: TrackedWorkAcce
     try {
       if (access.boardTeamsRead?.(selected.item.projectRef.connectionId) !== true || access.boardHasTeam === undefined) return null;
       const membership = newestConfirmed(selected.evidence.membership);
-      if (membership === null || Date.parse(membership.startedAt) < boardStartedAt) return null;
+      if (!isSinceStart(membership, boardStartedAt)) return null;
       const fleet = readers.fleet();
       const questions = readers.questions();
       if (questions === undefined || lanesNeverSetUp(fleet) || [...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return null;
@@ -252,10 +253,9 @@ export class BoardPasses {
     const { store, sessions, starts } = this.#options;
     if (staleAfterMs(item.projectRef.connectionId) === undefined) return undefined;
     const own = loadItemEvidence(store, item);
-    const isSinceStart = (read: Readonly<{ startedAt: string }> | null) => read !== null && Date.parse(read.startedAt) >= this.#startedAt;
-    if (!isSinceStart(newestConfirmed(own.membership))) return undefined;
+    if (!isSinceStart(newestConfirmed(own.membership), this.#startedAt)) return undefined;
     const reviews = store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
-    const isReviewed = "latest" in reviews && isSinceStart(reviews.latest);
+    const isReviewed = "latest" in reviews && isSinceStart(reviews.latest, this.#startedAt);
     const loaded = new Map([[item.itemId, own]]);
     const evidenceOf = (tracked: TrackedItem): ItemEvidence => {
       const evidence = loaded.get(tracked.itemId) ?? loadItemEvidence(store, tracked);
