@@ -128,6 +128,7 @@ export {
   MCP_LIST_REFUSAL_CAUSES,
   LANE_COPY_REFUSALS,
   isStartRefusalCause,
+  startRefusalDisplay,
   paidConversationCause,
   paidModelCause,
   geminiModelUnlistedCause,

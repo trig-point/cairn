@@ -416,7 +416,8 @@ void test("what the machine refuses a model switch for reaches the page as its o
     ["save", AGENT_SWITCH_REFUSALS.question, "question"],
     ["save", AGENT_SWITCH_REFUSALS.open, "in-progress"],
     ["save", AGENT_SWITCH_REFUSALS.sameModel, "same-pair"],
-    ["save", AGENT_SWITCH_REFUSALS.modeUnread, "mode-unread"],
+    ["save", "Cairn can't read this agent's permission mode", "mode-unread"],
+    ["save", "Harborwall can't read this agent's permission mode", "mode-unread"],
     ["end", AGENT_SWITCH_REFUSALS.modelNotServed, "model-not-served"],
     ["end", AGENT_SWITCH_REFUSALS.busy, "working"],
     ["end", AGENT_SWITCH_REFUSALS.input, "screen-unread"],
@@ -451,7 +452,7 @@ void test("a Gemini click where the agent's mode cannot be read says that, and w
   const target = world();
   target.port.readProcess = () => Promise.resolve(undefined);
   const refused = errorOf(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent));
-  assert.equal(refused.message, "Cairn can't read this agent's permission mode");
+  assert.equal(refused.message, "Harborwall can't read this agent's permission mode");
   assert.deepEqual(target.port.writes(), []);
 });
 

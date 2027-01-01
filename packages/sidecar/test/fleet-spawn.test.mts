@@ -1425,6 +1425,30 @@ void test("a bound Node version refusal reaches the spawn caller without an orph
   assert.deepEqual(harness.authority.inspect(SPAWN_NODE_ID).provenPaneIds, []);
 });
 
+void test("start refusals with either product name show Harborwall", async () => {
+  for (const [former, current] of [
+    ["Cairn can't read this agent's permission mode", "Harborwall can't read this agent's permission mode"],
+    ["Could not read connector.githubForAgentsWithoutRepository from the Cairn config.", "Could not read connector.githubForAgentsWithoutRepository from the Harborwall config."],
+    ["Cairn could not write agy's gateway settings.", "Harborwall could not write agy's gateway settings."],
+    ["Update Cairn to use this agy version.", "Update Harborwall to use this agy version."],
+    ["Resume it in Cairn Web", "Resume it in Harborwall Web"],
+    ["Launch it in Cairn Web", "Launch it in Harborwall Web"],
+    ["Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Harborwall Web"],
+    ["Cairn could not open the paid key's port.", "Harborwall could not open the paid key's port."],
+  ] as const) {
+    for (const cause of [former, current]) {
+      const harness = spawnHarness();
+      harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "launch-precondition-failed", cause } });
+      const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+        directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+      const response = await handler.handleClientMessage({ ...spawnMessage(), parentAgentId: null }, SPAWN_REQUESTER);
+      assert.equal(response.type, "error", cause);
+      assert.ok(response.message.includes(current), response.message);
+      assert.equal(harness.dispatcher.actions.at(-1), "pane.close", cause);
+    }
+  }
+});
+
 void test("every Gemini gateway refusal reaches the spawn caller as its sentence alone", async () => {
   for (const [reason, sentence] of Object.entries(GEMINI_GATEWAY_REFUSALS)) {
     const harness = spawnHarness();
@@ -1436,7 +1460,9 @@ void test("every Gemini gateway refusal reaches the spawn caller as its sentence
     const response = await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null },
       { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
     assert.equal(response.type === "error" ? response.message : response.type,
-      neverOpened ? `agy was never opened on ${SPAWN_NODE_ID}; run agy once (request=spawn-request-3)` : sentence, reason);
+      neverOpened ? `agy was never opened on ${SPAWN_NODE_ID}; run agy once (request=spawn-request-3)`
+        : reason === "agy-settings-unwritten" ? "Harborwall could not write agy's gateway settings."
+          : reason === "agy-option-unsupported" ? "Update Harborwall to use this agy version." : sentence, reason);
     assert.equal(response.type === "error" ? response.daemonCode : undefined,
       neverOpened ? "gemini-never-opened" : GEMINI_REFUSED_FAILURE, reason);
     assert.equal(harness.dispatcher.actions.at(-1), "pane.close", reason);
