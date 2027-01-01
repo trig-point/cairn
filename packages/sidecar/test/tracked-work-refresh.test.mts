@@ -92,10 +92,12 @@ void test("the director sweep waits for a pass before rearming and stopping", as
   const store = openStore();
   const clock = steppedSchedule();
   let release!: () => void;
+  let releaseSecond!: () => void;
   let calls = 0;
   const pass = new Promise<void>((resolve) => { release = resolve; });
+  const secondPass = new Promise<void>((resolve) => { releaseSecond = resolve; });
   const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map()), schedule: clock.schedule,
-    directorSweep: { run: () => { calls += 1; return pass; } } });
+    directorSweep: { run: () => { calls += 1; return calls === 1 ? pass : secondPass; } } });
   await refresher.start();
   const timer = clock.pending.find(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS)!;
   assert.ok(timer);
@@ -103,11 +105,18 @@ void test("the director sweep waits for a pass before rearming and stopping", as
   timer.callback();
   assert.equal(calls, 1);
   assert.equal(clock.pending.filter(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS).length, 0);
+  release();
+  await pass;
+  const next = clock.pending.find(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS)!;
+  assert.ok(next);
+  clock.pending.splice(clock.pending.indexOf(next), 1);
+  next.callback();
+  assert.equal(calls, 2);
   let stopped = false;
   const stopping = refresher.stop().then(() => { stopped = true; });
   await Promise.resolve();
   assert.equal(stopped, false);
-  release();
+  releaseSecond();
   await stopping;
   assert.equal(stopped, true);
   assert.equal(clock.pending.filter(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS).length, 0);

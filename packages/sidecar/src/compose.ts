@@ -2569,7 +2569,6 @@ async function composeStartedSidecar(
     directorSweep: {
       director: () => readDesignatedDirector()?.ref ?? null,
       crews: () => asks.readDirectedCrews(),
-      fleet: readLanes,
       orchestrator: (agent) => {
         const recipient = orchestratorWakeRecipients(messageRouting, senderIdentity).find((candidate) => {
           const target = candidate.target();

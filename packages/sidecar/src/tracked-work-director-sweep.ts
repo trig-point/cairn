@@ -5,7 +5,7 @@ import type { TrackedItem } from "@cairn/contract/tracked-work";
 import type { RailEntry } from "@cairn/contract/tracked-work-page";
 import type { AgentRoleRef } from "./sender-identity.ts";
 import { loadBoardFacts } from "./tracked-work-board-facts.ts";
-import { BOARD_STOPS, boardStep } from "./tracked-work-board-step.ts";
+import { boardStep } from "./tracked-work-board-step.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { KEEL_NOTICE_STARTUP_GRACE_MS, directedProject } from "./tracked-work-keel-notices.ts";
 import { requestKey } from "./tracked-work-keys.ts";
@@ -28,7 +28,6 @@ type Orchestrator = Readonly<{ kind: "idle"; unread: readonly string[] }> | Read
 export type DirectorSweepReaders = Readonly<{
   director: () => AgentRoleRef | null;
   crews: () => readonly string[];
-  fleet: () => FleetReading;
   orchestrator: (agent: FleetReading["roster"][number]) => Orchestrator | undefined;
   write: (director: AgentRoleRef, id: string, text: string) => string;
 }>;
@@ -44,8 +43,6 @@ type Options = DirectorSweepReaders & Readonly<{
 
 type SweepState = {
   findings: Finding[];
-  keys: Set<string>;
-  uncertain: Set<string>;
   present: Set<string>;
   uncertainProjects: Set<string>;
   readyByCrew: Map<string, { project: string; tickets: readonly string[] }[]>;
@@ -60,7 +57,6 @@ type ProjectContext = Readonly<{
   questions: ReturnType<BoardPassReaders["questions"]>;
   answers: ReadonlyMap<string, ReturnType<ReadyWaits["answer"]>>;
   lostAttempts: ReturnType<TrackedWorkStore["lostAttempts"]>;
-  previous: ReturnType<TrackedWorkStore["directorSweep"]>;
   state: SweepState;
 }>;
 
@@ -89,7 +85,7 @@ export class DirectorSweep {
   }
 
   async #run(signal: AbortSignal): Promise<void> {
-    const { store, waits } = this.#options;
+    const { store, waits, board } = this.#options;
     const now = this.#now();
     const director = this.#options.director();
     if (director === null) return;
@@ -98,14 +94,14 @@ export class DirectorSweep {
     const directorKey = fleetParentRefKey(fleetParentRefFromWire(director));
     const previous = store.directorSweep(directorKey);
     if (previous.pending !== null) { this.#deliver(director, directorKey, previous, now); return; }
-    const fleet = this.#options.fleet();
+    const fleet = board.fleet();
     const items: { item: TrackedItem; evidence: ReturnType<typeof loadItemEvidence> }[] = [];
     for (const item of store.listItems()) {
       await yieldToEventLoop();
       if (signal.aborted) return;
       items.push({ item, evidence: loadItemEvidence(store, item) });
     }
-    const evidenceOf = (item: TrackedItem) => items.find((entry) => entry.item.itemId === item.itemId)!.evidence;
+    const evidenceOf = (item: TrackedItem) => items.find((entry) => entry.item.itemId === item.itemId)?.evidence ?? loadItemEvidence(store, item);
     const issueOf = ticketIndex(items);
     const claims = claimsFromRoster(fleet.roster, fleet.stamping, issueOf);
     const questions = this.#questions();
@@ -118,7 +114,7 @@ export class DirectorSweep {
       await yieldToEventLoop();
       if (signal.aborted) return;
       const policy = this.#options.policy(item.projectRef.connectionId);
-      if (policy !== undefined) answers.set(item.itemId, waits.answer(item, policy.staleAfterMs, evidenceOf));
+      if (policy !== undefined) answers.set(item.itemId, waits.answer(item, policy.staleAfterMs));
     }
     const policyFor = (connectionId: string) => {
       const policy = this.#options.policy(connectionId);
@@ -132,9 +128,8 @@ export class DirectorSweep {
       ...(asks === undefined ? {} : { asks }), readyWaits: answers, lostAttempts, outsideTickets: (connectionId) => store.outsideTickets(connectionId),
       pullRequestsOf: (issue) => ticketPrReads(store, issue).confirmed?.pullRequests, pullRequestReadOf: (issue) => ticketPrReads(store, issue),
       ...storedPullReads(store, new Set()) });
-    const state: SweepState = { findings: [], keys: new Set(), uncertain: new Set(), present: new Set(), uncertainProjects: new Set(), readyByCrew: new Map() };
-    const context: ProjectContext = { now, fleet, crews, items, evidenceOf, policyFor, questions, answers, lostAttempts, previous, state };
-    this.#unknownProjects(context);
+    const state: SweepState = { findings: [], present: new Set(), uncertainProjects: new Set(), readyByCrew: new Map() };
+    const context: ProjectContext = { now, fleet, crews, items, evidenceOf, policyFor, questions, answers, lostAttempts, state };
     const directedPass = {};
     for (const row of page.rail) {
       await yieldToEventLoop();
@@ -143,9 +138,9 @@ export class DirectorSweep {
     }
     if (signal.aborted) return;
     this.#crews(context);
-    for (const finding of state.findings) state.keys.add(finding.key);
-    this.#keepUnknown(previous.findings, state);
-    this.#save(director, directorKey, state.findings, state.keys, state.present, previous, now);
+    const current = this.#options.director();
+    if (current === null || fleetParentRefKey(fleetParentRefFromWire(current)) !== directorKey) return;
+    this.#save(director, directorKey, state.findings, state.present, previous, now);
   }
 
   #questions(): ReturnType<BoardPassReaders["questions"]> {
@@ -159,24 +154,9 @@ export class DirectorSweep {
     }
   }
 
-  #unknownProjects({ items, state }: ProjectContext): void {
-    for (const { item } of items) if (item.abandonment === null && this.#options.policy(item.projectRef.connectionId) === undefined) {
-      state.uncertain.add(key("project", item.itemId));
-      state.uncertainProjects.add(item.itemId);
-    }
-  }
-
-  #keepUnknown(findings: ReturnType<TrackedWorkStore["directorSweep"]>["findings"], state: SweepState): void {
-    for (const prior of findings) {
-      const parsed: unknown = JSON.parse(prior.key);
-      if (Array.isArray(parsed) && typeof parsed[0] === "string" && (state.uncertain.has(parsed[0]) || state.uncertain.has(prior.key)
-        || (parsed[1] === "ready" && typeof parsed[2] === "string" && state.uncertainProjects.has(parsed[2])))) state.keys.add(prior.key);
-    }
-  }
-
   #project(row: RailEntry, context: ProjectContext, directedPass: Parameters<typeof directedProject>[5]): void {
     const { store, board } = this.#options;
-    const { now, fleet, crews, items, evidenceOf, policyFor, questions, answers, previous, state } = context;
+    const { now, fleet, crews, items, evidenceOf, policyFor, questions, answers, state } = context;
     const { item, evidence } = items.find((entry) => entry.item.itemId === row.itemId)!;
     if (item.abandonment !== null) return;
     const lane = row.orchestrator;
@@ -192,13 +172,12 @@ export class DirectorSweep {
     const readableFleet = fleet.stamping.size > 0 && fleet.notReporting.size === 0;
     if (!readableFleet || questions === undefined || !projectCurrent || this.#lost(item, evidence, context.lostAttempts)
       || policy === undefined || answer === undefined || answer.judged !== "yes" || answer.cannotTell.length > 0 || answer.switchedOff.length > 0) {
-      state.uncertain.add(scope);
       state.uncertainProjects.add(item.itemId);
       return;
     }
     const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions: board.sessions, starts: board.starts, evidenceOf,
       fleet, questions, workersOf: undefined, staleAfterMs: (connectionId) => policyFor(connectionId).staleAfterMs, now, startedAt: this.#startedAt });
-    if (facts.incomplete !== null) { state.uncertain.add(scope); state.uncertainProjects.add(item.itemId); return; }
+    if (facts.incomplete !== null) { state.uncertainProjects.add(item.itemId); return; }
     const members = confirmedMembers(evidence) ?? [];
     const memberKeys = new Set(members.map(({ issueRef }) => refKey(issueRef)));
     const passAt = newestConfirmed(evidence.membership)?.startedAt;
@@ -208,28 +187,28 @@ export class DirectorSweep {
     })).map(({ issueRef }) => refKey(issueRef)));
     const unjudged = facts.inputs.some((input) => memberKeys.has(input.issue) && "value" in input.ticket && input.ticket.value.category === "started"
       && (oldClosed.has(input.issue) || input.unconfirmed !== "none" || input.lanes.doubt !== null || input.lanes.lastSeenOn.length > 0 || input.pullRequests.doubt !== null));
-    if (unjudged) { state.uncertain.add(scope); state.uncertainProjects.add(item.itemId); }
-    if (row.status.word === "idle" && answer.waits.length > 0 && !unjudged) {
+    if (unjudged) state.uncertainProjects.add(item.itemId);
+    const ready = answer.waits.filter((wait) => !facts.inputs.some((input) => input.issue === refKey(wait.issueRef) && input.unconfirmed === "sending"));
+    if (row.status.word === "idle" && ready.length > 0 && !unjudged) {
       const name = clean(row.project?.name ?? row.words);
-      const oldest = answer.waits[0]?.since;
-      const details = answer.waits.map((wait) => key(scope, "ready", refKey(wait.issueRef)));
-      state.findings.push({ key: key(scope, "idle"), details, line: `${name}: idle, ${answer.waits.length} ready, oldest ${oldest === undefined ? "none" : age(oldest, now)}` });
+      const oldest = ready[0]?.since;
+      const details = ready.map((wait) => key(scope, "ready", refKey(wait.issueRef)));
+      state.findings.push({ key: key(scope, "idle"), details, line: `${name}: idle, ${ready.length} ready, oldest ${oldest === undefined ? "none" : age(oldest, now)}` });
       state.present.add(key(scope, "idle"));
-      for (const detail of details) { state.keys.add(detail); state.present.add(detail); }
+      for (const detail of details) state.present.add(detail);
     }
-    if (!unjudged && crew !== undefined && crews.includes(crew) && answer.waits.length > 0) state.readyByCrew.set(crew, [...state.readyByCrew.get(crew) ?? [],
-      { project: item.itemId, tickets: answer.waits.map(({ issueRef }) => refKey(issueRef)) }]);
-    this.#tickets(facts, memberKeys, scope, previous, state, oldClosed);
+    if (!unjudged && crew !== undefined && crews.includes(crew) && ready.length > 0) state.readyByCrew.set(crew, [...state.readyByCrew.get(crew) ?? [],
+      { project: item.itemId, tickets: ready.map(({ issueRef }) => refKey(issueRef)) }]);
+    this.#tickets(facts, memberKeys, scope, state, oldClosed);
   }
 
   #tickets(facts: ReturnType<typeof loadBoardFacts>, memberKeys: ReadonlySet<string>, scope: string,
-    previous: ReturnType<TrackedWorkStore["directorSweep"]>, state: SweepState, oldClosed: ReadonlySet<string>): void {
+    state: SweepState, oldClosed: ReadonlySet<string>): void {
     for (const input of facts.inputs.filter(({ issue }) => memberKeys.has(issue))) {
       if (oldClosed.has(input.issue) || input.lanes.silent.length > 0 || input.lanes.lastSeenOn.length > 0 || input.unconfirmed === "not-recorded") continue;
       const result = boardStep(input, { operatorFromRound: Number.MAX_SAFE_INTEGER, operatorSteps: new Set(), clearedCauses: new Set() });
       const ticketKey = key(scope, "ticket", input.issue);
       if (result.kind === "stop" && result.type === "started-without-work") state.present.add(ticketKey);
-      if (result.kind === "stop" && BOARD_STOPS[result.type].unread && previous.findings.some((finding) => finding.key === ticketKey)) state.keys.add(ticketKey);
       if (result.kind === "stop" && result.type === "started-without-work") state.findings.push({ key: ticketKey, line: `${clean(input.key)}: started, no lane or open PR` });
     }
   }
@@ -250,28 +229,28 @@ export class DirectorSweep {
     for (const crew of crews) {
       const scope = key("crew", crew);
       const found = findOrchestrator(crew, fleet);
-      if (found.state !== "running" || !fleet.stamping.has(found.agent.nodeId)) { state.uncertain.add(scope); continue; }
+      if (found.state !== "running" || !fleet.stamping.has(found.agent.nodeId)) continue;
       const orchestrator = this.#options.orchestrator(found.agent);
-      if (orchestrator === undefined) { state.uncertain.add(scope); continue; }
+      if (orchestrator === undefined) continue;
       if (orchestrator.kind === "idle" && (orchestrator.unread.length > 0 || (state.readyByCrew.get(crew)?.length ?? 0) > 0)) state.present.add(key(scope, "idle"));
       if (orchestrator.kind === "active") continue;
       const projects = state.readyByCrew.get(crew) ?? [];
       if (orchestrator.unread.length === 0 && projects.length === 0) continue;
       const ready = state.uncertainProjects.size > 0 ? "projects not known" : `${projects.length} projects ready`;
       const details = [...orchestrator.unread.map((id) => key(scope, "unread", id)),
-        ...projects.flatMap((project) => project.tickets.map((ticket) => key(scope, "ready", project.project, ticket)))];
+        ...(state.uncertainProjects.size > 0 ? [] : projects.flatMap((project) => project.tickets.map((ticket) => key(scope, "ready", project.project, ticket))))];
       state.findings.push({ key: key(scope, "idle"), details, line: `${clean(crew)}: idle, ${orchestrator.unread.length} unread, ${ready}` });
-      for (const detail of details) { state.keys.add(detail); state.present.add(detail); }
+      for (const detail of details) state.present.add(detail);
     }
   }
 
-  #save(director: AgentRoleRef, directorKey: string, findings: readonly Finding[], current: ReadonlySet<string>, present: ReadonlySet<string>,
+  #save(director: AgentRoleRef, directorKey: string, findings: readonly Finding[], present: ReadonlySet<string>,
     previous: ReturnType<TrackedWorkStore["directorSweep"]>, now: number): void {
     const rows = new Map(previous.findings.filter(({ key: finding, seenAt }) => present.has(finding) || now - seenAt < REPEAT_MS)
       .map((row) => [row.key, row]));
-    for (const finding of current) {
+    for (const finding of present) {
       const prior = rows.get(finding);
-      if (prior !== undefined || present.has(finding)) rows.set(finding, { key: finding, seenAt: present.has(finding) ? now : prior!.seenAt, toldAt: prior?.toldAt ?? null });
+      rows.set(finding, { key: finding, seenAt: now, toldAt: prior?.toldAt ?? null });
     }
     const keysOf = (finding: Finding) => [finding.key, ...finding.details ?? []];
     const pending = findings.map((finding) => {
@@ -293,6 +272,8 @@ export class DirectorSweep {
   }
 
   #deliver(director: AgentRoleRef, directorKey: string, record: ReturnType<TrackedWorkStore["directorSweep"]>, now: number): void {
+    const current = this.#options.director();
+    if (current === null || fleetParentRefKey(fleetParentRefFromWire(current)) !== directorKey) return;
     const pending = record.pending!;
     const result = this.#options.write(director, pending.id, pending.text);
     if (result !== "stored" && result !== "replayed") throw new Error(`inbox write failed: ${result}`);
