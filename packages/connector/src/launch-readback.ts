@@ -2,6 +2,8 @@ import { unpaidModel } from "@cairn/contract";
 import { posix, win32 } from "node:path";
 import { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
 import type { ProcessIdentity, SavedLaunchSettings } from "./agent-identities.ts";
+import type { ProcessReadings } from "./agent-identity-binder.ts";
+import { sameGeminiConversation } from "./gemini-lock.ts";
 import {
   DROPPED_FLAGS_MAX,
   OTHER_ARGUMENTS_ENTRY,
@@ -514,7 +516,7 @@ type ModelSwitchMark = Readonly<{ sessionId: string; at: number }>;
 /** `live` is the last answer's values. `shown` and `live` stay on the row while a re-read is in flight. */
 type CacheEntry =
   | Readonly<{ kind: "pending"; shown: ReadLaunch | undefined; live: MuseRecordedLaunch | undefined; switching?: boolean }>
-  | Readonly<{ kind: "read"; launch: ReadLaunch; settled: boolean; live?: MuseRecordedLaunch; recheck?: SessionRecheck; switching?: boolean; checkedSwitch?: ModelSwitchMark }>;
+  | Readonly<{ kind: "read"; launch: ReadLaunch; settled: boolean; live?: MuseRecordedLaunch; recheck?: SessionRecheck; switching?: boolean; checkedSwitch?: ModelSwitchMark; geminiSwitchChecked?: true }>;
 
 type ReadEntry = Extract<CacheEntry, { kind: "read" }>;
 
@@ -577,7 +579,7 @@ export class LaunchReadback {
     return () => { this.#confirmedGemini.set(terminalId, { key: occupantKey(snapshot, "gemini"), switchId, entry }); };
   }
 
-  public apply(event: RawFeedEvent): RawFeedEvent {
+  public apply(event: RawFeedEvent, processReading?: ProcessReadings): RawFeedEvent {
     if (event.event !== "agent.list") {
       return event;
     }
@@ -606,6 +608,7 @@ export class LaunchReadback {
       }
       const occupant = occupantKey(snapshot, agentKind);
       const key = switchKey === undefined ? occupant : JSON.stringify([occupant, switchKey]);
+      this.#forgetChangedGeminiProcess(snapshot, agentKind, key, processReading);
       const confirmed = this.#confirmedGemini.get(snapshot.terminal_id);
       if (confirmed !== undefined && (saved === undefined || saved.id !== confirmed.switchId || saved.state === "closed")) {
         this.#confirmedGemini.delete(snapshot.terminal_id);
@@ -651,6 +654,17 @@ export class LaunchReadback {
     return { ...event, agents };
   }
 
+  #forgetChangedGeminiProcess(snapshot: RawAgentSnapshot, kind: SupportedAgentKind, key: string, processReading?: ProcessReadings): void {
+    if (kind !== "gemini") return;
+    const terminalId = snapshot.terminal_id;
+    const cached = this.#processStarts.get(terminalId);
+    const seen = processReading?.(terminalId);
+    if (cached === undefined || seen === undefined || !sameGeminiConversation(sessionIdOf(snapshot), seen.listedSession)) return;
+    if (cached.pid === seen.process.pid && cached.startedAtMs === seen.process.startedAtMs) return;
+    this.#processStarts.delete(terminalId);
+    this.#cache.delete(key);
+  }
+
   #read(key: string, target: ReadTarget, shown: ReadLaunch | undefined, previous?: ReadEntry): void {
     // Settles only its own entry: an occupant that left and returned has a newer read in flight.
     const pending: CacheEntry = { kind: "pending", shown, live: previous?.live, switching: previous?.switching === true };
@@ -678,9 +692,10 @@ export class LaunchReadback {
 
   async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined, isCurrent: () => boolean,
     onAnswered: (mark: ModelSwitchMark) => void, switched: ModelSwitchMark | undefined): Promise<CacheEntry> {
+    const geminiSwitchUnchecked = previous?.switching === true && previous.geminiSwitchChecked !== true;
     if (previous?.recheck !== undefined) {
       const version = await this.#readVersion(previous.recheck);
-      if (version !== undefined && version === previous.recheck.version && !previous.switching
+      if (version !== undefined && version === previous.recheck.version && !geminiSwitchUnchecked
         && (switched === undefined || previous.checkedSwitch === switched)) {
         return previous;
       }
@@ -695,7 +710,8 @@ export class LaunchReadback {
       return recorded?.model === undefined ? previous : { ...previous, live: answerValues(recorded) };
     }
     const next = await this.#readLaunch(target, isCurrent, onAnswered);
-    if (target.agentKind === "gemini") return next;
+    if (target.agentKind === "gemini") return next.kind === "read" && (geminiSwitchUnchecked || previous?.geminiSwitchChecked === true)
+      ? { ...next, geminiSwitchChecked: true } : next;
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
   }
 

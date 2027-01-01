@@ -2726,7 +2726,8 @@ export class FleetConnector {
     const detector = this.unroutedGemini;
     const generation = this.daemonGeneration;
     const tickets = this.laneTickets;
-    const { livePermissionMode } = this.options;
+    const { livePermissionMode, launchReadback } = this.options;
+    const processReading = (terminalId: string) => this.options.agentIdentities?.processes?.reader.readingFor(terminalId);
     const stamped = stampAgentReadings(event, {
       unroutedGemini: detector === undefined || generation === undefined ? undefined
         : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
@@ -2736,11 +2737,10 @@ export class FleetConnector {
         : { apply: (list) => stampLaneTickets(list, ids => tickets.read(ids), this.onDiagnostic) },
       dispatchRoster: this.dispatchRoster,
       parentLinks: this.options.parentLinks,
-      launchReadback: this.options.launchReadback,
+      launchReadback: launchReadback === undefined ? undefined : { apply: list => launchReadback.apply(list, processReading) },
       claudeSessionStatus: this.options.claudeSessionStatus,
       livePermissionMode: livePermissionMode === undefined ? undefined : {
-        apply: (list) => livePermissionMode.apply(list,
-          terminalId => this.options.agentIdentities?.processes?.reader.readingFor(terminalId)),
+        apply: (list) => livePermissionMode.apply(list, processReading),
       },
       slashCommands: this.options.slashCommands,
       activeRuns: this.options.activeRuns,

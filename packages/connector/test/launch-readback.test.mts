@@ -1236,3 +1236,47 @@ void test("a Claude menu switch checks an unchanged file and discards an answer 
   assert.equal(row(moved).live_launch?.switching, true);
   assert.equal(row(moved).live_launch?.model, "claude-opus-5-5");
 });
+
+void test("a waiting Gemini switch rechecks an unchanged transcript once per process", async () => {
+  let startedAtMs = 20;
+  let model = "gemini-next";
+  let answer = { model: "gemini-before", answerAtMs: 10 };
+  const reads = { process: 0, transcript: 0 };
+  const readback = new LaunchReadback({
+    readProcessInfo: () => {
+      reads.process += 1;
+      return Promise.resolve({ shell_pid: 1, foreground_process_group_id: 200,
+        foreground_processes: [{ pid: 200, argv: ["agy", "--model", model] }] });
+    },
+    readGeminiSessionVersion: () => Promise.resolve(String(answer.answerAtMs)),
+    readGeminiSessionLaunch: () => {
+      reads.transcript += 1;
+      return Promise.resolve(answer);
+    },
+    readProcessStartedAt: () => Promise.resolve(startedAtMs),
+  });
+  const agent = lane({ agent: "agy" });
+  const list: RawFeedEvent = { event: "agent.list", agents: [agent] };
+  const row = () => agentsOf(readback.apply(list, () => ({
+    process: { pid: 200, startedAtMs }, listedSession: agent.agent_session?.value,
+  })))[0]!;
+  row();
+  await settle();
+  for (let heartbeat = 0; heartbeat < 30; heartbeat += 1) {
+    assert.equal(row().live_launch?.switching, true);
+    await settle();
+  }
+  assert.deepEqual(reads, { process: 2, transcript: 2 });
+  startedAtMs = 30;
+  model = "gemini-replacement";
+  row();
+  await settle();
+  assert.equal(row().observed_launch?.model, model);
+  await settle();
+  assert.deepEqual(reads, { process: 4, transcript: 4 });
+  answer = { model, answerAtMs: 40 };
+  row();
+  await settle();
+  assert.deepEqual(row().live_launch, { model });
+  assert.deepEqual(reads, { process: 5, transcript: 5 });
+});
