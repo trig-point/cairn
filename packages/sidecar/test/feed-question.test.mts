@@ -58,6 +58,7 @@ void test("a sessionless Codex needs its empty prompt before input is ready", as
         assert.equal(observed.state, "starting");
         assert.equal(observed.sessionId, null);
         assert.equal(observed.inputReady, screen === promptScreen, `screen ${sequence}`);
+        assert.equal(harness.consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), sequence > 0 && screen !== promptScreen);
       }
       const readsBeforeDiscovery = harness.reader.requests.length;
       await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
@@ -1127,7 +1128,9 @@ void test("renames and Cairn ID changes preserve idle, pending reads and open qu
 });
 
 void test("a reconnect to the same session in a different pane starts unread", () => withFakeClock(async clock => {
-  const { source, reader, consumer, close } = createQuestionHarness({ now: () => clock.now() });
+  const harness = createQuestionHarness({ now: () => clock.now() });
+  const browser = browserFeed(harness);
+  const { source, reader, consumer, close } = harness;
   try {
     source.open(1);
     reader.screens.set(PANE_ID, CLAUDE_EMPTY_PROMPT_SCREEN);
@@ -1138,9 +1141,46 @@ void test("a reconnect to the same session in a different pane starts unread", (
     source.open(2);
     source.emit(agentList([waitingAgent("idle", { pane_id: "pane-moved" })]));
     assert.equal(consumer.getRoster()[0]?.message.unknownReason, "screen-pending");
-    assert.equal(consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), false);
-  } finally { close(); }
+    assert.equal(lastAgentState(browser.messages, AGENT_ID)?.unknownReason, "screen-pending");
+    assert.equal(consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), true);
+  } finally { browser.stop(); close(); }
 }));
+
+void test("unconfirmed input survives a pane move and a partial list before reconnect", async () => {
+  const outcomes = [];
+  for (const passage of ["move", "partial list"] as const) {
+    await withFakeClock(async clock => {
+      const { source, reader, consumer, close } = createQuestionHarness({ now: () => clock.now() });
+      const snapshot = waitingAgent("idle", { state_change_seq: 1 });
+      try {
+        source.open(1);
+        reader.screens.set(PANE_ID, CLAUDE_EMPTY_PROMPT_SCREEN);
+        source.emit(agentList([snapshot]));
+        await clock.flush();
+        reader.manual = true;
+        source.emit(agentList([{ ...snapshot, state_change_seq: 2 }]));
+        reader.failOldest();
+        await clock.flush();
+        assert.equal(consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), true);
+        if (passage === "move") {
+          source.emit(agentList([{ ...snapshot, pane_id: "pane-moved" }]));
+        } else {
+          consumer.evictSessionlessRecords("machine-a");
+          source.emit(agentList([]));
+          assert.equal(consumer.getRoster({ completedOnly: true }).length, 0);
+          source.close("link interrupted");
+          source.open(2);
+          source.emit(agentList([snapshot]));
+        }
+        const before = consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID);
+        reader.settleOldest(CLAUDE_EMPTY_PROMPT_SCREEN);
+        await clock.flush();
+        outcomes.push([passage, before, consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID)]);
+      } finally { close(); }
+    });
+  }
+  assert.deepEqual(outcomes, [["move", true, false], ["partial list", true, false]]);
+});
 
 void test("a reconnect and a discarded read cannot extend an idle hold past its deadline", () => withFakeClock(async clock => {
   const harness = createQuestionHarness({ now: () => clock.now() });

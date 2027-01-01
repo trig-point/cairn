@@ -333,8 +333,8 @@ function isResting(status: DaemonAgentStatus): boolean {
   return status === "idle" || status === "done";
 }
 
-function refusesUnconfirmedIdle(status: DaemonAgentStatus, read: IdleRead | undefined): boolean {
-  return read !== undefined && isResting(status);
+function refusesUnconfirmedIdle(snapshot: RawAgentSnapshot, read: IdleRead | undefined): boolean {
+  return read !== undefined && (isResting(snapshot.agent_status) || usableSessionId(snapshot) === undefined);
 }
 
 /** What a completing read must still match before it may touch the tracker. */
@@ -1518,8 +1518,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const deadline = Date.parse(this.now()) + QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!;
     for (const [agentId, record] of machine.agents) {
       const pane = machine.questionPanes.get(record.paneId);
-      if (record.sessionId === undefined || record.away === true || record.absenceObserved || pane?.agentId !== agentId) continue;
-      const read = pane.idleRead ?? (pane.waiting && pane.readOutcome === EMPTY_PROMPT ? { kind: "holding", read: "pending", deadline } as const : undefined);
+      if (record.sessionId === undefined || record.away === true || pane?.agentId !== agentId) continue;
+      const read = reconnectReading(pane, record.absenceObserved, deadline);
       if (read !== undefined) machine.reconnectIdle.set(agentId, { record, read });
     }
   }
@@ -1981,7 +1981,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       state,
       message,
       screenMessage,
-      unconfirmedIdle: refusesUnconfirmedIdle(snapshot.agent_status, idleRead),
+      unconfirmedIdle: refusesUnconfirmedIdle(snapshot, idleRead),
       mappedWithSessionStatus: mappingContext.readsClaudeSessionStatus === true,
       mappedFromList,
       paneId: snapshot.pane_id,
@@ -2093,9 +2093,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       return NOT_OBSERVED;
     }
     const paneId = snapshot.pane_id;
-    if (previousRecord !== undefined && previousRecord.paneId !== paneId) {
-      this.discardQuestionPane(machine, previousRecord.paneId);
-    }
+    const carriedIdle = reconnectIdle ?? this.movedIdleRead(machine, previousRecord, snapshot, agentId, occurrenceId);
     const retained = machine.questionPanes.get(paneId);
     if (
       retained !== undefined
@@ -2127,7 +2125,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     ) {
       state.statusSequence += 1;
     }
-    this.updateQuestionStatus(machine, state, snapshot.agent_status, reconnectIdle);
+    this.updateQuestionStatus(machine, state, snapshot.agent_status, carriedIdle);
     state.cycle = machine.generation;
     state.stateChangeSeq = snapshot.state_change_seq;
     // A read-mode change or first session changes what the same screen means, so discard the prior run.
@@ -2140,7 +2138,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (!state.waiting) {
       this.beginQuestionDiscovery(machine, state, readMode);
     } else if (repaintedWhileWaiting || statusChangedWhileWaiting) {
-      if (sessionlessCodex) state.readOutcome = NOT_READ;
+      if (sessionlessCodex) this.resetStartupRead(state);
       this.issueQuestionRead(machine, state);
     }
     this.rereadAfterDiscovery(machine, state);
@@ -2149,6 +2147,19 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       this.beginQuestionTracking(machine, state);
     }
     return this.currentReadOutcome(state);
+  }
+
+  private resetStartupRead(state: PaneQuestionState): void {
+    if (state.readOutcome === EMPTY_PROMPT) state.idleRead = { kind: "unconfirmed" };
+    state.readOutcome = NOT_READ;
+  }
+
+  private movedIdleRead(machine: MachineState, previous: InternalAgentRecord | undefined, snapshot: RawAgentSnapshot, agentId: string, occurrenceId: string): IdleRead | undefined {
+    if (previous === undefined || previous.paneId === snapshot.pane_id) return undefined;
+    const priorPane = machine.questionPanes.get(previous.paneId);
+    this.discardQuestionPane(machine, previous.paneId);
+    return priorPane?.idleRead !== undefined && sameQuestionOccupant(priorPane, agentId, occurrenceId, previous.snapshot, snapshot)
+      ? { kind: "unconfirmed" } : undefined;
   }
 
   /**
@@ -2573,7 +2584,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       : record.browserMasked === true ? workingWhileDelivering(record.message) : record.message;
     const shownAfter = this.shownForBrowser(machine, state.paneId, record.snapshot, message, this.deliverySuppressesUnknown(machine, state.paneId));
     const browserChanged = shownBefore !== undefined && !sameAgentState(shownBefore, shownAfter);
-    const unconfirmedIdle = refusesUnconfirmedIdle(record.snapshot.agent_status, state.idleRead);
+    const unconfirmedIdle = refusesUnconfirmedIdle(record.snapshot, state.idleRead);
     if (!publishesState && !browserChanged && sameAgentState(record.screenMessage ?? record.message, screenMessage ?? message)
       && (screenMessage === undefined) === (record.screenMessage === undefined) && unconfirmedIdle === record.unconfirmedIdle) return;
     machine.agents.set(state.agentId, {
@@ -3084,9 +3095,16 @@ function listedTargets(machine: MachineState): readonly RosterTarget[] {
 function takeReconnectIdle(machine: MachineState, agentId: string, snapshot: RawAgentSnapshot, sessionId: string | undefined): ReconnectIdle | undefined {
   const reconnect = machine.reconnectIdle.get(agentId);
   machine.reconnectIdle.delete(agentId);
-  const prior = reconnect?.record;
-  return prior !== undefined && sameReconnectSession(sessionId, prior.sessionId) && snapshot.pane_id === prior.paneId
-    && samePaneAgent(prior.snapshot, snapshot) ? reconnect : undefined;
+  if (reconnect === undefined) return undefined;
+  const prior = reconnect.record;
+  if (!sameReconnectSession(sessionId, prior.sessionId) || !samePaneAgent(prior.snapshot, snapshot)) return undefined;
+  return snapshot.pane_id === prior.paneId ? reconnect : { ...reconnect, read: { kind: "unconfirmed" } };
+}
+
+function reconnectReading(pane: PaneQuestionState, absent: boolean, deadline: number): IdleRead | undefined {
+  if (absent) return pane.idleRead === undefined ? undefined : { kind: "unconfirmed" };
+  if (pane.idleRead !== undefined) return pane.idleRead;
+  return pane.waiting && pane.readOutcome === EMPTY_PROMPT ? { kind: "holding", read: "pending", deadline } : undefined;
 }
 
 function sameQuestionOccupant(state: PaneQuestionState, agentId: string, occurrenceId: string, previous: RawAgentSnapshot | undefined, snapshot: RawAgentSnapshot): boolean {

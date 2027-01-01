@@ -167,19 +167,25 @@ function noticeReportPath(screen = "", questionOpen = false, online = true, getR
   const logs: string[] = [];
   let reads = 0;
   let feedChanged: () => void = () => undefined;
+  let rosterComplete: (nodeId: string) => void = () => undefined;
   let admitted: () => void = () => undefined;
   let gone = false;
+  let occurrenceId = noticeTarget.occurrenceId;
+  let previousOccurrenceId: string | undefined;
+  const target = () => ({ ...noticeTarget, occurrenceId });
   const input = handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }, undefined, pane);
   const reports = new ReportPrompts({
     authority: { controlReadiness: () => online ? { leg: {}, acknowledgedFence: 1 } : {},
       holderOf: () => leases.heldLeases()[0], onFenceAcknowledged: () => () => undefined, onControlAdmitted: (listener: () => void) => { admitted = listener; return () => undefined; } } as never,
-    feed: { locateSession: () => gone || pane?.offFeed ? undefined : noticeTarget, locateOccurrence: () => gone || pane?.offFeed ? undefined : { ...noticeTarget, paneId: PANE_ID, agentKind: pane?.kind },
-      rosterGenerationFor: () => pane?.offFeed ? undefined : 1, onRosterComplete: () => () => undefined, getRoster,
+    feed: { locateSession: () => gone || pane?.offFeed ? undefined : target(), locateOccurrence: (_nodeId: string, id: string) => gone || pane?.offFeed || id !== occurrenceId ? undefined : { ...target(), paneId: PANE_ID, agentKind: pane?.kind },
+      occurrenceAfterReconnect: (_nodeId: string, id: string) => id === previousOccurrenceId ? occurrenceId : undefined,
+      rosterGenerationFor: () => pane?.offFeed ? undefined : 1, onRosterComplete: (listener: (nodeId: string) => void) => { rosterComplete = listener; return () => undefined; }, getRoster,
       subscribe: (listener: () => void) => { feedChanged = listener; return () => undefined; } } as never,
     ...(inbox && { inbox }), holdsOperatorView: owner => owner === "web", leases, input,
     diagnostics: (line) => logs.push(String(line)), now: clock.clock, timer: clock.timer,
   });
   return { reports, input, payloads, leases, logs, clock, reads: () => reads,
+    reconnect: (id: string) => { previousOccurrenceId = occurrenceId; occurrenceId = id; rosterComplete(NODE_ID); },
     connect: ({ targetGone = false } = {}) => { online = true; gone = targetGone; admitted(); },
     feedChanged: () => feedChanged(), wake: () => { feedChanged(); clock.advance(REPORT_HOLD_MS); } };
 }
@@ -526,6 +532,31 @@ void test("reports and notices refused during idle confirmation are retried once
     assert.equal(payloads.length, 1, delivery);
     assert.deepEqual(outcomes, ["written"], delivery);
     assert.deepEqual(leases.heldLeases(), [], delivery);
+  }
+});
+
+void test("held reports and notices follow two reconnects and send once in pane order", hang, async () => {
+  for (const first of ["notice", "report"] as const) {
+    const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: true };
+    const { reports, payloads, clock, reconnect } = noticeReportPath("", false, true, () => [], pane);
+    const outcomes: string[] = [];
+    reports.onReportAttempts({ queued: () => undefined, settled: (_id, outcome) => outcomes.push(outcome) });
+    const receipts = { settled: (outcome: string) => outcomes.push(outcome) };
+    if (first === "notice") reports.submitNotice(noticeTarget, noticeText, receipts);
+    else reports.submit(reportMessage, senderContext);
+    await drainMicrotasks();
+    for (const occurrenceId of ["occurrence-b", "occurrence-c"]) {
+      reconnect(occurrenceId);
+      await drainMicrotasks();
+    }
+    pane.unconfirmed = false;
+    reports.submitNotice({ ...noticeTarget, occurrenceId: "occurrence-c" }, "Later notice", receipts);
+    await drainMicrotasks();
+    assert.deepEqual([payloads, outcomes], [[], []], first);
+    clock.advance(OCCUPIED_LINE_RETRY_MS);
+    await drainMicrotasks();
+    assert.deepEqual(payloads, [first === "notice" ? { paneId: PANE_ID, text: noticeText } : sentReport, { paneId: PANE_ID, text: "Later notice" }], first);
+    assert.deepEqual(outcomes, ["written", "written"], first);
   }
 });
 

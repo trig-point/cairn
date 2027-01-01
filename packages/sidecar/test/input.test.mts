@@ -932,3 +932,21 @@ for (const route of ["session.prompt", "occurrence.keys"] as const) {
     assert.partialDeepStrictEqual(response, { type: "error", code: "operator-session-required", inputLine });
   });
 }
+
+void test("an automated first prompt refuses unconfirmed starting input", async () => {
+  const registry = createRegistry();
+  const port = new FakePort();
+  const occurrenceId = "occurrence-a";
+  const claim = registry.claim(occurrenceLeaseKey(LEASE_KEY.nodeId, occurrenceId), "desktop", "claim");
+  assert.equal(claim.type, "lease.granted");
+  const handler = createHandlerWithRegistry(registry, new FakeLocator(), port, new FakeObserver(), {
+    occurrenceLocator: { locateOccurrence: () => ({ paneId: "pane-a", sessionId: null, agentId: "agent-a" }) },
+    inputStateForAgent: () => "starting",
+    inputUnconfirmedForAgent: () => true,
+  });
+  const response = await handler.deliverOccurrenceKeys({ type: "occurrence.keys", requestId: "send", nodeId: LEASE_KEY.nodeId,
+    occurrenceId, agentId: "agent-a", epoch: claim.epoch, data: "do it\r" }, "desktop", undefined, undefined, undefined,
+  "automation");
+  assert.partialDeepStrictEqual(response, { type: "error", code: "operator-session-required", message: "Agent input is being checked" });
+  assert.deepEqual([port.promptCalls, port.textCalls], [[], []]);
+});

@@ -90,6 +90,7 @@ const BRACKETED_PASTE_START = `${ANSI_ESCAPE_CHARACTER}[200~`;
 const BRACKETED_PASTE_END = `${ANSI_ESCAPE_CHARACTER}[201~`;
 export const MAX_SESSION_KEYS_BYTES = 64 * 1024;
 const OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS = 1_000;
+const INPUT_UNCONFIRMED_TEXT = "Agent input is being checked";
 const OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS = 8_000;
 // Codex on Windows drew 3,500 characters in 6.7 s and 9,000 in 13.8 s.
 const OCCURRENCE_KICKOFF_CONFIRMATION_WINDOW_MS = 20_000;
@@ -1062,7 +1063,7 @@ function admissionErrorText(
   if (verdict.kind === "operator-session-required") {
     return `Session ${admission.sessionId} on node ${admission.nodeId} has an unknown input state, so only the operator's own session may type into it`;
   }
-  if (verdict.kind === "input-unconfirmed") return "Agent input is being checked";
+  if (verdict.kind === "input-unconfirmed") return INPUT_UNCONFIRMED_TEXT;
   return `Session ${admission.sessionId} on node ${admission.nodeId} moved from pane ${admission.paneId} to pane ${verdict.paneId}`;
 }
 
@@ -1634,6 +1635,8 @@ export class SessionInputHandler {
         }
         const currentAuthorization = this.#leases.authorizeInput(key, ownerId, message.epoch);
         if (currentAuthorization.ok) {
+          const unconfirmed = this.#unconfirmedInput(origin, message.nodeId, message.agentId);
+          if (unconfirmed !== undefined) return unconfirmed;
           const agentState = this.#inputStateForAgent;
           return refusesAutomation(origin, agentState && (() => agentState(message.nodeId, message.agentId)))
             ? { kind: "operator-session-required" }
@@ -2060,6 +2063,7 @@ export class SessionInputHandler {
     ownerId: string,
     verdict: Exclude<InputAdmissionVerdict, { readonly kind: "ok" }>,
   ): ErrorMessage {
+    if (verdict.kind === "input-unconfirmed") return createError(message.requestId, admissionErrorCode(verdict), INPUT_UNCONFIRMED_TEXT);
     if (verdict.kind === "unauthorized") return createError(message.requestId, "unauthorized", "Operator sign-in required");
     if (verdict.kind === "stale-owner") {
       return createError(
@@ -2671,10 +2675,8 @@ export class SessionInputHandler {
       return { kind: "operator-session-required" };
     }
     const readInputState = this.#inputStateReader(admission.nodeId, admission.sessionId, currentSession.agentId);
-    if (admission.origin !== "operator" && currentSession.agentId !== undefined
-      && this.#inputUnconfirmedForAgent?.(admission.nodeId, currentSession.agentId) === true) {
-      return { kind: "input-unconfirmed" };
-    }
+    const unconfirmed = this.#unconfirmedInput(admission.origin, admission.nodeId, currentSession.agentId);
+    if (unconfirmed !== undefined) return unconfirmed;
     if (effort) {
       const state = readInputState?.();
       return state === "waiting" || state === "running" ? { kind: "ok" } : { kind: "operator-session-required" };
@@ -2683,6 +2685,11 @@ export class SessionInputHandler {
     return !sendsAtOnce(admission) && refusesAutomation(admission.origin, readInputState)
       ? { kind: "operator-session-required" }
       : { kind: "ok" };
+  }
+
+  #unconfirmedInput(origin: InputOrigin | undefined, nodeId: string, agentId: string | undefined): Extract<InputAdmissionVerdict, { kind: "input-unconfirmed" }> | undefined {
+    return origin !== "operator" && agentId !== undefined && this.#inputUnconfirmedForAgent?.(nodeId, agentId) === true
+      ? { kind: "input-unconfirmed" } : undefined;
   }
 
   /** A named occurrence must still run this session; without one, the session must run in one pane only. */

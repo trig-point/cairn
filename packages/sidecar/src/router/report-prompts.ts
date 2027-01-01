@@ -98,7 +98,7 @@ function clearWait(attempt: ReportAttempt): void {
   attempt.wait = { kind: "ready" };
 }
 type ReportAttempt = {
-  readonly message: SessionPromptMessage;
+  message: SessionPromptMessage;
   draftCheck?: "pending" | "empty";
   readonly context: RouterHandlerContext;
   readonly sender: ReportSender | undefined;
@@ -119,11 +119,12 @@ type ReportAttempt = {
   withdrawn?: boolean;
   finished?: boolean;
   writtenAt?: number;
+  awaitingInputConfirmation?: true;
 };
 
 type Options = Readonly<{
   authority: Pick<MachineAuthorityRegistry, "controlReadiness" | "holderOf" | "onFenceAcknowledged" | "onControlAdmitted">;
-  feed: Pick<FeedConsumer, "getRoster" | "locateSession" | "locateOccurrence" | "rosterGenerationFor" | "onRosterComplete" | "subscribe">;
+  feed: Pick<FeedConsumer, "getRoster" | "locateSession" | "locateOccurrence" | "occurrenceAfterReconnect" | "rosterGenerationFor" | "onRosterComplete" | "subscribe">;
   leases: Pick<LeaseRegistry, "claim" | "release" | "onLeaseEvent">;
   input: Pick<SessionInputHandler, "handleClientMessage" | "occupiedLine">;
   diagnostics: RouterDiagnostics;
@@ -191,7 +192,10 @@ export class ReportPrompts {
       const timer = setTimeout(callback, delay).unref();
       return () => clearTimeout(timer);
     });
-    this.unsubscribe = [options.leases.onLeaseEvent(() => this.wake()), options.feed.onRosterComplete(() => this.wake()), options.feed.subscribe(() => this.wake()),
+    this.unsubscribe = [options.leases.onLeaseEvent(() => this.wake()), options.feed.onRosterComplete(nodeId => {
+      this.followHeldReports(nodeId);
+      this.wake();
+    }), options.feed.subscribe(() => this.wake()),
       options.authority.onFenceAcknowledged(() => this.wake()), options.authority.onControlAdmitted(() => this.wake())];
   }
 
@@ -414,10 +418,23 @@ export class ReportPrompts {
         const firstReport = attempts.find(({ context }) => context.laneNodeId !== NOTICE_SENDER);
         for (const attempt of active ? [active] : attempts) {
           if (attempt.wait.kind === "ready" && (attempt === active || attempt === firstReport || attempt.context.laneNodeId === NOTICE_SENDER)) this.advance(key, attempt);
-          if (attempt.epoch !== undefined) break;
+          if (attempt.epoch !== undefined || (attempt.awaitingInputConfirmation && !attempt.finished)) break;
         }
       }
     });
+  }
+
+  private followHeldReports(nodeId: string): void {
+    for (const queue of this.queues.values()) {
+      for (const attempt of queue) {
+        const { message } = attempt;
+        if (message.nodeId !== nodeId || attempt.record.held !== true || attempt.started || message.occurrenceId === undefined) continue;
+        const occurrenceId = this.options.feed.occurrenceAfterReconnect(nodeId, message.occurrenceId);
+        if (occurrenceId !== undefined && this.options.feed.locateOccurrence(nodeId, occurrenceId)?.sessionId === message.sessionId) {
+          attempt.message = { ...message, occurrenceId };
+        }
+      }
+    }
   }
 
   private advance(key: string, attempt: ReportAttempt): void {
@@ -556,7 +573,10 @@ export class ReportPrompts {
         notice: attempt.context.laneNodeId === NOTICE_SENDER && attempt.notice?.respectDraft !== true,
         respectDraft: attempt.notice?.respectDraft,
         ...(attempt.notice?.beforeDispatch === undefined ? {} : { beforeDispatch: attempt.notice.beforeDispatch }),
-        onLineOccupied: () => { if (canHold) retry = "line"; }, onInputUnconfirmed: () => { retry = "line"; },
+        onLineOccupied: () => { if (canHold) retry = "line"; }, onInputUnconfirmed: () => {
+          attempt.awaitingInputConfirmation = true;
+          retry = "line";
+        },
         ...(sender === undefined ? {} : { sender }) },
     ).then((response) => {
       if (retry && this.retryUnwritten(attempt, response, retry)) return;
