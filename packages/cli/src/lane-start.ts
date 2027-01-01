@@ -9,7 +9,7 @@ import { readLaneBrief, LaneBriefError } from "./lane-brief.ts";
 import { parseArgs, promisify } from "node:util";
 import { ConfigResolutionError, loadConfig, resolveDispatchRosterPath, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import { SPAWN_PERSON_GATE_REASONS, isAgentRole, isLaneTicketKey, parseSpawnRelayRequest, type AgentProfileIdentity, type MachineCredential, type SpawnRelayRequest, type SpawnRelayReply } from "@cairn/contract/fleet";
-import { LOCAL_RESUME_BUDGET_MS, loadSpawnRelayKey, parseLocalResume, requestLocalResume, requestSpawnRelay, readVerifiedAgentProfile, readWritableDispatchRoster, roleForAgentName, type WritableDispatchRoster } from "@cairn/connector";
+import { LOCAL_RESUME_BUDGET_MS, loadSpawnRelayKey, parseLocalResume, requestLocalResume, requestSpawnRelay, readAgentInputLine, readVerifiedAgentProfile, readWritableDispatchRoster, roleForAgentName, type WritableDispatchRoster } from "@cairn/connector";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { SetupCheckFailure } from "./setup-check-fault.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -19,7 +19,7 @@ import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { CALLER_PANE_REFUSALS, OFFLINE_CODES, callerPane, createPaneCheck, planeWaitLine, type PaneCheck, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
 import type { SetupFinalAgent } from "./setup-final-types.ts";
-import { GEMINI_UNCONFIRMED_FAILURE, startupClassifiers } from "@cairn/sidecar";
+import { GEMINI_UNCONFIRMED_FAILURE, STARTUP_SCREEN_LINES, isKnownStartupScreen, startupClassifiers } from "@cairn/sidecar";
 import { checkLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName, readLocalFleetAgents, type FleetAgent } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
 import { openLaneStartJournal, type SavedLaneStart } from "./lane-start-journal.ts";
@@ -89,21 +89,25 @@ export async function startSetupPlaneAgent(plane: PlaneConnection,
     throw new Error(`spawn not started on ${input.machine}: ${describeSetupReply(message)}`);
   }, signal);
   if (spawned.nodeId !== input.machine || spawned.name !== input.name) throw new Error("Started agent identity is unconfirmed.");
-  const watch = watchSetupStartup(plane, input, spawned.paneId, signal, promptStallClock);
+  const watch = watchSetupStartup(plane, input, spawned, signal, promptStallClock);
   try {
     await submitBrief(plane, input, spawned, "Reply with READY. Do not use tools.",
-      AbortSignal.any([signal, watch.signal]), promptStallClock, inputWaitSignal, watch.stop);
+      AbortSignal.any([signal, watch.signal]), promptStallClock, inputWaitSignal, watch.stop, async waitSignal => {
+        await watch.pause();
+        try { await refuseStartupScreen(plane, input, spawned, waitSignal, inputWaitSignal, promptStallClock); }
+        finally { watch.resume(); }
+      });
   } catch (error: unknown) {
     if (watch.signal.aborted) throw watch.signal.reason;
     throw error;
   } finally { watch.stop(); }
 }
 
-function setupQuestion(code: (typeof SPAWN_PERSON_GATE_REASONS)[number]): string {
+function setupQuestion(code: (typeof SPAWN_PERSON_GATE_REASONS)[number], folder: string): string {
   switch (code) {
     case "claude-auto-default": return "asks about auto mode";
     case "hooks-review": return "asks to review hooks";
-    case "folder-trust": return "asks to trust its folder";
+    case "folder-trust": return `asks to trust ${folder}`;
     case "custom-api-key": return "asks about an API key";
     case "codex-sign-in":
     case "claude-login": return "asks you to sign in";
@@ -113,50 +117,72 @@ function setupQuestion(code: (typeof SPAWN_PERSON_GATE_REASONS)[number]): string
   }
 }
 
-function watchSetupStartup(plane: PlaneConnection, input: { machine: string; kind: SetupFinalAgent }, paneId: string,
-  signal: AbortSignal, clock: ToolClock): { signal: AbortSignal; stop: () => void } {
+function setupQuestionFailure(input: { machine: string; kind: SetupFinalAgent; workingDirectory: string },
+  person: (typeof SPAWN_PERSON_GATE_REASONS)[number]): SetupCheckFailure {
+  const program = input.kind === "gemini" ? "agy" : input.kind;
+  const folder = person === "folder-trust" ? ` in ${input.workingDirectory}` : "";
+  return new SetupCheckFailure("outside", person,
+    `${input.kind} on ${input.machine} ${setupQuestion(person, input.workingDirectory)}. Start ${program} there once${folder} and answer, then run cairn setup check`);
+}
+
+function waitStartupInterval(clock: ToolClock, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = clock.set(() => { signal.removeEventListener("abort", abort); resolve(); }, STARTUP_SCREEN_POLL_MILLISECONDS);
+    const abort = (): void => { clock.clear(timer); reject(signal.reason instanceof Error ? signal.reason : new Error("Startup watch stopped", { cause: signal.reason })); };
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  });
+}
+
+function watchSetupStartup(plane: PlaneConnection, input: { machine: string; kind: SetupFinalAgent; workingDirectory: string }, target: SetupTarget,
+  signal: AbortSignal, clock: ToolClock): { signal: AbortSignal; stop: () => void; pause: () => Promise<void>; resume: () => void } {
   const gate = new AbortController();
   const stopped = new AbortController();
   const active = AbortSignal.any([signal, stopped.signal, gate.signal]);
   let timer: unknown;
+  let paused = false;
+  let pending: Promise<unknown> | undefined;
   let previous: string | undefined;
   let sequence = 0;
-  const schedule = (): void => { if (!active.aborted) timer = clock.set(() => { void read(); }, STARTUP_SCREEN_POLL_MILLISECONDS); };
+  const schedule = (): void => { if (!active.aborted && !paused) timer = clock.set(() => { pending = read(); }, STARTUP_SCREEN_POLL_MILLISECONDS); };
   const read = async (): Promise<unknown> => {
     timer = undefined;
     if (active.aborted) return undefined;
     const requestId = `setup-startup-screen-${String(sequence++)}`;
-    const timeout = new AbortController();
-    const deadline = clock.set(() => timeout.abort(), STARTUP_SCREEN_POLL_MILLISECONDS * 2);
     try {
-      const code = await readSetupStartupScreen(plane, input.machine, paneId, requestId, AbortSignal.any([active, timeout.signal]));
+      const code = await readSetupStartupScreen(plane, input, target, requestId, active);
       const person = SPAWN_PERSON_GATE_REASONS.find(reason => reason === code);
       if (person !== undefined && person === previous && !active.aborted) {
-        gate.abort(new SetupCheckFailure("outside", person,
-          `${input.kind} on ${input.machine} ${setupQuestion(person)}. Start ${input.kind} there once and answer, then run cairn setup check`));
+        gate.abort(setupQuestionFailure(input, person));
       }
       previous = person;
     } catch (error: unknown) {
       previous = undefined;
       return error;
     } finally {
-      clock.clear(deadline);
+      pending = undefined;
       schedule();
     }
     return undefined;
   };
   schedule();
-  return { signal: gate.signal, stop: () => { stopped.abort(); if (timer !== undefined) clock.clear(timer); } };
+  return { signal: gate.signal, stop: () => { stopped.abort(); if (timer !== undefined) clock.clear(timer); },
+    pause: async () => { paused = true; if (timer !== undefined) clock.clear(timer); if (pending !== undefined) { await pending; active.throwIfAborted(); await waitStartupInterval(clock, active); } },
+    resume: () => { paused = false; schedule(); } };
 }
 
-function readSetupStartupScreen(plane: PlaneConnection, machine: string, paneId: string, requestId: string,
+function readSetupStartupScreen(plane: PlaneConnection, input: { machine: string; kind: SetupFinalAgent }, target: SetupTarget, requestId: string,
   signal: AbortSignal): Promise<string | undefined> {
   const fromIndex = plane.history().length;
   const answer = plane.waitFor(message => {
     if (!("requestId" in message) || message.requestId !== requestId) return undefined;
     if (message.type !== "pane.recent") return null;
-    const found = message.nodeId === machine && message.paneId === paneId
-      ? startupClassifiers.find(classifier => classifier.matches(message.text))?.code : undefined;
+    const screen = message.text.split("\n").slice(-STARTUP_SCREEN_LINES).join("\n");
+    const state = plane.history().findLast(frame => frame.type === "agent.state" && frame.nodeId === input.machine && frame.occurrenceId === target.occurrenceId);
+    const ready = state?.type === "agent.state" && (state.inputReady === true || state.hasWorked === true);
+    const found = message.nodeId === input.machine && message.paneId === target.paneId && !ready
+      && isKnownStartupScreen(screen) && readAgentInputLine(input.kind, screen).state !== "empty"
+      ? startupClassifiers.find(classifier => classifier.matches(screen))?.code : undefined;
     message.text = "";
     return found ?? null;
   }, signal, fromIndex);
@@ -166,26 +192,27 @@ function readSetupStartupScreen(plane: PlaneConnection, machine: string, paneId:
     if (message.type === "pane.recent") message.text = "";
     return true;
   }, new AbortController().signal, fromIndex).catch((error: unknown) => error);
-  plane.send({ type: "pane.recent.read", requestId, nodeId: machine, paneId });
+  plane.send({ type: "pane.recent.read", requestId, nodeId: input.machine, paneId: target.paneId });
   return answer.then(code => code ?? undefined);
 }
 
 async function refuseStartupScreen(
   plane: PlaneConnection,
-  command: { machine: string; name: string; kind: SetupFinalAgent },
-  paneId: string,
+  command: { machine: string; name: string; kind: SetupFinalAgent; workingDirectory: string },
+  target: SetupTarget,
   signal: AbortSignal,
   inputWaitSignal: () => AbortSignal,
+  clock: ToolClock,
 ): Promise<void> {
   const wait = inputWaitSignal();
   const read = (requestId: string): Promise<string | undefined> => readSetupStartupScreen(
-    plane, command.machine, paneId, requestId, AbortSignal.any([signal, wait]));
+    plane, command, target, requestId, AbortSignal.any([signal, wait]));
   try {
     const first = await read("lane-start-screen");
     const person = SPAWN_PERSON_GATE_REASONS.find(reason => reason === first);
+    if (person !== undefined) await waitStartupInterval(clock, AbortSignal.any([signal, wait]));
     if (person !== undefined && await read("lane-start-screen-confirm") === person) {
-      throw new SetupCheckFailure("outside", person,
-        `${command.kind} on ${command.machine} ${setupQuestion(person)}. Start ${command.kind} there once and answer, then run cairn setup check`);
+      throw setupQuestionFailure(command, person);
     }
   } catch (error: unknown) {
     if (!signal.aborted && wait.aborted) return;
@@ -226,6 +253,7 @@ async function submitBrief(
   promptStallClock: ToolClock,
   inputWaitSignal = (): AbortSignal => AbortSignal.timeout(INPUT_READING_WAIT_MILLISECONDS),
   onAccepted: () => void = () => undefined,
+  checkSessionless: (signal: AbortSignal) => Promise<void> = () => Promise.resolve(),
 ): Promise<string> {
   const { occurrenceId } = spawned;
   const stall = new AbortController();
@@ -258,7 +286,7 @@ async function submitBrief(
       + `(last state ${lastState?.state ?? "none"}): ${(error instanceof Error ? error.message : String(error))}`);
   }).finally(() => { if (stallArmed) promptStallClock.clear(stallTimer); });
 
-  if (ready.sessionId === null) await refuseStartupScreen(plane, command, spawned.paneId, signal, inputWaitSignal);
+  if (ready.sessionId === null) await checkSessionless(signal);
 
   const claimFrom = plane.history().length;
   plane.send({
