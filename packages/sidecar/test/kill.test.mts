@@ -4,7 +4,7 @@ import {
   parseClientMessage,
   type AgentKillMessage,
 } from "@cairn/contract";
-import { SessionKillHandler, type KillFeedView } from "../src/kill/index.ts";
+import { FEED_LOST_BEFORE_KILL_WRITE, SessionKillHandler, type KillFeedView } from "../src/kill/index.ts";
 import { occurrenceLeaseKey } from "../src/lease/index.ts";
 import {
   claimLease,
@@ -169,6 +169,41 @@ void test("a request during feed loss is feed-unavailable rather than target-not
   } finally {
     fixture.close();
   }
+});
+
+void test("a feed lost at the kill write reports the unsent close", async () => {
+  const { fixture, agentId, epoch } = withLiveAgent();
+  try {
+    fixture.port.push(context => {
+      fixture.source.close("connection lost");
+      return context.attemptWrite() ?? { kind: "accepted" };
+    });
+    let cause: string | undefined;
+    const response = await fixture.handler.handleClientMessage(killMessage(fixture, agentId, epoch), OWNER,
+      fixture.stalledSenderFor(OWNER), { connection: {}, send: () => undefined, onUnconfirmed: value => { cause = value; } },
+      undefined, () => fixture.consumer.getFeedStatuses().some(status => status.nodeId === NODE_ID && status.message.status === "feed-available"));
+    assert.equal(errorOf(response).code, "no-lease");
+    assert.equal(cause, FEED_LOST_BEFORE_KILL_WRITE);
+    assert.equal(fixture.port.writeCount, 0);
+  } finally { fixture.close(); }
+});
+
+void test("a feed lost before the second kill lookup reports the unsent close", async () => {
+  const { fixture, agentId, epoch } = withLiveAgent();
+  try {
+    const feed = new MutatingKillFeedView(fixture.consumer, { targetLookupCall: 2, targetMutation: () => {
+      fixture.source.close("connection lost");
+      return undefined;
+    } });
+    const handler = new SessionKillHandler({ feed, leases: fixture.leases, port: fixture.port, deadlineMs: KILL_DEADLINE_MS,
+      clock: fixture.clock.now, timer: fixture.clock.schedule });
+    let cause: string | undefined;
+    const response = await handler.handleClientMessage(killMessage(fixture, agentId, epoch), OWNER, fixture.stalledSenderFor(OWNER),
+      { connection: {}, send: () => undefined, onUnconfirmed: value => { cause = value; } });
+    assert.equal(errorOf(response).code, "target-not-found");
+    assert.equal(cause, FEED_LOST_BEFORE_KILL_WRITE);
+    assert.equal(fixture.port.writeCount, 0);
+  } finally { fixture.close(); }
 });
 
 void test("a forged sessionId with a valid lease on another session is target-not-found", async () => {

@@ -42,6 +42,8 @@ import {
 
 export type { KillReportChannel, KillReportOptions } from "./report-flow.ts";
 
+export const FEED_LOST_BEFORE_KILL_WRITE = "feed-lost-before-kill-write";
+
 export type KillClock = () => number;
 export type KillTimer = (callback: () => void, delayMs: number) => () => void;
 
@@ -52,7 +54,7 @@ export type KillTimer = (callback: () => void, delayMs: number) => () => void;
 export type KillCloseOutcome =
   | Readonly<{ kind: "accepted"; processCapture?: PaneProcessesActionResult }>
   | Readonly<{ kind: "refused"; daemonCode: string; message: string }>
-  | Readonly<{ kind: "stale-target"; message: string }>
+  | Readonly<{ kind: "stale-target"; message: string; feedChanged?: true }>
   | Readonly<{
       kind: "admission-refused";
       verdict: Exclude<DaemonAdmissionVerdict, { readonly kind: "ok" }>;
@@ -648,6 +650,7 @@ export class SessionKillHandler {
       || secondRead.sessionId !== admission.recordSessionId
     ) {
       wait.abandon();
+      if (!this.#feedAvailable(admission.nodeId)) onUnconfirmed?.(FEED_LOST_BEFORE_KILL_WRITE);
       return createError(
         admission.requestId,
         "target-not-found",
@@ -659,6 +662,7 @@ export class SessionKillHandler {
     const maxProcesses = this.#report?.maxCapturedProcesses;
     let outcome: KillCloseOutcome;
     let denied: string | undefined;
+    let feedLostAtWrite = false;
     try {
       outcome = await this.#port.closePane({
         nodeId: admission.nodeId,
@@ -672,6 +676,7 @@ export class SessionKillHandler {
         admission: { admit: () => {
           denied = undefined;
           const verdict = this.#revalidate(target);
+          if (verdict.kind === "no-lease" && !this.#feedAvailable(admission.nodeId)) feedLostAtWrite = true;
           if (verdict.kind !== "ok") return verdict;
           denied = target.refusal?.();
           return denied === undefined ? verdict : { kind: "no-lease" };
@@ -693,6 +698,8 @@ export class SessionKillHandler {
     if (outcome.kind === "accepted") {
       flow?.observeCloseCapture(outcome.processCapture);
     }
+    if ((outcome.kind === "stale-target" && outcome.feedChanged === true)
+      || (outcome.kind === "admission-refused" && feedLostAtWrite)) onUnconfirmed?.(FEED_LOST_BEFORE_KILL_WRITE);
     if (outcome.kind === "admission-refused" && denied !== undefined) {
       wait.abandon();
       return createError(admission.requestId, "unauthorized", denied);

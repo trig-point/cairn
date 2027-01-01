@@ -121,7 +121,7 @@ import type {
   CorpusStatusMessage,
   CorpusPublicationMessage,
 } from "@cairn/contract";
-import type { SessionKillHandler } from "../kill/index.ts";
+import { FEED_LOST_BEFORE_KILL_WRITE, type SessionKillHandler } from "../kill/index.ts";
 import { agentStopPermission, type OrchestratorStop } from "../kill/agent-permission.ts";
 import type { GlossaryDefiner } from "../glossary/index.ts";
 import type { SpawnHandler, SpawnRequester, StartSource } from "../spawn/index.ts";
@@ -252,6 +252,7 @@ export class FeedLeaseRouterController {
   private readonly leases: LeaseRegistry;
   private readonly setupTargets = new WeakMap<RouterHandlerContext, AgentSpawnedMessage | null>();
   private readonly setupFeedLost = new WeakSet<RouterHandlerContext>();
+  private readonly setupTargetMissing = new WeakSet<RouterHandlerContext>();
   private readonly contexts = new Map<string, Set<RouterHandlerContext>>();
   private readonly resumableBrowserViews = new Set<string>();
   private readonly feedSubscriptions = new Map<RouterHandlerContext, Map<string, FeedSubscription>>();
@@ -396,8 +397,8 @@ export class FeedLeaseRouterController {
         if (occurrenceId !== undefined && observed?.paneId === target.paneId && observed.agentId === target.agentId
           && target.sessionId !== null && observed.sessionId === target.sessionId) {
           this.setupTargets.set(context, { ...target, occurrenceId });
-          this.setupFeedLost.delete(context);
-        }
+        } else this.setupTargetMissing.add(context);
+        this.setupFeedLost.delete(context);
       }
     });
   }
@@ -763,7 +764,8 @@ export class FeedLeaseRouterController {
 
   private matchesSetupTarget(context: RouterHandlerContext, route: SetupRoute): boolean {
     const target = this.setupTargets.get(context);
-    if (context.setupHostCurrent?.() !== true || target == null || target.nodeId !== route.nodeId || route.takeover === true) return false;
+    if (context.setupHostCurrent?.() !== true || target == null || this.setupTargetMissing.has(context)
+      || target.nodeId !== route.nodeId || route.takeover === true) return false;
     const observed = this.feedConsumer.locateOccurrence(target.nodeId, target.occurrenceId);
     if (observed?.paneId !== target.paneId || observed.agentId !== target.agentId) return false;
     if (observed.sessionId !== null && observed.sessionId !== target.sessionId) {
@@ -789,6 +791,10 @@ export class FeedLeaseRouterController {
       && (route.sessionId === undefined || route.sessionId === target.sessionId
         || (target.sessionId === null && route.sessionId === occurrenceLeaseKey(target.nodeId, target.occurrenceId).sessionId));
     const status = this.feedConsumer.getFeedStatuses().find((entry) => entry.nodeId === route.nodeId)?.message.status;
+    if (sameTarget && this.setupTargetMissing.has(context) && this.isLiveConnection(context)) {
+      context.send({ type: "error", requestId, code: "not-found", message: "The check's agent was not found after the reconnect." });
+      return false;
+    }
     if (sameTarget && (status === "feed-unavailable" || this.setupFeedLost.has(context)) && this.isLiveConnection(context)) {
       context.send({ type: "error", requestId, code: "feed-unavailable", message: "Machine is not connected." });
       return false;
@@ -2132,12 +2138,18 @@ export class FeedLeaseRouterController {
       return;
     }
     try {
-      context.send(response);
+      context.send(this.setupKillResponse(context, response, unconfirmedCause));
     } catch (error: unknown) {
       killHandler.ackNotSent(context, context.ownerId, response);
       throw error;
     }
     killHandler.ackSent(context, context.ownerId, response);
+  }
+
+  private setupKillResponse(context: RouterHandlerContext, response: ServerMessage, cause: string | undefined): ServerMessage {
+    return response.type === "error" && (response.code === "target-not-found" || response.code === "no-lease")
+      && cause === FEED_LOST_BEFORE_KILL_WRITE && context.setupHostCurrent?.() === true
+      ? { ...response, daemonCode: FEED_LOST_BEFORE_KILL_WRITE } : response;
   }
 
   private killCallerName(nodeId: string | undefined, paneId: string): string | null {

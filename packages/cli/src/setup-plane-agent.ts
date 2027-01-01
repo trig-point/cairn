@@ -4,7 +4,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { SETUP_CHECK_CORPUS_TOOL, setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
 
 import { limitResetTime } from "@cairn/critic-harness";
-import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
+import { AGENT_CLI_START_REFUSAL_CODES, FEED_LOST_BEFORE_KILL_WRITE, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
 import { SETUP_FINAL_AGENTS, type SetupFinalAgent } from "./setup-final-types.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { requireToolAnswer, SetupCheckFailure, startRefusalFault, type SetupCheckFault } from "./setup-check-fault.ts";
@@ -16,7 +16,11 @@ import { redactSecrets } from "@cairn/corpus-core/redact";
 import { openPlaneConnection, type OpenPlaneConnection, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 class KillRefusedError extends SetupCheckFailure {
-  constructor(code: string, message: string) { super("uncertain", code, message); }
+  readonly feedLostBeforeWrite: boolean;
+  constructor(code: string, message: string, feedLostBeforeWrite = false) {
+    super("uncertain", code, message);
+    this.feedLostBeforeWrite = feedLostBeforeWrite;
+  }
 }
 
 type Stage = "start" | "brief" | "prompt" | "reply" | "kill" | "gone";
@@ -98,13 +102,16 @@ async function response(plane: PlaneConnection, requestId: string, signal: Abort
   return plane.waitFor((message) => "requestId" in message && message.requestId === requestId ? message : undefined, signal);
 }
 
-function currentTarget(plane: PlaneConnection, target: Target): Target {
+export function currentTarget(plane: PlaneConnection, target: Target): Target {
   const history = plane.history();
   const outage = history.findLastIndex(message => message.type === "agent.feed.status"
     && message.nodeId === target.nodeId && message.status === "feed-unavailable");
+  const departed = history.slice(0, outage).findLast((message): message is AgentStateMessage => message.type === "agent.state"
+    && message.nodeId === target.nodeId && message.agentId === target.agentId && message.paneId === target.paneId
+    && message.sessionId === target.sessionId)?.occurrenceId;
   const resumed = target.sessionId === null || outage < 0 ? undefined : history.findLast((message, index): message is AgentStateMessage =>
     index > outage && message.type === "agent.state" && message.nodeId === target.nodeId && message.agentId === target.agentId
-    && message.paneId === target.paneId && message.sessionId === target.sessionId);
+    && message.paneId === target.paneId && message.sessionId === target.sessionId && message.occurrenceId !== departed);
   if (resumed !== undefined) return targetOf({ ...resumed, nodeId: target.nodeId });
   const latest = history.findLast((message): message is AgentStateMessage =>
     message.type === "agent.state" && sameTarget(message, target) && message.sessionId !== null);
@@ -122,7 +129,8 @@ async function observeKill(plane: PlaneConnection, target: Target, progress: Kil
     if (ack.type !== "agent.kill.ack" || !sameTarget(ack, target)
       || (ack.sessionId !== request.sessionId && ack.sessionId !== liveSession) || ack.daemonResult !== "accepted") {
       const detail = ack.type === "error" ? `${ack.code}: ${safeMessage(ack.message)}` : "Kill was refused or unconfirmed.";
-      throw new KillRefusedError(ack.type === "error" ? ack.code : "kill-failed", `Kill was refused or unconfirmed. ${detail}`);
+      throw new KillRefusedError(ack.type === "error" ? ack.code : "kill-failed", `Kill was refused or unconfirmed. ${detail}`,
+        ack.type === "error" && ack.daemonCode === FEED_LOST_BEFORE_KILL_WRITE);
     }
     progress.accepted = true;
   }
@@ -141,7 +149,8 @@ function safeMessage(message: string): string {
 }
 
 function safeRefusal(message: ServerMessage): ServerMessage {
-  return message.type === "error" ? { type: "error", requestId: message.requestId, code: message.code, message: safeMessage(message.message) } : message;
+  return message.type === "error" ? { type: "error", requestId: message.requestId, code: message.code, message: safeMessage(message.message),
+    ...(message.daemonCode === FEED_LOST_BEFORE_KILL_WRITE ? { daemonCode: FEED_LOST_BEFORE_KILL_WRITE } : {}) } : message;
 }
 
 async function releaseKillLease(plane: PlaneConnection, target: Target, lease: TrackedLease, signal: AbortSignal,
@@ -185,6 +194,11 @@ async function claimKillLease(plane: PlaneConnection, target: Target, signal: Ab
     evidence.push(safeRefusal(grant));
     await waitForMachine(plane, target, signal, wait);
   }
+}
+
+function retryableKillRefusal(error: unknown): boolean {
+  return error instanceof KillRefusedError && (error.code === "feed-unavailable" || error.code === "machine-not-connected"
+    || (error.feedLostBeforeWrite && (error.code === "target-not-found" || error.code === "no-lease")));
 }
 
 async function killAndObserve(plane: PlaneConnection, target: Target, progress: KillProgress, signal: AbortSignal,
@@ -244,7 +258,7 @@ async function killAndObserve(plane: PlaneConnection, target: Target, progress: 
     plane.send({ type: "agent.kill", requestId: progress.request.id, ...current, sessionId: killSessionId, epoch: active.epoch });
     await observeKill(plane, current, progress, signal, stage, evidence);
   } catch (error) {
-    if (error instanceof KillRefusedError && (error.code === "feed-unavailable" || error.code === "machine-not-connected")) {
+    if (retryableKillRefusal(error)) {
       delete progress.request;
       await waitForMachine(plane, live, signal, wait);
       await killAndObserve(plane, target, progress, signal, stage, evidence, note, wait);
@@ -370,10 +384,14 @@ function disconnectedFailure(plane: PlaneConnection, target: Target): SetupCheck
   return new SetupCheckFailure("uncertain", "machine-not-connected", `Machine ${target.nodeId} is not connected. ${name} may still be running.`);
 }
 
-function replyReadFailure(error: unknown, signal: AbortSignal, lastError: string | undefined, disconnected: boolean,
+export function replyReadFailure(error: unknown, signal: AbortSignal, lastError: string | undefined, disconnected: boolean,
   plane: PlaneConnection, target: Target): unknown {
-  if (signal.aborted && disconnected) return disconnectedFailure(plane, target);
-  if (signal.aborted && lastError !== undefined) return new Error(`${error instanceof Error ? error.message : "Reply deadline expired"}; last reply read answered ${lastError}`);
+  if (signal.aborted && disconnected) {
+    const failure = disconnectedFailure(plane, target);
+    failure.cause = error;
+    return failure;
+  }
+  if (signal.aborted && lastError !== undefined) return new Error(`${error instanceof Error ? error.message : "Reply deadline expired"}; last reply read answered ${lastError}`, { cause: error });
   return error;
 }
 
@@ -411,7 +429,7 @@ async function waitForBriefInput(plane: PlaneConnection, target: Target, fromInd
   for (;;) {
     signal.throwIfAborted();
     const reading = await plane.waitFor(message => {
-      if (!sameTarget(message, target)) return undefined;
+      if (!sameTarget(message, currentTarget(plane, target))) return undefined;
       if (message.type === "agent.gone") throw new Error("Agent exited before replying.");
       if (message.type !== "agent.state") return undefined;
       if (message.sessionId !== target.sessionId) throw new Error("Agent session changed after its brief.");
@@ -419,7 +437,8 @@ async function waitForBriefInput(plane: PlaneConnection, target: Target, fromInd
     }, signal, fromIndex);
     const history = plane.history();
     // Recheck the batch so an older waiting reading cannot hide a later running or unknown one.
-    if (history.findLast(message => (message.type === "agent.state" || message.type === "agent.gone") && sameTarget(message, target)) !== reading) {
+    if (history.findLast(message => (message.type === "agent.state" || message.type === "agent.gone")
+      && sameTarget(message, currentTarget(plane, target))) !== reading) {
       fromIndex = history.indexOf(reading) + 1;
       continue;
     }
@@ -429,16 +448,16 @@ async function waitForBriefInput(plane: PlaneConnection, target: Target, fromInd
 }
 
 async function readBriefReply(plane: PlaneConnection, target: Target, kind: PlaneAgentCheckInput["kind"],
-  submission: BriefSubmission | undefined, signal: AbortSignal, runtime: Runtime, evidence: ServerMessage[]): Promise<ServerMessage> {
+  submission: BriefSubmission | undefined, signal: AbortSignal, runtime: Runtime, evidence: ServerMessage[]): Promise<Target> {
   if (submission === undefined) throw new Error("Initial brief submission is unconfirmed.");
   if (submission.sessionId !== null && target.sessionId !== submission.sessionId) throw new Error("Initial brief session changed.");
   // Prompt acceptance proves submission, but Codex queues another prompt until the brief's turn finishes.
-  const reply = await readReply(plane, target, kind, "READY", signal,
+  await readReply(plane, target, kind, "READY", signal,
     runtime.pause ?? ((waitSignal) => pause(500, undefined, { signal: waitSignal })), evidence);
   const sessionIndex = submission.sessionId !== null ? -1 : plane.history().findIndex((message, index) =>
     index >= submission.fromIndex && message.type === "agent.state" && sameTarget(message, target) && message.sessionId === target.sessionId);
   await waitForBriefInput(plane, target, Math.max(submission.fromIndex, sessionIndex), signal);
-  return reply;
+  return currentTarget(plane, target);
 }
 
 // Herdr accepts agent names of at most 32 characters; the full nonce stays in the reply marker.
@@ -584,7 +603,7 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
     target = targetOf({ ...state, nodeId: input.machine });
     evidence.push(start, state);
     stage = "brief";
-    await readBriefReply(connection, target, input.kind, briefSubmission, waiting, runtime, evidence);
+    target = await readBriefReply(connection, target, input.kind, briefSubmission, waiting, runtime, evidence);
     stage = "prompt";
     const unknownAt = unknownReadingIndex(connection, input.machine, target.occurrenceId);
     if (unknownAt !== undefined) {
@@ -595,6 +614,7 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
     stage = "reply";
     if (!await readSetupPlaneAgent(connection, target, waiting).catch(() => false)) throw new Error("Cannot read the agent's terminal.");
     const page = await readReply(connection, target, input.kind, marker, waiting, wait, evidence);
+    target = currentTarget(connection, target);
     await requireTool(input, connection, target, input.kind, marker, page, waiting, wait, evidence);
     block.stop();
     await killAndObserve(connection, target, kill, signal, setStage, evidence, noteCleanup, wait);
