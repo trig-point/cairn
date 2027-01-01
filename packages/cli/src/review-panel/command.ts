@@ -428,12 +428,18 @@ export function requestFingerprint(options: PanelOptions, prompt: string, billin
 }
 
 const callerFingerprintPrefix = "review-caller-v2:";
-function callerFingerprint(options: ReviewCallerOptions, prompt: string): string {
+function callerFingerprint(options: ReviewCallerOptions, prompt: string, head: string | null): string {
   const { repo, targetBranch, baseRemote, expectedHead, timeoutMs, finalDisposition, sidecarDir, codexCommand,
     leftOutPaths, includeIds, excludeIds, panel, promptFile, legacyToolCapability } = options;
-  const input = [repo, targetBranch, baseRemote, expectedHead, timeoutMs, finalDisposition, sidecarDir, codexCommand,
+  const input = [repo, targetBranch, baseRemote, expectedHead, head, timeoutMs, finalDisposition, sidecarDir, codexCommand,
     leftOutPaths, includeIds, excludeIds, panel, promptFile !== undefined, prompt, legacyToolCapability, ...prFingerprint(options)];
   return callerFingerprintPrefix + createHash("sha256").update(JSON.stringify(input)).digest("hex");
+}
+
+async function callerHead({ repo, expectedHead }: ReviewCallerOptions): Promise<string | null> {
+  if (expectedHead !== undefined) return expectedHead;
+  try { return (await reviewGit(realpathSync.native(repo))("rev-parse", "--verify", "HEAD^{commit}")).trim(); }
+  catch (error) { if (error instanceof Error) return null; throw error; }
 }
 
 const requestSelection = (seats: readonly Seat[], at: string) =>
@@ -634,7 +640,9 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     fingerprint: async () => {
       commits = auto?.commits ?? await requestedCommits(options);
       exclusion = await patchExclusion(options, commits);
-      return callerPrint ?? requestFingerprint(options, prompt, billing, routes, commits, readSeatLogin(options.seats, config));
+      return auto?.fingerprint ?? (callerPrint === undefined
+        ? requestFingerprint(options, prompt, billing, routes, commits, readSeatLogin(options.seats, config))
+        : callerFingerprint(options, prompt, options.expectedHead ?? commits.head));
     },
     verifyReplay: undefined,
     store: undefined,
@@ -769,6 +777,7 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
   catch (error) {
     result = failure(error instanceof Error && error.message === reviewRanPastEnd ? error
       : new Error("Review result could not be recorded", { cause: error }));
+    if (run.stored) saveStoredRun(run.stored, result, unwritten);
   }
   if (!pinned) {
     try { finalize(); }
@@ -777,7 +786,7 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
   return result;
 }
 
-async function planAutomatic(options: PanelOptions, admission: ReviewAdmission, fingerprint: string, choice: RiskChoice) {
+async function planAutomatic(options: PanelOptions, admission: ReviewAdmission, fingerprint: string, choice: RiskChoice, prompt: string) {
   const commits = await requestedCommits(options);
   const representative = await askWhoWorks(options, commits, choice.execution.askWhoWorks, choice.signal);
   if (representative?.kind === "nobody") return { refusal: representative.message };
@@ -785,14 +794,17 @@ async function planAutomatic(options: PanelOptions, admission: ReviewAdmission, 
   let picked = await pickPanel(options, commits, choice);
   choice.signal.throwIfAborted();
   if (picked.panel === "none") {
-    const saved = await recordNoPanel(options, picked, admission, fingerprint, choice, worker);
+    const skipFingerprint = fingerprint.startsWith(callerFingerprintPrefix)
+      ? callerFingerprint(options, prompt, options.expectedHead ?? commits.head) : fingerprint;
+    const saved = await recordNoPanel(options, picked, admission, skipFingerprint, choice, worker);
     if ("exitCode" in saved) return { result: saved };
     picked = saved;
   }
   const round: PanelOptions = { ...options, ...(picked.said && { panelChoice: { panel: picked.panel, ...picked.said } }),
     ...(picked.panel === "quick" && { seats: picked.seats, aloneSeats: [] }) };
   const roundCommits = picked.panel === "full" && options.expectedHead === undefined ? await requestedCommits(options) : commits;
-  const auto: AutomaticRun = { fingerprint, commits: roundCommits, worker, recordRisk: picked.recordRisk === true,
+  const auto: AutomaticRun = { fingerprint: fingerprint.startsWith(callerFingerprintPrefix)
+    ? callerFingerprint(options, prompt, options.expectedHead ?? roundCommits.head) : fingerprint, commits: roundCommits, worker, recordRisk: picked.recordRisk === true,
     message: `Review panel: ${picked.panel} panel, ${picked.why}\n` };
   return { round, auto };
 }
@@ -807,17 +819,17 @@ async function replayPanel(admission: ReviewAdmission, options: Pick<StartOption
 type PanelRequestDecision = { result: ReviewRequestResult } | { refusal: string };
 type PreparedPanelRequest = PanelRequestDecision | { start: PreparedStart; fingerprint: string; auto?: AutomaticRun };
 
-function panelFingerprints(options: StartOptions, prompt: string, admission: ReviewAdmission, calibration?: string) {
+async function panelFingerprints(options: StartOptions, prompt: string, admission: ReviewAdmission, calibration?: string) {
   if (calibration !== undefined || options.mode !== undefined) return {};
   const prior = admission.fingerprintOf(options.requestId);
   const legacy = prior !== undefined && !prior.startsWith(callerFingerprintPrefix);
-  const callerPrint = legacy ? undefined : callerFingerprint(options, prompt);
+  const callerPrint = legacy ? undefined : callerFingerprint(options, prompt, await callerHead(options));
   return { callerPrint, autoFingerprint: options.panel === "auto" ? callerPrint ?? legacyAutomaticFingerprint(options, prompt) : undefined };
 }
 
 async function preparePanelRequest(options: StartOptions, prompt: string, admission: ReviewAdmission, execution: ReviewExecution,
   signal: AbortSignal, began: number): Promise<PreparedPanelRequest> {
-  const { callerPrint, autoFingerprint } = panelFingerprints(options, prompt, admission, execution.calibration);
+  const { callerPrint, autoFingerprint } = await panelFingerprints(options, prompt, admission, execution.calibration);
   const recorded = await replayPanel(admission, options, callerPrint ?? autoFingerprint, signal, began);
   if (recorded) return { result: recorded };
   const billing = options.mode === undefined ? requestedBilling() : undefined;
@@ -826,7 +838,7 @@ async function preparePanelRequest(options: StartOptions, prompt: string, admiss
   admission.panelSlots = reviewPanelSlots(config);
   const routes = providerRoutes();
   const plan = options.mode === undefined && autoFingerprint !== undefined
-    ? await planAutomatic(options, admission, autoFingerprint, { billing, routes, config, execution, signal, began }) : undefined;
+    ? await planAutomatic(options, admission, autoFingerprint, { billing, routes, config, execution, signal, began }, prompt) : undefined;
   if (plan?.result) return { result: plan.result };
   if (plan?.refusal) return replayOrRefuse(admission, options, autoFingerprint, signal, began, plan.refusal);
   const start = await prepareStart(plan?.round ?? options, prompt, billing, routes, execution, config, setUpAt, plan?.auto, callerPrint);
@@ -834,7 +846,7 @@ async function preparePanelRequest(options: StartOptions, prompt: string, admiss
   if (execution.calibration !== undefined) return { start, fingerprint: "" };
   const fingerprint = await start.fingerprint();
   const refusal = await startRefusal(admission, options.requestId, fingerprint, start, signal, plan?.auto !== undefined);
-  if (refusal) return replayOrRefuse(admission, options, callerPrint ?? autoFingerprint, signal, began, refusal);
+  if (refusal) return replayOrRefuse(admission, options, callerPrint === undefined ? autoFingerprint : fingerprint, signal, began, refusal);
   return { start, fingerprint, ...(plan?.auto && { auto: plan.auto }) };
 }
 
@@ -1293,23 +1305,36 @@ function panelReadiness(options: PanelOptions, billing: Billing["requested"] | u
 }
 
 async function replayCaller(caller: ReviewCallerOptions, prompt: string, execution: ReviewExecution) {
+  removeEndedSeatScratch(reviewSeatScratchRoot());
+  const fingerprint = callerFingerprint(caller, prompt, await callerHead(caller));
   const admission = await (execution.openAdmission?.() ?? ReviewAdmission.open(execution.admissionDirectory));
   try {
     const began = admission.wall();
-    const result = await replayPanel(admission, caller, callerFingerprint(caller, prompt), execution.signal ?? new AbortController().signal, began);
+    const result = await replayPanel(admission, caller, fingerprint, execution.signal ?? new AbortController().signal, began);
     return { result, began };
   } finally { admission.close(); }
 }
 
+const readPriorRequest = (caller: ReviewCallerOptions, execution: ReviewExecution) =>
+  ReviewAdmission.requestFingerprint(caller.requestId, execution.admissionDirectory).catch((error: unknown) => ({ error }));
+
 async function runPullRequestPanel(caller: ReviewCallerOptions, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
   const prompt = caller.promptFile === undefined ? STANDARD_REVIEW_BRIEF : readPrompt(caller.promptFile);
-  const prior = await ReviewAdmission.requestFingerprint(caller.requestId, execution.admissionDirectory).catch((error: unknown) =>
-    ({ error }));
-  const replay = typeof prior === "string" && prior.startsWith(callerFingerprintPrefix)
+  let prior = await readPriorRequest(caller, execution);
+  let replay = typeof prior === "string" && prior.startsWith(callerFingerprintPrefix)
     ? await replayCaller(caller, prompt, execution) : undefined;
-  const result = replay?.result ? emit(replay.result, output) : await startCallerPanel(caller, prompt, prior, output, execution, replay?.began);
-  if (typeof result === "string") return refuseStart(result, execution);
-  const exitCode = result;
+  let exitCode: number;
+  if (replay?.result) exitCode = emit(replay.result, output);
+  else {
+    const options = checkCallerPanel(caller, prior);
+    if (typeof options === "string") {
+      prior = await readPriorRequest(caller, execution);
+      replay = typeof prior === "string" && prior.startsWith(callerFingerprintPrefix)
+        ? await replayCaller(caller, prompt, execution) : undefined;
+      if (!replay?.result) return refuseStart(options, execution);
+      exitCode = emit(replay.result, output);
+    } else exitCode = await runPanel(options, prompt, output, execution, replay?.began);
+  }
   // Only after the result is out, this command's or its caller's.
   if (execution.artifactRoot === undefined) {
     execution.beforeDelivery?.(exitCode);
@@ -1321,9 +1346,10 @@ async function runPullRequestPanel(caller: ReviewCallerOptions, output: (text: s
   return exitCode;
 }
 
-async function startCallerPanel(caller: ReviewCallerOptions, prompt: string, prior: string | { error: unknown } | undefined,
-  output: (text: string) => void, execution: ReviewExecution, began?: number): Promise<number | string> {
-  const options = selectReviewPanel(caller);
+function checkCallerPanel(caller: ReviewCallerOptions, prior: string | { error: unknown } | undefined): PanelOptions | string {
+  let options: PanelOptions;
+  try { options = selectReviewPanel(caller); }
+  catch (error) { return errorWords(error); }
   if (options.panel !== "auto" && typeof prior !== "string") {
     const config = readReviewConfig();
     const { refusal } = panelReadiness(joinAloneSeats(options, config), undefined, providerRoutes(), config);
@@ -1333,7 +1359,7 @@ async function startCallerPanel(caller: ReviewCallerOptions, prompt: string, pri
       return refusal;
     }
   }
-  return runPanel(options, prompt, output, execution, began);
+  return options;
 }
 
 export async function runReviewPanelCommand(args: string[], output: (text: string) => void = text => process.stdout.write(`${text}\n`),

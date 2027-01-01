@@ -97,6 +97,14 @@ void test("ship waits for the panel and returns its exact-head artifacts", posix
   assert.equal((await run(changed, execution)).code, 2);
 });
 
+void test("ship reports why its reviewer selection was refused", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const { code, result } = await run(["run", "--expected-head", fixture.head, "--request-id", "invalid-seat",
+    "--repo", fixture.repo, "--prompt-file", fixture.prompt, "--include", "unknown-reviewer"], fixture.execution);
+  assert.equal(code, 2);
+  assert.match(result.reason ?? "", /Unknown or retired seat in --include: unknown-reviewer/u);
+});
+
 void test("ship reports a round refused before admission when the only launcher is missing", posix, async context => {
   const root = scratch(context), repo = join(root, "checkout"), prompt = join(root, "focus.md"), artifactRoot = join(root, "artifacts");
   mkdirSync(repo);

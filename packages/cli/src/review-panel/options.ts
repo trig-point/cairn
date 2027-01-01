@@ -255,8 +255,9 @@ export function parseReviewCallerOptions(args: string[]): ReviewCallerOptions | 
   const auto = autoPanelOption(values.panel, values.include !== undefined || values.exclude !== undefined);
   const timeout = values["timeout-ms"];
   const timeoutMs = timeout === undefined ? apiStageBudgetMs : Number(timeout);
-  if ((timeout !== undefined && !/^\d+$/u.test(timeout)) || timeoutMs < 1 || timeoutMs > Math.max(apiStageBudgetMs, CLI_STAGE_BUDGET_MS)) {
-    throw new Error(`--timeout-ms must be between 1 and ${apiStageBudgetMs}`);
+  const maxTimeoutMs = Math.max(apiStageBudgetMs, CLI_STAGE_BUDGET_MS);
+  if ((timeout !== undefined && !/^\d+$/u.test(timeout)) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
+    throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
   }
   const disposition = values.disposition;
   const dispositionReason = values["disposition-reason"]?.trim();

@@ -13,7 +13,7 @@ import { text } from "node:stream/consumers";
 import { type CairnConfig } from "@cairn/contract/config";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { classifyCompletedReview, fallbackReviewRoster, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, resolveReviewRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+import { classifyCompletedReview, fallbackReviewRoster, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, REVIEW_SEAT_SCRATCH_PREFIX, reviewPanelRoster, resolveReviewRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
@@ -1986,6 +1986,27 @@ void test("a caller stopped while asking keeps no answer, and the same request I
   assert.equal(asks, 2);
 });
 
+void test("a cancelled start cannot leave its worker answer on a later head", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const args = ["--request-id", "worker-head", "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"];
+  let asks = 0;
+  const execution = { ...fixture.execution, askWhoWorks: () => {
+    asks += 1;
+    return Promise.resolve({ ...repoAnswer("worker"), agents: [{ name: asks === 1 ? "old-builder" : "new-builder", node: "fixture" }] });
+  } };
+  const openAdmission = async () => {
+    const admission = await fixture.execution.openAdmission();
+    admission.admit = () => { throw new Error("cancelled before admission"); };
+    return admission;
+  };
+  assert.equal(await runReviewPanelCommand(args, () => assert.fail("Review started"), { ...execution, openAdmission }), 2);
+  writeFileSync(join(fixture.repo, "later.txt"), "new head");
+  fixture.commit();
+  assert.equal(await runReviewPanelCommand(args, () => {}, execution), 0);
+  assert.equal(asks, 2);
+  assert.equal(fixture.sent[0]?.arguments.pullRequestAgent?.agent, "new-builder");
+});
+
 void test("a nobody answer yields to the answer another caller of the same request ID has kept", posix, async context => {
   const fixture = await storedRunFixture(context);
   const run = (askWhoWorks: () => Promise<ReturnType<typeof repoAnswer>>) => runReviewPanelCommand(["--prompt-file", fixture.prompt,
@@ -2699,4 +2720,51 @@ void test("a gateway-only replay delivers the saved review after losing its cred
   assert.equal(calls, before);
   assert.deepEqual(fixture.sent[1], fixture.sent[0]);
   assert.deepEqual(fixture.unsent(), []);
+});
+
+void test("a review ID without an expected head rejects a new commit but accepts a moved base", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const id = "head-replay";
+  const first = await fixture.run(id);
+  assert.equal(first.exitCode, 0, fixture.errors.join(""));
+  gitIn(fixture.repo, ["update-ref", "refs/remotes/fixture/main", fixture.head]);
+  assert.deepEqual(await fixture.run(id), first);
+  writeFileSync(join(fixture.repo, "new.txt"), "new commit");
+  fixture.commit();
+  fixture.errors.length = 0;
+  const refused = await fixture.run(id);
+  assert.equal(refused.exitCode, 2);
+  assert.deepEqual(refused.output, []);
+  assert.match(fixture.errors.join(""), /Request ID was used for a different review/u);
+  assert.equal(fixture.sent.length, 1);
+});
+
+void test("early replay removes ended reviewer scratch", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const id = "scratch-replay";
+  const first = await fixture.run(id);
+  assert.equal(first.exitCode, 0, fixture.errors.join(""));
+  const ended = mkdtempSync(join(reviewSeatScratchRoot(), `${REVIEW_SEAT_SCRATCH_PREFIX}2147483646-fixture-`));
+  context.after(() => rmSync(ended, { recursive: true, force: true }));
+  assert.deepEqual(await fixture.run(id), first);
+  assert.equal(existsSync(ended), false);
+});
+
+void test("a readiness refusal rechecks for a finished request", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const id = "race-replay";
+  const first = await fixture.run(id);
+  assert.equal(first.exitCode, 0, fixture.errors.join(""));
+  rmSync(join(process.env.PATH!.split(delimiter)[0]!, "codex"));
+  const directory = fixture.execution.admissionDirectory;
+  const hidden = `${directory}-hidden`;
+  renameSync(directory, hidden);
+  context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
+    const line = String(chunk);
+    fixture.errors.push(line);
+    if (line.includes("prior request could not be checked")) renameSync(hidden, directory);
+    return true;
+  });
+  assert.deepEqual(await fixture.run(id), first);
+  assert.equal(existsSync(hidden), false);
 });

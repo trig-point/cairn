@@ -186,6 +186,12 @@ void test("Windows CLI panel parsing refuses timeout beyond the job owner's two-
   assert.throws(() => parseReviewPanelOptions([...args, "7200001"]), /--timeout-ms must be between 1 and 7200000/u);
 });
 
+void test("the caller timeout ceiling names the maximum before selecting reviewers", () => {
+  const maximum = process.platform === "win32" ? 7_200_000 : 2_147_483_647;
+  assert.throws(() => parseReviewPanelOptions(["--request-id", "timeout-ceiling", "--timeout-ms", String(maximum + 1)]),
+    new RegExp(`--timeout-ms must be between 1 and ${maximum}`, "u"));
+});
+
 void test("Windows calibration panel refuses before parsing round options", windows, async () => {
   await assert.rejects(runCalibrationCommand([], () => assert.fail("Calibration emitted output")), /Review calibration requires macOS or Linux/u);
   await assert.rejects(runCalibrationPanel([], "fixture", { artifactRoot: "", calibration: "fixture",

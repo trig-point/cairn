@@ -54,7 +54,7 @@ function readEvidence(envelope: Record<string, unknown>, options: ReviewCallerOp
   if (manifest.mode !== undefined || manifest.status !== expectedStatus || manifest.runId !== options.requestId ||
     manifest.repo !== realpathSync.native(options.repo) || manifest.targetBranch !== options.targetBranch ||
     manifest.baseRemote !== options.baseRemote || (manifest.sidecarDir ?? runDir) !== sidecarDir ||
-    manifest.expectedSeats !== seats.length || !isDeepStrictEqual(manifest.selectedSeatIds, seats)) {
+    manifest.expectedSeats !== seats.length) {
     throw new Error("Run manifest does not match the requested review");
   }
   return { manifest, runDir, sidecarDir, seats };
