@@ -1,5 +1,5 @@
 import type { RailRowMenuItem } from "../../features/fleet/index.ts";
-import { isOpenSwitch } from "../../features/fleet/switchWords.ts";
+import { isOpenSwitch, runsOnRow, switchReading } from "../../features/fleet/switchWords.ts";
 import { RESTART_MENU_LABELS } from "../../features/restart/state.ts";
 import type { AgentRestartControl } from "../../features/restart/index.ts";
 import type { AgentRow, MachineFeed } from "../../shared/fleet/model.ts";
@@ -34,8 +34,13 @@ export function restartItem(
   choose: (bypass: boolean) => void,
 ): RailRowMenuItem {
   const toBypass = (row.livePermissionMode ?? row.permissionMode) !== "bypass";
-  const blockedBy = unavailableReason(row, machineFeed) ?? (restart.busy || isOpenSwitch(row.agentSwitch)
+  const switchReason = isOpenSwitch(row.agentSwitch) && row.agentSwitch?.state === "stopped"
+    ? switchReading(row.agentSwitch, { running: runsOnRow(row) })?.line
+    : undefined;
+  const blockedBy = unavailableReason(row, machineFeed) ?? (restart.busy
       ? "Restarting"
+      : isOpenSwitch(row.agentSwitch)
+        ? switchReason ?? "Restarting"
       : toBypass && machineFeed?.bypass !== "allowed"
         ? "Bypass not allowed on this machine"
         : row.sessionId === null

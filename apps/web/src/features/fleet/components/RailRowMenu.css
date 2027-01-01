@@ -37,6 +37,18 @@
   font-size: var(--step--1);
 }
 
+.rail-row-menu__label {
+  min-width: 0;
+}
+
+.rail-row-menu__reason {
+  display: block;
+  width: 0;
+  min-width: 100%;
+  font-size: var(--step--1);
+  overflow-wrap: anywhere;
+}
+
 .fleet-rail__rename-row {
   display: flex;
   cursor: auto;
@@ -142,10 +154,18 @@
 }
 
 @media (pointer: coarse) {
+  .rail-row-menu {
+    max-width: var(--radix-context-menu-content-available-width);
+  }
+
   .rail-row-menu__item {
     display: flex;
     min-height: 44px;
     align-items: center;
+  }
+
+  .rail-row-menu__label {
+    flex: 1;
   }
 }
 
