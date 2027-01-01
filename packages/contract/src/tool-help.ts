@@ -93,6 +93,7 @@ export const CAIRN_TOOLS = {
   director_crew_set: { description: "Add a crew to the ones you direct, or take it off", access: crewChange, listing: directorListing },
   director_pane_size: { description: "Keep an agent's terminal at one size", access: namedDirectorShared, listing: directorListing },
   director_role_set: { description: "Give an agent the role Orchestrator, or take it back", access: roleChange, listing: directorListing },
+  fleet_agents_read: { description: "List fleet agents", access: { users: "any agent on your machines", machine: noSharedServer, restriction: "A lane sees itself; an orchestrator sees its lanes, directors, and summaries of other orchestrators; the named director sees all visible agents." }, listing: allAgentListing },
   gateway_endpoint_change: { description: "Rename a gateway endpoint or turn it on or off", access: namedDirector, listing: directorListing },
   gateway_endpoints_read: { description: "Read the gateway's endpoints", access: connected, listing: directorListing },
   gateway_keys_read: { description: "Read which gateway balancers cannot manage keys", access: connected, listing: directorListing },

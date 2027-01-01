@@ -27,6 +27,7 @@ A command can refuse for other reasons and will say why.
 | `cairn lane direct start` | Starts an agent on this machine without the host, for use during an outage. | anyone on this machine | any |
 | `cairn lane direct register` | Registers an agent already running in a Herdr pane so Cairn can follow it. | anyone on this machine | any |
 | `cairn agent command` | Sends a running agent the command that reconnects its tools, and reports the outcome. | director, orchestrator. An orchestrator commands its agents. The named director commands directed crews. | any |
+| `cairn agent list` | Lists the agents visible to your role across your machines. | director, orchestrator, lane. The named director sees the fleet, an orchestrator sees its lanes and other orchestrators as summaries, and a lane sees itself. | any |
 | `cairn agent inbox read` | Reads a page of your agent inbox. | director, orchestrator, lane. An agent can use only its own inbox from its machine. | any |
 | `cairn agent inbox ack` | Acknowledges inbox entries by ID. | director, orchestrator, lane. An agent can use only its own inbox from its machine. | any |
 | `cairn agent send` | Sends a message to another agent and reports its delivery status. | director, orchestrator, lane. A lane writes up its chain; an orchestrator writes to its agents, other orchestrators or the director. The named director writes to any other agent; repeat an ID from the same pane and machine. | any |
@@ -128,6 +129,7 @@ A command can refuse for other reasons and will say why.
 | `cairn model-gateway endpoint off` | Turns an endpoint off without removing it. | anyone on this machine | gateway machine |
 | `cairn model-gateway endpoint remove` | Removes an endpoint and its saved API key from the gateway. | anyone on this machine | gateway machine |
 | `cairn model-gateway endpoint list` | Lists the gateway's endpoints with their state, address and models. | anyone on this machine | gateway machine |
+| `cairn model-gateway grok claim` | Claims an existing Grok sign-in under paid-grok. | anyone on this machine | gateway machine |
 | `cairn review-request` | Sends one review-history request, read from standard input as JSON, and prints the answer. | anyone on this machine | any |
 | `cairn review-report` | Prints one day's review report as Markdown, yesterday's by default. | anyone on this machine | any |
 | `cairn review-panel` | Has a panel of AI reviewers review a local checkout and prints their results. | anyone on this machine | machine with review admission |
@@ -196,6 +198,7 @@ The "Who can use it" column describes who can call each tool. Some sessions list
 | `director_crew_set` | Add a crew to the ones you direct, or take it off | director. Only the named director can add an orchestrator it started in a listed repository. If the orchestrator's machine has a crew, it must match the crew of the director's machine. It can remove only a crew it added. | orchestrator, director, no role, other role | any except the Mac host's shared server |
 | `director_pane_size` | Keep an agent's terminal at one size | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any except the Mac host's shared server |
 | `director_role_set` | Give an agent the role Orchestrator, or take it back | director. Only the named director can give or take back this role. The director cannot change its own role or one set by you. | orchestrator, director, no role, other role | any except the Mac host's shared server |
+| `fleet_agents_read` | List fleet agents | any agent on your machines. A lane sees itself; an orchestrator sees its lanes, directors, and summaries of other orchestrators; the named director sees all visible agents. | orchestrator, lane, director, no role, other role | any except the Mac host's shared server |
 | `gateway_endpoint_change` | Rename a gateway endpoint or turn it on or off | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
 | `gateway_endpoints_read` | Read the gateway's endpoints | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
 | `gateway_keys_read` | Read which gateway balancers cannot manage keys | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |

@@ -4,6 +4,12 @@ An agent can send a message to another agent on the same machine or another one,
 it arrived, with the `cairn agent send` command or the `agent_send` MCP tool. Both send the same
 request to the host and follow the same rules.
 
+## Listing agents
+
+Run `cairn agent list` or use `fleet_agents_read` to list the agents visible to your role. The named director
+sees the fleet. An orchestrator sees its own lanes, directors, and summaries of other orchestrators.
+A lane sees itself. Cairn reports disconnected machines and facts it cannot determine.
+
 ## Command
 
 Run it in the sending agent's own Herdr pane.

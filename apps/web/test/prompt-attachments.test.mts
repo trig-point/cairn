@@ -12,7 +12,7 @@ import {
 } from "@cairn/contract";
 
 import { sendPromptForAgent, sendPromptForStartingAgent } from "../src/app/pages/agentSend.ts";
-import { commandSender } from "../src/features/agent/commandRun.ts";
+import { compactControl } from "../src/features/agent/commandRun.ts";
 import { composerSubmitFor } from "../src/features/agent/surfaceState.ts";
 import { LeaseStateStore } from "../src/features/lease/state.ts";
 import {
@@ -259,15 +259,50 @@ void test("a session command needs both capability reports and is never resent a
   fixture.bridge.callbacks.onClose({} as CloseEvent);
 });
 
-void test("a freshly opened page's Compact goes out with takeover, holding nothing first", async () => {
-  const fixture = bridgeFixture(["agent.session-command"], PROTOCOL_VERSION_MAX, false);
-  deliver(fixture, { type: "agent.feed.status", nodeId: leaseKey.nodeId, status: "feed-available", sessionCommands: true });
-  const agent = { agentKind: "claude" as const, machine: leaseKey.nodeId, sessionId: leaseKey.sessionId, occurrenceId: "occurrence-command" };
-  const result = commandSender(agent, new LeaseStateStore().get(leaseKey), fixture.bridge)?.("/compact");
-  assert.partialDeepStrictEqual(JSON.parse(fixture.sentPayloads[0] ?? "null"),
-    { type: "session.prompt", sessionCommand: true, prompt: "/compact", takeover: true });
+void test("Compact sends only a host request and requires both capability reports", async () => {
+  const fixture = bridgeFixture(["agent.compact"], PROTOCOL_VERSION_MAX, false);
+  const legacy = bridgeFixture([], PROTOCOL_VERSION_MAX, false);
+  const agent = { machine: leaseKey.nodeId, sessionId: leaseKey.sessionId };
+  const live = { feed: "live" } as const;
+  const supported = { ...live, actionCapabilities: ["agent.compact.proof"] };
+  assert.equal(compactControl(agent, live, fixture.bridge.compact).kind, "unavailable");
+  assert.equal(compactControl(agent, supported, legacy.bridge.compact).kind, "unavailable");
+  assert.deepEqual(legacy.sentPayloads, []);
+  const control = compactControl(agent, supported, fixture.bridge.compact);
+  assert.equal(control.kind, "available");
+  for (const step of ["start", "cancel", "anyway"] as const) {
+    const reply = control.request(step);
+    const [payload] = fixture.sentPayloads.splice(0);
+    const frame = JSON.parse(payload ?? "null") as { requestId: string };
+    assert.deepEqual(frame, { type: "agent.compact.request", requestId: frame.requestId, ...leaseKey, step });
+    const responses = {
+      start: [{ type: "agent.compact.result", outcome: "accepted" }, { outcome: "accepted" }],
+      cancel: [{ type: "agent.compact.result", outcome: "refused", reason: "Already sent" }, { outcome: "refused", reason: "Already sent" }],
+      anyway: [{ type: "error", code: "validation-failed", message: "Input line has text" }, { outcome: "refused", reason: "Input line has text" }],
+    } as const;
+    const [response, expected] = responses[step];
+    deliver(fixture, { ...response, requestId: frame.requestId });
+    assert.deepEqual(await reply, expected);
+  }
+  const pending = control.request("start");
   fixture.bridge.callbacks.onClose({} as CloseEvent);
-  assert.equal((await result)?.outcome, "unknown");
+  assert.deepEqual(await pending, { outcome: "unknown" });
+  legacy.bridge.callbacks.onClose({} as CloseEvent);
+});
+
+void test("A fresh roster restores the current Compact step and clears it on expiry", () => {
+  const fixture = bridgeFixture(["agent.compact"], PROTOCOL_VERSION_MAX, false);
+  const state = { type: "agent.state", ...leaseKey, agentId: "agent-a", name: "agent-a", paneId: "pane-a",
+    occurrenceId: "occurrence-a", agentKind: "claude", parentAgentId: null, questionId: null, state: "waiting" };
+  deliver(fixture, { ...state, compactPress: { step: "compacting" } });
+  const snapshot = () => fixture.source.snapshot().agents[0];
+  assert.deepEqual(snapshot()?.compactPress, { step: "compacting" });
+  deliver(fixture, { ...state, compactPress: { step: "ended", reason: "compacted" } });
+  assert.deepEqual(snapshot()?.compactPress, { step: "ended", reason: "compacted" });
+  deliver(fixture, state);
+  assert.ok(snapshot());
+  assert.equal(snapshot()?.compactPress, undefined);
+  fixture.bridge.callbacks.onClose({} as CloseEvent);
 });
 
 void test("sendPrompt transmits optional delivery field on session.prompt and records it on SendStateStore", () => {

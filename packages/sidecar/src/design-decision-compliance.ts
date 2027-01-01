@@ -6,6 +6,7 @@ import type { StartReason } from "@cairn/contract/lifted-stops";
 import { repairModels } from "@cairn/contract/review-panel";
 import { approachBriefLimit, type SeatProcessGate } from "@cairn/critic-harness";
 import { holdsKey } from "@cairn/corpus-core/secret-shapes";
+import type { ModelEvidence } from "./design-decision-candidate-store.ts";
 import type { CachedReading, Finding, designDecisionReadings } from "./design-decision-readings-store.ts";
 import type { readDesignDecisionsInForce, CheckedDesignDecision } from "./design-decision-store.ts";
 import { DESIGN_START_WAIT_MS, type DecisionStop, type StartReading } from "./design-decision-start.ts";
@@ -16,7 +17,7 @@ const complianceSlots = 2, retainedStopLimit = 100;
 const retryMs = 5 * 60_000;
 const modelId = (name: string) => name.trim().toLowerCase().replace(/^.*\//u, "").replace(/-(?:fast|priority|flex)$/u, "");
 const knownModels = new Set([...Object.values(BUILT_IN_LAUNCH_MODELS).flat(), ...repairSeats.map(seat => seat.model)].map(modelId));
-const companyOf = (model: string) => repairModels.find(seat => modelId(seat.model) === model)?.company;
+export const pullModelFamily = (model: string) => repairModels.find(seat => modelId(seat.model) === model)?.company;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export { hash as decisionHash };
 const ticketKey = ({ connectionId, issueId }: TicketRef) => JSON.stringify([connectionId, issueId]);
@@ -31,11 +32,11 @@ type Snapshot = Readonly<{ decisions: CheckedDesignDecision[]; decisionsHash: st
 type Inventory = Readonly<{ seats: typeof repairSeats; multipleCompanies: boolean; login: ReturnType<typeof readSeatLogin> }>;
 function installation(): Inventory {
   const login = readSeatLogin(repairSeats), seats = repairSeats.filter(seat => seatNotSetUp(seat, login) === undefined);
-  return { login, seats, multipleCompanies: new Set(seats.map(seat => companyOf(modelId(seat.model)))).size > 1 };
+  return { login, seats, multipleCompanies: new Set(seats.map(seat => pullModelFamily(modelId(seat.model)))).size > 1 };
 }
 function eligible(pair: Pair, inventory: Inventory, authors: readonly string[]): boolean {
   return inventory.login.kind !== "unreadable" && pair[0] !== pair[1] &&
-    (!inventory.multipleCompanies || companyOf(pair[0]) !== companyOf(pair[1])) &&
+    (!inventory.multipleCompanies || pullModelFamily(pair[0]) !== pullModelFamily(pair[1])) &&
     pair.every(model => !authors.includes(model) && inventory.seats.some(seat => modelId(seat.model) === model));
 }
 function choose(inventory: Inventory, authors: readonly string[]): Pair | undefined {
@@ -59,6 +60,7 @@ export { frame as frameDecisionInput };
 export const decisionText = ({ entry: { id, words, chose, proposal, covers }, replacement }: CheckedDesignDecision) =>
   comparedQuote(words) !== "" ? { decisionId: id, words, covers, chose, proposal } : { decisionId: id, replacement, covers, advisory: replacement === undefined };
 export type Vote = Readonly<{ decisionId: string; verdict: "follows" | "irrelevant" | "against"; quote?: unknown }>;
+type PullVotes = Readonly<{ votes: Vote[]; modelEvidence: ModelEvidence | undefined }>;
 type PullBatch = Readonly<{ kind: "pull"; models: Pair; authors: readonly string[]; instructions: string; prompt: string; ids: readonly string[]; deadline: number }>;
 function votes(answer: string, ids: readonly string[]): Vote[] {
   const rows: unknown = JSON.parse(answer);
@@ -188,7 +190,10 @@ export function designDecisionCompliance(options: Readonly<{
           (answer.observedModel === undefined ? seat.kind !== "codex" : modelId(answer.observedModel) !== model)) {
         throw new Error(answer?.reason ?? "Model reply could not be verified");
       }
-      return votes(answer.text, ids);
+      // The direct Codex CLI pins the model and refuses reroute events without reporting an observed model.
+      const modelEvidence = answer.observedModel !== undefined ? "observed"
+        : seat.kind === "codex" && installed.login.kind === "own" ? "codex-cli-pin" : undefined;
+      return { votes: votes(answer.text, ids), modelEvidence } satisfies PullVotes;
     }
     return ask;
   }
@@ -203,7 +208,7 @@ export function designDecisionCompliance(options: Readonly<{
     const wire = (batch: readonly CheckedDesignDecision[]) => `${JSON.stringify(batch.map(decisionText))}\n${framed.text()}`;
     const fits = (batch: readonly CheckedDesignDecision[]) => Buffer.byteLength(wire(batch)) + Buffer.byteLength(instructions) + 2 <= approachBriefLimit;
     const ask = (model: string, batch: readonly CheckedDesignDecision[]) =>
-      modelReader(installed, instructions, wire(batch), batch.map(({ entry }) => entry.id), deadline, signal)(model);
+      modelReader(installed, instructions, wire(batch), batch.map(({ entry }) => entry.id), deadline, signal)(model).then(reply => reply.votes);
     async function batchRead(batch: CheckedDesignDecision[]) {
       let first: Vote[];
       try { first = await ask(models[0], batch); }
@@ -258,9 +263,9 @@ export function designDecisionCompliance(options: Readonly<{
     proofs.set(answer, proof);
     return answer;
   }
-  function read(batch: PullBatch, signal: AbortSignal): Promise<Vote[][]>;
+  function read(batch: PullBatch, signal: AbortSignal): Promise<PullVotes[]>;
   function read(ticket: Ticket, signal: AbortSignal, excludeAuthorModels?: readonly string[], background?: boolean): Promise<Reading>;
-  async function read(ticket: Ticket | PullBatch, signal: AbortSignal, excludeAuthorModels: readonly string[] = [], background = false): Promise<Reading | Vote[][]> {
+  async function read(ticket: Ticket | PullBatch, signal: AbortSignal, excludeAuthorModels: readonly string[] = [], background = false): Promise<Reading | PullVotes[]> {
     if ("kind" in ticket) {
       const { models, authors, instructions, prompt, ids, deadline } = ticket, installed = inventory();
       if (!eligible(models, installed, excludedModels(authors))) throw new Error("Model eligibility changed during the read");

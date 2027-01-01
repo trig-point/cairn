@@ -381,6 +381,9 @@ const keelTicketSchema = zod.discriminatedUnion("where", [
   memberSchema.pick({ identifier: true }).extend({ where: zod.literal("external"), url: webLink.optional() }).strict(),
 ]);
 
+export const taskReleasesDependents = (task: Readonly<{ state: string; releasesDependents?: true | undefined }>): boolean =>
+  task.state === "done" || task.releasesDependents === true;
+
 const keelSchema = zod.object({
   sections: zod.array(zod.object({ section: count, title: label(KEEL_SECTION_TITLE_MAX) }).strict()),
   tasks: zod.array(zod.object({
@@ -394,6 +397,7 @@ const keelSchema = zod.object({
     dependsOn: zod.array(taskNumber),
     /** `not-found` only when Linear answered that the ticket does not exist; every other unknown ticket is `not-read`. */
     state: zod.enum(["done", "in-flight", "ready", "waiting", ...UNREAD_TICKET_STATES]),
+    releasesDependents: zod.literal(true).optional(),
     /** Present exactly on a `not-read` task. */
     notRead: zod.enum(Object.keys(KEEL_NOT_READ_WORDS) as KeelNotReadReason[]).optional(),
     /** The unread or missing tickets this task comes after, directly or through finished tasks. Absent when there are none, and on a done task. */

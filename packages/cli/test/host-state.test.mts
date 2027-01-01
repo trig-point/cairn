@@ -15,7 +15,7 @@ import { CONNECTOR_UPLINK_PATH, DIRECTOR_RESET_NOTICE_SENDER, fleetParentRefFrom
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
-import { DIRECTOR_INBOX_STAGING_PREFIX, HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath, MERGE_READINESS_ANSWERS_TABLE, unlistedHostState } from "@cairn/contract/host-state-list";
+import { DESIGN_DECISION_PROOFS_SUFFIX, DIRECTOR_INBOX_STAGING_PREFIX, HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath, MERGE_READINESS_ANSWERS_TABLE, unlistedHostState } from "@cairn/contract/host-state-list";
 import { takeReservationLock } from "@cairn/critic-harness";
 import { buildHostInstallConfig, buildInstallConfig, resolveInstallLockPath } from "@cairn/contract/install-config";
 import { HOST_STATE_RESTORE_READY, HOST_STATE_RESTORE_WAIT_EXIT_CODE } from "@cairn/contract/config-values";
@@ -444,6 +444,20 @@ cases.push(suite.test("update undo and re-upgrade preserve readable design refus
   link.release = "cairn-new";
   assert.deepEqual(query(starts, "SELECT json_extract(reasons, '$[0].decisionId') AS decision FROM readiness_starts"), [{ decision: "muse" }]);
   assert.deepEqual(liftSchema.parse(JSON.parse(String(query(stops, "SELECT record FROM lifts")[0]?.record))), { ...lift, takenBack: { by: "operator", at: "2026-12-31T00:00:00Z" } });
+}));
+cases.push(suite.test("update and undo keep decision candidates written on either release", async context => {
+  const { paths, lines, folder, host: saved, link } = host(context);
+  const proofs = paths.fleetStatePath + DESIGN_DECISION_PROOFS_SUFFIX;
+  run(proofs, "CREATE TABLE follows_readings (record TEXT NOT NULL) STRICT; INSERT INTO follows_readings VALUES ('before update')");
+  assert.equal(await saveHostState({ ...saved, forUpdate: true }, folder), 0, lines.join("\n"));
+  const manifest = JSON.parse(readFileSync(join(folder, "set.json"), "utf8")) as { files: { live: string }[] };
+  assert.ok(manifest.files.some(file => file.live === proofs));
+  link.release = "cairn-new";
+  assert.deepEqual(query(proofs, "SELECT record FROM follows_readings"), [{ record: "before update" }]);
+  run(proofs, "INSERT INTO follows_readings VALUES ('after update')");
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.equal(link.release, "cairn-old");
+  assert.deepEqual(query(proofs, "SELECT record FROM follows_readings ORDER BY rowid"), [{ record: "before update" }, { record: "after update" }]);
 }));
 cases.push(suite.test("a saved set holds every file on the list, and the tasks, variables and release link", async (context) => {
   const { live, lines, folder, host: saved } = host(context);

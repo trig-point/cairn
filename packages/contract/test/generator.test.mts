@@ -21,6 +21,8 @@ void test("tool access states the host checks for a director tool and an unrestr
   assert.equal(CAIRN_TOOLS.director_role_set.access.users, "director");
   assert.equal(CAIRN_TOOLS.repository_forget.access.users, "anyone on this machine");
   assert.equal(CAIRN_TOOLS.tracked_work_workflow_setting.access.users, "director");
+  const fleetRow = renderCommandReference().split("\n").find(line => line.startsWith("| `fleet_agents_read` |"));
+  assert.ok(fleetRow?.includes("A lane sees itself; an orchestrator sees its lanes, directors, and summaries of other orchestrators; the named director sees all visible agents."));
   const workflowDetails = CAIRN_COMMANDS.get("tracked-work workflow-setting")?.[4];
   assert.ok(workflowDetails?.kind === "restriction");
   assert.ok(CAIRN_TOOLS.tracked_work_workflow_setting.access.restriction.includes(workflowDetails.text));
@@ -71,7 +73,7 @@ void test("combined MCP operations include their command restrictions", () => {
 
 void test("MCP tool rows state when a shared Mac host server refuses calls", () => {
   const page = renderCommandReference();
-  for (const name of ["workflow_change", "lane_model_settings_write", "agent_command", "agent_send", "agent_inbox_read", "agent_inbox_ack", "director_agent_stop", "director_role_set", "director_pane_size", "director_crew_set", "tracked_work_set_orchestrator"]) {
+  for (const name of ["fleet_agents_read", "workflow_change", "lane_model_settings_write", "agent_command", "agent_send", "agent_inbox_read", "agent_inbox_ack", "director_agent_stop", "director_role_set", "director_pane_size", "director_crew_set", "tracked_work_set_orchestrator"]) {
     const row = page.split("\n").find(line => line.startsWith(`| \`${name}\` |`));
     assert.ok(row?.includes("any except the Mac host's shared server"), name);
   }

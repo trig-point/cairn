@@ -1,46 +1,99 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { AgentActionConfirmation } from "../../../shared/components/AgentActionConfirmation.tsx";
 import { Button } from "../../../shared/ui/index.ts";
-import { startCompact, startNewConversation, type CommandActions } from "../commandRun.ts";
+import type { AgentCompactRequestMessage, AgentStateMessage } from "@cairn/contract";
+import { startNewConversation, type CommandActions, type CompactControl } from "../commandRun.ts";
 
 const after = (milliseconds: number, callback: () => void): (() => void) => {
   const timer = setTimeout(callback, milliseconds);
   return () => clearTimeout(timer);
 };
 
+type Press = NonNullable<AgentStateMessage["compactPress"]>;
+type PressReading = Readonly<{ step: Press["step"] | undefined; reason: Press["reason"]; detail: Press["detail"] }>;
+type RequestState =
+  | { kind: "pending" }
+  | { kind: "refused"; reason: string; reading: PressReading }
+  | { kind: "unknown"; reading: PressReading };
+
+const ENDINGS = {
+  compacted: { text: "Compacted", retry: false },
+  "already-compacted": { text: "Already compacted", retry: false },
+  "not-confirmed": { text: "Handoff not confirmed", retry: true },
+  "out-of-date": { text: "Handoff out of date", retry: true },
+  "send-refused": { text: "Compact refused", retry: true },
+  "agent-changed": { text: "Agent session changed", retry: true },
+  cancelled: { text: "Compact cancelled", retry: true },
+  "compaction-unconfirmed": { text: "Compaction not confirmed", retry: false },
+  "compact-sent": { text: "Compact already sent", retry: false },
+  "host-restarted": { text: "Host restarted", retry: true },
+} as const satisfies Record<NonNullable<Press["reason"]>, { text: string; retry: boolean }>;
+
+function compactStatus(press: PressReading): string | undefined {
+  switch (press.step) {
+    case "handoff": return "Updating handoff";
+    case "compacting": return "Compacting";
+    case "ended":
+      return press.reason === undefined ? "Compact result unknown"
+        : press.reason === "send-refused" && press.detail !== undefined ? press.detail : ENDINGS[press.reason].text;
+    case undefined: return undefined;
+  }
+}
+
+function compactRequestNotice(request: RequestState | undefined, reading: PressReading): string | undefined {
+  if (request === undefined || request.kind === "pending" || request.reading !== reading) return undefined;
+  return request.kind === "refused" ? request.reason : "Compact request unconfirmed";
+}
+
+function compactPresentation(press: PressReading, request: RequestState | undefined,
+  compact: CompactControl | undefined, startingConversation: boolean, busy: boolean) {
+  const compactPending = request?.kind === "pending";
+  const requestNotice = compactRequestNotice(request, press);
+  const compactRunning = press.step === "handoff" || press.step === "compacting";
+  const unavailable = compact?.kind === "unavailable" ? compact.reason : undefined;
+  const compactOff = compact?.kind !== "available" || compactPending || startingConversation || (!compactRunning && busy);
+  const retry = press.step === "ended" && press.reason !== undefined && ENDINGS[press.reason].retry
+    && (request?.kind !== "unknown" || request.reading.reason !== press.reason);
+  const notice = [compactStatus(press), requestNotice].filter(Boolean).join(" · ");
+  return { compactPending, compactRunning, unavailable, compactOff, retry, notice };
+}
+
 /** The command buttons of the agent header. Key them by the agent's session, so nothing carries over. */
-export function AgentCommandControls({ actions, disabled, idle, asking, noticeTarget }: {
+export function AgentCommandControls({ actions, compact, press, disabled, asking, noticeTarget }: {
   /** Absent where the agent takes no session command; a run and its notice outlast that. */
   actions: CommandActions | undefined;
   disabled: boolean;
-  idle: boolean;
+  compact: CompactControl | undefined;
+  press: Press | undefined;
   asking: boolean;
   noticeTarget: HTMLElement | null;
 }): React.JSX.Element | null {
   const [state, setState] = useState<{ notice: string; running: boolean } | null>(null);
   const off = disabled || actions === undefined;
+  const [request, setRequest] = useState<RequestState>();
+  const { step, reason, detail } = press ?? {};
+  const reading = useMemo(() => ({ step, reason, detail }), [step, reason, detail]);
+  const { compactPending, compactRunning, unavailable, compactOff, retry, notice } =
+    compactPresentation(reading, request, compact, state?.running === true, disabled || asking);
   const [confirming, setConfirming] = useState(false);
-  const latest = useRef({ actions, off, idle, asking });
-  latest.current = { actions: actions ?? latest.current.actions, off, idle, asking };
+  const latest = useRef({ actions, off });
+  latest.current = { actions: actions ?? latest.current.actions, off };
   const cancel = useRef<(() => void) | undefined>(undefined);
   const row = useRef<HTMLDivElement>(null);
   // The question ends with the actions it asked about, so their return does not reopen it.
   if (confirming && actions === undefined) setConfirming(false);
   useEffect(() => () => cancel.current?.(), []);
-  const compact = (): void => {
-    const { follow } = latest.current.actions!;
-    cancel.current?.();
-    cancel.current = startCompact({
-      follow,
-      now: Date.now,
-      send: (command) => latest.current.actions!.send(command),
-      maySend: () => !latest.current.off,
-      idle: () => latest.current.idle,
-      asking: () => latest.current.asking,
-      onNotice: (notice, running) => setState({ notice, running }),
-    });
+  const requestCompact = async (step: AgentCompactRequestMessage["step"]): Promise<void> => {
+    if (compactOff || compact?.kind !== "available") return;
+    setRequest({ kind: "pending" });
+    const reply = await compact.request(step);
+    switch (reply.outcome) {
+      case "accepted": setRequest(undefined); break;
+      case "refused": setRequest({ kind: "refused", reason: reply.reason, reading }); break;
+      case "unknown": setRequest({ kind: "unknown", reading }); break;
+    }
   };
 
   const newConversation = (): void => {
@@ -54,21 +107,39 @@ export function AgentCommandControls({ actions, disabled, idle, asking, noticeTa
     });
   };
 
-  if (actions === undefined && state === null) return null;
+  if (actions === undefined && compact === undefined && state === null) return null;
   const blocked = off || state?.running === true;
   return (
     <div className="ms-1 flex shrink-0 items-center gap-1 in-data-[agent-header-compact]:hidden" ref={row} tabIndex={-1}>
-      <Button data-touch-exempt="agent-header" disabled={blocked} onClick={compact} type="button" variant="outline">
-        Compact
-      </Button>
-      <Button data-touch-exempt="agent-header" disabled={blocked} onClick={() => setConfirming(true)} type="button" variant="outline">
-        New conversation
-      </Button>
+      {compact === undefined ? null : (
+        <Button data-touch-exempt="agent-header" disabled={compactOff} title={unavailable} aria-description={unavailable}
+          className="disabled:pointer-events-auto"
+          onClick={() => { void requestCompact(compactRunning ? "cancel" : "start"); }} type="button" variant="outline">
+          {compactRunning ? "Cancel Compact" : "Compact"}
+        </Button>
+      )}
+      {retry && compact?.kind === "available" ? (
+        <Button data-touch-exempt="agent-header" disabled={compactOff}
+          onClick={() => { void requestCompact("anyway"); }} type="button" variant="outline">
+          Compact anyway
+        </Button>
+      ) : null}
+      {actions === undefined && state === null ? null : (
+        <Button data-touch-exempt="agent-header" disabled={blocked || compactRunning || compactPending} onClick={() => setConfirming(true)} type="button" variant="outline">
+          New conversation
+        </Button>
+      )}
       {!confirming ? null : (
         <AgentActionConfirmation title="Start a new conversation?" label="New conversation confirmation" modal confirmText="Start"
-          onCancel={() => setConfirming(false)} onConfirm={blocked ? undefined : newConversation} fallbackFocus={() => row.current}>
+          onCancel={() => setConfirming(false)} onConfirm={blocked || compactRunning || compactPending ? undefined : newConversation} fallbackFocus={() => row.current}>
           <p className="m-0">This one stays in the resume list of its folder.</p>
         </AgentActionConfirmation>
+      )}
+      {noticeTarget === null || notice === "" ? null : createPortal(
+        <span role="status" data-command-state="" data-outcome="" title={notice}>
+          {notice}
+        </span>,
+        noticeTarget,
       )}
       {noticeTarget === null || state === null ? null : createPortal(
         <span role="status" data-command-state="" data-outcome="" title={state.notice}>{state.notice}</span>,
