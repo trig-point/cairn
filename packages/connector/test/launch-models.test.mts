@@ -298,7 +298,8 @@ void test("a failed or unrecognised refresh keeps the last good codex list", asy
   const listed = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol",
     "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"];
   const runs: CodexCatalogRun[] = [
-    { kind: "output", stdout: capturedCatalog("mac-efforts") },
+    { kind: "output", stdout: JSON.stringify({ models: listed.map((slug, index) => ({ slug, visibility: "list", priority: index,
+      supported_reasoning_levels: [{ effort: "high" }], ...(slug === "gpt-6.2-sol" ? { service_tiers: [{ id: "priority" }] } : {}) })) }) },
     { kind: "failed", reason: "no answer within 10000 ms" },
     { kind: "output", stdout: "not json" },
   ];
@@ -309,8 +310,10 @@ void test("a failed or unrecognised refresh keeps the last good codex list", asy
   await probe.refresh();
   await probe.refresh();
   assert.deepEqual(probe.current().codex, listed);
+  assert.equal(probe.codexOffersFast("gpt-6.2-sol"), true);
   await probe.refresh();
   assert.deepEqual(probe.current().codex, listed);
+  assert.equal(probe.codexOffersFast("gpt-6.2-sol"), true);
   assert.deepEqual(diagnostics, [
     "codex debug models failed (no answer within 10000 ms); keeping the last codex launch list",
     "codex debug models printed an unrecognised catalog; keeping the last codex launch list",

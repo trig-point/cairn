@@ -28,13 +28,14 @@ import { readCredentialVault, type CredentialVault } from "./credential-vault.ts
 import { keyFileSource, reconcileLinearConnections, settingsPolling } from "./tracked-work-linear-connections.ts";
 import { HOUR_MS, leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota, type LinearQuotaKind } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
-import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
+import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, DIRECTOR_SWEEP_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { readRequiredChecks } from "./tracked-work-required-checks.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, mergedInWindow, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, encodeOutsideEntries, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { dueRequirements, readsDescriptions, ticketsWithRequirements, withRequirementReads, type DescriptionReader, type DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
+import { DirectorSweep, type DirectorSweepReaders } from "./tracked-work-director-sweep.ts";
 import { KEEL_BEHIND_MEMBERSHIP_MS } from "./tracked-work-keel-notes.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, storedPullReads, type TrackedWorkAccess } from "./tracked-work-read.ts";
@@ -93,6 +94,7 @@ export type TrackedWorkRefresherOptions = Readonly<{
   buildTokens?: BuildTokenSources | undefined;
   /** Writes down the board's next steps, one pass a minute. */
   board?: BoardPasses | undefined;
+  directorSweep?: Pick<DirectorSweep, "run"> | undefined;
 }>;
 
 /** One PR and the scope each current completed member's link gives it; `completedAt` is the latest of those completions. */
@@ -209,6 +211,7 @@ export class TrackedWorkRefresher {
   readonly #readReviewHistory: HostReviewRead | undefined;
   readonly #buildTokens: BuildTokenSources | undefined;
   readonly #board: BoardPasses | undefined;
+  readonly #directorSweep: Pick<DirectorSweep, "run"> | undefined;
   readonly #ownReadCancels = new Map<string, () => void>();
   #sweepCancel: (() => void) | undefined;
   #wakeCancel: (() => void) | undefined;
@@ -275,6 +278,7 @@ export class TrackedWorkRefresher {
     this.#readReviewHistory = options.readReviewHistory;
     this.#buildTokens = options.buildTokens;
     this.#board = options.board;
+    this.#directorSweep = options.directorSweep;
     const store = options.store;
     this.#merges?.followRepositoryNames(() => storedRepositoryNames(store));
   }
@@ -293,6 +297,7 @@ export class TrackedWorkRefresher {
     }
     if (builds !== undefined) this.#armOwnRead("build-tokens", () => this.#refreshBuildTokens(builds));
     this.#armBoardPass();
+    this.#armDirectorSweep();
     if (!this.#awaiting) this.#dropOutsideTickets();
     const pass = this.#pass(() => this.#store.listItems(), connections.map(([connectionId]) => connectionId));
     for (const [connectionId] of connections) void this.#enqueue(connectionId, () => pass);
@@ -1579,6 +1584,13 @@ export class TrackedWorkRefresher {
       this.#spawn(board.pass((connectionId, itemId) => this.#policies.has(connectionId) ? this.policyFor(connectionId, itemId).staleAfterMs : undefined, this.#shutdown.signal).finally(() => this.#armBoardPass()))));
   }
 
+  #armDirectorSweep(): void {
+    const sweep = this.#directorSweep;
+    if (sweep === undefined || this.#shutdown.signal.aborted) return;
+    this.#ownReadCancels.set("director-sweep", this.#schedule(DIRECTOR_SWEEP_INTERVAL_MS, () =>
+      this.#spawn(sweep.run(this.#shutdown.signal).finally(() => this.#armDirectorSweep()))));
+  }
+
   /** The merged pull requests of the window, read one project per turn of the event loop; undefined without a GitHub reader or once the refresher stops. */
   async #mergedWindow(): Promise<Readonly<{ evaluatedAt: number; window: MergedWindow }> | undefined> {
     if (this.#merges === undefined) return undefined;
@@ -1980,6 +1992,21 @@ const boardPassesFor = (store: TrackedWorkStore | undefined, readers: BoardPassR
   store === undefined || readers === undefined ? undefined
     : new BoardPasses({ ...readers, store, diagnostics, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix) });
 
+function directorSweepFor(store: TrackedWorkStore | undefined, waits: ReadyWaits | undefined, board: BoardPassReaders | undefined,
+  readers: DirectorSweepReaders | undefined, teamKeys: LinearTeamKeys, policy: (connectionId: string, itemId?: string) => ConnectionPolicy | undefined,
+  diagnostics: (message: unknown) => void): DirectorSweep | undefined {
+  if (readers === undefined) return undefined;
+  if (store === undefined || waits === undefined || board === undefined) {
+    diagnostics("Tracked work director check unavailable: its store or readers did not open.");
+    return undefined;
+  }
+  return new DirectorSweep({ ...readers, store, board, waits, diagnostics, policy, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix) });
+}
+
+function reportMissingSweep(readers: DirectorSweepReaders | undefined, diagnostics: (message: unknown) => void): void {
+  if (readers !== undefined) diagnostics("Tracked work director check unavailable: tracked work is not configured.");
+}
+
 /** How long `stop` waits for a vault read still running: the Keychain call's own ceiling. */
 const VAULT_STOP_WAIT_MS = 5_000;
 /** Delay before asking again a vault that did not answer. */
@@ -2027,12 +2054,14 @@ export async function startTrackedWork(options: Readonly<{
   buildTokens?: BuildTokenSources | undefined;
   /** What the pass over the board's next steps reads; without it no next step is written down. */
   board?: BoardPassReaders | undefined;
+  directorSweep?: DirectorSweepReaders | undefined;
 }>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; pullCompliance: ReturnType<typeof pullDesignDecisionReader> | undefined; stopLookups: () => void; lacksTeam: (teamKey: string) => Promise<boolean> }>> {
   const { quota, linearVault: vault, diagnostics } = options;
   const pullCompliance = configuredPullCompliance(options);
   const configured = options.config.sidecar.linear?.connections;
   // Configured webhooks still report why they stay off.
   if (configured === undefined && vault === undefined) {
+    reportMissingSweep(options.directorSweep, diagnostics);
     let stopped = false;
     let stopWebhooks: (() => Promise<void>) | undefined;
     (options.afterOpen ?? (start => start()))(() => { if (!stopped) stopWebhooks = startWebhooks({ ...options, tracked: () => undefined }); });
@@ -2112,6 +2141,7 @@ export async function startTrackedWork(options: Readonly<{
       staleAfterFor: (item) => refresher?.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs ?? (snapshot.policies.get(item.projectRef.connectionId) ?? unconfigured).staleAfterMs });
   const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics,
     (connectionId, itemId) => refresher?.policyFor(connectionId, itemId).staleAfterMs ?? (snapshot.policies.get(connectionId) ?? unconfigured).staleAfterMs);
+  const directorSweep = directorSweepFor(store, waits, options.board, options.directorSweep, teamKeys, (connectionId, itemId) => snapshot.policies.has(connectionId) ? refresher?.policyFor(connectionId, itemId) ?? snapshot.policies.get(connectionId) : undefined, diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const mayStarts = new KeptReads<MayStartAnswer>(0);
   const freshTicketReads = new KeptReads<TicketRead>(0);
@@ -2121,7 +2151,7 @@ export async function startTrackedWork(options: Readonly<{
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId, "poll"); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, decisionCompliance: options.decisionCompliance, decisionNotices: options.decisionNotices, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, catchUpOnStart: options.catchUpOnStart, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
+    schedule, awaitingConnections: !settled, discover, catchUpOnStart: options.catchUpOnStart, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics), directorSweep });
   let stopLaneLists: (() => void) | undefined;
   const linear: LinearConnectionsControl = {
     configured: connections,

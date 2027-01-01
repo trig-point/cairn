@@ -1,6 +1,8 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, UNRECORDED_LAUNCH_VALUE, checkAgentMessageText, fleetParentRefFromWire, fleetParentRefKey, fleetParentRefToWire, resolveFleetParentRef, resolveRelativeAgentSender,
   liveFaultSchema, stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type AgentStateMessage, type FleetAgentsResultMessage, type PromptSender } from "@cairn/contract";
+import { WAITING_FOR_BATCH_WORD } from "@cairn/contract/tracked-work";
 
 import { listedAgents, mayBeAgent, messageRole, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
 import { agentMessageTargetKey, type AgentMessageDelivery, type HeldRoute, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
@@ -134,7 +136,7 @@ function fleetAgentState(message: AgentStateMessage, role: AgentRole | "unknown"
     case "running": return message.background ? "background" : "working";
     case "waiting":
       if (message.activeRun) return "waiting on run";
-      if (message.reviewPullRequest && role === "lane") return "in PR";
+      if (message.reviewPullRequest && role === "lane") return message.reviewQueueWaiting ? WAITING_FOR_BATCH_WORD : "in PR";
       return "idle";
     case "starting":
       if (message.hasWorked) return "running";
@@ -286,9 +288,9 @@ function uncertainPermission(agents: readonly Row[], from: number, to: number, o
   };
   // A lane's own role changes the answer only toward an orchestrator or an agent that may be under it.
   return orchestrator
-    ? doubt(down, to, `Cairn can't tell whether ${target} is in your chain`, `${target} isn't in your chain, and Cairn can't tell whether it is an orchestrator`)
+    ? doubt(down, to, `${PRODUCT_NAME} can't tell whether ${target} is in your chain`, `${target} isn't in your chain, and ${PRODUCT_NAME} can't tell whether it is an orchestrator`)
     : up.end === "unknown" || down.end === "unknown" || agents[to]!.roleUnread === true || isOrchestrator(agents, to)
-      ? doubt(up, from, `Cairn can't tell whether ${target} is above you`, `${target} isn't above you, and Cairn can't tell whether you are an orchestrator`)
+      ? doubt(up, from, `${PRODUCT_NAME} can't tell whether ${target} is above you`, `${target} isn't above you, and ${PRODUCT_NAME} can't tell whether you are an orchestrator`)
       : undefined;
 }
 
@@ -543,7 +545,9 @@ export function reportInbox(options: InboxRouting & { inbox: Pick<ReturnType<typ
       const id = typeof delivery === "object" && "id" in delivery ? delivery.id : randomUUID();
       let stored = false;
       try {
-        if (receipts?.wanted?.() !== false) {
+        const wanted = receipts?.wanted?.();
+        if (wanted === "wait") return undefined;
+        if (wanted !== false) {
           const result = postHostNotice(inbox, owner, hostSender(target.nodeId), id, text, delivery);
           if (result.kind === "error") {
             diagnostics(result.detail);
@@ -581,7 +585,7 @@ export function reportInbox(options: InboxRouting & { inbox: Pick<ReturnType<typ
 }
 const inboxId = (scope: string, id: string): string => roleFaultAskId([scope, id]).replace(/^(?<first>........-....-).(?<middle>...-)./u, "$<first>5$<middle>8");
 const hostSender = (node: string): AgentRoleRef => ({ kind: "cairn", node, value: NOTICE_SENDER });
-function postHostNotice(inbox: InboxRouting["inbox"], owner: AgentMessageInbox, sender: AgentRoleRef, id: string, text: string, delivery?: NoticeDelivery) {
+export function postHostNotice(inbox: InboxRouting["inbox"], owner: AgentMessageInbox, sender: AgentRoleRef, id: string, text: string, delivery?: NoticeDelivery) {
   if (owner.kind === "director") return inbox.postMessage({ id, sender, name: "Cairn", machine: sender.node, text, hostNotice: true });
   if (typeof delivery === "object" && "noticeKind" in delivery) return inbox.hostInbox.upsertNotice({ ref: owner.ref }, { ...delivery, text });
   return inbox.hostInbox.appendNotice({ ref: owner.ref }, { id, box: delivery === "orchestrators" ? delivery : "lanes", subject: sender, text });
@@ -656,7 +660,7 @@ function postToDirector(send: Send, director: DirectorDesignation, to: number): 
 async function toParent(send: Send): Promise<Answer> {
   const { options, agents, from } = send;
   const { nameless, linksUnreadable, parentRef: ref } = agents[from]!;
-  if (nameless !== undefined) return refused(`Cairn can't name your parent: ${nameless}`);
+  if (nameless !== undefined) return refused(`${PRODUCT_NAME} can't name your parent: ${nameless}`);
   if (linksUnreadable) return refused(UNREADABLE);
   if (ref === undefined) return refused("you have no parent");
   const wire = fleetParentRefToWire(ref);

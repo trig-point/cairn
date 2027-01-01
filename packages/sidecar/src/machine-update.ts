@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { updateHoldReason, machineUpdateOutcome, type ErrorMessage, type MachineUpdateRun, type ServerMessage } from "@cairn/contract";
@@ -189,7 +190,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   }
 
   const { database, start, ...runs } = createCommandRuns<UpdateRun>(options, {
-    label: "Machine update", terminalLabel: "Cairn update", nameOf: ({ runId }) => `run ${runId}`,
+    label: "Machine update", terminalLabel: `${PRODUCT_NAME} update`, nameOf: ({ runId }) => `run ${runId}`,
     terminalRun: terminalUpdate, unfinishedRuns: unfinishedUpdates,
     saveRun(db, run) {
       saveUpdate(db, run);

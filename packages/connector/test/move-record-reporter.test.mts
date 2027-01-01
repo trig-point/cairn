@@ -273,3 +273,44 @@ void test("prepare errors keep local paths off the wire and preserve child refus
   const participant = gatewayStepParticipant(environment, "old", new AbortController().signal, undefined, undefined, () => true);
   assert.deepEqual(await participant.answer(ask), { question: 1, failed: fixed });
 });
+
+void test("gateway transfer failures keep private values out of answers and diagnostics", async context => {
+  const { environment, member } = await machine(context);
+  const at = "2026-12-31T10:00:00.000Z", receiverKey = "a".repeat(64);
+  const entry: HostRecordEntry = { role: "gateways", number: 1, machine: "new", previousMachine: "old", outcome: "open", how: "button", by: "operator", at, receiverKey };
+  await member.answer({ question: 1, save: { role: "gateways", number: 1 }, entries: [entry] });
+  const request = { step: "pack", phase: "open", attempt: 1, number: 1, old: "old", destination: "new", runStartedAt: at, recordAt: at, receiverKey } as const;
+  const diagnostics: string[] = [];
+  const secret = "OWNER_KEY=transfer-fixture-only";
+  const stop = new AbortController();
+  context.after(() => stop.abort());
+  const { MovePipeCut, MovePipeRefused } = await import("@cairn/host-service/move-pipe-client");
+  const coded = (code: string) => Object.assign(new Error(secret), { code });
+  const cases = [
+    ["busy lock", coded("GATEWAY_BUSY"), "Another command holds the gateway install lock."],
+    ["Docker unreachable", coded("GATEWAY_DOCKER"), "Docker does not answer"],
+    ["full disk", new Error(secret, { cause: coded("ENOSPC") }), "There is not enough space"],
+    ["cut pipe", new MovePipeCut(secret), "The move connection was cut"],
+    ["refused pipe", new MovePipeRefused(secret), "The host refused the move connection"],
+    ["incomplete stop", coded("GATEWAY_HOLD"), "The saved source stop is missing"],
+    ["leftover helper", coded("GATEWAY_LEFTOVER"), "A gateway helper may remain"],
+    ["missing receiver", coded("MOVE_RECEIVER"), "The current move receiver is unavailable"],
+    ["damaged data", coded("MOVE_DAMAGED"), "The gateway transfer data is damaged"],
+    ["unknown error", new TypeError(secret), "Gateway transfer failed. Retry the step or go back."],
+  ] as const;
+  let failure: Error = new Error(secret);
+  const steps = gatewayStepParticipant(environment, "old", stop.signal, () => Promise.reject(failure),
+    undefined, () => true, undefined, undefined, line => diagnostics.push(line));
+  for (const [index, [label, error, prefix]] of cases.entries()) await context.test(label, async () => {
+    failure = error;
+    const attempt = { ...request, attempt: index + 1 };
+    await steps.start({ action: "dispatch", request: attempt });
+    const poll = { question: 2, save: null, stepCall: { action: "poll", request: attempt } } as const;
+    const answer = await steps.answer(poll);
+    assert.ok(answer.stepResult?.status === "failed" && answer.stepResult.reason.startsWith(prefix), answer.stepResult?.status);
+    await steps.answer(poll);
+    assert.equal(diagnostics.length, index + 1);
+    assert.equal(diagnostics.at(-1), `pack: ${answer.stepResult.reason}${error instanceof TypeError ? " (TypeError)" : ""}`);
+    assert.equal(JSON.stringify({ answer, diagnostics }).includes(secret), false);
+  });
+});

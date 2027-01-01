@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 
 import { type AgentCompactRequestMessage, type AgentCompactResultMessage, type AgentStateMessage,
@@ -122,7 +123,7 @@ export class CompactPresses {
     const { entry, terminalId, occurrenceId } = found;
     if (entry.message.agentKind !== "claude") return "Not supported";
     if (!this.#options.isConnected(target.nodeId)) return "Machine not connected";
-    if (!this.#options.capabilitiesFor(target.nodeId).includes("agent.compact.proof")) return "Update Cairn on that machine";
+    if (!this.#options.capabilitiesFor(target.nodeId).includes("agent.compact.proof")) return `Update ${PRODUCT_NAME} on that machine`;
     const refusal = busyReason(entry.message);
     if (refusal !== undefined) return refusal;
     const run: Run = { pressId, ...target, terminalId, sender, abort: new AbortController(), sent: false,
@@ -260,8 +261,11 @@ export class CompactPresses {
         { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId: found.occurrenceId, epoch: 0, prompt },
         ownerId, undefined, undefined, run.abort.signal, "operator", claim, () => { if (compacting) run.sent = true; }, undefined,
         { receiptOnly: true, observeWireSend: true, sender: compacting ? run.sender : { kind: "automation" }, current: () => !this.#closing.signal.aborted,
-          // Read again at the write: a cancel may have come while this waited its turn.
-          canDispatch: () => !this.#ended(run), expectedTerminalId: run.terminalId,
+          // The pane can change while the write waits its turn.
+          canDispatch: () => {
+            const agent = this.#agent(run);
+            return !this.#ended(run) && typeof agent === "object" && isIdle(agent);
+          }, expectedTerminalId: run.terminalId,
           ...(compacting ? { beforeDispatch: () => this.#markSending(run.pressId) } : {}),
           idleEmpty: { claudeSessionId: sessionId, onMark: (transcriptMark: number) => { mark = transcriptMark; }, ...guard } });
       if (answer.type !== "error") return { mark, refused: undefined };

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats, type Stats } from "node:fs";
 import { lstat, open } from "node:fs/promises";
@@ -105,7 +106,7 @@ function stripRetiredKey(parsed: unknown, onWarning: (message: string) => void):
   const record = parsed as Record<string, unknown>;
   if (Object.hasOwn(record, RETIRED_AGENT_CREDENTIALS_KEY)) {
     delete record[RETIRED_AGENT_CREDENTIALS_KEY];
-    onWarning(`config key "${RETIRED_AGENT_CREDENTIALS_KEY}" is ignored by this release; keep it for older Cairn processes and rollback until a wipe and reinstall`);
+    onWarning(`config key "${RETIRED_AGENT_CREDENTIALS_KEY}" is ignored by this release; keep it for older ${PRODUCT_NAME} processes and rollback until a wipe and reinstall`);
   }
 }
 

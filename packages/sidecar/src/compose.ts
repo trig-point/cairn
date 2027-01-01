@@ -66,6 +66,7 @@ import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
 import { designDecisionCompliance } from "./design-decision-compliance.ts";
 import { designDecisionNotices } from "./design-decision-notices.ts";
+import { crewNoticeTargets, sendDecisionStartNotice, type CrewNoticeSubject } from "./crew-notice.ts";
 import { designDecisionReadings } from "./design-decision-readings-store.ts";
 import { readDesignDecisionsInForce } from "./design-decision-store.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
@@ -202,7 +203,7 @@ import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccu
 import { GitHubActionsActivity } from "./github-actions.ts";
 import { mergeSwitchTarget } from "./pull-request-merge-check.ts";
 import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
-import { fleetReader } from "./tracked-work-owners.ts";
+import { fleetReader, orchestratorIdle } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { sessionTokensAsker, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
@@ -240,7 +241,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
-import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType, orchestratorWakeRecipients, reportInbox, routeHeldMessage } from "./agent-message.ts";
+import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType, orchestratorWakeRecipients, postHostNotice, reportInbox, routeHeldMessage } from "./agent-message.ts";
 import { agentCompactDisposition, CompactPresses } from "./compact-press.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
@@ -261,7 +262,7 @@ import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
 import { AgentTicketHandler } from "./ticket/index.ts";
 import { AgentRestartHandler, type RestartHandlerOptions } from "./restart/index.ts";
-import { RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
+import { PRODUCT_NAME, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
 import { CorpusWriteHandler } from "./corpus-write/index.ts";
 import { CorpusReadRouter } from "./corpus-read/index.ts";
@@ -278,7 +279,7 @@ import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
 import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
 import { startReviewStamps } from "./tracked-work-review-stamp.ts";
 import { LaneAutoClose } from "./router/lane-auto-close.ts";
-import { ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
+import { NOTICE_SENDER, ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
 import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
@@ -1136,11 +1137,11 @@ function movedMachines(stated: Map<string, HarnessStatusField>, statuses: Readon
 const ownerAccessFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : (owner: string) => readOwnerAccess(vault, owner));
 const readyOwnersFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : () => readReadyOwners(vault));
 /** One reader, so merge, status, keel and map reads share each key's send slot, cooldown and budget. */
-function githubReaderFor(vault: CredentialVault | undefined): GitHubMergeReader | undefined {
+function githubReaderFor(vault: CredentialVault | undefined, diagnostics: (message: unknown) => void): GitHubMergeReader | undefined {
   const access = ownerAccessFor(vault);
   const readyOwners = readyOwnersFor(vault);
   return access === undefined || readyOwners === undefined ? undefined
-    : new GitHubMergeReader({ access, readyOwners, refreshIntervalMs: SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 });
+    : new GitHubMergeReader({ access, readyOwners, diagnostics, refreshIntervalMs: SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 });
 }
 
 const mapSourceFor = (github: GitHubMergeReader | undefined) => (github === undefined ? undefined : githubMapSource(github));
@@ -1203,7 +1204,7 @@ async function deleteOldTextLock(path: string | undefined, diagnostics: (message
 function savedStart(store: DurableRevocationStore, statePath: string, diagnostics: (message: string) => void): string | undefined {
   if (store.startId === undefined) {
     const { holderPath } = installLockDiagnosticPaths(resolveFleetStateLockPaths(statePath).runLockPath);
-    diagnostics(`This start could not be saved in ${holderPath}; no move can start until Cairn restarts`);
+    diagnostics(`This start could not be saved in ${holderPath}; no move can start until ${PRODUCT_NAME} restarts`);
   }
   return store.startId;
 }
@@ -1266,6 +1267,16 @@ function startResetNews(news: ResetNews, schedule: NonNullable<ComposeSidecarOpt
     closed = true;
     clearTimeout(timer);
     news.close();
+  };
+}
+
+export function sessionInputFeed(consumer: FeedConsumer) {
+  return {
+    locator: { locate: consumer.locateSession.bind(consumer) },
+    occurrenceLocator: consumer,
+    inputStateFor: consumer.inputStateForSession.bind(consumer),
+    inputStateForAgent: consumer.inputStateForAgent.bind(consumer),
+    inputUnconfirmedForAgent: consumer.inputUnconfirmedForAgent.bind(consumer),
   };
 }
 
@@ -1414,7 +1425,7 @@ async function composeStartedSidecar(
   const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
   const githubVault = githubAccessVault(cairnStateDirectory);
   const hostUpdateNotice = new HostUpdateNotice(cairnStateDirectory, (error) => diagnostics(error));
-  const github = githubReaderFor(githubVault);
+  const github = githubReaderFor(githubVault, diagnostics);
   const machineReports = new MachineReports({
     path: resolveMachineReportsPath(statePath),
     admittedGeneration: (nodeId) => machineRegistry.admittedGenerations().get(nodeId),
@@ -1986,22 +1997,16 @@ async function composeStartedSidecar(
       ...(message.occurrenceId === undefined ? {} : { targetOccurrenceId: message.occurrenceId }),
     }, consumer.getRoster());
   const inputHandler = new SessionInputHandler({
+    ...sessionInputFeed(consumer),
     questionNeedsOpen: (nodeId, sessionId, agentId) => consumer.questionNeedsOpen(nodeId, sessionId, agentId),
     onFollowUpWritten: (nodeId, occurrenceId, startedAfterWrite) => laneAutoClose?.inputWritten(nodeId, occurrenceId, startedAfterWrite),
     promptSender: senderIdentity,
     sentImages,
     leases,
-    locator: { locate: (nodeId, sessionId) => {
-      const located = consumer.locateSession(nodeId, sessionId);
-      return located === undefined ? undefined : { paneId: located.paneId, occurrenceId: located.occurrenceId };
-    } },
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
     isReadyForPrompt: (nodeId) => consumer.rosterGenerationFor(nodeId) !== undefined
       && machineAuthority.controlReadiness(nodeId).acknowledgedFence !== undefined,
     onReconnect: (nodeId, listener) => subscribePromptReconnect(consumer, machineAuthority, nodeId, listener),
-    occurrenceLocator: consumer,
-    inputStateFor: (nodeId, sessionId) => consumer.inputStateForSession(nodeId, sessionId),
-    inputStateForAgent: (nodeId, agentId) => consumer.inputStateForAgent(nodeId, agentId),
     port: hearingEffortKeys(config.daemon.nodeId, source, composedInputPort({
       config,
       uplink,
@@ -2132,23 +2137,16 @@ async function composeStartedSidecar(
     timer: options.fenceReadinessTimer,
     clock: options.fenceReadinessClock,
   });
+  const crewNotice = (subject: CrewNoticeSubject) => crewNoticeTargets(consumer, subject, readDesignatedDirector,
+    () => asks.readDirectedCrews(), trackedWork.access?.store(), diagnostics,
+    { fleet: () => readLanes(), policyFor: connectionId => trackedWork.access!.policyFor(connectionId) });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     starts,
     startStops: liftedStops,
     readDecisionStart: (key, signal) => trackedWork.access?.readDecisionStart?.(key, signal) ?? Promise.resolve({ kind: "clear" }),
     resumeTicket: resumeTicketLookup(sessionTickets, reservations),
-    decisionNotice: (parent, source, key, late, wanted) => {
-      const [orchestrator, other] = consumer.getRoster({ completedOnly: true }).filter(({ nodeId, message }) =>
-        parent.kind === "grouped" ? nodeId === parent.parentNode && message.agentId === parent.parentAgentId
-          : nodeId === source?.machine && message.name === source.agent && message.role === "orchestrator");
-      const target = other !== undefined || orchestrator?.message.sessionId == null ? undefined : {
-        nodeId: orchestrator.nodeId, sessionId: orchestrator.message.sessionId, occurrenceId: orchestrator.message.occurrenceId };
-      const director = directorPane(), text = late ? `${key} started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator.`
-        : `${key} can't start because it conflicts with an operator decision. Change the ticket or bring the proposed change to the operator.`;
-      const receipts = wanted === undefined ? undefined : { wanted, written: () => undefined, settled: () => undefined };
-      for (const pane of new Set([target, director?.nodeId === target?.nodeId && director?.sessionId === target?.sessionId ? target : director]))
-        if (pane !== undefined) reportPrompts.submitNotice(pane, text, receipts);
-    },
+    decisionNotice: (parent, source, key, late, wanted) =>
+      sendDecisionStartNotice(parent, source, key, late, wanted, crewNotice, reportPrompts, diagnostics),
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
@@ -2568,6 +2566,27 @@ async function composeStartedSidecar(
       // A host without an uplink keeps no asks store, so no question can be open there.
       return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
     } },
+    directorSweep: {
+      director: () => readDesignatedDirector()?.ref ?? null,
+      crews: () => asks.readDirectedCrews(),
+      orchestrator: (agent) => {
+        const recipient = orchestratorWakeRecipients(messageRouting, senderIdentity).find((candidate) => {
+          const target = candidate.target();
+          return target?.nodeId === agent.nodeId && target.occurrenceId === agent.message.occurrenceId;
+        });
+        if (recipient === undefined) return undefined;
+        const status = consumer.locateOccurrence(agent.nodeId, agent.message.occurrenceId)?.agentStatus;
+        if (status === undefined) return undefined;
+        if (!orchestratorIdle(agent.message, status)) return { kind: "active" };
+        const unread = inbox.hostInbox.openEntriesForWake(recipient).filter(({ entry }) => entry.readAt == null).map(({ key }) => key);
+        return { kind: "idle", unread };
+      },
+      write: (director, id, text) => {
+        const node = config.daemon.nodeId;
+        const result = postHostNotice(inbox, { kind: "director", ref: director }, { kind: "cairn", node, value: NOTICE_SENDER }, id, text);
+        return result.kind === "entry" ? "stored" : result.kind === "error" ? `${result.code}: ${result.detail}` : result.kind;
+      },
+    },
     keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: directorPane },
       ready: { notices: config.sidecar.readyTicketNotices, asks: (after) => {
         const database = asks.openDatabase();
@@ -2638,7 +2657,8 @@ async function composeStartedSidecar(
         tracked: () => trackedWork.access, fleet: readLanes, onError: error => diagnostics(error) }),
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
-        lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, postQuestion: asks.postDecisionAsk, onError: error => diagnostics(error) }),
+        lookUp: trackedWork.lookUpTicket, trackedStore: () => trackedWork.access?.store(), lacksTeam: trackedWork.lacksTeam,
+        postQuestion: asks.postDecisionAsk, onError: error => diagnostics(error) }),
       "receipt-check.request": receiptCheckDisposition(receiptChecks),
       ...askRuns.dispositions,
       ...updates.dispositions,
@@ -3067,7 +3087,7 @@ async function composeStartedSidecar(
     notices: {
       reports: reportPrompts, asks, machineName: machineNameFor,
       inbox: { accepts: target => typeof noticesInbox.destination(target) === "object", withdraw: id => inbox.hostInbox.withdrawHostNotice(id).kind === "withdrawn" },
-      parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
+      parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector, crewNotice),
     },
   });
     consumer.setApiErrorRetry(retries.current.view);
@@ -3395,13 +3415,16 @@ export function apiErrorNoticeParent(
   feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "parentRosterUnread" | "rosterGenerationFor" | "locateSession" | "subscribe">,
   row: Parameters<NonNullable<Parameters<typeof apiErrorRetries>[0]["notices"]>["parentOf"]>[0],
   readDirector: () => DirectorDesignation | null,
-): ReturnType<typeof LaneFinishedNotices.parentOf> {
+  recipients: (subject: CrewNoticeSubject) => ReturnType<typeof crewNoticeTargets>,
+): ReturnType<NonNullable<Parameters<typeof apiErrorRetries>[0]["notices"]>["parentOf"]> {
   if (row.role === "lane" && (row.parentLinksUnavailable === true || feed.parentRosterUnread(row.nodeId, row.agentId))) return { kind: "wait" };
   if (row.role !== "orchestrator") return LaneFinishedNotices.parentOf(feed, row);
   const director = readDirector();
   if (director === null) return { kind: "none" };
-  const target = directorNoticeTarget(feed, director);
-  if (target !== undefined) return { kind: "found", target };
+  const targets = recipients({ node: row.nodeId, agentId: row.agentId });
+  if (targets.unread) return { kind: "wait" };
+  if (targets.director !== undefined) return { kind: "found", target: targets.director, ...(targets.unknown ? { unknownCrew: true } : {}) };
+  if (!targets.unknown && !targets.directed) return { kind: "none" };
   return feed.absenceProvenFor(director.ref.node) ? { kind: "none" } : { kind: "wait" };
 }
 

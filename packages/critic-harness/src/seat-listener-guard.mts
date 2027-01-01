@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 import { connect, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
-import { confirmAcceptedOwner, LISTENER_CLOSED_EXIT, LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, parseOwnerCeilingMs } from "./seat-listener-owner.ts";
+import { confirmAcceptedOwner, listenerFailureExit, listenerFailureReason, LISTENER_CLOSED_EXIT, LISTENER_NOT_SENT_EXIT,
+  parseOwnerCeilingMs, type ListenerFailureReason } from "./seat-listener-owner.ts";
 
 const CONNECT_MS = 10_000;
 
@@ -17,14 +18,14 @@ const tools = windows ? await import("./seat-listener-owner-windows.ts") : undef
 async function main(arguments_: string[]): Promise<number> {
   const [host, portText, directory, ownerCeilingText, separator, command, ...curlArguments] = arguments_;
   const ownerCeilingMs = parseOwnerCeilingMs(ownerCeilingText);
-  if (ownerCeilingMs === undefined) return LISTENER_UNCONFIRMED_EXIT;
+  if (ownerCeilingMs === undefined) return listenerFailureExit("invalid owner deadline");
   const port = Number(portText);
   if (!host || !directory || separator !== "--" || !command || !Number.isSafeInteger(port)) return LISTENER_NOT_SENT_EXIT;
   const system = dirname(command);
   const started = performance.now();
   // A guard that cannot name its own account has nothing to compare the listener with.
   const account = tools ? await tools.windowsProcessUser(system, process.pid, ownerCeilingMs) : process.geteuid?.();
-  if (account === undefined) return windows ? LISTENER_UNCONFIRMED_EXIT : LISTENER_NOT_SENT_EXIT;
+  if (account === undefined) return windows ? listenerFailureExit("account unavailable") : LISTENER_NOT_SENT_EXIT;
   // On Windows naming the account is slow, and it shares one ceiling with the listener check.
   const remainingMs = windows ? Math.max(1, Math.ceil(ownerCeilingMs - (performance.now() - started))) : ownerCeilingMs;
   const upstream = connect({ host, port, allowHalfOpen: true });
@@ -46,14 +47,16 @@ async function main(arguments_: string[]): Promise<number> {
   const localPort = upstream.localPort;
   // A self-connected socket would be confirmed as its own accepted end.
   const open = () => !upstream.destroyed && upstream.readyState === "open";
+  let reason: ListenerFailureReason = "invalid connection";
+  const report = (value: ListenerFailureReason) => { reason = value; };
   const confirm = () => localPort === undefined || localPort === port ? Promise.resolve(false)
     : typeof account === "string"
-      ? confirmAcceptedOwner({ host, port, localPort }, account, open, remainingMs, tools!.windowsOwnerReader(system))
-      : confirmAcceptedOwner({ host, port, localPort }, account, open, ownerCeilingMs);
+      ? confirmAcceptedOwner({ host, port, localPort }, account, open, remainingMs, tools!.windowsOwnerReader(system), undefined, undefined, report)
+      : confirmAcceptedOwner({ host, port, localPort }, account, open, ownerCeilingMs, undefined, undefined, undefined, report);
   if (!await confirm()) {
     const closed = !open();
     upstream.destroy();
-    return closed ? LISTENER_CLOSED_EXIT : LISTENER_UNCONFIRMED_EXIT;
+    return closed ? LISTENER_CLOSED_EXIT : listenerFailureExit(reason);
   }
   let active: Socket | undefined;
   let relayed = false;
@@ -97,7 +100,8 @@ async function main(arguments_: string[]): Promise<number> {
       server.close();
       active?.destroy();
       upstream.destroy();
-      resolve(code === null || code === LISTENER_UNCONFIRMED_EXIT || code === LISTENER_NOT_SENT_EXIT || code === LISTENER_CLOSED_EXIT ? 1 : code);
+      resolve(code === null || code === LISTENER_NOT_SENT_EXIT || code === LISTENER_CLOSED_EXIT ||
+        listenerFailureReason(code) !== undefined ? 1 : code);
     });
   });
 }

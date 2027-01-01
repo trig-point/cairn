@@ -3,6 +3,7 @@ import { closeSync, fchmodSync, lstatSync, linkSync, mkdirSync, mkdtempSync, ope
 import { dirname, join } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import {
   DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS,
   DIRECTOR_MESSAGE_MAX_BYTES, DIRECTOR_RESET_NOTICE_SENDER, directorInboxResultSchema, fleetParentRefFromWire, fleetParentRefKey, resolveFleetParentRef, validateDirectorReport,
@@ -221,7 +222,7 @@ export function openWalStore(path: string, name: string, schema: string, checkEx
 }
 
 const cairnKey = (key: string): boolean => key.includes("::cairn:");
-const aliasConflict = "Inbox aliases join distinct Cairn IDs";
+const aliasConflict = `Inbox aliases join distinct ${PRODUCT_NAME} IDs`;
 
 function aliasComponent(db: DatabaseSync, key: string, stopAtCairn: boolean): string[] {
   return db.prepare(`WITH RECURSIVE owned(key) AS (

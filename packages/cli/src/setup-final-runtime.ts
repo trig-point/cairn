@@ -6,7 +6,7 @@ import type { SetupContext } from "./setup-runner.ts";
 import { OutsideCommandFailure } from "./outside-command.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import type { ToolProcessOptions, ToolProcessResult } from "./setup-tool-process-types.ts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOLS_WAIT_LINE, readInterruptedSetupPlaneOutput, readSetupPlaneOutput, type SetupCheckExpectation, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOLS_WAIT_LINE, readInterruptedSetupPlaneOutput, readProgress, readSetupPlaneOutput, type SetupCheckExpectation, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
 
 function readFinalReport(result: ToolProcessResult, machines: readonly string[]): SetupPlaneReport {
   const report = readSetupPlaneOutput(result.stdout, machines);
@@ -21,15 +21,21 @@ function checkTarget({ answers }: SetupContext<SetupCheckMachines>, only: string
   return only === undefined ? { expected: [answers.nodeId, host], flags: named } : { expected: [only], flags: ["--only", only, ...named] };
 }
 
-function toolsWaitListener(onToolsWait: () => void): (text: string) => void {
+function toolsWaitListener(onToolsWait: () => void, onMachineWait: (step: string, seconds: number) => void): (text: string) => void {
   let output = "";
   let said = false;
   return text => {
-    if (said) return;
     output += text;
-    if (!output.split(/\r?\n/u).includes(SETUP_TOOLS_WAIT_LINE)) return;
-    said = true;
-    onToolsWait();
+    const lines = output.split(/\r?\n/u);
+    output = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line === SETUP_TOOLS_WAIT_LINE) { if (!said) { said = true; onToolsWait(); } continue; }
+      try {
+        const waiting = readProgress(JSON.parse(line) as unknown)?.waiting;
+        if (waiting !== undefined && waiting !== null && typeof waiting === "object"
+          && typeof waiting.step === "string" && typeof waiting.seconds === "number") onMachineWait(waiting.step, waiting.seconds);
+      } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+    }
   };
 }
 
@@ -67,14 +73,14 @@ export function createSetupFinalRuntime(context: SetupContext<SetupCheckMachines
     return recovered;
   };
   return {
-    async plane(signal, only, expect = {}, onToolsWait = () => undefined) {
+    async plane(signal, only, expect = {}, onToolsWait = () => undefined, onMachineWait = () => undefined) {
       const { expected, flags } = checkTarget(context, only, expect);
       output = undefined;
       let result;
       try {
         result = await captureLoggedToolProcess({ platform: context.platform, architecture: process.arch, environment: context.environment, signal },
           process.execPath, [join(context.repositoryRoot, "packages", "cli", "dist", "setup-plane-check.js"), "--machine", context.answers.nodeId, "--host", context.answers.destination.hostNodeId, ...flags, "--cancel-via-stdin"],
-          context.environment, { ...options, cancelViaStdin: true, limitMs: SETUP_FINAL_CHECK_TIMEOUT_MS, maxOutputBytes: 8 * 1024 * 1024, killGraceMs: 35_000, onStdout: toolsWaitListener(onToolsWait),
+          context.environment, { ...options, cancelViaStdin: true, limitMs: SETUP_FINAL_CHECK_TIMEOUT_MS, maxOutputBytes: 8 * 1024 * 1024, killGraceMs: 35_000, onStdout: toolsWaitListener(onToolsWait, onMachineWait),
             onResult: captured => { output = captured; } });
         signal.throwIfAborted();
       } catch (error) { return recoverStopped(error, expected); }

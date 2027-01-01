@@ -21,8 +21,8 @@ type ParsedProject = Readonly<{ sequence: number | undefined; rows: ItemEvidence
 /** The board's limit for a connection's reads; null or undefined while none is known. */
 type StaleAfter = (connectionId: string, itemId?: string) => number | null | undefined;
 /** By ticket key: its open pull request, and whether it is done or canceled. A ticket that is not known has no entry. */
-export type TicketStamps = Readonly<{ reviewPullRequests: ReadonlyMap<string, number>; finished: ReadonlyMap<string, boolean> }>;
-const NO_STAMPS: TicketStamps = { reviewPullRequests: new Map(), finished: new Map() };
+export type TicketStamps = Readonly<{ reviewPullRequests: ReadonlyMap<string, number>; queueWaiting: ReadonlySet<string>; finished: ReadonlyMap<string, boolean> }>;
+const NO_STAMPS: TicketStamps = { reviewPullRequests: new Map(), queueWaiting: new Set(), finished: new Map() };
 
 function parsedProject(store: TrackedWorkStore, project: ExternalRef, sequence: number | undefined): ParsedProject {
   // A project never read has no row, as the board's readers see it.
@@ -50,6 +50,7 @@ function ticketStampReader(staleAfterMs: StaleAfter):
     }
     const kept = new Map<string, ParsedProject>();
     const byTicket = new Map<string, number>();
+    const queueWaiting = new Set<string>();
     const entries: Readonly<{ item: TrackedItem; evidence: Pick<ItemEvidence, "membership"> }>[] = [];
     for (const item of store.listItems()) {
       const { projectRef } = item;
@@ -58,7 +59,7 @@ function ticketStampReader(staleAfterMs: StaleAfter):
       const project = earlier !== undefined && earlier.sequence === sequence ? earlier : parsedProject(store, projectRef, sequence);
       kept.set(refKey(projectRef), project);
       entries.push({ item, evidence: { membership: project.rows } });
-      for (const member of withReadPullRequests(project.members, ready)) addOpenPullRequests(byTicket, store, member, now);
+      for (const member of withReadPullRequests(project.members, ready)) addOpenPullRequests(byTicket, queueWaiting, store, member, now);
     }
     // The board's own two rules: which read of a ticket counts, and when that read is too old.
     const current = new Set(entries.filter(({ item, evidence }) => {
@@ -77,14 +78,18 @@ function ticketStampReader(staleAfterMs: StaleAfter):
     }
     for (const key of shared) finished.delete(key);
     projects = kept;
-    return { reviewPullRequests: byTicket, finished };
+    return { reviewPullRequests: byTicket, queueWaiting, finished };
   };
 }
 
-function addOpenPullRequests(byTicket: Map<string, number>, store: TrackedWorkStore, { issueRef, key }: KeptMember, now: number): void {
+function addOpenPullRequests(byTicket: Map<string, number>, queueWaiting: Set<string>, store: TrackedWorkStore, { issueRef, key }: KeptMember, now: number): void {
   for (const { prRef, row } of ticketPrReads(store, issueRef).confirmed?.pullRequests ?? []) {
     const number = inReviewNumber(prRef, row, now);
-    if (number !== undefined) byTicket.set(key, Math.max(number, byTicket.get(key) ?? 0));
+    if (number !== undefined && number > (byTicket.get(key) ?? 0)) {
+      byTicket.set(key, number);
+      queueWaiting.delete(key);
+      if ("latest" in row && row.latest.outcome === "read" && confirmedPrStatus(row)?.snapshot.queueStep === "waiting") queueWaiting.add(key);
+    }
   }
 }
 

@@ -106,7 +106,7 @@ export class LinearMirror implements TrackerMirror {
         result = { kind: "failed", reason: "catalog-incomplete" };
         break;
       }
-      const reply: string | null | MirrorFailure = await this.#read(STATUSES_QUERY, { after }, signal, (data) => {
+      const reply: string | null | MirrorFailure = await readLinearWriteSource(this.#send, STATUSES_QUERY, { after }, signal, (data) => {
         const connection = record(data.projectStatuses);
         const pageInfo = record(connection.pageInfo);
         if (!Array.isArray(connection.nodes) || typeof pageInfo.hasNextPage !== "boolean") throw new Malformed();
@@ -114,7 +114,7 @@ export class LinearMirror implements TrackerMirror {
           if (node.archivedAt == null) statuses.push({ id: text(node.id), name: text(node.name), type: text(node.type) });
         }
         return pageInfo.hasNextPage ? text(pageInfo.endCursor) : null;
-      }, "poll");
+      }, undefined, "poll");
       if (typeof reply === "object" && reply !== null) result = reply;
       else if (reply === null) result = { kind: "read", statuses };
       else after = reply;
@@ -133,17 +133,17 @@ export class LinearMirror implements TrackerMirror {
   }
 
   async readProject(projectRef: string, signal: AbortSignal, kind: LinearQuotaKind = "single"): Promise<Readonly<{ kind: "read"; project: MirrorProject }> | MirrorFailure> {
-    return this.#read(PROJECT_QUERY, { id: projectRef }, signal, (data) => {
+    return readLinearWriteSource(this.#send, PROJECT_QUERY, { id: projectRef }, signal, (data) => {
       const project = record(data.project);
       if (project.archivedAt != null || project.trashed === true) return { kind: "failed", reason: "project-archived" } as const;
       const health = project.health ?? null;
       if (health !== null && (typeof health !== "string" || !HEALTHS.has(health))) throw new Malformed();
       return { kind: "read", project: { id: text(project.id), statusId: project.status == null ? null : text(record(project.status).id), health: health as ProjectHealth | null } } as const;
-    }, kind);
+    }, undefined, kind);
   }
 
   async findUpdate(updateId: string, signal: AbortSignal): Promise<Readonly<{ kind: "found"; update: MirrorUpdate }> | Readonly<{ kind: "absent" }> | MirrorFailure> {
-    return this.#read(UPDATE_QUERY, { id: updateId }, signal, (data) => {
+    return readLinearWriteSource(this.#send, UPDATE_QUERY, { id: updateId }, signal, (data) => {
       const connection = record(data.projectUpdates);
       if (!Array.isArray(connection.nodes) || record(connection.pageInfo).hasNextPage !== false) throw new Malformed();
       const [node, ...rest] = connection.nodes.map(record);
@@ -162,44 +162,46 @@ export class LinearMirror implements TrackerMirror {
   }
 
   async setStatus(projectId: string, statusId: string, signal: AbortSignal): Promise<MirrorWrite> {
-    const written = await this.#write(SET_STATUS, { id: projectId, statusId }, signal, "projectUpdate", "status-rejected");
+    const written = await writeLinearWriteSource(this.#send, SET_STATUS, { id: projectId, statusId }, signal, "projectUpdate", "status-rejected");
     if (written.kind === "failed" && written.reason === "status-rejected") this.#invalidateStatuses();
     return written;
   }
 
   async createUpdate(update: Readonly<{ id: string; projectId: string; body: string; health: ProjectHealth | null }>, signal: AbortSignal): Promise<MirrorWrite> {
     const { health, ...input } = update;
-    return this.#write(CREATE_UPDATE, { input: health === null ? input : { ...input, health } }, signal, "projectUpdateCreate", "update-rejected");
+    return writeLinearWriteSource(this.#send, CREATE_UPDATE, { input: health === null ? input : { ...input, health } }, signal, "projectUpdateCreate", "update-rejected");
   }
+}
 
-  async #read<Result>(query: string, variables: Fields, signal: AbortSignal, parse: (data: Fields) => Result, kind: LinearQuotaKind = "single"): Promise<Result | MirrorFailure> {
-    const exchange = await this.#send(query, variables, signal, kind);
-    const refused = refusal(exchange);
-    if (refused !== null) return refused;
-    if (exchange.kind !== "replied" || exchange.malformed) return MALFORMED;
-    // A GraphQL error reply carries null data, so the errors decide before the data's shape does.
-    if (exchange.errors.length > 0 || exchange.status !== 200) return { kind: "failed", reason: "source-error" };
-    if (exchange.data === null) return MALFORMED;
-    try {
-      return parse(exchange.data);
-    } catch (error) {
-      if (error instanceof Malformed) return MALFORMED;
-      throw error;
-    }
+export async function readLinearWriteSource<Result>(send: MirrorTransport, query: string, variables: Fields, signal: AbortSignal, parse: (data: Fields) => Result,
+  readErrors?: (errors: readonly GraphError[]) => Result, kind: LinearQuotaKind = "single"): Promise<Result | MirrorFailure> {
+  const exchange = await send(query, variables, signal, kind);
+  const refused = refusal(exchange);
+  if (refused !== null) return refused;
+  if (exchange.kind !== "replied" || exchange.malformed) return MALFORMED;
+  // A GraphQL error reply carries null data, so the errors decide before the data's shape does.
+  if (exchange.status !== 200) return { kind: "failed", reason: "source-error" };
+  if (exchange.errors.length > 0) return readErrors?.(exchange.errors) ?? { kind: "failed", reason: "source-error" };
+  if (exchange.data === null) return MALFORMED;
+  try {
+    return parse(exchange.data);
+  } catch (error) {
+    if (error instanceof Malformed) return MALFORMED;
+    throw error;
   }
+}
 
-  /** A mutation with no reply, or a server error, may still have landed, so only a readback can settle it. */
-  async #write(query: string, variables: Fields, signal: AbortSignal, field: string, rejected: string): Promise<MirrorWrite> {
-    const exchange = await this.#send(query, variables, signal, "single");
-    if (exchange.kind === "no-reply" || (exchange.kind === "replied" && exchange.status >= 500)) {
-      return { kind: "unresolved", reason: exchange.kind === "no-reply" ? exchange.reason : `http-${exchange.status}` };
-    }
-    const refused = refusal(exchange);
-    if (refused !== null) return refused;
-    if (exchange.kind !== "replied" || exchange.malformed) return { kind: "unresolved", reason: "malformed-response" };
-    if (exchange.errors.length > 0 || exchange.status !== 200) return { kind: "failed", reason: rejected };
-    const payload = exchange.data?.[field];
-    const success = typeof payload === "object" && payload !== null ? (payload as Fields).success : undefined;
-    return success === true ? { kind: "accepted" } : success === false ? { kind: "failed", reason: "not-accepted" } : { kind: "unresolved", reason: "malformed-response" };
+/** A mutation with no reply, or a server error, may still have landed, so only a readback can settle it. */
+export async function writeLinearWriteSource(send: MirrorTransport, query: string, variables: Fields, signal: AbortSignal, field: string, rejected: string): Promise<MirrorWrite> {
+  const exchange = await send(query, variables, signal, "single");
+  if (exchange.kind === "no-reply" || (exchange.kind === "replied" && exchange.status >= 500)) {
+    return { kind: "unresolved", reason: exchange.kind === "no-reply" ? exchange.reason : `http-${exchange.status}` };
   }
+  const refused = refusal(exchange);
+  if (refused !== null) return refused;
+  if (exchange.kind !== "replied" || exchange.malformed) return { kind: "unresolved", reason: "malformed-response" };
+  if (exchange.errors.length > 0 || exchange.status !== 200) return { kind: "failed", reason: rejected };
+  const payload = exchange.data?.[field];
+  const success = typeof payload === "object" && payload !== null ? (payload as Fields).success : undefined;
+  return success === true ? { kind: "accepted" } : success === false ? { kind: "failed", reason: "not-accepted" } : { kind: "unresolved", reason: "malformed-response" };
 }

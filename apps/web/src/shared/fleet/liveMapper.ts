@@ -103,8 +103,8 @@ function oneShotField(oneShot: boolean | undefined): Pick<AgentRow, "oneShot"> {
   return oneShot === true ? { oneShot } : {};
 }
 
-function reviewPullRequestField(reviewPullRequest: number | undefined): Pick<AgentRow, "reviewPullRequest"> {
-  return reviewPullRequest === undefined ? {} : { reviewPullRequest };
+function reviewPullRequestField(reviewPullRequest: number | undefined, reviewQueueWaiting: true | undefined): Pick<AgentRow, "reviewPullRequest" | "reviewQueueWaiting"> {
+  return { ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }), ...(reviewQueueWaiting === true ? { reviewQueueWaiting } : {}) };
 }
 
 function hasWorkedField(hasWorked: boolean | undefined): Pick<AgentRow, "hasWorked"> {
@@ -137,7 +137,7 @@ function livePermissionModeField(
   return livePermissionMode === undefined ? {} : { livePermissionMode };
 }
 
-function launchValueFields({ model, effort, modelObservation, effortObservation }: AgentStateMessage): Pick<AgentRow, "model" | "effort" | "modelSource" | "effortSource"> {
+function launchValueFields({ model, effort, modelObservation, effortObservation, codexSpeed }: AgentStateMessage): Pick<AgentRow, "model" | "effort" | "modelSource" | "effortSource" | "codexSpeed"> {
   const shownModel = modelObservation?.value ?? model;
   const shownEffort = effortObservation?.value ?? effort;
   return {
@@ -145,6 +145,7 @@ function launchValueFields({ model, effort, modelObservation, effortObservation 
     ...(shownEffort === undefined ? {} : { effort: shownEffort }),
     ...(modelObservation === undefined ? {} : { modelSource: modelObservation.source }),
     ...(effortObservation === undefined ? {} : { effortSource: effortObservation.source }),
+    ...(codexSpeed === undefined ? {} : { codexSpeed }),
   };
 }
 
@@ -219,7 +220,7 @@ export function mapAgentStateMessage(
     ...compactPressField(message.compactPress),
     ...inputReadyField(message.inputReady),
     ...hasWorkedField(message.hasWorked),
-    ...reviewPullRequestField(message.reviewPullRequest),
+    ...reviewPullRequestField(message.reviewPullRequest, message.reviewQueueWaiting),
     ...oneShotField(message.oneShot),
     questionId: message.questionId,
     ...questionFields(message),
