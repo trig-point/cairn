@@ -788,6 +788,8 @@ function workflowFailureText(failure: string): string {
 }
 
 const projectPostMerge = (item: TrackedItem) => item.workflowOverride?.kind === "statuses" ? item.workflowOverride.postMerge : undefined;
+const missingChosenWorkflow = (chosen: boolean, workflow: unknown, prefix: string) => chosen && workflow === undefined
+  ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not read` }] : [];
 
 function postMergeForProject(item: TrackedItem, evidence: ItemEvidence, repositories: readonly string[]): Readonly<{ detail: NonNullable<ProjectDetail["workflow"]>; declared: readonly string[] }> | undefined {
   const repository = workflowRepository(item, newestConfirmed(evidence.project), repositories.length === 1 ? repositories[0]! : null);
@@ -805,7 +807,7 @@ function postMergeForProject(item: TrackedItem, evidence: ItemEvidence, reposito
   const prefix = chosen ? `${repository}: ` : "";
   const source = own === undefined ? REPOSITORY_WORKFLOW_PATH : "Project post-merge setting";
   const problems: NonNullable<ProjectDetail["workflow"]>["problems"] = [
-    ...(chosen && workflow === undefined ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not read` }] : []),
+    ...missingChosenWorkflow(chosen, workflow, prefix),
     ...(chosen && workflow?.latest.outcome === "absent" ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not found` }] : []),
     ...(failure == null ? [] : failure === GITHUB_NO_ACCESS && owner !== undefined
       ? [{ kind: "access" as const, text: prefix + workflowFailureText(failure), owner }] : [{ kind: "read" as const, text: prefix + workflowFailureText(failure) }]),
