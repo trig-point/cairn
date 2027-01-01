@@ -411,19 +411,15 @@ void test("a Gemini probe failure names the machine, gemini and the failing stag
   } finally { await plane.close(); }
 });
 
-void test("Claude and Codex results stay when Gemini does not answer", SOCKET, async () => {
-  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { ...GEMINI_GATEWAY,
-    agentCliPresence: { claude: "present", codex: "present", gemini: "present" } })] });
+void test("a second question timeout names the screen kind", SOCKET, async () => {
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { codex: "present" } })] });
   try {
     const result = await checkSetupPlane([REMOTE_NODE], {}, signal(), {
-      loadEndpoint: () => Promise.resolve(plane.endpoint), readGeminiUsage,
-      checkAgent: (input, environment, ports) => input.kind !== "gemini" ? success(input, environment, ports)
-        : Promise.resolve({ ...input, name: "test", ok: false, stage: "brief", cleanup: "gone", fault: "uncertain", code: "agent-time-limit",
-          reason: `${input.machine} gemini brief: Gemini started but didn't answer`, evidence: [] }),
+      loadEndpoint: () => Promise.resolve(plane.endpoint),
+      checkAgent: input => Promise.resolve({ ...input, name: "test", ok: false, stage: "reply", cleanup: "gone", screenKind: "folder-trust",
+        reason: `${input.machine} codex reply: Codex did not answer the question in time`, fault: "uncertain", code: "agent-time-limit", evidence: [] }),
     });
-    assert.deepEqual(result.results.map(({ kind, ok }) => [kind, ok]), [["claude", true], ["codex", true], ["gemini", false]]);
-    assert.equal(result.failure?.reason, "Gemini started but didn't answer");
-    assert.equal(result.failure?.fault, "uncertain");
+    assert.equal(result.failure?.reason, "Codex did not answer the question in time (folder trust)");
   } finally { await plane.close(); }
 });
 

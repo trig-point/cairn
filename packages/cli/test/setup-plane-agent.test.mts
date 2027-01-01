@@ -264,6 +264,172 @@ void test("Gemini accepts whitespace around its initial READY answer", SOCKET_TE
   });
 });
 
+void test("an agent that answers but stays busy is named as not ready", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  let readyRead = false;
+  await withPlane({ readingAfterBrief: "running" }, async ({ runtime }) => {
+    const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+      const connection = await openPlaneConnection(endpoint, signal);
+      return { ...connection, waitFor: (match, waitSignal, fromIndex) => {
+        if (readyRead && fromIndex !== undefined) queueMicrotask(() => clock.step());
+        return connection.waitFor(message => {
+          const result = match(message);
+          if (message.type === "transcript.page" && message.items.some(item => item.kind === "agent" && item.text === "READY")) readyRead = true;
+          return result;
+        }, waitSignal, fromIndex);
+      } };
+    };
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, openPlane, agentClock: clock });
+    assert.match(result.reason ?? "", /answered but didn't become ready/u);
+    assert.doesNotMatch(result.reason ?? "", /didn't answer/u);
+  });
+});
+
+void test("an answer at 118 seconds gets the full cleanup limit", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  const closing = Promise.withResolvers<Extract<ClientMessage, { type: "agent.kill" }>>();
+  let prompted = false;
+  await withPlane({ onRequest: message => {
+    if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") prompted = true;
+    if (message.type === "transcript.read" && prompted) clock.advance(118_000);
+    if (message.type === "agent.kill") closing.resolve(message);
+  }, requestReplies: message => message.type === "agent.kill" ? [] : undefined }, async ({ plane, runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, agentClock: clock });
+    const kill = await closing.promise;
+    clock.advance(2_000);
+    plane.broadcast({ ...kill, type: "agent.kill.ack", daemonResult: "accepted" });
+    plane.broadcast({ ...GONE, sessionId: kill.sessionId });
+    const result = await pending;
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone");
+  });
+});
+
+void test("an agent that answered has 30 seconds to close", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  const controller = new AbortController();
+  const closing = Promise.withResolvers<void>();
+  await withPlane({ onRequest: message => { if (message.type === "agent.kill") closing.resolve(); },
+    requestReplies: message => message.type === "agent.kill" ? [] : undefined }, async ({ runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, signal: controller.signal, agentClock: clock });
+    try {
+      await closing.promise;
+      assert.equal([...clock.callbacks.values()][0]?.at, 30_000);
+      clock.advance(29_999);
+      assert.equal(clock.callbacks.size, 1);
+      clock.advance(1);
+      const result = await pending;
+      assert.equal(result.ok, false);
+      assert.equal(result.code, "agent-time-limit");
+      assert.match(result.reason ?? "", /did not close in time/u);
+    } finally {
+      controller.abort();
+      clock.step();
+      await pending;
+    }
+  });
+});
+
+void test("a prompt deadline keeps only the screen kind", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  const sending = Promise.withResolvers<void>();
+  let checking = false;
+  await withPlane({ checkPromptError: "held", output: () => checking ? "Do you trust the files in this folder? PRIVATE-SCREEN\n" : "Ready\n",
+    onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") { checking = true; sending.resolve(); } } },
+  async ({ runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, agentClock: clock });
+    await sending.promise;
+    clock.step();
+    const result = await pending;
+    assert.equal(JSON.stringify(result).includes("PRIVATE-SCREEN"), false);
+    assert.equal(result.screenKind, "folder-trust");
+  });
+});
+
+void test("a screen read failure at the deadline keeps a fixed reason", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  const sending = Promise.withResolvers<void>();
+  let checking = false;
+  await withPlane({ checkPromptError: "held", onRequest: message => {
+    if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") { checking = true; sending.resolve(); }
+  }, requestReplies: message => checking && message.type === "pane.recent.read"
+    ? [{ type: "error", requestId: message.requestId, code: "not-found", message: "PRIVATE-SCREEN" }] : undefined }, async ({ runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, agentClock: clock });
+    await sending.promise;
+    clock.step();
+    const result = await pending;
+    assert.equal(JSON.stringify(result).includes("PRIVATE-SCREEN"), false);
+    assert.equal(result.screenKind, "unreadable");
+    assert.equal(result.screenReadReason, "Screen read failed");
+  });
+});
+
+void test("the cleanup limit also bounds the deadline screen read", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  const sending = Promise.withResolvers<void>();
+  let checking = false;
+  let screenReads = 0;
+  await withPlane({ checkPromptError: "held", onRequest: message => {
+    if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") { checking = true; sending.resolve(); }
+    if (checking && message.type === "pane.recent.read") screenReads += 1;
+  } }, async ({ runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, agentClock: clock, cleanupSignal: () => AbortSignal.abort() });
+    await sending.promise;
+    clock.step();
+    const result = await pending;
+    assert.equal(screenReads, 0);
+    assert.equal(result.screenKind, "unreadable");
+  });
+});
+
+for (const stage of ["start", "brief", "input", "prompt", "reply", "ending"] as const) {
+  for (const connectionKind of ["host", "machine"] as const) {
+    void test(`a disconnected ${connectionKind} is named at the ${stage} deadline`, SOCKET_TEST, async () => {
+      const clock = new SteppedClock();
+      const reached = Promise.withResolvers<void>();
+      let offline = false;
+      let markerSent = false;
+      let readyRead = false;
+      await withPlane({ ...(stage === "start" ? { spawn: "held" as const } : {}),
+        ...(stage === "brief" ? { briefTranscript: "absent" as const } : {}),
+        ...(stage === "input" ? { readingAfterBrief: "running" as const } : {}),
+        ...(stage === "prompt" ? { checkPromptError: "held" as const } : {}),
+        ...(stage === "reply" ? { transcript: "absent" as const } : {}),
+        onRequest: message => {
+          if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true;
+          if ((stage === "start" && message.type === "agent.spawn") || (stage === "brief" && message.type === "transcript.read")
+            || (stage === "prompt" && message.type === "session.prompt" && markerSent)
+            || (stage === "reply" && message.type === "transcript.read" && markerSent)
+            || (stage === "ending" && message.type === "agent.kill")) reached.resolve();
+        }, requestReplies: message => stage === "ending" && message.type === "agent.kill" ? [] : undefined,
+      }, async ({ runtime }) => {
+        const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+          const connection = await openPlaneConnection(endpoint, signal);
+          return { ...connection,
+            closedError: () => offline && connectionKind === "host" ? new Error("Host connection closed") : connection.closedError(),
+            history: () => offline && connectionKind === "machine" ? [...connection.history(),
+              { type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable" } as const] : connection.history(),
+            waitFor: (match, waitSignal, fromIndex) => {
+              if (stage === "input" && readyRead && fromIndex !== undefined) reached.resolve();
+              return connection.waitFor(message => {
+                const result = match(message);
+                if (message.type === "transcript.page" && message.items.some(item => item.kind === "agent" && item.text === "READY")) readyRead = true;
+                return result;
+              }, waitSignal, fromIndex);
+            } };
+        };
+        const pending = checkPlaneAgent(INPUT, {}, { ...runtime, openPlane, agentClock: clock, cleanupSignal: () => AbortSignal.abort() });
+        await reached.promise;
+        offline = true;
+        clock.step();
+        const result = await pending;
+        assert.equal(result.code, connectionKind === "host" ? "connection-lost" : "machine-not-connected");
+        assert.match(result.reason ?? "", connectionKind === "host" ? /host.*not connected/iu : /machine.*not connected/iu);
+      });
+    });
+  }
+}
+
 for (const kind of ["claude", "codex", "gemini"] as const) {
   void test(`${kind} ends its own unanswered check at its limit`, SOCKET_TEST, async () => {
     const polling = Promise.withResolvers<void>();

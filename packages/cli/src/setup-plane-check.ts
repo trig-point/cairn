@@ -179,7 +179,7 @@ function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonN
   const prefix = `${machine} ${kind} ${stage}: `;
   let reason = result.reason ?? "Agent check failed.";
   if (reason.startsWith(prefix)) reason = reason.slice(prefix.length);
-  if (result.code === "agent-time-limit" && result.stage === "brief" && result.screenKind !== undefined) {
+  if (result.code === "agent-time-limit" && result.screenKind !== undefined) {
     reason += ` (${result.screenKind.replaceAll("-", " ")})`;
   }
   if (result.cleanup !== "gone") reason += result.cleanup === "unconfirmed"
