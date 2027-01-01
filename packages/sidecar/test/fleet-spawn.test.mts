@@ -1093,13 +1093,13 @@ void test("a full profile reader reports busy and cancellation ends a wait", { t
   const cancel = new AbortController();
   const pending = Array.from({ length: 4 }, () => read(cancel.signal));
   assert.equal(await read(), "busy");
-  assert.deepEqual(diagnostics, ["Error: Spawn profile reader is full."]);
+  assert.deepEqual(diagnostics, []);
   cancel.abort();
   assert.equal(await read(cancel.signal), "busy");
   assert.deepEqual(await Promise.all(pending), ["busy", "busy", "busy", "busy"]);
-  assert.deepEqual(diagnostics, ["Error: Spawn profile reader is full."]);
+  assert.deepEqual(diagnostics, []);
   assert.equal(await read(), "busy");
-  assert.deepEqual(diagnostics, ["Error: Spawn profile reader is full.", "Error: Spawn profile reader is full."]);
+  assert.deepEqual(diagnostics, []);
   reading.resolve({ head: { hostId: "host", epoch: null, revision: null }, revision: null });
 });
 
@@ -1124,6 +1124,48 @@ void test("a second profile read waits for the readiness deadline and releases i
   assert.deepEqual(diagnostics, [`Start on ${SPAWN_NODE_ID} refused: profile read busy`]);
   assert.deepEqual(harness.dispatcher.actions, []);
   assert.equal((await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, request)).paneId, "pane-1");
+});
+
+void test("an expired readiness deadline keeps the fence timeout reason", async () => {
+  const time = manualSpawnTime();
+  let reads = 0;
+  const harness = spawnHarness(SPAWN_NODE_ID, { ...time, readSpawnProfile: () => { reads += 1; return Promise.resolve(null); } });
+  harness.authority.credentialGenerationChanged([SPAWN_NODE_ID]);
+  const wait = harness.authority.waitForCurrentFenceAcknowledgement.bind(harness.authority);
+  let fenceWaits = 0;
+  harness.authority.waitForCurrentFenceAcknowledgement = nodeId => {
+    fenceWaits += 1;
+    const pending = wait(nodeId);
+    acknowledgeFence(harness);
+    return pending;
+  };
+  await assert.rejects(harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, { ...SPAWN_REQUESTER, profile: null,
+    isCurrent: () => { time.advanceTo(5_000); return true; } }), /timed out waiting for fence readiness/u);
+  assert.equal(fenceWaits, 1);
+  assert.equal(reads, 0);
+  assert.deepEqual(harness.dispatcher.actions, []);
+});
+
+void test("a ticketed start reserves time to remove its copy after a stalled second profile read", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const time = manualSpawnTime();
+  const entered = Promise.withResolvers<void>();
+  const harness = spawnHarness(SPAWN_NODE_ID, { ...time, callDeadlineMs: REMOTE_DAEMON_CALL_TIMEOUT_MS,
+    readSpawnProfile: () => { entered.resolve(); return new Promise(() => undefined); } });
+  harness.capabilities.add("lane.copy");
+  harness.offered.add("lane.copy");
+  harness.dispatcher.queue("lane.copy", { outcome: "ok", result: { kind: "copy", root: "/copies/a", startFolder: "/copies/a", mainCheckout: "/main", branch: "agent/a", others: [] } });
+  harness.dispatcher.queue("lane.copy", { outcome: "ok", result: { kind: "removed" } });
+  const pending = remoteStartHandler(harness, time).handleClientMessage(spawnMessage(),
+    { ...SPAWN_REQUESTER, ticket: "TEST-1", profile: null, copyTimeLeft: () => 15_000 - time.clock() });
+  await entered.promise;
+  let finished = false;
+  void pending.then(() => { finished = true; });
+  time.advanceTo(8_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(finished, true, "the profile wait must leave time for removal");
+  assert.partialDeepStrictEqual(await pending, { type: "error", message: "profile-busy", dispatch: "not dispatched" });
+  assert.deepEqual(harness.dispatcher.actions, ["lane.copy", "lane.copy"]);
+  assert.equal((harness.dispatcher.payloads[1] as { op: string }).op, "remove");
 });
 
 for (const stage of ["first", "second"] as const) {

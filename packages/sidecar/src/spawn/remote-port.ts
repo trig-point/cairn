@@ -263,7 +263,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
             if (requester.isCurrent?.() === false) throw new SpawnAdapterFailure("Source disconnected", { dispatch: "not dispatched" });
             this.requireCapabilities(nodeId);
             const profile = requester.profile;
-            if (this.#readSpawnProfile !== undefined) await requireSpawnProfile(requester, this.#readSpawnProfile, readinessDeadline, this.#fenceReadinessTimer);
+            if (readinessDeadline.expired()) return { kind: "timed-out" };
+            const profileDeadline = Deadline.after(Math.min(readinessDeadline.remainingMs(), requester.profileReadTimeLeft?.() ?? Infinity), this.#fenceReadinessClock);
+            if (this.#readSpawnProfile !== undefined) await requireSpawnProfile(requester, this.#readSpawnProfile, profileDeadline, this.#fenceReadinessTimer);
             if (readinessDeadline.expired()) return { kind: "timed-out" };
             if (requester.isCurrent?.() === false) throw new SpawnAdapterFailure("Source disconnected", { dispatch: "not dispatched" });
             const readiness = this.#authority.controlReadiness(nodeId);
@@ -1417,6 +1419,7 @@ async function requireSpawnProfile(requester: SpawnRequester, read: ReadSpawnPro
   if (requester.profile === undefined) throw new SpawnProfileFailure("profile-missing");
   // An unmanaged mark that arrives with a profile is still checked against the head.
   if (requester.profileException === "unmanaged" ? requester.profile === null : requester.profileException !== undefined) return;
+  if (deadline.expired()) throw new SpawnProfileFailure("profile-busy");
   const stop = new AbortController();
   const signal = requester.signal === undefined ? stop.signal : AbortSignal.any([requester.signal, stop.signal]);
   const outcome = await waitUntilBeforeDeadline(read(signal), deadline, timer, signal);

@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Deadline } from "@cairn/herdr-client";
 import { waitUntilBeforeDeadline } from "../connector-uplink/fence-readiness.ts";
 import { startRefusalDisplay, GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
-import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
+import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, RELAY_REPLY_RESERVE_MS, REMOVAL_MIN_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 import { DESIGN_START_WAIT_MS, type ReadDecisionStart } from "../design-decision-start.ts";
 import type { ResumeTicketLookup, ReadinessStartStore, RecordedStart, StartFacts, StartJudgmentAnswer, StartOutcomeName, StartVia } from "../readiness-start-store.ts";
@@ -156,6 +156,7 @@ export type StartSource = Readonly<{ via: StartVia; machine?: string | undefined
 export type SpawnRequester = Readonly<{
   /** What a relayed request has left for its own copy, counted from where it arrived. */
   copyTimeLeft?: () => number;
+  profileReadTimeLeft?: (() => number) | undefined;
   /** A managed start's ID, the same over a repeat. It names the start's copy, never its launch. */
   placementStartId?: string;
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
@@ -1509,8 +1510,10 @@ export class SpawnHandler {
       const reply = design?.check();
       if (reply !== undefined) throw new SpawnDecisionRefusal(reply);
     };
+    const profileReadTimeLeft = startBy === undefined ? undefined : () => Math.min(startBy - this.#clock(),
+      copy.kind === "copy" ? left() - REMOVAL_MIN_MS - RELAY_REPLY_RESERVE_MS : Infinity);
     const result = refused ?? (time <= 0 ? this.preSendError(message, "spawn-failed", "Start deadline passed")
-      : await this.spawnInPane(message, parentResolution, withCopyLine({ ...spawnRequester, checkDecision }, copy), folder, progress, startBy, onPane));
+      : await this.spawnInPane(message, parentResolution, withCopyLine({ ...spawnRequester, checkDecision, profileReadTimeLeft }, copy), folder, progress, startBy, onPane));
     return await this.withOwnCopy(result, copy, ask, copyId, left, startId);
   }
 

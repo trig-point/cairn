@@ -21,10 +21,7 @@ export function createSpawnProfileReader(
     if (sourceSignal?.aborted === true) return "busy";
     if (reader === null) return null;
     if (reader === undefined) return "unavailable";
-    if (pending >= MAX_ACTIVE_READS) {
-      diagnose(new Error("Spawn profile reader is full."));
-      return "busy";
-    }
+    if (pending >= MAX_ACTIVE_READS) return "busy";
     const done = new AbortController();
     pending++;
     const reading = reader.approved().then(({ head, revision }): SpawnProfileHead => {

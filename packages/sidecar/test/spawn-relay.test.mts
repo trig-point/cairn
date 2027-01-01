@@ -324,6 +324,19 @@ void test("managed relay refuses a stale malformed or unavailable approval befor
   assert.deepEqual(calls, []);
 });
 
+void test("an expired relay limit refuses a profile read as busy", async () => {
+  const { options, calls } = harness();
+  const diagnostics: string[] = [];
+  let reads = 0;
+  const relay = new SpawnRelay({ ...options, timeoutSignal: () => AbortSignal.abort(),
+    readSpawnProfile: () => { reads += 1; return Promise.resolve(approvedProfile); }, onDiagnostic: error => diagnostics.push(error.message) });
+  assert.deepEqual(await relay.relay("source", { ...frame, profile: { identity: approvedProfile } }, new AbortController().signal),
+    { relay: 1, outcome: "refused", code: "profile-busy", message: "(not dispatched)" });
+  assert.equal(reads, 0);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(diagnostics, ["Start on target refused: profile read busy"]);
+});
+
 for (const kind of ["claude", "codex"] as const) {
   void test(`a profile-less ${kind} start on a named machine passes the relay after a profile is published`, { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
     const { options, requesters } = harness();

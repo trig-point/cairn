@@ -329,11 +329,11 @@ export class SpawnRelay {
     }
     return savedNode === undefined ? `Searched machines ${nodes.join(" and ")}` : `Searched machine ${savedNode}`;
   }
-  private async approveProfile(profile: SpawnProfile | undefined, signal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal | "profile-busy"> {
+  private async approveProfile(profile: SpawnProfile | undefined, signal: AbortSignal, sourceSignal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal | "profile-busy"> {
     const identity = profile === undefined ? null : profile.identity;
     if (identity === undefined) return "profile-missing";
     if (identity === "malformed") return "profile-malformed";
-    if (signal.aborted) return "profile-unverified";
+    if (signal.aborted) return sourceSignal.aborted ? "profile-unverified" : "profile-busy";
     if (this.#options.readSpawnProfile === undefined) return checkSpawnProfile(identity, null) ?? identity;
     const done = new AbortController();
     try {
@@ -344,10 +344,10 @@ export class SpawnRelay {
       return checkSpawnProfile(identity, approved) ?? identity;
     } finally { done.abort(); }
   }
-  private async relayIdentity(frame: TargetedRelayFrame, unmanaged: boolean, signal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal | "profile-busy"> {
+  private async relayIdentity(frame: TargetedRelayFrame, unmanaged: boolean, signal: AbortSignal, sourceSignal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal | "profile-busy"> {
     // Skipping approveProfile keeps its reply to an already aborted start.
     if (unmanaged) return signal.aborted ? "profile-unverified" : null;
-    return frame.kind === "muse" || frame.kind === "gemini" || frame.resumeSessionId !== undefined ? null : await this.approveProfile(frame.profile, signal);
+    return frame.kind === "muse" || frame.kind === "gemini" || frame.resumeSessionId !== undefined ? null : await this.approveProfile(frame.profile, signal, sourceSignal);
   }
   private profileRefusal(code: ProfileSpawnRefusal | "profile-busy", nodeId: string, signal: AbortSignal): SpawnRelayReply {
     if (code === "profile-busy" && !signal.aborted) this.#options.onDiagnostic?.(new Error(`Start on ${nodeId} refused: profile read busy`));
@@ -588,7 +588,7 @@ export class SpawnRelay {
         readApprovedProfile: async (readSignal?: AbortSignal) => {
           const combined = readSignal === undefined ? signal : AbortSignal.any([signal, readSignal]);
           if (host !== undefined) return await this.#options.readSpawnProfile?.(combined) ?? null;
-          const approved = await this.approveProfile(frame.profile, combined);
+          const approved = await this.approveProfile(frame.profile, combined, sourceSignal);
           return approved === "profile-busy" ? "busy" : typeof approved === "string" ? "unavailable" : approved;
         },
       }),
@@ -645,7 +645,7 @@ export class SpawnRelay {
       claim = this.#options.spawn.claimReservation?.(frame, requester);
       if (claim !== undefined && "reply" in claim) return { ...spawnFacts(claim.reply), outcome: "delivery-unconfirmed" };
       const unmanaged = isUnmanagedRelayStart(frame);
-      const identity = await this.relayIdentity(frame, unmanaged, signal);
+      const identity = await this.relayIdentity(frame, unmanaged, signal, sourceSignal);
       if (typeof identity === "string") return this.profileRefusal(identity, frame.nodeId, sourceSignal);
       const parent = frame.parentName === undefined ? undefined : this.findNamedParent(source, frame.nodeId, frame.parentName, frame.parentNode);
       if (typeof parent === "string") return relayRefusal("parent-not-found", parent, NOT_DISPATCHED);
