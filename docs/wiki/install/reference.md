@@ -658,10 +658,10 @@ There is no local telemetry spool.
 
 If a host update left a Windows host broken, follow [Go back after a Windows host update](go-back.md).
 Each Windows host update writes a journal under `%USERPROFILE%\.local\cairn-deploy-runner\private\runs\<digest>\journal.json`.
-An interrupted update does not go on by itself yet (only a restore cut off by a Windows restart continues at sign-in).
-If an update stops before stopping Cairn's tasks, the next update closes its journal and goes on; if it stops after
-stopping tasks or leaves a damaged journal, the next update refuses until you go back (or confirm the host works) and
-close the journal as [Go back after a Windows host update](go-back.md) shows.
+The runner picks up an interrupted update at sign-in or on the next minute tick. It can repeat
+preparation, task stop, backup, installation or startup while the full step fits. An interrupted
+check or a refused repeat takes the existing way back. If recovery cannot settle the run, follow
+[Go back after a Windows host update](go-back.md) before starting another update.
 
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
