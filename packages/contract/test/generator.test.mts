@@ -56,7 +56,7 @@ void test("host-backed tool rows state their service conditions", () => {
     ["review_run_read", "This machine needs an admitted review store connection."],
     ["aidb_get", "The configured corpus must be readable."],
     ["tracked_work_add_project", "The Linear workspace must be connected."],
-  ]) {
+  ] as const) {
     const row = page.split("\n").find(line => line.startsWith(`| \`${name}\` |`));
     assert.ok(row?.includes(condition), name);
   }
