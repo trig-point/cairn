@@ -1035,6 +1035,17 @@ void test("a skipped holder stays current for another project's ready wait", (co
 const linearAnswers = (run: ReturnType<typeof host>, name: string, key: string | null) => run.store.saveOutsideTickets("linear", new Map([[name, { failure: null,
   answer: { readAt: at(run.state.now), ticket: key === null ? null : { issueId: `id-${key}`, key, url: `${LINEAR}/cai/issue/${key}`, statusName: "Todo", category: "unstarted" as const, blockedBy: [], descriptionWait: null } } }]]));
 
+void test("a skipped project does not extend an outside ticket's freshness", (context) => {
+  const run = host(context), itemId = run.register("board");
+  linearAnswers(run, "FAKE-19", "FAKE-19");
+  run.later(100);
+  run.membership("board", {});
+  run.keel("board", [{ ticket: "FAKE-19" }]);
+  const waits = new ReadyWaits({ store: run.store, fleet: () => fleetOf(), hasTeam: () => true, now: () => run.state.now, staleAfterFor: (_item, scope) => scope === "connection" ? STALE_MS : 2 * STALE_MS });
+  waits.evaluate(run.store.item(itemId)!, 2 * STALE_MS);
+  assert.equal(waits.answer(run.store.item(itemId)!, 2 * STALE_MS).judged, "readiness-not-confirmed");
+});
+
 void test("a plan key of a renamed team leaves tickets without a row in doubt until Linear names the ticket, which then is held", async (context) => {
   for (const [name, prefix] of [["not asked yet", "OLD"], ["not found under a prefix no team has", "GONE"]] as const) await context.test(name, (inner) => {
     const run = host(inner);

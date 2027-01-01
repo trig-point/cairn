@@ -871,6 +871,48 @@ void test("a skipped project remains current for the extra interval without exte
   await run.refresher.stop();
 });
 
+void test("skipped projects keep their limit until a full read", async (context) => {
+  for (const scenario of ["a late read is skipped only once", "a failed read keeps the limit", "a plan stays current during a full read", "pressure stays consistent during a pass"] as const) await context.test(scenario, async () => {
+    const run = mergeSetup({ staleAfterMs: 15 * MINUTE * 1.25, status: statusGithub().status, linkedKeel: KEEL_SOURCE });
+    run.link("quiet", [], X, "completed");
+    if (scenario === "pressure stays consistent during a pass") { run.addProject("project-2"); run.link("other", [], X, "unstarted", "project-2"); }
+    await run.refresher.start();
+    await run.pass(13);
+    for (let count = 0; count < 500; count += 1) {
+      const admission = run.quota.admit();
+      assert.ok("spend" in admission);
+      run.quota.settle(admission.spend, 1);
+    }
+    if (scenario === "pressure stays consistent during a pass") { let checks = 0; run.quota.pollingCrowded = () => ++checks <= 2; }
+    run.fireDue(15);
+    await run.refresher.idle();
+    if (scenario === "pressure stays consistent during a pass") {
+      assert.equal(stored(run.store.readObservation(run.store.item(run.itemId)!.projectRef, { role: "membership" })).latest.startedAt, new Date(NOW.getTime() + 13 * MINUTE).toISOString());
+    } else if (scenario === "a late read is skipped only once") {
+      const ref = run.store.item(run.itemId)!.projectRef;
+      const before = stored(run.store.readObservation(ref, { role: "membership" })).latest.sequence;
+      run.fireDue(30);
+      await run.refresher.idle();
+      assert.ok(stored(run.store.readObservation(ref, { role: "membership" })).latest.sequence > before);
+    } else if (scenario === "a failed read keeps the limit") {
+      assert.equal(run.refresher.policyFor("linear-work", run.itemId).staleAfterMs, 15 * MINUTE * 2.25);
+      run.membership.fail = true;
+      await run.pass(16);
+      assert.equal(run.refresher.policyFor("linear-work", run.itemId).staleAfterMs, 15 * MINUTE * 2.25);
+    } else {
+      const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<Response>();
+      run.keel.reply = () => { entered.resolve(); return release.promise as unknown as Response; };
+      const pending = run.pass(16);
+      await entered.promise;
+      const during = run.refresher.policyFor("linear-work", run.itemId).staleAfterMs;
+      release.resolve(Response.json(keelReply(blob())));
+      await pending;
+      assert.deepEqual([during, run.refresher.policyFor("linear-work", run.itemId).staleAfterMs], [15 * MINUTE * 2.25, 15 * MINUTE * 1.25]);
+    }
+    await run.refresher.stop();
+  });
+});
+
 void test("a change seen on an hourly read keeps the next hourly poll", async () => {
   const run = mergeSetup({ intervalMs: 60 * MINUTE, status: statusGithub().status });
   run.link("recent", [], new Date(NOW.getTime() - 50 * MINUTE).toISOString(), "unstarted");

@@ -557,10 +557,10 @@ export class TrackedWorkRefresher {
       if (this.#store.listInitiatives().some(ours)) {
         await this.#syncInitiatives(ours);
       }
-      const projects = [...items()].sort((left, right) => Number(this.#quietUntil(left) > 0) - Number(this.#quietUntil(right) > 0));
-      for (const item of projects) {
+      const projects = [...items()].map((item) => ({ item, quietUntil: this.#quietUntil(item) })).sort((left, right) => Number(left.quietUntil > 0) - Number(right.quietUntil > 0));
+      for (const { item, quietUntil } of projects) {
         if (this.#shutdown.signal.aborted) return;
-        if (!fresh && this.#quietUntil(item) - (this.#driverOf(item.projectRef.connectionId)?.refreshIntervalMs ?? 0) / 2 > this.#now().getTime()) {
+        if (!fresh && !this.#skippedItems.has(item.itemId) && quietUntil - (this.#driverOf(item.projectRef.connectionId)?.refreshIntervalMs ?? 0) / 2 > this.#now().getTime()) {
           this.#skippedItems.add(item.itemId);
           this.#evaluate(item.itemId);
           continue;
@@ -956,6 +956,7 @@ export class TrackedWorkRefresher {
     const signalled = this.#pendingSignals().find(({ projectRef }) => refKey(projectRef) === refKey(ref));
     const membership = await this.#readMembership(item, signal, undefined, catchUp ? new Set(this.#completedMembers(ref).keys()) : undefined);
     const complete = membership !== undefined && await this.#readItemDetails(item, membership, signal, passAt, catchUp);
+    if (membership?.accepted === true && complete && !signal.aborted) this.#skippedItems.delete(item.itemId);
     if (catchUp && membership?.accepted === true && complete && !signal.aborted) { this.#catchUpItems.delete(item.itemId); this.#catchUpProgress.delete(item.itemId); }
     this.#asked.delete(refKey(ref));
     if (signalled !== undefined && !signal.aborted && membership?.accepted === true && this.#coversNamed(ref, new Set(signalled.forcedIssueIds), passAt)) this.#settleSignal(signalled, true);
@@ -1018,15 +1019,14 @@ export class TrackedWorkRefresher {
     const earlier = this.#store.readObservation(ref, { role: "membership" });
     if ("latest" in earlier && earlier.latest.outcome === "failed" && !leavesContentUnquestioned(earlier.latest.failure)) this.#contentQuestioned.add(refKey(ref));
     const stored = this.#commit(membership.ticket, read.membership);
-    this.#rememberMembership(item.itemId, startedAt, committed === "accepted", stored === "accepted", earlier, read.membership);
+    this.#rememberMembership(item.itemId, startedAt, stored === "accepted", earlier, read.membership);
     if (stored === "accepted" && read.membership.outcome !== "failed") this.#contentQuestioned.delete(refKey(ref));
     const outcome = stored !== "accepted" ? stored : read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
     const accepted = committed === "accepted" && stored === "accepted" && read.project.outcome !== "failed" && read.membership.outcome !== "failed";
     return { driver, stored: stored === "accepted" && read.membership.outcome === "read", accepted, outcome, cost: read.cost };
   }
 
-  #rememberMembership(itemId: string, startedAt: string, projectAccepted: boolean, membershipAccepted: boolean, earlier: Observation<"membership">, read: RefreshResult<"membership">): void {
-    if (projectAccepted || membershipAccepted) this.#skippedItems.delete(itemId);
+  #rememberMembership(itemId: string, startedAt: string, membershipAccepted: boolean, earlier: Observation<"membership">, read: RefreshResult<"membership">): void {
     if (!membershipAccepted || read.outcome !== "read" || !("confirmed" in earlier) || earlier.confirmed?.outcome !== "read") return;
     this.#previousMembershipAt.set(itemId, Date.parse(earlier.confirmed.startedAt));
     const details = (members: SourceSnapshot<"membership">["members"]) => members.flatMap((member) => member.presence === "present"
@@ -2138,7 +2138,7 @@ export async function startTrackedWork(options: Readonly<{
   const teamKeys = new LinearTeamKeys(diagnostics);
   const waits: ReadyWaits | undefined = store === undefined || options.keelNotices === undefined ? undefined
     : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix),
-      staleAfterFor: (item) => refresher?.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs ?? (snapshot.policies.get(item.projectRef.connectionId) ?? unconfigured).staleAfterMs });
+      staleAfterFor: (item, scope) => snapshot.policies.has(item.projectRef.connectionId) ? refresher?.policyFor(item.projectRef.connectionId, scope === "connection" ? undefined : item.itemId).staleAfterMs ?? snapshot.policies.get(item.projectRef.connectionId)!.staleAfterMs : undefined });
   const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics,
     (connectionId, itemId) => refresher?.policyFor(connectionId, itemId).staleAfterMs ?? (snapshot.policies.get(connectionId) ?? unconfigured).staleAfterMs);
   const directorSweep = directorSweepFor(store, waits, options.board, options.directorSweep, teamKeys, (connectionId, itemId) => snapshot.policies.has(connectionId) ? refresher?.policyFor(connectionId, itemId) ?? snapshot.policies.get(connectionId) : undefined, diagnostics);

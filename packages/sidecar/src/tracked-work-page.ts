@@ -869,7 +869,7 @@ function selectedProject(derived: Derived, input: PageInput, tickets: KeelTicket
   const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
   const readAt = Date.parse(newestConfirmed(derived.evidence.membership)?.readAt ?? "");
   return { ...selection, derived, blockerState, readAt, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, order),
-    keelCheck: keelCheck(derived, input, { resolve, blockerState, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
+    keelCheck: keelCheck(derived, input, { resolve, blockerState, resolved: new Map([...selection.resolvedTickets].map(([key, holder]) => [key, { ...holder, staleAfterMs: input.policyFor(holder.item.projectRef.connectionId, holder.item.itemId).staleAfterMs }])), namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
 }
 
 /** What a row's verdict is read from, beside its project's own evidence. */
