@@ -6,13 +6,13 @@ export const HOURLY_REQUEST_BUDGET = 1_250;
 /** Half of Linear's 3,000,000-point hourly limit, shared by every agent on the key. */
 export const POINTS_BUDGET = 1_500_000;
 /** The costliest measured detail batch, with class label history (Dec 11): what a send counts for until its reply reports a cost. */
-export const RESERVED_SEND_POINTS = 5_760;
+const RESERVED_SEND_POINTS = 5_760;
 
 /** The most requests one read may send. */
 export const REQUEST_BUDGET_CEILING = 500;
 const SINGLE_RESERVE_REQUESTS = 250;
 const POLL_REQUEST_BUDGET = HOURLY_REQUEST_BUDGET - SINGLE_RESERVE_REQUESTS;
-const SINGLE_POINTS_BUDGET = RESERVED_SEND_POINTS * 6;
+const SINGLE_POINTS_BUDGET = POINTS_BUDGET * SINGLE_RESERVE_REQUESTS / HOURLY_REQUEST_BUDGET;
 const POLL_POINTS_BUDGET = POINTS_BUDGET - SINGLE_POINTS_BUDGET;
 /** The delay each request of a signal's read adds before the next read, which keeps signals under 240 requests an hour. */
 export const SIGNAL_REQUEST_PACE_MS = 15_000;

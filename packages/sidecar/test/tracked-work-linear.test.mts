@@ -11,7 +11,7 @@ import { DESCRIPTION_WAIT_EMPTY, parseDescriptionWait } from "../src/tracked-wor
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
-import { leavesContentUnquestioned, HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET, RESERVED_SEND_POINTS, type Spend } from "../src/tracked-work-linear-quota.ts";
+import { leavesContentUnquestioned, HOURLY_REQUEST_BUDGET, LinearQuota, type Spend } from "../src/tracked-work-linear-quota.ts";
 import type { MembershipBaseline, MembershipRead } from "../src/tracked-work-drivers.ts";
 import { PROJECT_UUID, captured, classCaptured, classLabel, fakeLinear, issue, move, notFound, type Call, type Source } from "./tracked-work-linear-fake.mts";
 
@@ -448,14 +448,29 @@ void test("polls and single reads together stay within Cairn's hourly allowance"
 });
 
 void test("single reads retain their points when polls use their points share", () => {
+  const ordinary = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let count = 0; count < 1_000; count += 1) {
+    const poll = ordinary.admit("poll");
+    assert.ok("spend" in poll);
+    ordinary.settle(poll.spend, 850);
+  }
+  assert.deepEqual(ordinary.admit("poll"), { refusal: "hourly-request-budget" });
+  for (let count = 0; count < 250; count += 1) {
+    const single = ordinary.admit("single");
+    assert.ok("spend" in single, `single request ${count + 1} should fit`);
+    ordinary.settle(single.spend, 850);
+  }
+  assert.deepEqual(ordinary.used(), { requests: 1_250, points: 1_062_500 });
+  assert.deepEqual(ordinary.admit("single"), { refusal: "hourly-request-budget" });
+
   const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
-  for (let count = 0; count < 254; count += 1) {
+  for (let count = 0; count < 208; count += 1) {
     const poll = quota.admit();
     assert.ok("spend" in poll);
     quota.settle(poll.spend, 5_760);
   }
   assert.deepEqual(quota.admit(), { refusal: "hourly-points-budget" });
-  for (let count = 0; count < 6; count += 1) assert.ok("spend" in quota.admit("single"));
+  for (let count = 0; count < 52; count += 1) assert.ok("spend" in quota.admit("single"));
   assert.deepEqual(quota.used(), { requests: 260, points: 1_497_600 });
   assert.deepEqual(quota.admit("single"), { refusal: "hourly-points-budget" });
 });
@@ -516,7 +531,7 @@ void test("sends in flight or without a reported cost count at the reserve, and 
   const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
   const admitted = [];
   for (let admission = quota.admit(); "spend" in admission; admission = quota.admit()) admitted.push(admission.spend);
-  assert.equal(admitted.length, Math.floor((POINTS_BUDGET - 6 * RESERVED_SEND_POINTS) / RESERVED_SEND_POINTS));
+  assert.equal(admitted.length, 208);
   assert.deepEqual(quota.admit(), { refusal: "hourly-points-budget" });
   for (const spend of admitted) quota.settle(spend, 1);
   assert.equal("spend" in quota.admit(), true);
@@ -545,10 +560,12 @@ void test("a read's request budget grows with its listed members up to a ceiling
   const project = (size: number) => Array.from({ length: size }, (_, index) => issue(`issue-${index}`)), largeProject = project(2_500);
   const spilling = Object.fromEntries(largeProject.map((node) => [String(node.id), { history: [move("m1", "2026-11-01T00:00:00.000Z", null, "triage"), move("m2", "2026-11-02T00:00:00.000Z", "triage", "backlog")] }]));
   for (const [name, source, options, outcome, sent] of [["a list paging past the fixed budget", { issues: project(5) }, { requestBudget: 2, pageSize: 2 }, "request-budget", 2],
-    ["a large project", { issues: largeProject }, {}, "read", 276], ["past the ceiling", { issues: project(5_000), complexity: () => 1 }, {}, "request-budget", 500],
+    ["a large project at ordinary cost", { issues: largeProject, complexity: () => 800 }, {}, "read", 276],
+    ["a large project at measured detail cost", { issues: largeProject }, {}, "hourly-points-budget", 232],
+    ["past the ceiling", { issues: project(5_000), complexity: () => 1 }, {}, "request-budget", 500],
     ["a large project with every history spilling a page", { issues: largeProject, details: spilling, nestedPage: 1, complexity: () => 1 }, {}, "request-budget", 400],
-    ["past the points budget", { issues: largeProject, complexity: () => 10_000 }, {}, "hourly-points-budget", 146], ["a reply without its cost", { issues: project(3_000),
-      complexity: (call: Call) => call.variables.after === null ? undefined : 1 }, {}, "request-budget", 250], ["an unreadable cost", { issues: project(3_000), complexity: () => "unknown" }, {}, "request-budget", 250],
+    ["past the points budget", { issues: largeProject, complexity: () => 10_000 }, {}, "hourly-points-budget", 120], ["a reply without its cost", { issues: project(3_000),
+      complexity: (call: Call) => call.variables.after === null ? undefined : 1 }, {}, "request-budget", 250], ["an unreadable cost", { issues: project(3_000), complexity: () => "unknown" }, {}, "hourly-points-budget", 208],
     ["a missing issue's alias retries after the points budget", { issues: project(3), details: { "issue-1": "missing" },
       complexity: (call: Call) => call.variables.id1 === undefined && call.name === "IssueDetails" ? 1_500_000 : 1 }, { pageSize: 2 }, "points-budget-1500004", 5]] as const) {
     const { read, calls } = linear(source, { pageSize: 100, ...options });
