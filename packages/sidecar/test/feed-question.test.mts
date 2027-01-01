@@ -20,6 +20,7 @@ import {
   CODEX_PROSE_QUESTION_SCREEN,
   createQuestionHarness,
   lastAgentState,
+  paneClosed,
   PLAIN_SHELL_SCREEN,
   rawAgent,
   readPromptFixture,
@@ -922,6 +923,133 @@ function browserFeed(harness: ReturnType<typeof createQuestionHarness>) {
   const subscription = harness.consumer.handleClientMessage({ type: "agent.feed.subscribe", requestId: "browser-display" }, (message) => { messages.push(message); });
   return { messages, stop: (): void => { subscription?.(); } };
 }
+
+for (const trigger of ["failed read", "unrecognized repaint", "reconnect", "status round trip", "pane recreated"] as const) {
+  void test(`a confirmed idle pane after ${trigger}`, async () => {
+    await withFakeClock(async (clock) => {
+      const reader = new ScriptedPaneReader();
+      const harness = createQuestionHarness({ reader });
+      const browser = browserFeed(harness);
+      const snapshot = waitingAgent("idle", { state_change_seq: 1 });
+      const emit = (agent = snapshot) => harness.source.emit(agentList([agent]));
+      try {
+        harness.source.open(1);
+        reader.screens.set(PANE_ID, CLAUDE_EMPTY_PROMPT_SCREEN);
+        emit();
+        await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+        const prior = latestAgentStateFrame(harness);
+        assert.equal(prior?.state, "waiting");
+        reader.manual = true;
+        switch (trigger) {
+          case "failed read":
+          case "unrecognized repaint":
+            emit({ ...snapshot, state_change_seq: 2 });
+            if (trigger === "failed read") reader.failOldest();
+            else reader.settleOldest(PLAIN_SHELL_SCREEN);
+            break;
+          case "reconnect":
+            harness.source.close("connection dropped");
+            harness.source.open(2);
+            emit();
+            assert.equal(latestAgentStateFrame(harness)?.sessionId, prior.sessionId);
+            assert.notEqual(latestAgentStateFrame(harness)?.occurrenceId, prior.occurrenceId);
+            break;
+          case "status round trip":
+            emit({ ...snapshot, agent_status: "working" });
+            assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "running");
+            emit();
+            break;
+          case "pane recreated":
+            harness.source.emit(paneClosed(PANE_ID));
+            emit();
+            assert.notEqual(latestAgentStateFrame(harness)?.occurrenceId, prior.occurrenceId);
+            break;
+        }
+        await clock.flush();
+        assert.deepEqual(lastAgentState(browser.messages, AGENT_ID), trigger === "pane recreated" || trigger === "status round trip"
+          ? { state: "unknown", questionId: null, unknownReason: "screen-pending" }
+          : { state: "waiting", questionId: null });
+      } finally {
+        browser.stop();
+        harness.close();
+      }
+    });
+  });
+}
+
+void test("resting panes confirm a bad read without publishing a transient change", async () => {
+  const cases = [
+    { agent: "claude", screen: CLAUDE_EMPTY_PROMPT_SCREEN, question: CLAUDE_QUESTION_SCREEN },
+    { agent: "codex", screen: CODEX_EMPTY_PROMPT_SCREEN, question: CODEX_PROSE_QUESTION_SCREEN },
+    { agent: "muse", screen: readPromptFixture("muse-1.4.25-empty-plain.txt") },
+    { agent: "gemini", screen: readPromptFixture("agy-1.5.27-empty-plain.txt") },
+  ];
+  for (const fixture of cases) {
+    await withFakeClock(async (clock) => {
+      const harness = createQuestionHarness();
+      const browser = browserFeed(harness);
+      const { reader, source, consumer } = harness;
+      let sequence = 0;
+      const repaint = (overrides = {}) => source.emit(agentList([waitingAgent("idle", {
+        agent: fixture.agent, state_change_seq: ++sequence, interactive_ready: true, ...overrides,
+      })]));
+      const shown = () => lastAgentState(browser.messages, AGENT_ID);
+      const strict = () => consumer.getRoster({ completedOnly: true })[0]?.message;
+      try {
+        source.open(1);
+        reader.screens.set(PANE_ID, fixture.screen);
+        repaint();
+        await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+        assert.equal(shown()?.state, "waiting", fixture.agent);
+        reader.manual = true;
+        const frameCount = browser.messages.length;
+        for (const next of ["empty", "unrecognized"] as const) {
+          repaint();
+          reader.failOldest();
+          await clock.flush();
+          assert.equal(browser.messages.length, frameCount, fixture.agent);
+          assert.equal(strict()?.unknownReason, "screen-unreadable", fixture.agent);
+          assert.equal(consumer.current("machine-a", AGENT_ID)?.inputState, "unknown", fixture.agent);
+          assert.equal(consumer.inputStateForAgent("machine-a", AGENT_ID), "unknown", fixture.agent);
+          await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+          assert.equal(reader.pendingCount, 1, fixture.agent);
+          reader.settleOldest(next === "empty" ? fixture.screen : PLAIN_SHELL_SCREEN);
+          await clock.flush();
+          assert.equal(consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), false);
+          if (next === "empty") assert.equal(browser.messages.length, frameCount, fixture.agent);
+          else assert.equal(shown()?.unknownReason, "prompt-unrecognized", fixture.agent);
+        }
+        repaint();
+        reader.settleOldest(fixture.screen);
+        await clock.flush();
+        source.close("connection dropped");
+        source.open(2);
+        repaint();
+        assert.equal(shown()?.state, "waiting", fixture.agent);
+        assert.equal(strict()?.unknownReason, "screen-pending", fixture.agent);
+        reader.settleOldest(fixture.screen);
+        await clock.flush();
+        assert.equal(shown()?.state, "waiting", fixture.agent);
+        assert.equal(strict()?.state, "waiting", fixture.agent);
+        if (fixture.question !== undefined) {
+          repaint();
+          reader.settleOldest(PLAIN_SHELL_SCREEN);
+          await clock.flush();
+          assert.equal(shown()?.state, "waiting", fixture.agent);
+          repaint();
+          reader.settleOldest(fixture.question);
+          await clock.flush();
+          assert.equal(shown()?.state, "question", fixture.agent);
+        }
+        repaint({ agent_session: { ...rawAgent("a").agent_session, value: "another-session" } });
+        assert.equal(shown()?.unknownReason, "screen-pending", fixture.agent);
+      } finally {
+        browser.stop();
+        harness.close();
+      }
+    });
+  }
+});
 
 void test("an in-flight delivery shows a resting pane working to the browser while internal readers still see unknown, for every agent kind", async () => {
   const cases = [{ agent: "claude", status: "idle" }, { agent: "codex", status: "idle" },

@@ -1991,10 +1991,7 @@ async function composeStartedSidecar(
     promptSender: senderIdentity,
     sentImages,
     leases,
-    locator: { locate: (nodeId, sessionId) => {
-      const located = consumer.locateSession(nodeId, sessionId);
-      return located === undefined ? undefined : { paneId: located.paneId, occurrenceId: located.occurrenceId };
-    } },
+    locator: { locate: (nodeId, sessionId) => consumer.locateSession(nodeId, sessionId) },
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
     isReadyForPrompt: (nodeId) => consumer.rosterGenerationFor(nodeId) !== undefined
       && machineAuthority.controlReadiness(nodeId).acknowledgedFence !== undefined,
@@ -2002,6 +1999,7 @@ async function composeStartedSidecar(
     occurrenceLocator: consumer,
     inputStateFor: (nodeId, sessionId) => consumer.inputStateForSession(nodeId, sessionId),
     inputStateForAgent: (nodeId, agentId) => consumer.inputStateForAgent(nodeId, agentId),
+    inputUnconfirmedForAgent: (nodeId, agentId) => consumer.inputUnconfirmedForAgent(nodeId, agentId),
     port: hearingEffortKeys(config.daemon.nodeId, source, composedInputPort({
       config,
       uplink,

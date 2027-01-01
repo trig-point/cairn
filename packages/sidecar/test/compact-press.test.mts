@@ -10,6 +10,7 @@ import { handoffConfirmationLine } from "@cairn/contract/fleet";
 import { agentCompactDisposition, CompactPresses, ENDED_SHOWN_MILLISECONDS, type CompactPressOptions } from "../src/compact-press.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
+import { agentList, CLAUDE_EMPTY_PROMPT_SCREEN, createQuestionHarness, rawAgent, withFakeClock } from "./feed-question-harness.mts";
 
 const TARGET = { nodeId: "laptop", sessionId: "session-a" };
 const SENDER = { kind: "operator", via: "web" } as const;
@@ -47,7 +48,7 @@ async function storePath(context: test.TestContext): Promise<string> {
   return path;
 }
 
-function host(context: test.TestContext, path: string, world: Partial<World> = {}) {
+function host(context: test.TestContext, path: string, world: Partial<World> = {}, liveFeed?: Pick<CompactPressOptions["feed"], "getRoster" | "rosterTargets">) {
   const state: World = { agent: idleAgent(), terminalId: "terminal-1", handoff: ["confirmed"], compaction: ["compacted"],
     refuse: () => undefined, onSend: () => undefined, ...world };
   const identities = new SenderIdentityStore({ path, readDesignatedDirector: () => undefined });
@@ -63,6 +64,7 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
     feed: {
       getRoster: () => state.agent === undefined ? [] : [{ nodeId: TARGET.nodeId, message: state.agent }],
       rosterTargets: () => [{ occurrenceId: state.agent?.occurrenceId, terminalId: state.terminalId }],
+      ...(liveFeed === undefined ? {} : { getRoster: () => liveFeed.getRoster({ completedOnly: true }), rosterTargets: liveFeed.rosterTargets.bind(liveFeed) }),
       restateCompactPress: () => { if (presses.view(TARGET.nodeId, TARGET.sessionId)?.step === "ended") finish(); },
     },
     identities,
@@ -216,6 +218,26 @@ void test("an agent that is working, asking or running background work gets noth
     assert.deepEqual(press.commands(), []);
     assert.deepEqual(press.stored(), []);
   }
+});
+
+void test("Compact refuses while a confirmed idle pane is being reread", async (context) => {
+  const path = await storePath(context);
+  await withFakeClock(async clock => {
+    const { source, consumer, reader, close } = createQuestionHarness({ nodeId: TARGET.nodeId });
+    const press = host(context, path, {}, consumer);
+    const snapshot = rawAgent("a", { agent_status: "idle", state_change_seq: 1 });
+    try {
+      source.open(1);
+      reader.screens.set("pane-a", CLAUDE_EMPTY_PROMPT_SCREEN);
+      source.emit(agentList([snapshot]));
+      await clock.flush();
+      reader.unreadablePanes.add("pane-a");
+      source.emit(agentList([{ ...snapshot, state_change_seq: 2 }]));
+      await clock.flush();
+      assert.equal(press.presses.start("press-1", TARGET, SENDER, true), "Agent is busy");
+      assert.deepEqual(press.commands(), []);
+    } finally { close(); }
+  });
 });
 
 void test("a second press cancels before /compact is sent and is too late after", async (context) => {

@@ -25,7 +25,7 @@ import {
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { FeedConsumer } from "../src/feed/consumer.ts";
 import type { RawAgentSnapshot } from "../src/feed/index.ts";
-import { ScriptedFeedSource, agentList, rawAgent } from "./feed-question-harness.mts";
+import { CLAUDE_EMPTY_PROMPT_SCREEN, ScriptedFeedSource, agentList, createQuestionHarness, rawAgent, withFakeClock } from "./feed-question-harness.mts";
 
 const test = (name: string, body: TestFn) => runTest(name, {
   timeout: TEST_HANG_CEILING_MILLISECONDS,
@@ -607,6 +607,34 @@ void test("a prompt that first arrives after the reconnect with the old occurren
   fixture.drop();
   fixture.returnWith([rawAgent("a")]);
   fixture.assertDelivered([await fixture.clock.run(fixture.send("late"))], ["late"]);
+}));
+
+void test("an automated prompt cannot send to a reconnected pane before its idle read", () => withFakeClock(async (clock) => {
+  const { source, consumer, reader, close } = createQuestionHarness({ nodeId: LEASE_KEY.nodeId });
+  const registry = createRegistry();
+  const port = new FakePort();
+  const epoch = claimLease(registry, "owner-a");
+  const handler = createHandlerWithRegistry(registry, consumer, port, new FakeObserver(), {
+    occurrenceLocator: consumer,
+    inputUnconfirmedForAgent: (nodeId, agentId) => consumer.inputUnconfirmedForAgent(nodeId, agentId),
+  });
+  const snapshot = agentList([rawAgent("a", { agent_status: "idle" })]);
+  try {
+    reader.screens.set("pane-a", CLAUDE_EMPTY_PROMPT_SCREEN);
+    source.open(1);
+    source.emit(snapshot);
+    await clock.flush();
+    reader.manual = true;
+    source.close("link interrupted");
+    source.open(2);
+    source.emit(snapshot);
+    const occurrenceId = consumer.locateSession(LEASE_KEY.nodeId, LEASE_KEY.sessionId)?.occurrenceId;
+    assert.ok(occurrenceId);
+    const response = await handler.handleClientMessage(createPromptMessage({ epoch, occurrenceId }), "owner-a",
+      undefined, undefined, undefined, "automation");
+    assertErrorResponse(response, "operator-session-required");
+    assert.deepEqual(port.promptCalls, []);
+  } finally { close(); }
 }));
 
 void test("a prompt with a current occurrence waits out a control drop while the feed stays up", () => withReconnect(async (fixture) => {

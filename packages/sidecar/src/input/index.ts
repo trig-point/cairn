@@ -96,7 +96,7 @@ const OCCURRENCE_KICKOFF_CONFIRMATION_WINDOW_MS = 20_000;
 export const MAX_IN_FLIGHT_FRAMES_PER_SESSION = 64;
 
 export interface SessionLocator {
-  locate(nodeId: string, sessionId: string): { paneId: string; occurrenceId?: string } | undefined;
+  locate(nodeId: string, sessionId: string): { paneId: string; occurrenceId?: string; agentId?: string } | undefined;
 }
 
 export interface OccurrenceLocator {
@@ -510,6 +510,7 @@ export interface SessionInputHandlerOptions {
   readonly inputStateFor?: (nodeId: string, sessionId: string) => AgentStateMessage["state"] | undefined;
   /** The same, for an agent addressed by its occurrence before it has a session. */
   readonly inputStateForAgent?: (nodeId: string, agentId: string) => AgentStateMessage["state"] | undefined;
+  readonly inputUnconfirmedForAgent?: (nodeId: string, agentId: string) => boolean;
   readonly observer: PaneObserver;
   /**
    * The visible screen with its colours, read before a write that is not the operator's, and for the text in the
@@ -1075,6 +1076,7 @@ export class SessionInputHandler {
   readonly #port: DaemonInputPort;
   readonly #inputStateFor: SessionInputHandlerOptions["inputStateFor"];
   readonly #inputStateForAgent: SessionInputHandlerOptions["inputStateForAgent"];
+  readonly #inputUnconfirmedForAgent: SessionInputHandlerOptions["inputUnconfirmedForAgent"];
   readonly #observer: PaneObserver;
   readonly #readScreen: SessionInputHandlerOptions["readScreen"];
   readonly #occupiedLineReason: SessionInputHandlerOptions["occupiedLineReason"];
@@ -1106,6 +1108,7 @@ export class SessionInputHandler {
     this.#port = options.port;
     this.#inputStateFor = options.inputStateFor;
     this.#inputStateForAgent = options.inputStateForAgent;
+    this.#inputUnconfirmedForAgent = options.inputUnconfirmedForAgent;
     this.#observer = options.observer;
     this.#readScreen = options.readScreen;
     this.#occupiedLineReason = options.occupiedLineReason;
@@ -2660,6 +2663,10 @@ export class SessionInputHandler {
       return { kind: "operator-session-required" };
     }
     const readInputState = this.#inputStateReader(admission.nodeId, admission.sessionId, currentSession.agentId);
+    if (admission.origin !== "operator" && currentSession.agentId !== undefined
+      && this.#inputUnconfirmedForAgent?.(admission.nodeId, currentSession.agentId) === true) {
+      return { kind: "operator-session-required" };
+    }
     if (effort) {
       const state = readInputState?.();
       return state === "waiting" || state === "running" ? { kind: "ok" } : { kind: "operator-session-required" };

@@ -28,6 +28,7 @@ import { LeaseRegistry } from "../src/lease/index.ts";
 import { withTestDeadline } from "./helpers.mts";
 import {
   agentList,
+  CLAUDE_EMPTY_PROMPT_SCREEN,
   createQuestionHarness,
   lastAgentState,
   rawAgent,
@@ -1196,6 +1197,29 @@ void test("an answer is refused before any read or write while the feed shows an
     assert.equal(port.sendKeysCalls.length, 0, inputState);
   }
 });
+
+void test("an answer is stale while the feed is confirming a bad idle read", () => withFakeClock(async (clock) => {
+  const { source, consumer, reader, close } = createQuestionHarness({ nodeId: "node-1" });
+  const port = new FakePort(TEXT_PROMPT_FIXTURE);
+  const handler = new TestQuestionAnswerHandler({ reader: consumer, port, leases: answerLeases() });
+  const message = answerMessageFor(handler, TEXT_PROMPT_FIXTURE, { agentId: "terminal-a" });
+  const agent = rawAgent("a", { agent_status: "idle", agent_session: {
+    source: "herdr:claude", agent: "claude", kind: "id", value: ANSWER_SESSION_ID,
+  } });
+  try {
+    source.open(1);
+    reader.screens.set("pane-a", CLAUDE_EMPTY_PROMPT_SCREEN);
+    source.emit(agentList([agent]));
+    await clock.flush();
+    reader.unreadablePanes.add("pane-a");
+    source.emit(agentList([{ ...agent, state_change_seq: 1 }]));
+    await clock.flush();
+    assert.deepEqual(await handler.handleClientMessage(message),
+      errorResult("request-1", "question-stale", "The agent's input state is not a question read from its screen"));
+    assert.equal(port.readPaneCalls, 0);
+    assert.deepEqual([port.sendTextCalls, port.sendKeysCalls], [[], []]);
+  } finally { close(); }
+}));
 
 function confirmationCase(
   afterPrompt: (port: FakePort) => void,

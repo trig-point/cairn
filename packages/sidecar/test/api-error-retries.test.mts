@@ -16,7 +16,7 @@ import { LeaseRegistry } from "../src/lease/index.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { LaneFinishedNotices } from "../src/router/lane-finished-notices.ts";
 import type { NoticeReceipts, ReportOutcome } from "../src/router/report-prompts.ts";
-import { agentList, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
+import { agentList, CLAUDE_EMPTY_PROMPT_SCREEN, rawAgent, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader } from "./feed-question-harness.mts";
 import { TEST_HANG_CEILING_MILLISECONDS as timeout } from "./helpers.mts";
 
 const node = LOOPBACK_BIND_HOST;
@@ -27,13 +27,14 @@ const minutes = (count: number) => count * 60_000;
 type Port = Parameters<DaemonInputPort["submitPrompt"]>;
 const settle = async () => { for (let turn = 0; turn < 10; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-async function fixture(context: TestContext, { enabled = true, saved, parent = true, finished = false, storeNotices = false }:
-  { enabled?: boolean; saved?: string; parent?: boolean; finished?: boolean; storeNotices?: boolean } = {}) {
+async function fixture(context: TestContext, { enabled = true, saved, parent = true, finished = false, storeNotices = false, reader }:
+  { enabled?: boolean; saved?: string; parent?: boolean; finished?: boolean; storeNotices?: boolean; reader?: ScriptedPaneReader } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "api-error-retries-"));
   if (saved !== undefined) await writeFile(join(directory, "retries.json"), saved);
   const source = new ScriptedFeedSource(node);
   const manager = new ScriptedFeedSource(parentNode);
-  const feed = new FeedConsumer([source, manager], { heartbeatSilenceMs: timeout });
+  const feed = new FeedConsumer([source, manager], { heartbeatSilenceMs: timeout,
+    ...(reader === undefined ? {} : { question: { reader, observer: new RecordingQuestionObserver(), paneReadLines: 80 } }) });
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), undefined);
   source.open(1);
   manager.open(1);
@@ -147,6 +148,7 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     managerDisconnect: () => manager.close("test link interrupted"),
     managerReconnect: () => manager.open(2),
     disconnect: () => source.close("test link interrupted"),
+    reopen: () => source.open(2),
     gone() {
       source.open(2);
       source.emit(agentList([]));
@@ -231,6 +233,23 @@ void test("an agent that stopped on an API error goes on after a minute, over th
   await agent.ends("turn-2", { clean: true });
   await agent.pass(300);
   assert.equal(agent.typed.length, 1);
+});
+
+void test("an API error retry waits for the reconnected pane's input read", { timeout }, async context => {
+  const reader = new ScriptedPaneReader();
+  reader.screens.set("pane-a", CLAUDE_EMPTY_PROMPT_SCREEN);
+  const agent = await fixture(context, { reader });
+  await agent.ends("turn-1");
+  agent.disconnect();
+  reader.manual = true;
+  agent.reopen();
+  await agent.pass(1);
+  assert.equal(reader.pendingCount, 1);
+  assert.deepEqual(agent.typed, []);
+  reader.settleOldest();
+  await settle();
+  await agent.list();
+  assert.deepEqual(agent.typed, [{ after: 1, turnId: "turn-1" }]);
 });
 
 void test("broadcasts and replays confirmed continuation until a clean turn ends", { timeout }, async context => {
