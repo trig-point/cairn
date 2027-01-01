@@ -1894,6 +1894,10 @@ void test("a gateway machine's Gemini route refuses no caller that names none, a
     ["gateway", gateway, false, undefined],
     ["operator key route", { route: "configured", label: "gemini key" } as const, false, ownKey],
     ["unusable", unusable, false, refused],
+    ["unusable agy", { route: "unusable", reason: "agy-option-unsupported" } as const, false, {
+      code: "validation-failed", daemonCode: "gemini_route_unusable",
+      message: `The gemini launch route on machine ${SPAWN_NODE_ID} is unusable: Update Harborwall to use this agy version.`,
+    }],
     ["unusable resume", unusable, true, undefined],
   ] as const) {
     const harness = spawnHarness();

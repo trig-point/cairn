@@ -277,6 +277,8 @@ void test("a Gemini route's refusal key reads as its sentence", () => {
 
   assert.equal(view("kinds-unreadable")?.route.value, "Unusable: Gateway agent kinds are unreadable.");
   assert.equal(view("kinds-unreadable")?.refusal, "Gateway agent kinds are unreadable.");
+  assert.equal(view("agy-settings-unwritten")?.route.value, "Unusable: Harborwall could not write agy's gateway settings.");
+  assert.equal(view("agy-settings-unwritten")?.refusal, "Harborwall could not write agy's gateway settings.");
 });
 
 void test("a start with a ticket sends it in capitals in both message types, and refuses a wrong one before sending", async () => {
