@@ -19,7 +19,8 @@ import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the host hands in. Every source is read-only. */
 export type BoardPassReaders = Pick<BoardSources, "sessions" | "starts"> & Readonly<{ fleet: () => FleetReading; questions: () => BoardSources["questions"]; agents?: () => BoardSources["workersOf"] }>;
-export function stalledReader(readers: BoardPassReaders, access: TrackedWorkAccess, boardStartedAt: number, diagnostics: (message: unknown) => void) {
+export function stalledReader(readers: BoardPassReaders, access: TrackedWorkAccess | undefined, boardStartedAt: number, diagnostics: (message: unknown) => void) {
+  if (access === undefined) return undefined;
   return (store: TrackedWorkStore, input: PageInput, detail: SummaryDetail): Exclude<SummaryDetail["stalled"], undefined> => {
     const selected = input.items.find(({ item }) => item.itemId === detail.itemId);
     if (selected === undefined || detail.members === null) return null;

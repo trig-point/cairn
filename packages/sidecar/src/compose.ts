@@ -2745,7 +2745,7 @@ async function composeStartedSidecar(
         machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build, readDisks(),
           { nodeId: hostNodeId, webAddress: publicPageOrigin !== undefined }),
         diagnostics, fleet: readLanes,
-        board: { sessions: sessionTickets, fleet: readLanes }, stalled: trackedWork.access === undefined ? undefined : stalledReader(boardReaders, trackedWork.access, Date.now(), diagnostics),
+        board: { sessions: sessionTickets, fleet: readLanes }, stalled: stalledReader(boardReaders, trackedWork.access, Date.now(), diagnostics),
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
