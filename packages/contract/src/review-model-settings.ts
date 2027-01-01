@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { agentKindAcceptsEffort, GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS, GEMINI_MODEL_EFFORT_SUFFIX, geminiEffortsInModelName } from "./agent-effort.ts";
-import { SUPPORTED_AGENT_KINDS } from "./agent-kinds.ts";
+import { CLAUDE_MODEL_ALIASES, SUPPORTED_AGENT_KINDS } from "./agent-kinds.ts";
 import { deepseekReviewModelId, emberReviewModelId, glmReviewModelId, kimiReviewModelId, minimaxReviewModelId,
   museEmberReviewSeatId, museReviewSeatId, qwenReviewModelId, REVIEW_COMPANY_NAMES, type ReviewCompany, type ReviewPool } from "./review-panel.ts";
 
@@ -12,7 +12,7 @@ export const REVIEW_MODEL_SETTINGS_UNSET = "unset";
 const COMPANY_NAMES: readonly (readonly [RegExp, ReviewCompany])[] = [
   [/^(?:gpt|codex)-/u, "openai"], [/^claude-/u, "anthropic"], [/^gemini-/u, "google"], [/^glm-/u, "zhipu"],
   [/^deepseek-/u, "deepseek"], [/^kimi-/u, "moonshot"], [/^minimax-/u, "minimax"], [/^(?:ember|ergo)-/u, "ember"],
-  [/^qwen/u, "alibaba"], [/^muse-/u, "meta"], [/^grok-/u, "xai"], [/^mimo-/u, "xiaomi"],
+  [/^qwen/u, "alibaba"], [/^muse-/u, "meta"], [/^grok(?:-|$)/u, "xai"], [/^mimo-/u, "xiaomi"],
 ];
 
 export function modelName(model: string): string {
@@ -24,7 +24,11 @@ export function modelName(model: string): string {
 }
 
 export const plainName = (model: string) => modelName(model.trim().replace(/^.*\//u, "").replace(/-(?:fast|priority|flex)$/iu, ""));
-export const companyOf = (model: string) => COMPANY_NAMES.find(([pattern]) => pattern.test(plainName(model)))?.[1];
+export function companyOf(model: string): ReviewCompany | undefined {
+  const name = plainName(model);
+  if (CLAUDE_MODEL_ALIASES.some(alias => alias === name)) return "anthropic";
+  return COMPANY_NAMES.find(([pattern]) => pattern.test(name))?.[1];
+}
 
 export function reviewGatewayRoute(company: string): "model-gateway" | "yo" {
   if (!Object.hasOwn(REVIEW_COMPANY_NAMES, company)) throw new RangeError("Unknown review company");
@@ -75,7 +79,7 @@ const approachSeats: readonly SeatPin[] = [
   { provider: "gateway", model: qwenReviewModelId, effort: "default", id: "qwen3.8" },
 ];
 
-const providerCompanies: Readonly<Record<Exclude<ReviewModelProvider, "gateway">, ReviewCompany>> = {
+export const providerCompanies: Readonly<Record<Exclude<ReviewModelProvider, "gateway">, ReviewCompany>> = {
   codex: "openai", claude: "anthropic", gemini: "google", muse: "meta",
 };
 const providerPools = {

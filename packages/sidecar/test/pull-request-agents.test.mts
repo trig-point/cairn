@@ -53,12 +53,12 @@ function host(context: TestContext) {
   }
   const world = { roster: [] as AttributedAgentStateMessage[], off: [] as string[], github: open(), now: NOW + HOUR,
     last: [] as { key: string; nodeId: string; sessionId: string | null; open: boolean; lastSeenMs: number }[],
-    listed: (() => {}) as (node: string) => void, asked: [] as number[] };
+    listed: (() => {}) as (node: string) => void, asked: [] as number[], trackedReads: 0 };
   const fleet = (): FleetReading => ({ roster: world.roster.filter(({ nodeId }) => !world.off.includes(nodeId)), stamping: new Set([NODE, "m5"].filter((node) => !world.off.includes(node))),
     notReporting: new Map(world.off.map((node) => [node, { machine: node, reason: "offline" as const }])) });
   const build = () => new PullRequestAgents({ path: join(directory, "named"), hosted: true, fleet,
     feed: { getRoster: () => world.roster, onRosterComplete: (listener) => { world.listed = listener; return () => undefined; } },
-    tracked: () => ({ store: () => store }), sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
+    tracked: () => { world.trackedReads += 1; return { store: () => store }; }, sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
     lookUp: ({ number }) => { world.asked.push(number); return Promise.resolve(() => world.github); }, now: () => world.now, onError: assert.ifError });
   let agents = build();
   // The clock is past the start-up grace for every case but the one that restarts the host.
@@ -105,7 +105,7 @@ function host(context: TestContext) {
   /** What the next read of CAI-1's links stores. */
   const linked = (repository: string) => commit({ connectionId: "linear", externalId: "id-CAI-1" }, { role: "open-links" },
     { outcome: "read", snapshot: { links: [{ prRef: { connectionId: "github", externalId: `${repository}#1` } }] } });
-  return { stored, world, ask, read, name, restart, watch, emptyProject, stop, completed, renamed, linked, authors: (repository = REPOSITORY, number = 40) => agents.authorFamilies({ repository, number }) };
+  return { boardReader: () => agents.reader(), stored, world, ask, read, name, restart, watch, emptyProject, stop, completed, renamed, linked, authors: (repository = REPOSITORY, number = 40) => agents.authorFamilies({ repository, number }) };
 }
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {
@@ -441,4 +441,15 @@ void test("the board's reader finds an agent and a lane of a renamed repository"
   assert.equal((await ask(40, { action: "name", agent: "owner" }, undefined, OLD)).kind, "named");
   renamed();
   for (const repository of [NEW, OLD]) assert.deepEqual([stored(40, repository), stored(1, repository)], [["worker", "owner:named"], ["worker", "builder:CAI-1"]]);
+});
+
+void test("one board pass reads the ticket links once for multiple pull requests", context => {
+  const { world, boardReader } = host(context);
+  world.roster = [agent("builder", { ticket: "CAI-1" })];
+  const read = boardReader();
+  const beforeLinks = world.trackedReads;
+  assert.deepEqual(read({ repository: REPOSITORY, number: 1 }).agents, [{ name: "builder", node: NODE, ticket: "CAI-1" }]);
+  assert.deepEqual(read({ repository: REPOSITORY, number: 2 }).agents, [{ name: "builder", node: NODE, ticket: "CAI-1" }]);
+  assert.equal(world.trackedReads - beforeLinks, 1);
+  assert.deepEqual(world.asked, []);
 });

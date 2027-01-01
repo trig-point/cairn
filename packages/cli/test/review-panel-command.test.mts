@@ -1857,7 +1857,9 @@ void test("calibrate and ship refuse to start without a brief of the caller's ow
 void test("a round nobody works on starts no seat, and its request ID starts after an agent is named and keeps that first answer", posix, async context => {
   const fixture = await storedRunFixture(context);
   const answer = (state: "nobody" | "worker", agent?: string) => () => Promise.resolve({ kind: "answer" as const, repository: "owner/repo", number: 5,
-    state, agents: agent === undefined ? [] : [{ name: agent, node: "m1" }] });
+    state, agents: agent === undefined ? [] : [{ name: agent, node: "m1" }],
+    authorship: agent === "builder" ? { kind: "complete" as const, companies: ["openai", "xai"] as ("openai" | "xai")[] }
+      : { kind: "not-known" as const, reason: "No author companies were recorded" } });
   const printed: string[] = [];
   const ship = (askWhoWorks: ReturnType<typeof answer>) => runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "who-works-1",
     "--prompt-file", fixture.prompt, "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"],
@@ -1869,13 +1871,14 @@ void test("a round nobody works on starts no seat, and its request ID starts aft
   printed.length = 0;
   assert.equal(await ship(answer("worker", "builder")), 0);
   assert.equal(fixture.sent[0]?.arguments.pullRequestAgent?.agent, "builder");
+  assert.deepEqual(fixture.sent[0]?.arguments.pullRequestAgent?.authorship, { kind: "complete", companies: ["openai", "xai"] });
   const replay = async () => {
     const output: string[] = [];
     await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-works-1", "--repo", fixture.repo, "--base-remote", "fixture",
       "--include", "codex-gpt-6.2-sol", "--expected-head", fixture.head], line => output.push(line), { ...fixture.execution, askWhoWorks: answer("worker", "successor") });
-    return (JSON.parse(output[0]!) as PanelEnvelope).pullRequestAgent?.agent;
+    return (JSON.parse(output[0]!) as PanelEnvelope).pullRequestAgent;
   };
-  assert.equal(await replay(), "builder");
+  assert.partialDeepStrictEqual(await replay(), { agent: "builder", authorship: { kind: "complete", companies: ["openai", "xai"] } });
 });
 
 void test("a caller stopped while asking keeps no answer, and the same request ID asks again", posix, async context => {

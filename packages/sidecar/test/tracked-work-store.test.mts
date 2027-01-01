@@ -1986,3 +1986,25 @@ void test("CAI-7895: recentRequiredCheckRepositories returns repositories with a
   assert.deepEqual(store.recentRequiredCheckRepositories("2026-12-08T01:00:00.000Z"), ["trig-point/fresh-fail", "trig-point/fresh-read"]);
   store.close();
 });
+
+void test("pull request status chooses the newest confirmed read across its names", context => {
+  const store = openStore(scratch(context, () => store.close()));
+  const scope = { role: "pr-status" } as const;
+  const former = ref("owner/old#7", "github");
+  const present = ref("owner/new#7", "github-work");
+  const addresses = ["OWNER/OLD#7", "owner/new#7"];
+  assert.deepEqual(store.readPullRequestStatus(addresses), { outcome: "unread" });
+  const save = (subject: ExternalRef, state: "closed" | "open" | "merged") => {
+    const snapshot = { repositoryRef: ref("owner/new", subject.connectionId), state, draft: false, checks: "none", headOid: "a".repeat(40) } as const;
+    assert.equal(store.commitRefresh(begin(store, subject, scope), read(snapshot)).kind, "accepted");
+  };
+  const state = () => stored(store.readPullRequestStatus(addresses)).confirmed?.snapshot?.state;
+  save(former, "closed");
+  save(present, "open");
+  save(ref("owner/other#7", "github"), "merged");
+  assert.equal(state(), "open");
+  assert.equal(store.commitRefresh(begin(store, former, scope), failed).kind, "accepted");
+  assert.equal(state(), "open");
+  save(former, "merged");
+  assert.equal(state(), "merged");
+});
