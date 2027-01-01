@@ -245,7 +245,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Fresh setup defaults to this computer. Updates confirm saved answers. After local setup, cairn open requests a one-time sign-in code and opens the browser. Setup can print a five-minute permit to enroll the first device key. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved copy. Review panels check local admission for a prior request before refusing an unavailable round. Local gateway unpack holds the install lock through volume flush and stopped container staging.",
+      "details": "Fresh setup defaults to this computer. Updates confirm saved answers. After local setup, cairn open requests a one-time sign-in code and opens the browser. Setup can print a five-minute permit to enroll the first device key. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved copy. Admission saves selected seats and their source. New receipts replay before live seat checks. Local gateway unpack holds the install lock through volume flush and stopped container staging.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
