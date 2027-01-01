@@ -3196,12 +3196,6 @@
     "packages/cli/src/gateway-move-check-helpers.ts#withGatewayCheckHelpers": {
       "reason": "withGatewayCheckHelpers starts PowerShell inside and hands callers data only"
     },
-    "packages/cli/src/gateway-role-files.ts#applyGatewayRoleFiles": {
-      "reason": "applyGatewayRoleFiles starts PowerShell inside and hands callers data only"
-    },
-    "packages/cli/src/gateway-role-files.ts#undoGatewayRoleFiles": {
-      "reason": "undoGatewayRoleFiles starts PowerShell inside and hands callers data only"
-    },
     "packages/cli/src/install-host.ts#hostWriteOperations": {
       "reason": "hostWriteOperations starts PowerShell inside and hands callers data only"
     },
@@ -3560,10 +3554,6 @@
     "packages/cli/src/gateway-move-unpack.ts": {
       "count": 3,
       "reason": "createWindowsConfigWriteOperations in unpackFile; securePrivateDirectory in unpackFile; unpackFile in unpackGateway"
-    },
-    "packages/cli/src/gateway-role-files.ts": {
-      "count": 2,
-      "reason": "createWindowsConfigWriteOperations in applyGatewayRoleFiles; createWindowsConfigWriteOperations in undoGatewayRoleFiles"
     },
     "packages/cli/src/gateway-role-restart.ts": {
       "count": 17,

@@ -42,6 +42,7 @@ export type GatewayRoleMove = Readonly<z.infer<typeof roleMoveSchema>>;
 export const gatewayRolePlanSchema = z.strictObject({
   move: roleMoveSchema,
   savedPath: z.string().refine(isAbsolute),
+  rollback: z.enum(["restart-pending", "restarted"]).optional(),
   files: z.array(z.strictObject({
     path: z.string().refine(isAbsolute), before: z.string().nullable(), after: z.string().nullable(), mode: z.int().min(0).max(0o777),
   })).readonly(),
