@@ -69,6 +69,9 @@ const NEEDS_PASSWORD: Failure = { code: "validation-failed", message: "Needs the
 const NO_CHECK: Failure = { code: "not-found", message: "No check for this machine" };
 const OTHER_BUILD: Failure = { code: "validation-failed", message: "New build. Click Update again" };
 
+const canCheckReadiness = (run: UpdateRun): boolean => run.state !== "not-started"
+  && !(run.state === "exited" && run.exitCode !== 0) && !(run.state === "ended" && run.reportedBuild !== run.wantedBuild);
+
 export type MachineUpdates = ReturnType<typeof createMachineUpdates>;
 
 /** Updates one machine at a click, with the runner of the asks. Only a live operator starts, sees or reads an update. */
@@ -86,8 +89,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     if (!runEnded(run)) return result;
     const status = options.machineStatus(run.nodeId);
     if (status.status !== "feed-available") return { ...result, check: { state: "checking", reason: "Not connected" } };
-    if (run.state === "not-started" || (run.state === "exited" && run.exitCode !== 0)
-      || (run.state === "ended" && run.reportedBuild !== run.wantedBuild)) return result;
+    if (!canCheckReadiness(run)) return result;
     let wait = waits.get(run.nodeId);
     if (wait?.runId !== run.runId) {
       wait?.cancel();
