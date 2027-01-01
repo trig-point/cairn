@@ -315,7 +315,7 @@ export function panelProfile(options: PanelOptions, billing: Billing["requested"
   const paths = repo === undefined ? [] : trustedSeatPath(repo, process.env.PATH);
   const museRepo = options.seats.some(seat => seat.kind === "muse") ? repo : undefined;
   const seats = options.seats;
-  const roster = options.panelChoice?.panel === "quick" ? options.settings?.fastRoster ?? options.roster : options.roster;
+  const roster = options.roster;
   const profile = reviewPanelProfile({
     seatIds: seats.map(seat => seat.id), billing,
     ...(login.kind === "pool" && options.seats.some(usesClaude) && { claudeLogin: "pool" as const }),
@@ -468,7 +468,7 @@ function availableQuickSeats(ids: readonly string[], options: PanelOptions, bill
   const seats = settings?.fastRoster === undefined ? quickPanelSeats(ids, options.roster)
     : quickPanelSeats(settings.fastSeatIds, settings.fastRoster);
   if (typeof seats === "string") return seats;
-  const { unavailable } = panelReadiness({ ...options, seats }, billing, routes, config);
+  const { unavailable } = panelReadiness({ ...options, seats, roster: settings?.fastRoster ?? options.roster }, billing, routes, config);
   for (const [id, reason] of unavailable) if (reason !== undefined) return `quick reviewer ${id}: ${reason}`;
   return seats;
 }
@@ -504,7 +504,8 @@ async function pickPanel(options: PanelOptions, commits: Commits, { billing, rou
     const scope = options.pr === undefined ? undefined : { pr: options.pr, mergeBase };
     const answer = await readRiskAnswer({ repo: repository, commit: head, base: options.targetBranch, baseCommit: base, ...scope }, signal, execution.askRisk, execution.riskLimit);
     if (scope !== undefined && answer.state !== "calculating" && answer.pr !== scope.pr) return fullPanel("the risk level was read for another pull request");
-    const picked = decidePanel(answer, mergeBase, ids => availableQuickSeats(ids, options, billing, routes, config));
+    const fast = options.settings?.fastRoster === undefined ? undefined : options.settings.fastSeatIds;
+    const picked = decidePanel(fast === undefined ? answer : { ...answer, quickSeats: [...fast] }, mergeBase, ids => availableQuickSeats(ids, options, billing, routes, config));
     if (picked.panel === "full") return picked;
     if (picked.panel === "quick") return await stillClean(options, head) ? picked : fullPanel("the checkout changed while asking for risk", picked.said);
     const { scoreVersion, rulesVersion } = picked.said;
@@ -631,7 +632,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   let commits = execution.commits;
   // The patch check and the run must measure with the same tools and rules.
   const enabled = execution.calibration === undefined;
-  const setupRoster = enabledReviewSeats(options.roster);
+  const setupRoster = enabledReviewSeats(options.settings?.roster ?? options.roster);
   const reviewerSetup = { setUp: reviewersSetUp(setupRoster, config, options.codexCommand), setUpAt };
   // Decided once, so a seat never set up here neither refuses the patch for the round nor raises its bar.
   const notSetUp = new Map(round.seats.map(seat => [seat.id, seatNotSetUp(seat, login, round.codexCommand)]));
@@ -806,7 +807,7 @@ async function planAutomatic(options: PanelOptions, admission: ReviewAdmission, 
     picked = saved;
   }
   const round: PanelOptions = { ...options, ...(picked.said && { panelChoice: { panel: picked.panel, ...picked.said } }),
-    ...(picked.panel === "quick" && { seats: picked.seats, aloneSeats: [] }) };
+    ...(picked.panel === "quick" && { seats: picked.seats, aloneSeats: [], roster: options.settings?.fastRoster ?? options.roster }) };
   const roundCommits = picked.panel === "full" && options.expectedHead === undefined ? await requestedCommits(options) : commits;
   const auto: AutomaticRun = { fingerprint: fingerprint.startsWith(callerFingerprintPrefix)
     ? callerFingerprint(options, prompt, options.expectedHead ?? roundCommits.head) : fingerprint, commits: roundCommits, worker, recordRisk: picked.recordRisk === true,

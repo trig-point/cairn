@@ -1,4 +1,4 @@
-import { defaultReviewModelSettings, REVIEW_MODEL_SETTINGS_UNSET, type ReviewModelSettingsAnswer } from "@cairn/contract";
+import { defaultReviewModelSettings, reviewSeatIdentity, REVIEW_MODEL_SETTINGS_UNSET, type ReviewModelSettingsAnswer } from "@cairn/contract";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import assert from "node:assert/strict";
 import { glmReviewModelId, qwenReviewModelId } from "@cairn/contract/review-panel";
@@ -2853,8 +2853,9 @@ void test("saved review settings choose enabled reviewers once and replay withou
   assert.equal(readSettings.mock.callCount(), 1);
   assert.deepEqual(await run("configured-review"), first);
   assert.equal(readSettings.mock.callCount(), 1);
-  assert.deepEqual(await run("excluded-review", "--include", full[1].model), { code: 2, output: [] });
-  assert.match(fixture.errors.join(""), /claude-sonnet-5-6.*off/u);
+  const disabled = reviewSeatIdentity("review", full[1].provider, full[1].model, full[1].effort).id;
+  assert.deepEqual(await run("excluded-review", "--include", disabled), { code: 2, output: [] });
+  assert.ok(fixture.errors.join("").includes(`Review seat ${disabled} is off`));
   assert.deepEqual(await run("derived-review", "--include", written.seats[0]!.seatId).then(({ code }) => code), 0);
 });
 
