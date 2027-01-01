@@ -1,7 +1,8 @@
 import { waitingOnRun } from "@cairn/contract";
+import { WAITING_FOR_BATCH_WORD } from "@cairn/contract/tracked-work";
 
 import { formatQuietAge } from "../../shared/chromeFormat.ts";
-import { statusWord, type StatusTone, type StatusWord, type StatusWordRow } from "../../shared/fleet/statusWord.ts";
+import { isInReview, statusWord, type StatusTone, type StatusWord, type StatusWordRow } from "../../shared/fleet/statusWord.ts";
 import type { AgentRow } from "./types.ts";
 import { needsHumanInputUnknown } from "../../shared/fleet/model.ts";
 
@@ -51,7 +52,7 @@ export function ownWord(row: StatusWordRow): AgentWord {
   if (read.word === "working") return { word: "working", tone: "ok", title: "working: a turn is running" };
   if (read.word === "background") return { word: "working", tone: "ok", title: "working: its own background task is running" };
   // A pull request is a lane's work; the orchestrator itself is at rest.
-  if (read.word === "in PR") return { word: "idle", tone: "ink-2", title: "idle" };
+  if (isInReview(row)) return { word: "idle", tone: "ink-2", title: "idle" };
   return read;
 }
 
@@ -68,6 +69,7 @@ const countOrder = ["question", "blocked", "stale", "live", "idle", "in PR", "st
 
 function countedWord(lane: AgentRow): string {
   const word = railWord(lane).word;
+  if (word === WAITING_FOR_BATCH_WORD) return "in PR";
   // A run goes on by itself, so a lane waiting on one is live.
   return word === "working" || word === "background" || word === WAITING_ON_RUN_WORD ? "live" : word;
 }
@@ -82,22 +84,24 @@ export function asksAbove(row: AgentRow): boolean {
   return stays(row) && (row.feed !== "live" || row.assignment !== "unknown" || needsHumanInputUnknown(row));
 }
 
-/** One count for each word among the rows, in the line's order. A count that stays takes its row's colour. */
+/** Counts each state and the batch-wait subtotal. A count that stays takes its row's colour. */
 function counted(rows: readonly AgentRow[], keyPrefix = ""): Array<LinePart & { readonly stays: boolean }> {
   const place = (word: string): number => (countOrder.includes(word) ? countOrder.indexOf(word) : countOrder.length);
-  return [...new Set(rows.map(countedWord))].sort((left, right) => place(left) - place(right)).map((word) => {
+  return [...new Set(rows.map(countedWord))].sort((left, right) => place(left) - place(right)).flatMap((word) => {
     const same = rows.filter((row) => countedWord(row) === word);
     const held = same.filter(stays);
     const tone = (held.find(needsHumanInputUnknown) ?? held[0]);
-    return {
+    const part = {
       key: `${keyPrefix}${word}`, text: `${String(same.length)} ${word}`, stays: held.length > 0,
       ...(tone === undefined ? {} : { tone: railWord(tone).tone }),
     };
+    const waiting = word === "in PR" ? same.filter((row) => railWord(row).word === WAITING_FOR_BATCH_WORD).length : 0;
+    return waiting === 0 ? [part] : [part, { key: `${keyPrefix}${WAITING_FOR_BATCH_WORD}`, text: `${String(waiting)} ${WAITING_FOR_BATCH_WORD}`, stays: false }];
   });
 }
 
 /**
- * The second line of a card with lanes. Each lane counts once, by the word its own row shows.
+ * The second line of a card counts each lane, with a subtotal for batch waits.
  * Ahead of "N lanes:" stands what does not speak of the lanes: `marks`, the orchestrators below
  * that ask, and `stuck`. Cut order: "N lanes:" first, then the counts from the end.
  */

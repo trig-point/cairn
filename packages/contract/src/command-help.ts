@@ -38,6 +38,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["lane direct register", ["Registers an agent already running in a Herdr pane so Cairn can follow it.", "fleet-grouping.md#start-or-register-an-agent-during-an-outage", ["anyone on this machine"], "any"]],
   ["agent report", ["Agent hooks attempt to pass a status report to the local relay.", "architecture.md", ["anyone on this machine"], "any", { kind: "internal" }]],
   ["agent command", ["Sends a running agent the command that reconnects its tools, and reports the outcome.", "features.md#typing-to-an-agent", ["director", "orchestrator"], "any", { kind: "restriction", text: "An orchestrator commands its agents. The named director commands directed crews." }]],
+  ["agent list", ["Lists the agents visible to your role across your machines.", "agent-messages.md#listing-agents", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "The named director sees the fleet, an orchestrator sees its lanes and other orchestrators as summaries, and a lane sees itself." }]],
   ["agent inbox read", ["Reads a page of your agent inbox.", "agent-messages.md", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "An agent can use only its own inbox from its machine." }]],
   ["agent inbox ack", ["Acknowledges inbox entries by ID.", "agent-messages.md", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "An agent can use only its own inbox from its machine." }]],
   ["agent send", ["Sends a message to another agent and reports its delivery status.", "agent-messages.md", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "A lane writes up its chain; an orchestrator writes to its agents, other orchestrators or the director. The named director writes to any other agent; repeat an ID from the same pane and machine." }]],
@@ -181,7 +182,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
 /** Commands that take flags only, so a word behind one is not part of any command. */
 export const CAIRN_COMMANDS_WITHOUT_OPERANDS: ReadonlySet<string> = new Set([
   "usage", "paths", "uninstall", "install", "lane recent", "lane templates",
-  "lane canary", "lane parent", "agent report", "agent inbox", "agent inbox read", "director read", "director status", "ruling list",
+  "lane canary", "lane parent", "agent report", "agent list", "agent inbox", "agent inbox read", "director read", "director status", "ruling list",
   "ruling add", "ruling clear", "ruling retire", "ruling scope", "ruling import", "decision list",
   "knowledge reads", "tracked-work list", "tracked-work review-tokens", "tracked-work clear-merge-observations", "corpus init", "mcp prepare",
   "mcp reset", "mcp install", "setup", "setup install", "setup connect", "setup agents",

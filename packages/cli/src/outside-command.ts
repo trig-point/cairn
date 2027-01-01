@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { resolveSetupLockPath } from "@cairn/contract/install-config";
 import { ConfigPublicationError, nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { createWindowsConfigWriteOperations, withServiceCommandPolicy } from "@cairn/host-service";
+import type { DockerArgumentPrivacy } from "./model-gateway-runtime.ts";
 import { redactCommandText } from "./command-redaction.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { installHome, receiptSite, recordInstallWrite, recordNewFolders, type ReceiptSite } from "./install-receipt-writes.ts";
@@ -144,6 +145,7 @@ export type OutsideCommandRequest = Readonly<{
   limitMs?: number | undefined;
   log?: "failure" | undefined;
   identity?: readonly string[] | undefined;
+  privateArguments?: DockerArgumentPrivacy | undefined;
 }>;
 type OutsideCommandReading = Readonly<{ exitCode: number | null; stderr: string; errorCode?: string }>;
 type CommandOperation<Value> = (signal: AbortSignal, record: (reading: OutsideCommandReading) => void, clock: ToolClock) => Promise<Value>;
@@ -173,12 +175,13 @@ async function runAttempts<Value>(request: OutsideCommandRequest, operation: Com
   }
 }
 
-function commandRedactor(argumentsList: readonly string[]): (text: string) => string {
+export function commandRedactor(argumentsList: readonly string[], privacy?: DockerArgumentPrivacy): (text: string) => string {
   const secrets = new Map<string, string>();
   const cover = (secret: string | undefined) => { if (secret !== undefined && secret !== "") secrets.set(secret, "[redacted]"); };
-  for (const [index, argument] of argumentsList.entries()) {
+  const publicArguments = argumentsList.map((argument, index) => privacy?.positions.includes(index) ? "" : argument);
+  for (const [index, argument] of publicArguments.entries()) {
     // An `--env` value is covered whatever its name. Scripts follow `-e` too, so there only a plain name and "=" counts.
-    const flag = argumentsList[index - 1];
+    const flag = publicArguments[index - 1];
     const given = argument.startsWith("--env=") ? argument.slice(6)
       : flag === "--env" || flag === "-e" && /^[A-Za-z_]\w*=/u.test(argument) ? argument : "";
     const at = given.indexOf("=");
@@ -188,12 +191,20 @@ function commandRedactor(argumentsList: readonly string[]): (text: string) => st
       // A shorter value alone would also blank ordinary numbers and words in the line.
       if (value.length >= 4) cover(value);
     }
-    if (/^--?[\w-]*(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*$/iu.test(argument)) cover(argumentsList[index + 1]);
+    if (/^--?[\w-]*(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*$/iu.test(argument)) cover(publicArguments[index + 1]);
     cover(argument.match(/(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*[=:](.+)$/iu)?.[1]);
+  }
+  for (const index of privacy?.output ?? []) {
+    const argument = argumentsList[index];
+    cover(argument);
+    cover(argumentsList[index - 1] === "--env" ? argument?.slice(argument.indexOf("=") + 1) : undefined);
   }
   // Longest first, or a short value cuts a longer one and leaves its rest.
   const ordered = [...secrets].sort(([left], [right]) => right.length - left.length);
+  const pattern = !privacy?.output.length || ordered.length === 0 ? undefined
+    : new RegExp(ordered.map(([value]) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|"), "gu");
   return (text) => {
+    if (pattern !== undefined) return redactCommandText(text.replace(pattern, value => secrets.get(value)!));
     let safe = text;
     for (const [secret, shown] of ordered) safe = safe.replaceAll(secret, () => shown);
     return redactCommandText(safe);
@@ -201,8 +212,8 @@ function commandRedactor(argumentsList: readonly string[]): (text: string) => st
 }
 
 function commandLogLine(request: OutsideCommandRequest, reading: OutsideCommandReading, tool: string, elapsedMs: number,
-  limitMs: number | null, step: StepDeadline | undefined, redact: (text: string) => string): string {
-  return JSON.stringify({ tool, arguments: request.arguments.map(redact), ...(request.identity === undefined ? {} : { operation: request.identity.map(redact) }), elapsedMs,
+  limitMs: number | null, step: StepDeadline | undefined, redact: (text: string) => string, args: readonly string[]): string {
+  return JSON.stringify({ tool, arguments: args, ...(request.identity === undefined ? {} : { operation: request.identity.map(redact) }), elapsedMs,
     limit: step?.signal.aborted ? { kind: "step", milliseconds: step.milliseconds }
       : { kind: request.kind === "local" ? "local" : "step", milliseconds: limitMs }, exitCode: reading.exitCode,
     stderrTail: request.stderr === "bytes" ? "" : redact(reading.stderr).slice(-4096),
@@ -219,11 +230,11 @@ function commandFailureReason(tool: string, caller: AbortSignal, step: StepDeadl
 }
 
 async function recordCommandReading(context: CommandContext, scope: CommandScope | undefined, log: CommandLog | undefined,
-  request: OutsideCommandRequest, tool: string, elapsedMs: number, limitMs: number | null, reading: OutsideCommandReading, redact: (text: string) => string): Promise<string | undefined> {
+  request: OutsideCommandRequest, tool: string, elapsedMs: number, limitMs: number | null, reading: OutsideCommandReading, redact: (text: string) => string, args: readonly string[]): Promise<string | undefined> {
   if (log === undefined) return undefined;
   // Quiet checks (such as Windows file-privacy reads) only open a log when they fail.
   if (request.log === "failure" && reading.exitCode === 0 && reading.stderr === "" && reading.errorCode === undefined) return undefined;
-  (context.commandLog ?? setupCommandLog)(commandLogLine(request, reading, tool, elapsedMs, limitMs, scope?.step, redact));
+  (context.commandLog ?? setupCommandLog)(commandLogLine(request, reading, tool, elapsedMs, limitMs, scope?.step, redact, args));
   if (context.platform === "win32") return undefined;
   const note = await publishLog(context, log);
   if (note !== undefined && (reading.exitCode === 0 || log.failure instanceof ConfigPublicationError)) reportNote(scope!, note);
@@ -236,6 +247,17 @@ function failureIdentity(request: OutsideCommandRequest, identity: string, signa
 
 function markReachedLimit(failure: OutsideCommandFailure, limit: AbortSignal): void {
   if (limit.aborted) failure.limitReached = true;
+}
+
+function commandDisplay(request: OutsideCommandRequest) {
+  const mask = request.privateArguments?.positions ?? [];
+  // Only free-form diagnostics use the private values as matches.
+  const redact = commandRedactor(request.arguments, { positions: mask, output: [] });
+  const args = request.arguments.map((argument, index) => mask.includes(index) ? "[redacted]" : redact(argument));
+  const redactOutput = commandRedactor(request.arguments, request.privateArguments);
+  return { args, redactOutput, tool: redact(request.tool),
+    identity: (request.identity?.length ? request.identity.map(redactOutput) : args).join(" "),
+    safeCause: (cause: unknown) => mask.length === 0 ? cause : new Error(redactOutput(cause instanceof Error ? cause.message : String(cause))) };
 }
 
 export async function runOutsideCommand<Value>(context: CommandContext, request: OutsideCommandRequest,
@@ -260,9 +282,7 @@ export async function runOutsideCommand<Value>(context: CommandContext, request:
   // Cleanup after cancellation must not relabel the cause as a local hang.
   signal.addEventListener("abort", clearLimit, { once: true });
   if (signal.aborted) clearLimit();
-  const redact = commandRedactor(request.arguments);
-  const tool = redact(request.tool);
-  const identity = (request.identity?.length ? request.identity : request.arguments).map(redact).join(" ");
+  const { args, redactOutput, tool, identity, safeCause } = commandDisplay(request);
   const active = { tool, identity, started, now, limitMs: scope?.step?.milliseconds ?? null };
   if (log !== undefined) log.active = active;
   let value: Value | undefined;
@@ -274,7 +294,7 @@ export async function runOutsideCommand<Value>(context: CommandContext, request:
     value = await runAttempts(request, operation, signal, clock, now, async (reading, elapsedMs) => {
         if (timer !== undefined) clock.clear(timer);
         outcome.exitCode = reading.exitCode;
-        logNote = await recordCommandReading(context, scope, log, request, tool, elapsedMs, limitMs, reading, redact);
+        logNote = await recordCommandReading(context, scope, log, request, tool, elapsedMs, limitMs, reading, redactOutput, args);
     });
     signal.throwIfAborted();
   } catch (error) { failed = true; cause = error; }
@@ -284,7 +304,7 @@ export async function runOutsideCommand<Value>(context: CommandContext, request:
     // On Windows, the scope end publishes these lines; publishing here would wait on the queue this request still holds.
     const note = log === undefined || context.platform === "win32" ? undefined : await publishLog(context, log);
     const reason = commandFailureReason(tool, context.signal, scope?.step, controller.signal, limitMs, elapsed, outcome.exitCode);
-    const failure = new OutsideCommandFailure(`${reason}${failureIdentity(request, identity, signal)}`, log === undefined ? undefined : log.path ?? "unavailable", cause, note);
+    const failure = new OutsideCommandFailure(`${reason}${failureIdentity(request, identity, signal)}`, log === undefined ? undefined : log.path ?? "unavailable", safeCause(cause), note);
     markReachedLimit(failure, controller.signal);
     throw failure;
   }

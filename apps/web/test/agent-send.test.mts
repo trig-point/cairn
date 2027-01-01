@@ -287,6 +287,7 @@ void test("sendPromptForAgent passes delivery only when working and proven, and 
   assert.equal(sendPromptForAgent(workingCodex, "live", leaseState, transport, "started working", undefined, undefined, "win32"), true);
   assert.equal(sendPromptForAgent(workingCodex, "live", leaseState, transport, "linux", undefined, "now", "linux"), true);
   assert.equal(sendPromptForAgent(workingCodex, "live", leaseState, transport, "photo", [{ data: "a" }], "now", "win32"), true);
+  assert.equal(sendPromptForAgent(workingCodex, "live", leaseState, transport, "photo", [{ data: "a" }], "now", "darwin"), true);
 
   assert.deepEqual(sent, [
     { prompt: "hi", attachments: undefined, delivery: "queue" },
@@ -295,6 +296,7 @@ void test("sendPromptForAgent passes delivery only when working and proven, and 
     { prompt: "now idle", attachments: undefined, delivery: undefined },
     { prompt: "started working", attachments: undefined, delivery: undefined },
     { prompt: "linux", attachments: undefined, delivery: undefined },
+    { prompt: "photo", attachments: [{ data: "a" }], delivery: "now" },
     { prompt: "photo", attachments: [{ data: "a" }], delivery: undefined },
   ]);
 });

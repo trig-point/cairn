@@ -39,9 +39,11 @@ function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Pr
   const asked: string[] = [];
   const signals: (AbortSignal | undefined)[] = [];
   const received: string[] = [];
+  const hidden: string[] = [];
   let helperId: string | undefined;
   const adapter: ModelGatewayDockerAdapter = {
-    run: async (argumentsList) => {
+    run: async (argumentsList, _mode, _signal, privacy) => {
+      if (privacy !== undefined) hidden.push(...privacy.output.map(index => argumentsList[index]!));
       const line = argumentsList.join(" ");
       asked.push(line);
       const found = answers.find(([pattern]) => pattern.test(line))?.[1];
@@ -74,7 +76,7 @@ function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Pr
     },
     hostPath: (path) => Promise.resolve(path),
   };
-  return { adapter, asked, signals, received };
+  return { adapter, asked, signals, received, hidden };
 }
 
 const df = (free: number): Answer => ({ stdout: `Filesystem 1024-blocks Used Available Capacity Mounted\noverlay 100 1 ${free} 1% /` });
@@ -392,7 +394,7 @@ void test("images reach the new machine", async (t) => {
   const prepare = async (from: GatewayMoveSource, answers: Parameters<typeof docker>[0]) => {
     const fake = docker(answers);
     const result = await prepareImages({ source: from, adapter: fake.adapter, readImage: async (imageId) => (await exportImage(fake.adapter, imageId)).output, clock: steppedClock() });
-    return { ...result, asked: fake.asked, received: fake.received };
+    return { ...result, asked: fake.asked, received: fake.received, hidden: fake.hidden };
   };
   const loaded: Parameters<typeof docker>[0][number] = [/^image inspect/u, { stdout: HAND_BUILT }];
   await t.test("a pin is pulled by digest and tagged", async () => {
@@ -487,7 +489,9 @@ void test("images reach the new machine", async (t) => {
     }
   });
   await t.test("a hand-built image is sent and started without a network", async () => {
-    const result = await prepare(source(2455), [loaded, [/^container inspect/u, { stdout: "true" }], [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]]);
+    const result = await prepare(source(2455, { environment: new PrivateEnvironment(new Map([["OWNER", SECRET]])), entrypoint: "private-entrypoint", command: ["private-command"] }),
+      [loaded, [/^container inspect/u, { stdout: "true" }], [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]]);
+    assert.deepEqual(result.hidden, [`OWNER=${SECRET}`, "private-entrypoint", "private-command"]);
     assert.deepEqual([codes(result), [...result.images]], [[], [[IMAGE, HAND_BUILT]]]);
     assert.ok(result.asked.some((line) => /^run --detach .*--network none --log-driver none /u.test(line)));
     assert.deepEqual(result.received, ["tar"]);

@@ -442,6 +442,53 @@ export type DirectorInboxResultMessage = {
   });
 };
 
+export type FleetAgentsRequestMessage = {
+  type: "fleet-agents-request";
+  requestId: string;
+  paneId: string;
+};
+
+export type FleetAgentsResultMessage = {
+  type: "fleet-agents-result";
+  requestId: string;
+  result: ({
+    kind: "fleet";
+    agents: Array<({
+      detail: "full";
+      machine: string;
+      name: string;
+      role: "director" | "orchestrator" | "lane" | "unknown";
+      parent: ({
+        kind: "named";
+        name: string;
+      } | {
+        kind: "none";
+      } | {
+        kind: "unknown";
+      });
+      state: "working" | "background" | "idle" | "in PR" | "waiting for batch" | "waiting on run" | "question" | "blocked" | "starting" | "running" | "checking the screen" | "input unknown, screen not read" | "input unknown" | "activity unknown" | null;
+      stateSeconds: number | null;
+      ticket: string | null;
+      unread: number | null;
+      model: string | null;
+      provider: string | null;
+    } | {
+      detail: "summary";
+      machine: string;
+      name: string;
+      state: "working" | "background" | "idle" | "in PR" | "waiting for batch" | "waiting on run" | "question" | "blocked" | "starting" | "running" | "checking the screen" | "input unknown, screen not read" | "input unknown" | "activity unknown" | null;
+      laneCount: number | null;
+      laneMachines: Array<string> | null;
+    })>;
+    disconnected: Array<string> | null;
+    unknownMachines: Array<string> | null;
+    unplaced: number | null;
+  } | {
+    kind: "error";
+    detail: string;
+  });
+};
+
 export type AgentInboxRequestMessage = {
   type: "agent.inbox.request";
   requestId: string;
@@ -3812,6 +3859,7 @@ export type AgentStateMessage = {
   questionNeedsOpen?: boolean | undefined;
   occurrenceId: string;
   reviewPullRequest?: number | undefined;
+  reviewQueueWaiting?: true | undefined;
   ticketFinished?: boolean | undefined;
   oneShot?: boolean | undefined;
   changedAt?: string | undefined;
@@ -4858,6 +4906,7 @@ export type ClientMessage =
   | DirectorCrewRequestMessage
   | RepositoryRenameRequestMessage
   | DirectorInboxRequestMessage
+  | FleetAgentsRequestMessage
   | AgentInboxRequestMessage
   | WorkflowChangeRequestMessage
   | DesignDecisionRequestMessage
@@ -4961,6 +5010,7 @@ export type ServerMessage =
   | DirectorCrewResultMessage
   | RepositoryRenameResultMessage
   | DirectorInboxResultMessage
+  | FleetAgentsResultMessage
   | AgentInboxResultMessage
   | WorkflowChangeResultMessage
   | ReceiptCheckResultMessage

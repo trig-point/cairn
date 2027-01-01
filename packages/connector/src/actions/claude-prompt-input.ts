@@ -408,7 +408,7 @@ export function promptStandsInLine(
   screen: string,
   promptText: string,
   imagePrompt?: ClaudeImagePrompt,
-  options?: { allowScrolledSuffix?: boolean; pathImage?: boolean },
+  options?: { allowScrolledSuffix?: boolean; pathImage?: boolean; allowCodexPartialPaste?: boolean },
 ): PromptLineState {
   if (kind === "gemini") {
     const agy = parseAgyScreen(screen);
@@ -418,16 +418,16 @@ export function promptStandsInLine(
   const reading = readDeliveryScreen(kind, screen);
   if (reading.state === "empty") return "empty";
   if (reading.state !== "draft") return "unclear";
-  const held = comparePromptDraft(kind, reading.rows, promptText, imagePrompt, options?.pathImage === true);
+  const held = comparePromptDraft(kind, reading.rows, promptText, imagePrompt, options?.pathImage === true, options?.allowCodexPartialPaste);
   return held ? "held" : "unclear";
 }
 
 function comparePromptDraft(kind: "claude" | "codex", rows: readonly string[], promptText: string,
-  imagePrompt: ClaudeImagePrompt | undefined, pathImage: boolean): boolean {
+  imagePrompt: ClaudeImagePrompt | undefined, pathImage: boolean, allowCodexPartialPaste?: boolean): boolean {
   if (kind === "claude" && imagePrompt !== undefined) return claudeImageDraftHeld(rows, promptText, imagePrompt);
   const safe = stripControlsForPaste(promptText);
   if (kind === "codex" && pathImage) {
-    return matchesWrappedPrompt(rows, safe) || rows.join("").trim() === codexPasteMarker(safe);
+    return matchesWrappedPrompt(rows, safe) || codexPasteMatches(rows, safe, allowCodexPartialPaste, true);
   }
   const compactExpected = withoutWhitespace(safe);
   if (compactExpected.length === 0) return false;
@@ -435,7 +435,22 @@ function comparePromptDraft(kind: "claude" | "codex", rows: readonly string[], p
   const actualWords = normalizePromptWords(joined);
   const expectedWords = normalizePromptWords(safe);
   if (actualWords === expectedWords || withoutWhitespace(joined) === compactExpected) return true;
-  return kind === "codex" ? actualWords === codexPasteMarker(safe) : matchesClaudePaste(joined.trim(), safe);
+  return kind === "codex" ? codexPasteMatches(rows, safe, allowCodexPartialPaste) : matchesClaudePaste(joined.trim(), safe);
+}
+
+function codexPasteMatches(rows: readonly string[], expected: string, allowPartial?: boolean, pathImage = false): boolean {
+  const visible = pathImage ? rows.join("").trim() : normalizePromptWords(rows.join("\n"));
+  if (visible === codexPasteMarker(expected)) return true;
+  if (allowPartial !== true) return false;
+  const partial = /^\[Pasted Content (\d+) chars\]/u.exec(rows[0] ?? "");
+  if (partial === null) return false;
+  const characters = [...expected];
+  const count = Number(partial[1]);
+  const suffix = characters.slice(count).join("");
+  if (count <= 0 || count >= characters.length || suffix.trim() === "") return false;
+  const visibleSuffix = [rows[0]!.slice(partial[0].length), ...rows.slice(1)];
+  return pathImage ? matchesWrappedPrompt(visibleSuffix, suffix)
+    : withoutWhitespace(visibleSuffix.join("\n")) === withoutWhitespace(suffix);
 }
 
 function matchesClaudePaste(trimmed: string, safe: string): boolean {

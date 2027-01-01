@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   fleetParentRefFromWire,
   fleetParentRefKey,
+  fleetParentRefToWire,
   herdrAgentKindFor,
   herdrSessionSourceFor,
   parseServerMessage,
@@ -138,6 +139,7 @@ export type FeedDiagnostic =
   | Readonly<{ kind: "waiting-from-herdr"; nodeId: string; agentId: string; agentKind: SupportedAgentKind }>
   | Readonly<{ kind: "lane-reservation-observation-failed"; nodeId: string; error: unknown }>
   | Readonly<{ kind: "lane-close-record-failed"; nodeId: string; agentId: string; paneId: string; error: unknown }>
+  | Readonly<{ kind: "unlisted-state-mapping-failed"; nodeId: string; agentId: string; paneId: string; error: unknown }>
   | Readonly<{
       kind: "agent-gone-without-session" | "agent-gone-dropped-unannounced";
       nodeId: string;
@@ -404,7 +406,7 @@ type MachineState = {
 };
 
 export type ListedAgent = Pick<InternalAgentRecord, "snapshot" | "message" | "screenMessage" | "mappedFromList" | "mappedWithSessionStatus">;
-type UnlistedAgent = FleetGroupableAgent & Readonly<{ herdrName: string | undefined; linksUnreadable: boolean }>;
+type UnlistedAgent = FleetGroupableAgent & Readonly<{ herdrName: string | undefined; linksUnreadable: boolean; paneId: string }>;
 
 export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly options: FeedConsumerOptions;
@@ -424,7 +426,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private started = false;
   private closed = false;
 
-  private ticketStamps: TicketStamps = { reviewPullRequests: new Map(), finished: new Map() };
+  private ticketStamps: TicketStamps = { reviewPullRequests: new Map(), queueWaiting: new Set(), finished: new Map() };
 
   public constructor(
     sources: readonly DaemonFeedSource[],
@@ -950,7 +952,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         if (message === undefined) continue;
         const before = stampsOf(message, previous);
         const after = stampsOf(message, next);
-        if (before.reviewPullRequest === after.reviewPullRequest && before.ticketFinished === after.ticketFinished) continue;
+        if (before.reviewPullRequest === after.reviewPullRequest && before.reviewQueueWaiting === after.reviewQueueWaiting && before.ticketFinished === after.ticketFinished) continue;
         this.publish(this.attributed(machine.source.nodeId, refreshAgentStateSidecarNow(message, this.now())));
       }
     }
@@ -1020,7 +1022,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         const linksUnreadable = snapshot.parent_links_unavailable === true || snapshot.dispatch_roster_unavailable === true;
         const herdrName = snapshot.name?.trim() ? snapshot.name : snapshot.restored_name?.trim() ? snapshot.restored_name : undefined;
         agents.push({
-          nodeId, agentId: snapshot.terminal_id, name: displayNameForSnapshot(snapshot), herdrName,
+          nodeId, paneId: snapshot.pane_id, agentId: snapshot.terminal_id, name: displayNameForSnapshot(snapshot), herdrName,
           agentKind: agentKindForSnapshot(snapshot), sessionId, cairnAgentId: snapshot.cairn_agent_id,
           cairnAgentIdStatus: snapshot.cairn_agent_id_status, linksUnreadable,
           ...roleField(snapshot, sessionId ?? null, context),
@@ -1029,6 +1031,31 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
     }
     return agents;
+  }
+
+  public unlistedAgentState(agent: UnlistedAgent): AgentStateMessage | undefined {
+    const machine = this.machines.get(agent.nodeId);
+    const record = machine?.agents.get(agent.agentId);
+    if (machine === undefined || record === undefined) return undefined;
+    try {
+      return mapRawAgentSnapshot(record.snapshot, record.occurrenceId, undefined, undefined, undefined, this.mappingContextFor(machine), true);
+    } catch (error: unknown) {
+      this.reportDiagnostic({ kind: "unlisted-state-mapping-failed", nodeId: agent.nodeId, agentId: agent.agentId, paneId: agent.paneId, error });
+      try {
+        return mapRawAgentSnapshot({ ...record.snapshot, cairn_agent_id: null, cairn_agent_id_status: "unproven" },
+          record.occurrenceId, undefined, undefined, undefined, this.mappingContextFor(machine), true);
+      } catch (fallbackError: unknown) {
+        this.reportDiagnostic({ kind: "unlisted-state-mapping-failed", nodeId: agent.nodeId, agentId: agent.agentId, paneId: agent.paneId, error: fallbackError });
+      }
+      if (!record.snapshot.agent?.trim()) return undefined;
+      const kind = agentKindForSnapshot(record.snapshot);
+      return { type: "agent.state", agentId: agent.agentId, name: agent.name, paneId: agent.paneId, sessionId: agent.sessionId ?? null,
+        ...(agent.herdrName === undefined ? {} : { agentName: agent.herdrName }),
+        ...(kind === undefined ? {} : { agentKind: kind }), parentAgentId: null,
+        ...(agent.linksUnreadable ? { parentLinksUnavailable: true } : agent.parentRef === undefined ? {} : { parentRef: fleetParentRefToWire(agent.parentRef) }),
+        cairnAgentIdStatus: "unproven", cairnAgentId: null, occurrenceId: record.occurrenceId, questionId: null,
+        state: "unknown", unknownReason: "not-observed" };
+    }
   }
 
   /** A machine's agents as last listed, each with the state the page shows for it; undefined unless the list is whole. */
@@ -3307,11 +3334,11 @@ export function sameAgentState(
     && previousMessage.state === currentMessage.state;
 }
 
-function stampsOf(message: AgentStateMessage, stamps: TicketStamps): Pick<AgentStateMessage, "reviewPullRequest" | "ticketFinished"> {
+function stampsOf(message: AgentStateMessage, stamps: TicketStamps): Pick<AgentStateMessage, "reviewPullRequest" | "reviewQueueWaiting" | "ticketFinished"> {
   if (message.role !== "lane" || message.ticket?.status !== "known") return {};
   const reviewPullRequest = stamps.reviewPullRequests.get(message.ticket.key);
   const ticketFinished = stamps.finished.get(message.ticket.key);
-  return { ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }), ...(ticketFinished === undefined ? {} : { ticketFinished }) };
+  return { ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }), ...(stamps.queueWaiting.has(message.ticket.key) ? { reviewQueueWaiting: true } : {}), ...(ticketFinished === undefined ? {} : { ticketFinished }) };
 }
 
 function ticketReading(message: AgentStateMessage): string | undefined {

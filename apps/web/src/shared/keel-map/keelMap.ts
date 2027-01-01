@@ -1,4 +1,4 @@
-import type { KeelNotReadReason } from "@cairn/contract/tracked-work-page";
+import { taskReleasesDependents, type KeelNotReadReason } from "@cairn/contract/tracked-work-page";
 
 import type { DiagramEdge, DiagramNode } from "../diagram/index.tsx";
 import { MAP_STYLE, type MapTaskState, type MapTaskWarning, type UnreadTickets } from "./mapStyle.ts";
@@ -24,6 +24,7 @@ export type MapTask = Readonly<{
   /** The task's part of a wave split by free lanes; absent when the wave is whole. */
   part?: string;
   state: MapTaskState;
+  releasesDependents?: true | undefined;
   /** Present only on an in-flight task that looks stalled. */
   warning?: MapTaskWarning;
   /** The outside event the task waits for; never on a done task. */
@@ -119,7 +120,7 @@ export function mapKeel(input: MapInput, view: KeelMapView, finishedOpen = false
   const folded = view.kind === "folded";
   const drawn = [...input.tasks].sort((left, right) => left.wave - right.wave).filter((task) => (folded || linked.has(task.task)) && inView(task));
   const shape = folded ? foldedShape(drawn, links, tasks, finishedOpen) : { ...taskShape(drawn, links, tasks, view.kind === "wave"), finished: 0 };
-  const next = path.find((task) => tasks.get(task)?.state !== "done");
+  const next = path.find((task) => !tasks.has(task) || !taskReleasesDependents(tasks.get(task)!));
   return { ...shape, tray: folded ? [] : input.tasks.filter((task) => !linked.has(task.task) && inView(task)), focus: next === undefined ? null : shape.nodeOfTask.get(next) ?? null };
 }
 
@@ -128,10 +129,10 @@ function waitReasons(task: MapTask, tasks: ReadonlyMap<string, MapTask>): readon
   const unread = new Set(task.afterUnread?.map(({ ticket }) => ticket));
   // The plan holds a task until its whole chain is finished, so the walk goes on through finished dependencies.
   const reached = new Set(task.dependsOn);
-  for (const id of reached) if (tasks.get(id)?.state === "done") for (const earlier of tasks.get(id)!.dependsOn) reached.add(earlier);
+  for (const id of reached) if (tasks.has(id) && taskReleasesDependents(tasks.get(id)!)) for (const earlier of tasks.get(id)!.dependsOn) reached.add(earlier);
   const open = [...reached].flatMap((id) => {
     const dependency = tasks.get(id);
-    if (dependency === undefined || dependency.state === "done") return [];
+    if (dependency === undefined || taskReleasesDependents(dependency)) return [];
     // The unread note already names it, by a ticket key the map may not have.
     const noted = task.afterUnread !== undefined && (dependency.state === "not-read" || dependency.state === "not-found");
     const key = dependency.ticket ?? id;
