@@ -2118,7 +2118,7 @@ void test("gateway install reads back the first engine save and stops before Doc
       !["ls", "inspect"].includes(argumentsList[1] ?? "")), false);
   }));
 
-void test("fresh gateway engine save carries unfinished even when a container is adopted", async () =>
+void test("fresh gateway engine save keeps the adopted running container without marking it unfinished", async () =>
   withTemporaryDirectory(async directory => {
     const fixture = engineFixture();
     const record = emptyRecord();
@@ -2127,7 +2127,7 @@ void test("fresh gateway engine save carries unfinished even when a container is
     await assert.rejects(engineInstall(adapter, directory, record, () => {
       assert.equal(record.modelGateway?.engineId, fixture.answers.native);
       assert.deepEqual(record.modelGateway?.balancers, ["codex"]);
-      assert.deepEqual(record.modelGateway?.unfinished, ["codex"]);
+      assert.equal(record.modelGateway?.unfinished, undefined);
       assert.equal(record.modelGateway?.resources[0]?.name, "codex-lb");
       return Promise.reject(stopped);
     }), stopped);
@@ -5998,7 +5998,7 @@ void test("CAI-6886 a dead login container that Docker cannot remove ends the ru
   assert.ok(record.modelGateway?.resources.some(({ name }) => name === "teamclaude-login"));
 }));
 
-for (const running of [true, false]) void test(`CAI-6886 an owner's ${running ? "running" : "stopped"} TeamClaude with no account is left as it is`, async () => withTemporaryDirectory(async (directory) => {
+for (const running of [true, false]) void test(`CAI-6886 an owner's ${running ? "running" : "stopped"} TeamClaude with no account is left as it is`, async testContext => withTemporaryDirectory(async (directory) => {
   const adapter = new FakeDockerAdapter();
   const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"] };
   assert.equal(await install(adapter, directory, record, []), undefined);
@@ -6013,6 +6013,41 @@ for (const running of [true, false]) void test(`CAI-6886 an owner's ${running ? 
   assert.equal(adapter.calls.some(({ argumentsList }) => argumentsList.some((word) => word.startsWith("cairn-teamclaude-prepare-"))), false);
   assert.deepEqual([record.modelGateway?.unfinished, host.output.at(-1)], [undefined, `Gateways ${running ? "running" : "installed"}. Add accounts with: cairn model-gateway login`]);
   assert.equal(host.output.includes("teamclaude is stopped. Start it with: docker container start teamclaude"), !running);
+  if (running) return;
+  const freshCases = [
+    { codex: true, volume: false, name: "fresh Codex setup saves the engine without marking skipped Claude unfinished" },
+    { codex: true, volume: true, name: "fresh Codex setup narrows the provisional unfinished list after a volume probe" },
+    { codex: false, volume: true, name: "fresh Claude-only setup clears its provisional gateway record" },
+  ];
+  for (const { codex, volume, name } of freshCases) await testContext.test(name, async () => withTemporaryDirectory(async freshDirectory => {
+    const engineId = "local-engine";
+    const fresh = emptyRecord();
+    const docker = Object.assign(new FakeDockerAdapter(), { accountConfig: adapter.accountConfig,
+      inspectEngine: () => Promise.resolve({ kind: "local" as const, id: engineId, proven: false }) });
+    docker.containers.set(server.name, { ...server });
+    if (volume) docker.volumes.add(server.volume);
+    const path = join(freshDirectory, "install-record.json");
+    await writeInstallRecord(path, fresh);
+    const saves: (NonNullable<InstallRecord["modelGateway"]>["unfinished"])[] = [];
+    const setup = unaskedInstall({ adapter: docker, record: fresh, directory: freshDirectory }, { balancers: codex ? ["claude", "codex"] : ["claude"],
+      persist: async () => { saves.push(fresh.modelGateway?.unfinished); await writeInstallRecord(path, fresh); } });
+    assert.equal(await setup.run(), undefined);
+    assert.deepEqual(setup.asked(), []);
+    assert.equal(docker.containers.get(server.name)?.running, false);
+    const problems: string[] = [];
+    const saved = await readInstallRecord(path, problems);
+    assert.deepEqual(problems, []);
+    assert.deepEqual(saved.modelGateway, fresh.modelGateway);
+    if (codex) {
+      if (volume) assert.deepEqual(saves[0], ["claude", "codex"]);
+      assert.deepEqual(saves[volume ? 1 : 0], ["codex"]);
+      assert.equal(saved.modelGateway?.engineId, engineId);
+      assert.equal(saved.modelGateway?.unfinished, undefined);
+    } else {
+      assert.deepEqual(saves, [["claude"], undefined]);
+      assert.equal(saved.modelGateway, undefined);
+    }
+  }));
 }));
 
 void test("CAI-6886 a running gateway that this run did not check is not called running", async () => withTemporaryDirectory(async (directory) => {

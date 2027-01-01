@@ -556,8 +556,11 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   const unpinned = buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort);
   if (unpinned === undefined) return "Model gateway settings are invalid; nothing was changed.";
   const firstEngineId = await prepareGatewayEngine(inputs, unpinned);
-  const unsavedEngineId = () => inputs.record.modelGateway?.engineId === undefined ? firstEngineId : undefined;
-  const beforeDockerWrite = () => recordUnfinished(inputs, unpinned, { starting: [], existingContainers: new Map() }, unsavedEngineId());
+  const beforeDockerWrite = async () => {
+    if (firstEngineId !== undefined && inputs.record.modelGateway?.engineId === undefined) {
+      await recordUnfinished(inputs, unpinned, { starting: unpinned.balancers, existingContainers: new Map() }, firstEngineId);
+    }
+  };
   let plan: ModelGatewayPlan = unpinned;
   const removing = await beginGeminiRemoval(inputs, unpinned);
   const preflight = await installWait(inputs, "checking gateway Docker resources", inputs.clock ?? admissionClock, async () => {
@@ -580,7 +583,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     await persist();
   } };
   if (inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "begin");
-  await recordUnfinished(inputs, plan, preflight, unsavedEngineId());
+  await recordUnfinished(inputs, plan, preflight, firstEngineId);
   const problem = await provisionModelGatewayInstall(inputs, preflight);
   if (problem === undefined && inputs.record.modelGateway !== undefined) {
     inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
@@ -673,13 +676,13 @@ function printSignInOutcome(inputs: ModelGatewayResourceInputs, plan: ModelGatew
  */
 async function recordUnfinished(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan,
   { starting, existingContainers }: Pick<ModelGatewayInstallPreflight, "starting" | "existingContainers">, firstEngineId?: string): Promise<void> {
-  if (starting.length === 0 && firstEngineId === undefined) return;
   const previous = inputs.record.modelGateway;
+  if (starting.length === 0 && (firstEngineId === undefined || previous === undefined)) return;
   const gone = selectedContainers(plan).filter((container) => existingContainers.get(container.name)?.exists === false).map((container) => container.name);
   const gateway: ModelGatewayInstallRecord = { resources: [], publicCaPath: plan.publicCaPath, ...inputs.record.modelGateway };
   const dropped = gateway.resources.filter((entry) => entry.kind === "container" && gone.includes(entry.name));
   // A login helper is left out: its entry can be stale, and must not replace the server's version.
-  const { codexOnboarding, ...rest } = selectedContainers(plan).reduce((saved, container) => {
+  const { codexOnboarding, unfinished: priorUnfinished, ...rest } = selectedContainers(plan).reduce((saved, container) => {
     const kind = BALANCER_OF[container.kind];
     const entry = dropped.find((candidate) => candidate.name === container.name);
     if (entry?.kind !== "container") return saved;
@@ -689,12 +692,16 @@ async function recordUnfinished(inputs: ModelGatewayResourceInputs, plan: ModelG
   }, gateway);
   // The volume an owner's container leaves behind holds the owner's data.
   const ownersVolumes = dropped.flatMap((entry) => entry.kind === "container" && !entry.created ? [entry.volume] : []);
-  const unfinished = firstEngineId === undefined ? starting : plan.balancers;
-  inputs.record.modelGateway = { ...rest, ...(firstEngineId === undefined ? {} : { engineId: firstEngineId, balancers: plan.balancers }),
+  const unfinished = firstEngineId === undefined
+    ? MODEL_BALANCER_IDS.filter((kind) => starting.includes(kind) || priorUnfinished?.includes(kind))
+    : starting;
+  const resources = gateway.resources.filter((entry) => !dropped.includes(entry))
+    .map((entry) => entry.kind === "volume" && ownersVolumes.includes(entry.name) ? { ...entry, created: false } : entry);
+  if (unfinished.length === 0 && resources.length === 0) delete inputs.record.modelGateway;
+  else inputs.record.modelGateway = { ...rest, resources,
+    ...(firstEngineId === undefined ? {} : { engineId: firstEngineId, balancers: plan.balancers }),
     ...(codexOnboarding === undefined || gone.includes(plan.codexLb.name) ? {} : { codexOnboarding }),
-    resources: gateway.resources.filter((entry) => !dropped.includes(entry))
-      .map((entry) => entry.kind === "volume" && ownersVolumes.includes(entry.name) ? { ...entry, created: false } : entry),
-    unfinished: MODEL_BALANCER_IDS.filter((kind) => unfinished.includes(kind) || gateway.unfinished?.includes(kind)) };
+    ...(unfinished.length === 0 ? {} : { unfinished }) };
   try { await inputs.persist(); }
   catch (error) {
     if (firstEngineId !== undefined) {
