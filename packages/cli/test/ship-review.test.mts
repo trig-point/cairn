@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { provisionReviewAdmission, ReviewAdmission, reviewBootIdentity } from "@cairn/critic-harness";
+import { defaultReviewModelSettings } from "@cairn/contract";
+import { provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, resolveReviewRoster } from "@cairn/critic-harness";
 import { startLocalReviewHistoryListener } from "@cairn/connector";
-import { runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { runPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
 import type { PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
 import { readReviewRunManifest } from "../src/review-panel/run-state.ts";
 import { gitIn } from "./support/backup-sandbox.mts";
 
-import { echoingCodex, storedRunFixture } from "./support/review-panel-fixtures.mts";
+import { echoingCodex, repoAnswer, storedRunFixture } from "./support/review-panel-fixtures.mts";
 
 const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
 const expected = "a".repeat(40);
@@ -90,7 +92,7 @@ void test("ship waits for the panel and returns its exact-head artifacts", posix
   assert.equal((await run(changed, execution)).code, 2);
 });
 
-void test("ship checks a one-company round against the reviewers the panel chose", posix, async context => {
+void test("ship reports a round refused before admission when the only launcher is missing", posix, async context => {
   const root = scratch(context), repo = join(root, "checkout"), prompt = join(root, "focus.md"), artifactRoot = join(root, "artifacts");
   mkdirSync(repo);
   gitIn(repo, ["init", "-q"]);
@@ -113,13 +115,29 @@ void test("ship checks a one-company round against the reviewers the panel chose
   }) };
   const { code, result } = await run(["run", "--expected-head", head, "--request-id", "one-company", "--repo", repo, "--prompt-file", prompt], execution);
   assert.equal(code, 2, JSON.stringify(result));
-  assert.deepEqual([result.ok, result.kind, result.reason], [false, "review", "No reviewer gave a verdict."]);
-  assert.ok(result.envelope.selectedSeatIds.includes("opus"), result.envelope.selectedSeatIds.join(" "));
-  assert.equal(result.envelope.verdictSeatCount, 0);
-  assert.match(result.envelopeHash ?? "", /^[0-9a-f]{64}$/u);
-  assert.deepEqual(result.manifest, JSON.parse(readFileSync(join(result.runDir, "run.json"), "utf8")));
-  assert.deepEqual(Object.keys(result.transcripts ?? {}), result.envelope.selectedSeatIds);
-  assert.ok(result.adapted.inventory.unavailable.length > 0);
+  assert.equal(result.ok, false);
+  assert.match(result.reason ?? "", /No review seat can run.*sonnet: sonnet launcher is unavailable/su);
+  assert.equal(existsSync(join(artifactRoot, "one-company")), false);
+});
+
+void test("ship reads the sidecar of a stored review whose seat ID contains an underscore", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const artifactRoot = join(dirname(fixture.repo), "artifacts");
+  const args = ["--expected-head", fixture.head, "--request-id", "ship-derived", "--repo", fixture.repo,
+    "--prompt-file", fixture.prompt, "--base-remote", "fixture", "--panel", "auto"];
+  const roster = resolveReviewRoster([{ provider: "codex", model: "review_fixture", effort: "xhigh", on: true }],
+    defaultReviewModelSettings.conventions).filter(row => row.seat.kind === "codex");
+  const codex = join(process.env.PATH!.split(delimiter)[0]!, "codex");
+  writeFileSync(codex, echoingCodex.replace('slug: "gpt-6.2-sol"', 'slug: "review_fixture"'), { mode: 0o700 });
+  const options = parseReviewPanelOptions(args, roster);
+  assert.ok(options !== "help");
+  const [seat] = options.seats;
+  assert.match(seat!.id, /_/u);
+  const execution = { ...fixture.execution, artifactRoot, askWhoWorks: () => Promise.resolve(repoAnswer("worker")) };
+  assert.equal(await runPanel(options, readFileSync(fixture.prompt, "utf8"), () => {}, execution), 0, fixture.errors.join(""));
+  const { code, result } = await run(["run", ...args], execution);
+  assert.equal(code, 0, JSON.stringify(result));
+  assert.deepEqual(Object.keys(result.transcripts ?? {}), [seat!.id]);
 });
 
 async function movingCheckout(context: TestContext, move: "base-during-seats" | "base-while-queued" | "head") {

@@ -159,13 +159,21 @@ void test("Windows opens admission for a CLI panel", windows, async context => {
   context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
   const openAdmission = context.mock.fn(() => Promise.reject(new Error("Admission fixture reached")));
   const output: string[] = [];
-  const args = ["--prompt-file", prompt, "--request-id", "fixture-round"];
+  const authority = join(scratch, "codex-home");
+  mkdirSync(authority);
+  writeFileSync(join(authority, "auth.json"), "{}");
+  const codex = join(scratch, "codex.exe");
+  writeFileSync(codex, "fixture");
+  context.mock.property(process, "env", { ...process.env, CODEX_HOME: authority });
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  const args = ["--repo", repo, "--prompt-file", prompt, "--request-id", "fixture-round", "--codex-command", codex];
   assert.equal(await runReviewPanelCommand([...args, "--include", "codex-gpt-6.2-sol"], line => output.push(line),
     { openAdmission, artifactRoot: scratch }), 2);
   assert.equal(openAdmission.mock.callCount(), 1);
   assert.deepEqual(messages, ["cairn review-panel: Admission fixture reached\n"]);
   assert.deepEqual(output, []);
-  assert.deepEqual(readdirSync(scratch), ["prompt.md"]);
+  assert.deepEqual(readdirSync(scratch).sort(), ["checkout", "codex-home", "codex.exe", "prompt.md"]);
 });
 
 void test("Windows CLI panel parsing refuses timeout beyond the job owner's two-hour ceiling", windows, () => {

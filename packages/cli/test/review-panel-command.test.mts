@@ -899,7 +899,7 @@ void test("an unaccounted calibration member stops new starts and leaves a panel
 
 void test("the config's slot setting reaches admission, and an unreadable config gives one slot with a line", posix, async context => {
   const { scratch, args } = requestSandbox(context);
-  process.env.CODEX_HOME = join(scratch, "codex-fixture");
+  await configuredFixtureGateway(context);
   const directory = await admissionFixture(context);
   const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
     environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
@@ -912,7 +912,7 @@ void test("the config's slot setting reaches admission, and an unreadable config
     if (content === undefined) rmSync(file, { force: true }); else writeFileSync(file, content);
     stderr.length = 0;
     const admission = await ReviewAdmission.open(directory, fixtureHost());
-    await runReviewPanelCommand([...args(id).slice(0, -1), "codex-gpt-6.2-sol"], () => {}, { openAdmission: () => Promise.resolve(admission) });
+    await runReviewPanelCommand([...args(id)], () => {}, { openAdmission: () => Promise.resolve(admission) });
     return [admission.panelSlots, stderr.filter(line => line.includes("one review panel runs at a time")).length];
   };
   assert.deepEqual(await read("slots-set", JSON.stringify(config)), [3, 0]);
@@ -1742,11 +1742,22 @@ void test("a review names whether the checkout or base could not be read", posix
   const baseOutcome = (JSON.parse(base.output[0]!) as PanelEnvelope).seats[0]?.outcome;
   assert.equal(baseOutcome?.status, "config_error");
 
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: process.env.HOME! }, repositoryRoot: fixture.repo, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: join(fixture.repo, "missing-key"),
+    gemini: { port: 9 } };
+  const configPath = join(process.env.XDG_CONFIG_HOME!, "cairn", "config.json");
+  mkdirSync(dirname(configPath), { recursive: true });
+  writeFileSync(configPath, JSON.stringify(config));
   writeFileSync(join(fixture.repo, ".git", "index"), "not an index");
-  const checkout = await fixture.run("unreadable-checkout");
+  const checkout = await fixture.run("unreadable-checkout", "--include", "codex-gpt-6.2-sol,neon-agy");
   assert.equal(checkout.exitCode, 2);
-  const checkoutOutcome = (JSON.parse(checkout.output[0]!) as PanelEnvelope).seats[0]?.outcome;
+  const [codex, agy] = (JSON.parse(checkout.output[0]!) as PanelEnvelope).seats;
+  const checkoutOutcome = codex?.outcome;
   assert.equal(checkoutOutcome?.status, "config_error");
+  assert.ok(agy);
+  assert.deepEqual([agy.outcome.status, agy.outcome.reason, agy.notSetUp, agy.voteWeight],
+    ["config_error", "Review checkout could not be read", undefined, undefined]);
   assert.deepEqual([baseOutcome.reason, checkoutOutcome.reason], ["Review base could not be read", "Review checkout could not be read"]);
 });
 
@@ -2091,13 +2102,16 @@ void test("joined and reordered quick reviewers keep the calibrated roster key",
   const options = parseReviewPanelOptions(["--repo", join(scratch, "absent"), "--request-id", "profile-order"]);
   assert.ok(options !== "help");
   const joined = joinAloneSeats(options, {});
-  assert.equal(joined.seats.find(seat => seat.id === "codex-gpt-6.1-terra")?.voteWeight, undefined);
+  const terra = joined.seats.find(seat => seat.id === "codex-gpt-6.1-terra");
+  assert.ok(terra);
+  assert.equal(terra.voteWeight, undefined);
   const routes = { gateway: undefined, direct: undefined };
   const login = { kind: "own" } as const;
   const key = (seats: typeof options.seats) => reviewPanelProfile({ seatIds: seats.map(seat => seat.id) }).key;
   assert.equal(panelProfile(joined, undefined, routes, login).key, key(joined.seats));
   const quick = options.seats.filter(seat => ["codex-gpt-6.2-sol", "conventions", "sonnet"].includes(seat.id)).reverse();
   assert.equal(panelProfile({ ...options, seats: quick }, undefined, routes, login).key, key(quick));
+  assert.equal(panelProfile({ ...options, seats: [...quick].reverse() }, undefined, routes, login).key, key(quick));
 });
 
 void test("with another company set up the request and the profile are named as before", posix, context => {
@@ -2286,7 +2300,7 @@ emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Che
 void test("refuses configured API seats before admission when credential handoff is missing, while allowing CLI-only rounds", async context => {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-handoff-")));
   const envNames = [
-    "XDG_CONFIG_HOME", "XDG_STATE_HOME", "USERPROFILE", "CRITIC_BILLING", "YO_PROXY_URL", "YO_PROXY_SECRET",
+    "XDG_CONFIG_HOME", "XDG_STATE_HOME", "USERPROFILE", "CRITIC_BILLING", "PATH", "YO_PROXY_URL", "YO_PROXY_SECRET",
     "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE",
     "CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE",
   ] as const;
@@ -2299,6 +2313,10 @@ void test("refuses configured API seats before admission when credential handoff
   process.env.XDG_CONFIG_HOME = scratch;
   process.env.XDG_STATE_HOME = scratch;
   process.env.USERPROFILE = scratch;
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  const codex = join(bin, process.platform === "win32" ? "codex.exe" : "codex");
+  writeFileSync(codex, "fixture", { mode: 0o700 });
   const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
     environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
   config.connector!.yoAdapter = { role: "provider", relayUrl: "wss://127.0.0.1", adapterPort: 8123 };
@@ -2312,7 +2330,8 @@ void test("refuses configured API seats before admission when credential handoff
   const stderr: string[] = [];
   context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { stderr.push(String(chunk)); return true; });
   const openAdmission = context.mock.fn(() => Promise.reject(new Error("Admission fixture reached")));
-  const baseArgs = (id: string, ...extra: string[]) => ["--prompt-file", prompt, "--request-id", id, "--repo", scratch, ...extra];
+  const baseArgs = (id: string, ...extra: string[]) => ["--prompt-file", prompt, "--request-id", id, "--repo", join(scratch, "checkout"), ...extra];
+  mkdirSync(join(scratch, "checkout"));
 
   // Explicit gateway seat without credential handoff env vars exits 2 before openAdmission.
   emptyMachine(context, scratch);
@@ -2327,6 +2346,16 @@ void test("refuses configured API seats before admission when credential handoff
   assert.equal(explicitRefusals.length, 1);
   assert.match(explicitRefusals[0]!, /sonnet: (?:Nobody has signed in to claude|claude is not installed)/u);
   process.env.CODEX_HOME = join(scratch, "codex-fixture");
+  mkdirSync(process.env.CODEX_HOME);
+  writeFileSync(join(process.env.CODEX_HOME, "auth.json"), "{}");
+
+  // A sign-in establishes setup, but the checkout cannot supply its missing launcher.
+  process.env.PATH = join(scratch, "missing-bin");
+  const codexRefusals: string[] = [];
+  assert.equal(await runReviewPanelCommand(baseArgs("launcher-missing", "--include", "codex-gpt-6.2-sol"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot, onRefusal: line => codexRefusals.push(line) }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(codexRefusals.join(""), /codex launcher is unavailable/u);
 
   // Non-existent header file path is refused before admission.
   process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:4142/v1";
@@ -2348,6 +2377,17 @@ void test("refuses configured API seats before admission when credential handoff
   assert.doesNotMatch(stderr.join(""), /Launch through/u);
   delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
 
+  process.env.PATH = bin;
+  config.connector!.reviewSeatsUsePool = true;
+  writeFileSync(configPath, JSON.stringify(config));
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("pool-route-missing", "--include", "codex-gpt-6.2-sol"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(stderr.join(""), /no Codex gateway route/u);
+  delete config.connector!.reviewSeatsUsePool;
+  writeFileSync(configPath, JSON.stringify(config));
+
   // A mixed panel reaches admission even though its gateway seats lack a handoff.
   if (process.platform !== "win32") {
     stderr.length = 0;
@@ -2362,11 +2402,12 @@ void test("refuses configured API seats before admission when credential handoff
   // Unreadable config with a selected gateway seat is also refused before admission, naming the broken config.
   writeFileSync(configPath, "{");
   stderr.length = 0;
-  assert.equal(await runReviewPanelCommand(baseArgs("handoff-unreadable", "--include", "glm-5.3"), () => assert.fail("Unexpected stdout"),
+  assert.equal(await runReviewPanelCommand(baseArgs("handoff-unreadable", "--include", "glm-5.3,codex-gpt-6.2-sol"), () => assert.fail("Unexpected stdout"),
     { openAdmission, artifactRoot }), 2);
   assert.equal(openAdmission.mock.callCount(), 0);
   assert.match(stderr.join(""), /The Cairn config could not be read/u);
   assert.match(stderr.join(""), /glm-gw/u);
+  assert.match(stderr.join(""), /codex-gpt-6\.2-sol: The Cairn config could not be read/u);
 
   // Direct helper checks: direct API seat, Windows consumer form, and genuinely unconfigured machine.
   const directSeat = reviewPanelRoster.find(seat => seat.kind === "direct")!;
@@ -2464,12 +2505,31 @@ void test("--panel auto without credential handoff allows none, quick, and repla
   const full = await runAuto("auto-handoff-full");
   assert.equal(full.exitCode, 0, full.stderr);
   const envelope = JSON.parse(full.output[0]!) as PanelEnvelope;
-  assert.equal(envelope.panelStatus, "passed");
+  assert.deepEqual([envelope.panelStatus, envelope.verdictSeatCount], ["failed", 3]);
   assert.ok(granted > grantedBefore);
-  const gateway = envelope.seats.find(seat => seat.id === "glm-gw");
-  assert.ok(gateway?.notSetUp && gateway.outcome.status === "unavailable");
-  assert.match(gateway.outcome.reason, /credential-owner --gateway/u);
+  const gateways = envelope.seats.filter(seat => seat.outcome.routeKind === "gateway");
+  assert.equal(gateways.length, 4);
   const stored = fixture.sent.find(({ arguments: run }) => run.runId === "auto-handoff-full")?.arguments;
   assert.equal(stored?.panelChoice?.panel, "full");
-  assert.equal(stored?.setUp?.find(entry => entry.seatId === "glm-gw")?.state, "not-set-up");
+  for (const gateway of gateways) {
+    assert.deepEqual([gateway.notSetUp, gateway.voteWeight, gateway.outcome.status], [undefined, undefined, "unavailable"]);
+    assert.match(gateway.outcome.reason ?? "", /credential-owner --gateway/u);
+    assert.equal(stored?.setUp?.find(entry => entry.seatId === gateway.id)?.state, "set-up");
+  }
+  riskReply = { ...riskReply, quickSeats: ["glm-gw"] };
+  const gatewayOnly = await runAuto("auto-handoff-gateway-only");
+  assert.equal(gatewayOnly.exitCode, 0, gatewayOnly.stderr);
+  assert.match(gatewayOnly.stderr, /quick reviewer glm-gw: .*credential handoff/u);
+  assert.equal(fixture.sent.find(({ arguments: run }) => run.runId === "auto-handoff-gateway-only")?.arguments.panelChoice?.panel, "full");
+});
+
+void test("an explicit request replays after its only reviewer loses its launcher", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const first = await fixture.run("explicit-replay");
+  assert.equal(first.exitCode, 0);
+  rmSync(join(process.env.PATH!.split(delimiter)[0]!, "codex"));
+  assert.deepEqual(await fixture.run("explicit-replay"), first);
+  assert.match(fixture.errors.join(""), /Returned recorded run explicit-replay/u);
+  assert.equal((await fixture.run("explicit-replay", "--timeout-ms", "5000")).exitCode, 2);
+  assert.match(fixture.errors.join(""), /Request ID was used for a different review/u);
 });

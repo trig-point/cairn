@@ -132,7 +132,7 @@ type StoppedCalibration = { step: Step; launches: CalibrationLaunch[]; identity:
 type RecoveryWindow = { identity: string; plan: NonNullable<ReturnType<typeof readRecoveryPlan>>; next: number;
   first?: number; last?: number };
 type Installation = { version: 1; path: string; id: string; node: string; database: string; lock: string };
-type AdmissionOpenMode = "normal" | "read" | "paid";
+type AdmissionOpenMode = "normal" | "read" | "request" | "paid";
 export type ReviewStep = Readonly<{ approval: string; maxConcurrentPanels: number; totalStarts: number; spacingMs: number; durationMs: number;
   recoveryMs: number }>;
 export type RecoverySample = Readonly<{ at: number; healthy: boolean }>;
@@ -267,6 +267,16 @@ export class ReviewAdmission {
     return ReviewAdmission.openDatabase(directory, host, upgrade, node, "normal");
   }
 
+  /** Checks for a prior owner without admitting, reconciling or claiming the ID. */
+  static async hasRequest(id: string, directory = installedAdmissionDirectory()): Promise<boolean> {
+    if (!lstatSync(directory, { throwIfNoEntry: false })) return false;
+    const admission = await ReviewAdmission.openDatabase(directory, undefined, false, undefined, "request");
+    try {
+      return admission.database.prepare("SELECT 1 FROM requests WHERE id=? UNION ALL SELECT 1 FROM panels WHERE id=? LIMIT 1")
+        .get(id, id) !== undefined;
+    } finally { admission.close(); }
+  }
+
   /** Whether this machine's reviews are active for `node`. It changes nothing, and throws when they belong to another node or cannot be read. */
   static async isActive(node: string, directory = installedAdmissionDirectory()): Promise<boolean> {
     if (!lstatSync(directory, { throwIfNoEntry: false })) return false;
@@ -284,7 +294,7 @@ export class ReviewAdmission {
 
   private static async openDatabase(directory: string, host: AdmissionHost | undefined, upgrade: boolean,
     node: string | undefined, mode: AdmissionOpenMode): Promise<ReviewAdmission> {
-    const readOnly = mode === "read";
+    const readOnly = mode === "read" || mode === "request";
     try {
       // Only the folder's own absence: an unreadable parent throws here and keeps the ownership text.
       if (!lstatSync(directory, { throwIfNoEntry: false })) throw new AdmissionRefusal(reviewAdmissionNotSetUp);
@@ -328,8 +338,10 @@ export class ReviewAdmission {
     const installedVersion = version();
     if (installedVersion === 0 || installedVersion === 1 && mode === "paid") throw new AdmissionRefusal(activationNeeded);
     if (installedVersion === 1 && mode === "normal") this.locked(() => migrateCalibration(database));
-    if (version() === 2 && mode !== "read") this.locked(() => migrateReservations(database));
-    if (version() !== 3 && !(mode === "read" && version() === 2)) throw new Error(unknownOwnership);
+    if (version() === 2 && mode !== "read" && mode !== "request") this.locked(() => migrateReservations(database));
+    const current = version();
+    if (current !== 3 && !(current === 2 && (mode === "read" || mode === "request"))
+      && !(current === 1 && mode === "request")) throw new Error(unknownOwnership);
     database.prepare("SELECT * FROM requests LIMIT 0").all();
     // No version step: an older build keeps opening a database that has this table.
     if (mode === "normal") database.exec("CREATE TABLE IF NOT EXISTS request_notes (id TEXT NOT NULL, fingerprint TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY (id, fingerprint)) STRICT");
