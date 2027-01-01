@@ -131,9 +131,9 @@ The program also makes two network calls of its own at every start, to the npm r
 
 On Jan 1, 2027 the operator chose hourly SocialData search for @thsottiaux (“Okay it's literally 14 cents a month to check once an hour. We're gonna do that”, decision c464e2be-7a12-48a0-a29b-8641ef1b3c80) and added @_mohansolo and @_anshulr (“well might as well add him too since it's so cheap”, decision 0ba3175b-43af-4ff6-905d-3cf3ba587b35). One Latest author query includes replies and uses prepaid credit.
 
-The host reads the configured private key before claiming the hourly search. It reads up to five bounded pages with a two-hour overlap and a 48-hour limit, and stores accepted posts, checkpoint and status together. A partial failure leaves the checkpoint in place. The key stays in the request header. Both free trackers and account checks continue independently.
+The host reads the configured private key before claiming the hourly search. It reads up to five bounded pages with a two-hour overlap and a 48-hour limit, and stores the checkpoint and status together. A partial failure leaves the checkpoint in place. The key stays in the request header. Both free trackers and account checks continue independently.
 
-A matching word in the author's text produces a neutral mention. The same post number joins an announcement or landed report for that product, including existing aliases. Account drops keep their existing matching rules. Usage and the existing director answer show optional SocialData status. A follow-up covers announcement upgrades, reopening acknowledged notices and matching mentions to account drops.
+Usage and the existing director answer show optional SocialData status. The hourly SocialData reader sends no notices. Task 12.29 adds classification and notice delivery.
 
 ## Open decisions
 

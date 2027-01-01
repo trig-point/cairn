@@ -177,3 +177,5 @@
 - 2027-01-01 | 16.3 | added | missed | Record the live Grok claim and refusal check.
 - 2027-01-01 | 16.4 | added | missed | Read Grok identity from a remote Docker gateway.
 - 2027-01-01 | 16.5 | added | missed | Record the Grok account controls in Settings.
+- 2027-01-01 | 12.29 | added | split | Move post classification and reset notices out of 12.25.
+- 2027-01-01 | 12.26 | dependency | split | Wait for post notices in 12.29.

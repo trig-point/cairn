@@ -541,13 +541,17 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 12.24 Cairn's reset news checks a reported reset against the install's own Codex and Gemini accounts, and covers Muse when a Muse account exists (CAI-7943)
 
-- [x] 12.25 Reset news reads posts from the Codex and Antigravity leads (CAI-8166)
+- [x] 12.25 Read posts from the Codex and Antigravity leads and show search status (CAI-8166)
 
 - [ ] 12.26 A better report raises a sent reset mention, and a post is matched with a drop in the accounts (CAI-8236)
 
-  Starts after 12.25.
+  Starts after 12.29.
 
 - [ ] 12.27 Usage says when no Google account can serve a Gemini model, and until when (CAI-8244)
+
+- [ ] 12.29 Send reset notices from the Codex and Antigravity leads (CAI-8287)
+
+  Starts after 12.25.
 
 ## 13. Uninstall and fresh install keep the gateways and their sign-ins
 
@@ -816,8 +820,9 @@ Their numbers are not used again.
     { "task": "12.23", "ticket": "CAI-7938", "noPr": null, "dependsOn": ["12.22"], "complexity": "standard", "gate": "none" },
     { "task": "12.24", "ticket": "CAI-7943", "noPr": null, "dependsOn": ["12.22"], "complexity": "standard", "gate": "none" },
     { "task": "12.25", "ticket": "CAI-8166", "noPr": null, "dependsOn": ["12.22"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.26", "ticket": "CAI-8236", "noPr": null, "dependsOn": ["12.25"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.26", "ticket": "CAI-8236", "noPr": null, "dependsOn": ["12.29"], "complexity": "judgment", "gate": "none" },
     { "task": "12.27", "ticket": "CAI-8244", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.29", "ticket": "CAI-8287", "noPr": null, "dependsOn": ["12.25"], "complexity": "judgment", "gate": "none" },
     { "task": "13.1", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "13.2", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9", "13.1"], "complexity": "judgment", "gate": "none" },
     { "task": "13.3", "ticket": "CAI-7537", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
