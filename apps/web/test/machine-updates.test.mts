@@ -147,7 +147,8 @@ void test("a finished update hides once dismissed or past its five-minute window
   // Dismissing an older run must not clobber a newer run recorded for the same machine.
   useSeenUpdates.setState({ seen: { [NODE]: { runId: SECOND } } });
   useSeenUpdates.getState().dismiss(NODE, FIRST, 1_000);
-  assert.deepEqual(useSeenUpdates.getState().seen[NODE], { runId: SECOND });
+  assert.equal(useSeenUpdates.getState().seen[NODE]?.runId, SECOND);
+  assert.notEqual(useSeenUpdates.getState().seen[NODE]?.dismissed, true);
   useSeenUpdates.setState({ seen: {} });
 });
 
@@ -155,6 +156,23 @@ void test("CAI-8300: a missing program can be dismissed for its update", () => {
   const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
   assert.equal(isUpdateShown(run, { runId: FIRST, completedAt: 1_000 }, 1_000 + UPDATED_NOTICE_TTL_MS), true);
   assert.equal(isUpdateShown(run, { runId: FIRST, completedAt: 1_000, dismissed: true }, 1_000), false);
+});
+
+void test("CAI-8300: dismissing a notice with another run saved hides only the clicked run", () => {
+  const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
+  useSeenUpdates.setState({ seen: { [NODE]: { runId: SECOND } } });
+  useSeenUpdates.getState().dismiss(NODE, FIRST, 1_000);
+  const seen = useSeenUpdates.getState().seen[NODE];
+  assert.equal(isUpdateShown(run, seen, 1_000), false);
+  assert.equal(isUpdateShown(run, JSON.parse(JSON.stringify(seen)), 1_000), false);
+  assert.equal(isUpdateShown({ ...run, id: SECOND }, seen, 1_000), true);
+  useSeenUpdates.setState({ seen: {} });
+});
+
+void test("CAI-8300: a hidden missing notice does not keep an offered or held row", () => {
+  const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
+  const machines = [behind, { ...behind, updateBlocked: "moving" as const }];
+  assert.deepEqual(machines.map(machine => isUpdateShown(run, undefined, 1_000, machine)), [false, false]);
 });
 
 const report: HarnessReport = {
@@ -385,27 +403,6 @@ void test("an updated machine does not offer Check again", () =>
     await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).click();
     await line(page).waitFor({ state: "detached" });
     await listed(page, ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed" } }));
-    assert.equal(await line(page).count(), 0);
-  }));
-
-void test("CAI-8300: a dismissed missing program stays hidden when read again", () =>
-  withFleet(async (page) => {
-    const current = notBehind();
-    await page.evaluate((next) => window.storyFleet!.push(next), { ...current, feeds: current.feeds.map((feed) => {
-      const offered = { ...feed };
-      delete offered.updateCommand;
-      delete offered.updateBuild;
-      return offered;
-    }) });
-    await listed(page, ran("running"));
-    await line(page).getByText("Updating").waitFor();
-    const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
-    await listed(page, run);
-    await line(page).getByText("Updated to aaaaaaa").waitFor();
-    assert.equal(await line(page).getByText("Claude is missing").count(), 1);
-    await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).click();
-    await line(page).waitFor({ state: "detached" });
-    await listed(page, run);
     assert.equal(await line(page).count(), 0);
   }));
 

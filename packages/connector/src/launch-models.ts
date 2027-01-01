@@ -589,6 +589,8 @@ export type AgentCliPresenceOptions = CodexCatalogRunnerOptions & Readonly<{
   installedAgentKinds?: readonly SetupAgentKind[];
 }>;
 
+const MISSING_CLI_RETRY_MS = 60_000;
+
 export async function probeAgentCliPresence(options: AgentCliPresenceOptions = {}): Promise<AgentCliPresence | undefined> {
   const probe = new AgentCliPresenceProbe(options);
   await probe.refresh();
@@ -599,6 +601,7 @@ export class AgentCliPresenceProbe {
   readonly #options: AgentCliPresenceOptions;
   readonly #installed: readonly SetupAgentKind[];
   readonly #readings: Partial<Record<SupportedAgentKind, "present" | "missing">> = {};
+  readonly #missingAt: Partial<Record<SupportedAgentKind, number>> = {};
   #inFlight: Promise<void> | undefined;
 
   public constructor(options: AgentCliPresenceOptions) {
@@ -624,15 +627,19 @@ export class AgentCliPresenceProbe {
   }
 
   async #probe(kind: SupportedAgentKind, options: CodexCatalogRunnerOptions): Promise<"present" | "missing" | undefined> {
+    if (this.#readings[kind] === "missing") this.#missingAt[kind] = (this.#options.now ?? Date.now)();
     const reading = await probeAgentCliKindPresence(kind, options);
     if (reading !== undefined) this.#readings[kind] = reading;
+    if (reading === "missing") this.#missingAt[kind] = (this.#options.now ?? Date.now)();
     return reading;
   }
 
   public async refresh(): Promise<void> {
     const optional = ["muse", "gemini"] as const;
     this.#inFlight ??= Promise.all([...new Set([...this.#installed, ...optional])]
-      .filter((kind) => this.#readings[kind] === undefined).map((kind) => this.#probe(kind, { ...this.#options, shareLookup: true })))
+      .filter((kind) => this.#readings[kind] === undefined || (this.#readings[kind] === "missing"
+        && (this.#options.now ?? Date.now)() - (this.#missingAt[kind] ?? 0) >= MISSING_CLI_RETRY_MS))
+      .map((kind) => this.#probe(kind, { ...this.#options, shareLookup: true })))
       .then(() => undefined).finally(() => { this.#inFlight = undefined; });
     await this.#inFlight;
   }

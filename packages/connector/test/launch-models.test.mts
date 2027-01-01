@@ -390,6 +390,31 @@ void test("absent optional muse and agy binaries are left unreported, never miss
   assert.equal(presence === undefined || Object.hasOwn(presence, "gemini"), false);
 });
 
+void test("CAI-8300: a missing CLI is retried at a bounded interval and reported when installed", async () => {
+  let now = 0;
+  let installed = false;
+  let lookups = 0;
+  const probe = new AgentCliPresenceProbe({
+    platform: "darwin", installedAgentKinds: ["codex"], now: () => now,
+    resolveCli: command => {
+      if (command !== "codex") return fixtureAgentResolution(command);
+      lookups++;
+      return installed ? fixtureAgentResolution(command) : Promise.resolve({ found: false, command, absent: true, detail: "missing" });
+    },
+    run: () => Promise.resolve({ kind: "exited", code: 0, stdout: "1.2.3" }),
+  });
+  await probe.refresh();
+  assert.equal(probe.reading()?.codex, "missing");
+  installed = true;
+  now = 59_999;
+  await probe.refresh();
+  assert.equal(lookups, 1);
+  now = 60_000;
+  await probe.refresh();
+  assert.equal(probe.reading()?.codex, "present");
+  assert.equal(lookups, 2);
+});
+
 void test("a missing agy is reported by name when it is the only installed agent", async () => {
   const read = (installedAgentKinds: NonNullable<AgentCliPresenceOptions["installedAgentKinds"]>) => probeAgentCliPresence({
     platform: "darwin", installedAgentKinds, resolveCli: fixtureAgentResolution,
