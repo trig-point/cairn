@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { HOST_STATE } from "@cairn/contract/host-state-list";
 import { SOURCE_REVISION_FILE_NAME } from "@cairn/contract/config-values";
 import { RUN_DEADLINE_MS, probeRehearsal, rehearseRelease } from "../../../scripts/host-deploy-runner.mts";
 import { TurnCheckpointStore } from "../src/feed/turn-checkpoint.ts";
@@ -55,7 +56,9 @@ void test("built rehearsal migrates online copies with live home and host servic
     syncBuiltinESMExports();
     await import(${JSON.stringify(new URL("../dist/bin.js", import.meta.url).href)});
   `);
-  const stores = ["tracked-work", "operator-asks"].map(name => ({ entry: { name }, live: join(liveHome, name), saved: name }));
+  const proofStore = HOST_STATE.find(({ name }) => name === "design-decision-proofs");
+  assert.equal(proofStore?.after, "kept");
+  const stores = ["tracked-work", "operator-asks", proofStore.name].map(name => ({ entry: { name }, live: join(liveHome, name), saved: name }));
   for (const { live } of stores) {
     const writer = new DatabaseSync(live);
     writers.push(writer);
@@ -89,12 +92,16 @@ void test("built rehearsal migrates online copies with live home and host servic
       const tracked = new DatabaseSync(join(scratch, "stores", "tracked-work"), { readOnly: true });
       const asks = new DatabaseSync(join(scratch, "stores", "operator-asks"), { readOnly: true });
       const rehearsedLanes = new DatabaseSync(join(scratch, "stores", "lane-attempts"), { readOnly: true });
+      const proofs = new DatabaseSync(join(scratch, "stores", proofStore.name), { readOnly: true });
       try {
+        assert.equal(proofs.prepare("SELECT name FROM fixture").get()?.name, "wal row");
+        assert.deepEqual(proofs.prepare("SELECT record FROM follows_readings").all(), []);
+        assert.ok(proofs.prepare("SELECT strict FROM pragma_table_list WHERE name = 'follows_readings'").get()?.strict);
         assert.ok(Number(tracked.prepare("PRAGMA user_version").get()?.user_version) > 0);
         assert.equal(tracked.prepare("SELECT name FROM fixture").get()?.name, "wal row");
         assert.deepEqual(asks.prepare("SELECT id FROM asks").all(), []);
         assert.deepEqual(rehearsedLanes.prepare("SELECT id FROM seen_agents").all(), []);
-      } finally { tracked.close(); asks.close(); rehearsedLanes.close(); }
+      } finally { tracked.close(); asks.close(); rehearsedLanes.close(); proofs.close(); }
     },
   });
   assert.deepEqual(readdirSync(owned), []);

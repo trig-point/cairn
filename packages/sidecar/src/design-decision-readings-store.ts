@@ -1,4 +1,5 @@
 import { DESIGN_DECISION_READINGS_SUFFIX } from "@cairn/contract/host-state-list";
+import { designDecisionCandidates, type FollowsReading } from "./design-decision-candidate-store.ts";
 import { openWalStore } from "./director-inbox.ts";
 export type Finding = Readonly<{ decisionId: string; kind: "follows" | "irrelevant" | "not-clear" | "not-sure" }> |
   Readonly<{ decisionId: string; kind: "against"; line: string; normalizedLine: string }>;
@@ -16,7 +17,8 @@ function valid(record: CachedReading | null, ids: readonly string[]): record is 
 }
 export type PullReading = Readonly<{ kind: "not-read"; cause: string }> |
   Pick<CachedReading, "findings" | "models"> & Readonly<{ kind: "read"; excluded: readonly string[] }>;
-export function designDecisionReadings(statePath: string, diagnostics: (error: unknown) => void) {
+export function designDecisionReadings(statePath: string, diagnostics: (error: unknown) => void, held = () => false) {
+  const candidates = designDecisionCandidates(statePath, diagnostics, held);
   function use<Value>(operation: (db: ReturnType<typeof openWalStore>) => Value): Value | undefined {
     try {
       const db = openWalStore(statePath + DESIGN_DECISION_READINGS_SUFFIX, "design decision readings",
@@ -26,15 +28,17 @@ export function designDecisionReadings(statePath: string, diagnostics: (error: u
     } catch (error) { diagnostics(error); return undefined; }
   }
   return {
-    getPull: (key: string, ids: readonly string[]): PullReading | undefined => use(db => {
+    getPull: (key: string, ids: readonly string[]): PullReading | undefined => held() ? undefined : use(db => {
       const row = db.prepare("SELECT record FROM pull_readings WHERE input = ?").get(key);
       const saved = row && JSON.parse(String(row.record)) as PullReading | null;
       if (saved?.kind === "not-read" && typeof saved.cause === "string" && saved.cause) return saved;
       return saved?.kind === "read" && Array.isArray(saved.excluded) && saved.excluded.every(name => typeof name === "string" && name) &&
         valid({ ...saved, textHash: key, decisionsHash: key, updatedAt: key }, ids) ? saved : undefined;
     }),
-    putPull: (key: string, reading: PullReading) => use(db =>
-      db.prepare("INSERT OR REPLACE INTO pull_readings VALUES (?, ?)").run(key, JSON.stringify(reading))) !== undefined,
+    putPull: (key: string, reading: PullReading, follows: readonly FollowsReading[] = []) => {
+      if (held() || (follows.length > 0 && !candidates.put(key, follows))) return false;
+      return use(db => db.prepare("INSERT OR REPLACE INTO pull_readings VALUES (?, ?)").run(key, JSON.stringify(reading))) !== undefined;
+    },
     get: (key: string, ids: readonly string[]) => use(db => {
       const row = db.prepare("SELECT record FROM readings WHERE ticket = ?").get(key);
       const record = row && JSON.parse(String(row.record)) as CachedReading | null;

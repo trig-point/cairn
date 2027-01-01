@@ -30,6 +30,10 @@ export const RATE_LIMITED_SENT = "rate-limited-sent";
 const MINIMUM_CALL_POINTS = 1;
 /** The largest value of GraphQL's 32-bit signed `Int`, the type of `pullRequest(number:)`. */
 const GRAPHQL_INT_MAX = 2 ** 31 - 1;
+export const READINESS_HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number: Int!) {
+  rateLimit { cost limit remaining resetAt }
+  repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName baseRefOid state } }
+}`;
 export const REVISION =/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const GITHUB_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u;
 
