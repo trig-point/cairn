@@ -139,7 +139,8 @@ export class LiveFleetSource implements FleetSource {
       const row = carried !== undefined ? { ...agent, rosterPending: true as const }
         : agentsChanged ? { ...agent } : agent;
       const unseen = this.browserReplay.has(agent.machine) && !carried?.has(launchKey(agent.id, agent.occurrenceId));
-      return inferenceTrusted && !this.heldPicture.has(agent.machine) && !unseen ? row : withoutScreenInference(row);
+      const held = this.heldPicture.get(agent.machine)?.agents.some((item) => item.id === agent.id && item.occurrenceId === agent.occurrenceId) === true;
+      return inferenceTrusted && !held && !unseen ? row : withoutScreenInference(row);
     });
     const snapshot: FleetSnapshot = {
       ...this.currentSnapshot,
@@ -368,13 +369,14 @@ export class LiveFleetSource implements FleetSource {
   private recordDisplayPicture(snapshot: FleetSnapshot): void {
     const deadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
     for (const feed of snapshot.feeds) {
-      if (feed.feed !== "live" || this.heldPicture.has(feed.machine)) continue;
+      if (feed.feed !== "live") continue;
+      const previous = this.heldPicture.get(feed.machine);
       this.browserReplay.add(feed.machine);
       this.heldPicture.set(feed.machine, {
-        agents: snapshot.agents.filter((agent) => agent.machine === feed.machine),
-        feed: { ...withdrawnConnectionReadings(feed), ...(feed.promptAttachments === undefined ? {} : { promptAttachments: feed.promptAttachments }),
+        agents: snapshot.agents.filter((agent) => agent.machine === feed.machine).map((agent) => previous?.agents.find((row) => row.id === agent.id && row.occurrenceId === agent.occurrenceId) ?? agent),
+        feed: previous?.feed ?? { ...withdrawnConnectionReadings(feed), ...(feed.promptAttachments === undefined ? {} : { promptAttachments: feed.promptAttachments }),
           ...(feed.fleetSettings === undefined ? {} : { fleetSettings: { ...feed.fleetSettings, freshness: "stale" } }),
-          ...(feed.harness === undefined ? {} : { harness: { ...feed.harness, freshness: "stale" } }) }, deadline,
+          ...(feed.harness === undefined ? {} : { harness: { ...feed.harness, freshness: "stale" } }) }, deadline: previous?.deadline ?? deadline,
       });
     }
   }
@@ -450,10 +452,7 @@ export class LiveFleetSource implements FleetSource {
         observedAt,
         receivedAtMs,
       );
-      if (message.nodeId !== undefined) {
-        this.heldPicture.delete(message.nodeId);
-        if (message.type === "agent.feed.status") this.browserReplay.delete(message.nodeId);
-      }
+      this.releaseDisplay(message);
       switch (message.type) {
         case "agent.feed.status": {
           const nodeId = message.nodeId as string;
@@ -474,6 +473,18 @@ export class LiveFleetSource implements FleetSource {
     } catch (error: unknown) {
       this.reportProtocolError(error);
     }
+  }
+
+  private releaseDisplay(message: FleetFeedMessage): void {
+    const machine = message.nodeId;
+    if (machine === undefined) return;
+    if (message.type === "agent.feed.status") {
+      this.heldPicture.delete(machine);
+      this.browserReplay.delete(machine);
+      return;
+    }
+    const picture = this.heldPicture.get(machine);
+    if (picture !== undefined) picture.agents = picture.agents.filter((agent) => agent.id !== message.agentId || agent.occurrenceId !== message.occurrenceId);
   }
 
   private recordReplayAgent(message: AgentStateMessage): void {

@@ -2868,17 +2868,14 @@ void test("the first fleet update after a browser drop withdraws its connection 
 void test("the fleet picture follows each machine and never extends an older drop", (context) => {
   context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const original = new FixtureFleetSource("allLive").snapshot();
-  const agents = original.agents.map((agent) => agent.id === "atlas-orch" || agent.id === "lattice-orch"
+  const agents = original.agents.map((agent) => agent.id === "atlas-orch" || agent.id === "billing-webhooks" || agent.id === "lattice-orch"
     ? { ...agent, occurrenceId: `occurrence-${agent.id}`, assignment: "question" as const, questionId: `question-${agent.id}` } : agent);
   const source = new LiveFleetSource({ initialSnapshot: { ...original, agents, feeds: original.feeds.map((feed) => ({ ...feed, actionCapabilities: ["cancel"] })) }, requireInputInference: true, monotonicNow: () => Date.now() });
   source.setNegotiatedVersion(PROTOCOL_VERSION_MAX);
   source.setTransportState("live");
   const bridge = createLiveFleetSocketBridge(source, { sendRef: { current: () => false }, closeForReconnectRef: { current: () => undefined } });
-  bridge.callbacks.onClose({} as CloseEvent);
-  assert.equal(source.snapshot().agents.find((agent) => agent.id === "atlas-orch")?.questionId, null);
+  bridge.callbacks.onClose({} as CloseEvent); source.receive({ type: "update.notice", state: "ended" });
   assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.questionId, "question-atlas-orch");
-  assert.deepEqual(source.snapshot().display?.agents.map((agent) => agent.id), agents.map((agent) => agent.id));
-  assert.deepEqual(source.snapshot().display?.feeds.find((feed) => feed.machine === "orbit")?.actionCapabilities, []);
   context.mock.timers.tick(2_000);
   source.beginTransportRecovery();
   source.setNegotiatedVersion(PROTOCOL_VERSION_MAX);
@@ -2887,17 +2884,39 @@ void test("the fleet picture follows each machine and never extends an older dro
   source.receive({ type: "agent.state", nodeId: "orbit", agentId: "atlas-orch", name: "atlas-orch", sessionId: "session-atlas-orch",
     paneId: "pane-atlas-orch", parentAgentId: null, occurrenceId: "occurrence-atlas-orch", questionId: null, state: "waiting" });
   assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.questionId, null);
-  assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "lattice-orch")?.questionId, "question-lattice-orch");
+  source.markTransportUnavailable();
+  assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.assignment, "waiting");
+  source.beginTransportRecovery(); source.setNegotiatedVersion(PROTOCOL_VERSION_MAX); source.setTransportState("live");
+  source.receive({ type: "agent.state", nodeId: "orbit", agentId: "atlas-orch", name: "atlas-orch", sessionId: "session-atlas-orch",
+    paneId: "pane-atlas-orch", parentAgentId: null, occurrenceId: "occurrence-atlas-orch", questionId: null, state: "waiting" });
+  const secondIndex = agents.findIndex((agent) => agent.id === "billing-webhooks");
+  assert.deepEqual([source.snapshot().display?.agents[secondIndex]?.id, source.snapshot().display?.agents[secondIndex]?.questionId,
+    source.snapshot().display?.agents[secondIndex]?.assignment, source.snapshot().display?.feeds.find((feed) => feed.machine === "orbit")?.actionCapabilities], ["billing-webhooks", "question-billing-webhooks", "question", []]);
+  source.receive({ type: "agent.gone", nodeId: "orbit", agentId: "billing-webhooks", sessionId: "session-billing-webhooks",
+    paneId: "pane-billing-webhooks", occurrenceId: "occurrence-billing-webhooks", reason: "pane-closed" });
+  assert.deepEqual([source.snapshot().display?.heldMachines.includes("orbit"), source.snapshot().display?.agents.some((agent) => agent.id === "billing-webhooks")], [true, false]);
+  source.receive({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available" });
   assert.deepEqual(needsYouForDisplay(source.snapshot()).map((item) => [item.id, item.stale]), [["lattice-orch", true]]);
   source.receive({ type: "agent.state", nodeId: "orbit", agentId: "atlas-orch", name: "atlas-orch", sessionId: "session-atlas-orch",
     paneId: "pane-atlas-orch", parentAgentId: null, occurrenceId: "occurrence-atlas-orch", questionId: "question-two", state: "question" });
-  assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.questionId, "question-two");
   source.markTransportUnavailable();
   context.mock.timers.tick(3_000);
   assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "lattice-orch")?.questionId, null);
   assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.questionId, "question-two");
   context.mock.timers.tick(2_000);
   assert.equal(source.snapshot().transport.noticeDelay, "finished");
+  const unavailable = new LiveFleetSource({ initialSnapshot: original });
+  unavailable.markTransportUnavailable();
+  unavailable.receive({ type: "agent.feed.status", nodeId: "orbit", status: "feed-unavailable" });
+  assert.equal(unavailable.snapshot().display?.feeds.find((feed) => feed.machine === "orbit")?.feed, "unreachable");
+  const soloAgents = agents.filter((agent) => agent.id === "atlas-orch" || agent.id === "billing-webhooks");
+  const solo = new LiveFleetSource({ initialSnapshot: { ...original, agents: soloAgents, feeds: original.feeds.filter((feed) => feed.machine === "orbit") } });
+  solo.markTransportUnavailable(); solo.beginTransportRecovery(); solo.setTransportState("live");
+  for (const agent of soloAgents) solo.receive({ type: "agent.state", nodeId: agent.machine, agentId: agent.id, name: agent.name, sessionId: agent.sessionId,
+    paneId: agent.paneId, parentAgentId: null, occurrenceId: agent.occurrenceId!, questionId: null, state: "waiting" });
+  assert.notEqual(solo.snapshot().display, undefined);
+  solo.receive({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available" });
+  assert.deepEqual([solo.snapshot().display, solo.snapshot().agents.map((agent) => agent.assignment)], [undefined, ["waiting", "waiting"]]);
 });
 
 void test("an expired picture never makes an unreplayed question fresh", (context) => {
