@@ -10,6 +10,13 @@ Find the update and its backup below. For an update without a hold, end automati
 & $node "$runner\host-deploy-runner.mts" end $digest
 ```
 
+If the installed runner is damaged and `register` reports an open update, run `end` or `close-journal`
+from the checkout root instead, using the same arguments. For example:
+
+```powershell
+& $node ".\scripts\host-deploy-runner.mts" end $digest
+```
+
 If recovery is busy, let it finish. Keep a `ROLLBACK-UNSAFE` hold during repair. After verifying the release, run
 `close-journal $digest stayed` to keep the candidate or `close-journal $digest went-back` after restoring the old release.
 If you stayed and use notifications, run `cairn install --role host --overwrite`. Then run `--adopt-held` from the sender.

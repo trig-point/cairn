@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage, type FleetAgentsResultMessage } from "@cairn/contract";
+import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, parseWireMessage, roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage, type FleetAgentsResultMessage } from "@cairn/contract";
 
 import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType } from "../src/agent-message.ts";
 import { AgentMessageStore, type NewAgentMessage, type SavedAgentMessage } from "../src/agent-message-store.ts";
@@ -13,6 +13,7 @@ import { TerminalRecord } from "../src/terminal-record.ts";
 
 type Agent = { name: string; node: string; parent?: string | undefined; session?: string | null; role?: "lane" | "orchestrator" | "director"; unreadable?: boolean;
   ticket?: string; model?: string; changedAt?: string; sidecarNow?: string; state?: "waiting" | "running" | "unknown" | "starting";
+  reviewPullRequest?: number; reviewQueueWaiting?: true; activeRun?: true;
   /** The parent link names the parent's conversation, not its Cairn ID. */
   sessionLink?: boolean; unsettled?: boolean; identityAbsent?: boolean; handStarted?: boolean; lost?: boolean; unnamed?: boolean };
 
@@ -44,6 +45,7 @@ function host(context: TestContext) {
     agentKind: "claude", sessionId: agent.session === undefined ? `s-${agent.name}` : agent.session, state: agent.state ?? "waiting",
     ...(agent.ticket === undefined ? {} : { ticket: { status: "known", key: agent.ticket } }), ...(agent.model === undefined ? {} : { model: agent.model }),
     ...(agent.changedAt === undefined ? {} : { changedAt: agent.changedAt }), ...(agent.sidecarNow === undefined ? {} : { sidecarNow: agent.sidecarNow }),
+    reviewPullRequest: agent.reviewPullRequest, reviewQueueWaiting: agent.reviewQueueWaiting, activeRun: agent.activeRun,
     ...(agent.identityAbsent ? {} : agent.handStarted
       ? { cairnAgentIdStatus: "none" }
       : { cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: agent.unsettled ? "unproven" : "bound" }), ...(agent.lost || agent.unnamed ? {} : { role: agent.role ?? roleForAgentName(agent.name) }),
@@ -247,6 +249,31 @@ void test("fleet agent visibility follows the caller and reports unknown facts",
 
 void test("fleet list handles review scenarios", async context => {
   const cases: [string, (fixture: ReturnType<typeof fleetListFixture>) => void][] = [
+    ["shows a lane waiting for a merge batch", ({ world, list }) => {
+      const lane = world.agents.find(agent => agent.name === "first-lane")!;
+      lane.reviewPullRequest = 34;
+      lane.reviewQueueWaiting = true;
+      const answer = list("first-lane");
+      assert.equal(answer.kind, "fleet");
+      assert.equal(answer.agents[0]!.state, "waiting for batch");
+      assert.equal(answer.agents[0]!.stateSeconds, null);
+      assert.doesNotThrow(() => parseWireMessage({ type: "fleet-agents-result", requestId: "request", result: answer }));
+      lane.activeRun = true;
+      const active = list("first-lane");
+      assert.equal(active.kind, "fleet");
+      assert.equal(active.agents[0]!.state, "waiting on run");
+      delete lane.activeRun;
+      delete lane.reviewPullRequest;
+      const withoutPullRequest = list("first-lane");
+      assert.equal(withoutPullRequest.kind, "fleet");
+      assert.equal(withoutPullRequest.agents[0]!.state, "idle");
+      const orchestrator = world.agents.find(agent => agent.name === "first-orch")!;
+      orchestrator.reviewPullRequest = 35;
+      orchestrator.reviewQueueWaiting = true;
+      const group = list("first-orch");
+      assert.equal(group.kind, "fleet");
+      assert.equal(group.agents.find(agent => agent.name === "first-orch")!.state, "idle");
+    }],
     ["keeps proven crews when the director is gone", ({ world, list }) => {
       world.agents = world.agents.filter(agent => agent.name !== "director");
       const answer = list("first-orch");
@@ -749,8 +776,8 @@ void test("a sender that never had a name is told to get one, not to try again",
   listed("lane-a").parent = undefined;
   listed("lane-a").unnamed = true;
   listed("lane-a").handStarted = true;
-  assert.equal((await send("lane-a", { parent: true })).reason, `Cairn can't name your parent: ${nameless("lane-a", "m1")}`);
-  assert.equal((await send("lane-a", { agent: "a-orch" })).reason, `Cairn can't tell whether a-orch on jetragon is above you: ${nameless("lane-a", "m1")}`);
+  assert.equal((await send("lane-a", { parent: true })).reason, `Harborwall can't name your parent: ${nameless("lane-a", "m1")}`);
+  assert.equal((await send("lane-a", { agent: "a-orch" })).reason, `Harborwall can't tell whether a-orch on jetragon is above you: ${nameless("lane-a", "m1")}`);
 });
 
 void test("a chain that stops at an agent without a name says so", async (context) => {
@@ -758,7 +785,7 @@ void test("a chain that stops at an agent without a name says so", async (contex
   world.agents.push({ name: "lane-deep", node: "m1", parent: "lane-a" });
   listed("lane-a").parent = undefined;
   listed("lane-a").unnamed = true;
-  assert.equal((await send("lane-deep", { agent: "b-orch" })).reason, `Cairn can't tell whether b-orch on um870 is above you: ${nameless("lane-a", "m1")}`);
+  assert.equal((await send("lane-deep", { agent: "b-orch" })).reason, `Harborwall can't tell whether b-orch on um870 is above you: ${nameless("lane-a", "m1")}`);
 });
 
 void test("an agent without a name that may be under the sender is named in the no", async (context) => {
@@ -766,7 +793,7 @@ void test("an agent without a name that may be under the sender is named in the 
   world.agents.push({ name: "stray", node: "m1", unnamed: true });
   assert.equal((await send("lead", { agent: "b-orch" })).outcome, "delivered");
   world.agents.splice(world.agents.findIndex((agent) => agent.name === "helper"), 1);
-  const role = "b-orch on um870 isn't above you, and Cairn can't tell whether you are an orchestrator: ";
+  const role = "b-orch on um870 isn't above you, and Harborwall can't tell whether you are an orchestrator: ";
   assert.equal((await send("lead", { agent: "b-orch" })).reason, role + nameless("stray", "m1"));
   world.agents.push({ name: "stray-two", node: "m1", unnamed: true });
   assert.equal((await send("lead", { agent: "b-orch" })).reason, `${role}${nameless("stray", "m1")}, and 1 more has none`);
@@ -777,7 +804,7 @@ void test("an agent without a name that decides nothing changes no answer", asyn
   world.agents.push({ name: "stray", node: "m1", unnamed: true });
   // Only while the target's role is unsaved could the stray, under it, change the answer.
   assert.equal((await send("a-orch", { agent: "lane-b" })).reason,
-    `lane-b on um870 isn't in your chain, and Cairn can't tell whether it is an orchestrator: ${nameless("stray", "m1")}`);
+    `lane-b on um870 isn't in your chain, and Harborwall can't tell whether it is an orchestrator: ${nameless("stray", "m1")}`);
   listed("lane-b").role = "lane";
   assert.equal((await send("a-orch", { agent: "lane-b" })).reason, ORCHESTRATOR);
   assert.equal((await send("lane-a", { agent: "lane-b" })).reason, LANE);
@@ -807,7 +834,7 @@ void test("a list of unnamed agents counts only visible ones", async (context) =
   world.agents.push({ name: "private-pane", node: listed("lane-a").node, unnamed: true }, { name: "stray", node: listed("lane-a").node, unnamed: true });
   world.hidden.add("pane-private-pane");
   assert.equal((await send("a-orch", { agent: "lane-b" })).reason,
-    `lane-b on ${listed("lane-b").node} isn't in your chain, and Cairn can't tell whether it is an orchestrator: ${nameless("stray", listed("lane-a").node)}`);
+    `lane-b on ${listed("lane-b").node} isn't in your chain, and Harborwall can't tell whether it is an orchestrator: ${nameless("stray", listed("lane-a").node)}`);
 });
 
 void test("an unnamed sender with no identity status gets a wait", async (context) => {

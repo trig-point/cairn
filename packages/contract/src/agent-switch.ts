@@ -26,6 +26,13 @@ export type ModelPair = Readonly<{ model: string; effort: AgentEffortLevel | nul
 /** A model switch's pair to start with, and the one it left. `from` is absent where that could not be read. */
 export type SwitchLaunch = Readonly<{ to: ModelPair; from?: ModelPair }>;
 
+export const CODEX_SPEEDS = ["default", "priority"] as const;
+export type CodexSpeed = (typeof CODEX_SPEEDS)[number];
+
+export function isCodexSpeed(value: unknown): value is CodexSpeed {
+  return CODEX_SPEEDS.some(speed => speed === value);
+}
+
 /** What rows carry. `detail` holds Cairn's own words, never text from a screen or a key. */
 export type AgentSwitch = Readonly<{
   id: string;
@@ -35,6 +42,7 @@ export type AgentSwitch = Readonly<{
   detail?: string;
   /** Present on a model switch alone. */
   launch?: SwitchLaunch;
+  codexSpeed?: CodexSpeed;
   /** A restart for the role, not a change of permissions. */
   forRole?: true;
 }>;
@@ -47,9 +55,10 @@ export type AgentSwitchActionPayload =
     paneId: string;
     terminalId: string;
     sessionId: string;
-    /** A permission switch names the mode, a model switch the pair: exactly one of the two. With `forRole` the mode is ignored. */
+    /** Exactly one switch target. With `forRole` the mode is ignored. */
     permissionMode?: AgentPermissionMode;
     launch?: Readonly<{ to: ModelPair }>;
+    codexSpeed?: CodexSpeed;
     expectedRoute?: ManagedRoute;
     paidKey?: string;
     /** The role the start takes; null is none, absent leaves the machine's saved one. */
@@ -117,6 +126,9 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   queued: "A message is queued",
   sameMode: "Already runs that permission mode",
   sameModel: "Already runs that model",
+  sameSpeed: "Already runs at that speed",
+  otherSpeed: "Codex started at another speed",
+  speedUnread: "Codex speed unread",
   modelNotServed: "That model is not served here",
   modelsUnread: "Model list unread",
   modelNotPassed: "The start would not pass the model",

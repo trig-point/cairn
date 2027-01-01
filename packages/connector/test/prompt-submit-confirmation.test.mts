@@ -272,7 +272,7 @@ function submissionOf(reply: ConnectorActionReplyFrame | undefined): unknown {
 
 function enterPresses(daemon: ScriptedDaemon): number {
   return daemon.calls.filter((call) => call.method === "pane.send_keys"
-    && JSON.stringify(call.params.keys) === JSON.stringify(["enter"])).length;
+    && Array.isArray(call.params.keys) && call.params.keys.includes("enter")).length;
 }
 
 const hang = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
@@ -470,7 +470,8 @@ void test("idle and working agents receive image answers with their available su
     assert.equal(submissionOf(reply), kind === "muse" ? "unconfirmed" : "confirmed", label);
     assert.equal(daemon.methods().includes("agent.prompt"), !keyed, label);
     if (keyed) {
-      assert.deepEqual(daemon.calls.filter(call => call.method === "pane.send_keys").map(call => call.params.keys), [["enter"]], label);
+      assert.deepEqual(daemon.calls.filter(call => call.method === "pane.send_keys").map(call => call.params.keys),
+        [kind === "codex" ? ["right", "enter"] : ["enter"]], label);
       assert.equal(daemon.calls.find(call => call.method === "pane.send_text")?.params.text,
         `\u001b[200~${text}\n\nAttached image: ${path}\u001b[201~`, label);
     } else if (kind === "muse") {
@@ -512,6 +513,16 @@ void test("image answers with tabs and spaces at a wrap receive Enter", hang, as
     assert.match(String(daemon.calls.find(call => call.method === "pane.send_text")?.params.text), /a\. {2}Next {4}line/u, kind);
     assert.equal(enterPresses(daemon), 1, kind);
   }
+});
+
+void test("a Windows Codex image answer with a partial paste marker uses Right then Enter", hang, async () => {
+  const prefix = "example ".repeat(140);
+  const caption = prefix + "See this.";
+  const { empty, draft } = pathAnswerScreens("codex", [`[Pasted Content ${prefix.length} chars]See this.`]);
+  const daemon = new ScriptedDaemon("codex", [empty, draft, draft, empty]);
+  const world = promptWorld(daemon, { text: caption, imagePaths: [WINDOWS_IMAGE], verifySubmission: true });
+  assert.equal(submissionOf(await runUntilReply(world)), "confirmed");
+  assert.deepEqual(daemon.calls.filter(call => call.method === "pane.send_keys").map(call => call.params.keys), [["right", "enter"]]);
 });
 
 void test("held path image drafts block later prompts until the composer clears", hang, async () => {

@@ -495,10 +495,22 @@ void test("gateway steps require a current authenticated grant and outlive their
   await record([entry]);
   const journal = await readProgramRun("role-move", environment);
   assert.equal(journal.kind, "run");
-  await saveProgramRun({ ...journal.run, recordAt: entry.at }, environment);
+  const held = { ...journal.run, recordAt: entry.at,
+    steps: [{ name: "hold-source", state: "finished" as const, at: entry.at, reason: null }] };
+  await saveProgramRun(held, environment);
   const request = { phase: "open", attempt: 1, number: entry.number, recordAt: entry.at, runStartedAt: journal.run.startedAt,
     old: "old", destination: "new", receiverKey: entry.receiverKey, step: "pack" } as const satisfies GatewayStepRequest;
   const route = createMoveRecordRoute(environment);
+  await context.test("pack and unpack require a finished source hold", async () => {
+    for (const [step, machine] of [["pack", "old"], ["unpack", "new"]] as const) {
+      await saveMoveQuestion({ question: 29, machine, save: null, stepCall: { action: "dispatch", request: { ...request, step } } }, environment);
+      await saveProgramRun({ ...held, steps: [{ name: "hold-source", state: "begun", at: entry.at, reason: null }] }, environment);
+      assert.equal(await route(machine), undefined, step);
+      await saveProgramRun(held, environment);
+      assert.equal((await route(machine))?.message.question, 29, step);
+    }
+    await removeMoveQuestion(environment);
+  });
   const stop = new AbortController();
   context.after(() => stop.abort());
   const finish = Promise.withResolvers<void>();
@@ -645,7 +657,7 @@ void test("gateway steps require a current authenticated grant and outlive their
     const later = { ...request, attempt: 2 };
     assert.equal((await ask("old", { ...dispatch, request: later })).status, "ready");
     assert.equal((await ask("old", dispatch)).status, "failed");
-    assert.deepEqual(await ask("old", { action: "poll", request: later }), { status: "failed", reason: "Image metadata was missing." });
+    assert.deepEqual(await ask("old", { action: "poll", request: later }), { status: "failed", reason: "Gateway transfer failed. Retry the step or go back." });
     const stuck = { ...request, attempt: 3 };
     assert.equal((await ask("old", { ...dispatch, request: stuck })).status, "ready");
     deadline.abort();

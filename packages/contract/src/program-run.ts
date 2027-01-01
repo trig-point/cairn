@@ -40,6 +40,8 @@ export const aheadIn = (error: unknown) => error instanceof MachineAhead ? error
 export const ROLE_MOVE_RUN = "role-move";
 
 export const roleMoveStarted = (run: ProgramRun): boolean => run.steps.some(({ name, state }) => name === "started" && state === "finished");
+export const roleMoveHeldSource = (run: ProgramRun): boolean =>
+  run.steps.some(({ name, state, at, reason }) => name === "hold-source" && state === "finished" && at !== null && reason === null);
 
 /** Whether going on with a role move can still start the old or the new side. */
 export function canStillStartASide({ direction, steps }: Pick<ProgramRun, "direction" | "steps">): boolean {

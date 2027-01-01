@@ -61,6 +61,7 @@ const baseMessage: AgentStateMessage = {
   githubRepo: "owner/name",
   modelObservation: { value: "opus", source: "at-start" },
   effortObservation: { value: "low", source: "at-start" },
+  codexSpeed: "default",
   state: "starting",
 };
 
@@ -93,6 +94,7 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   effort: { compared: true, changed: "high" },
   modelObservation: { compared: true, changed: { value: "sonnet", source: "live" } },
   effortObservation: { compared: true, changed: { value: "high", source: "live" } },
+  codexSpeed: { compared: true, changed: "priority" },
   launchSource: { compared: true, changed: "observed" },
   questionId: { compared: true, changed: "question-1" },
   // Test contract corrected because: CAI-2416 adds questionAcceptsText, which changes the composer.
@@ -150,6 +152,7 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
     why: "added at delivery, and setTicketStamps re-sends the rows it changes",
     changed: 798,
   },
+  reviewQueueWaiting: { compared: false, why: "added at delivery, and setTicketStamps re-sends the rows it changes", changed: true },
   // Test contract corrected because: CAI-7664 adds ticketFinished, which no mapped row holds.
   ticketFinished: { compared: false, why: "added at delivery, and setTicketStamps re-sends the rows it changes", changed: true },
   // Test contract corrected because: CAI-6996 adds oneShot, which no mapped row holds.

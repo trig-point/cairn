@@ -766,7 +766,7 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
     "a failed refresh": "Stops, 7 days: 99 waits (100% recorded, last read failed)",
     "a project left the board": "Stops, 7 days: none seen (100% recorded, 1 no longer on the board)",
     "only projects over the limit": "Stops, 7 days: none seen (nothing recorded yet, 1 over the limit)",
-    "nothing seen, read failed": "Nothing new seen (in what Cairn stored, last read failed)",
+    "nothing seen, read failed": "Nothing new seen (in what Harborwall stored, last read failed)",
     "damaged entries under the steps": "No step recorded (100% recorded, 2 cannot be read)",
     "no rows but some left out": "No open step or stop shown (100% recorded, 3 left out)",
     "entries left out of a list, and no stop": [
@@ -777,7 +777,7 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
       "No open step or stop shown (100% recorded, 3 left out)",
     ],
     "one of two with nothing recorded": "Stops, 7 days: none seen (under 1% recorded, 1 with nothing recorded yet)",
-    "nothing seen, commits unreadable": "Nothing new seen (in what Cairn stored, 2 cannot be read)",
+    "nothing seen, commits unreadable": "Nothing new seen (in what Harborwall stored, 2 cannot be read)",
   });
   // For each: what the tab's empty sentence and the steps' sentence stand on.
   const rows: readonly (readonly [string, Parameters<typeof sentences> extends [boolean, ...infer Rest] ? Rest : never, string, string])[] = [

@@ -149,7 +149,10 @@ type GatewayLaunch = Omit<GatewayMoveContainer, "volumeBytes">;
 /** The saved hold identifies the source even after Docker has renamed its containers. */
 export async function readHeldGatewayLaunch(inputs: LaunchInputs & Pick<ReadOldGatewayInputs, "stateDirectory">,
   held: readonly HeldGateway[]): Promise<readonly GatewayLaunch[]> {
-  const logDriver = await dockerText(inputs.adapter, ["info", "--format", "{{.LoggingDriver}}"], "read the engine's log driver", inputs.signal);
+  const logDriver = await dockerText(inputs.adapter, ["info", "--format", "{{.LoggingDriver}}"], "read the engine's log driver", inputs.signal).catch((error: unknown) => {
+    if (inputs.signal?.aborted) throw error;
+    throw new GatewayDockerUnreachable("Docker does not answer on this machine.", { cause: error });
+  });
   const kinds = setUpBalancers(inputs.gateway, undefined, inputs.stateDirectory);
   const plan = buildPlan(inputs.stateDirectory, undefined, kinds);
   if (plan === undefined || kinds.length === 0) throw new Error("The saved stop has no valid gateway plan.");

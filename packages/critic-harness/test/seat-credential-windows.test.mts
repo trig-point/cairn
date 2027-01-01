@@ -353,7 +353,7 @@ void test("Windows gateway seat keeps an early answer to a large body", hang, as
   assert.deepEqual([response.status, response.headers.get("retry-after")?.trim()], [429, "7"]);
 });
 
-void test("Windows guard exit codes 120 and 121 reach the seat although its large body was never sent", hang, async context => {
+void test("Windows guard ownership refusal and exit code 121 reach the seat although its large body was never sent", hang, async context => {
   let requests = 0;
   const { server, baseUrl } = await standInGateway(context, () => { requests += 1; });
   const { route, endpoint, directory } = gatewayRoute(context, baseUrl);

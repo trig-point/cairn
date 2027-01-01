@@ -1153,7 +1153,7 @@ void test("alias bindings cannot join distinct Cairn IDs across old sessions", a
   assert.deepEqual(inbox.bindAlias({ ref: first, provenAlias: director }), { kind: "bound" });
   database().exec("CREATE TRIGGER reject_alias BEFORE INSERT ON aliases BEGIN SELECT raise(ABORT, 'attempted alias write'); END");
   assert.deepEqual(inbox.bindAlias({ ref: second, provenAlias: director }), { kind: "error", code: "conflict",
-    detail: "Inbox aliases join distinct Cairn IDs" });
+    detail: "Inbox aliases join distinct Harborwall IDs" });
   database().exec("DROP TRIGGER reject_alias");
   assert.deepEqual(inbox.holds(first, second), { kind: "ownership", same: false });
   database().prepare("INSERT INTO aliases VALUES (?, ?)").run(fleetParentRefKey(fleetParentRefFromWire(second)), fleetParentRefKey(fleetParentRefFromWire(director)));
@@ -1175,7 +1175,7 @@ void test("a resumed director can read and post under a new Cairn ID on a previo
   assert.equal((await request({ action: "ack", id: ownPost.id }, "entry", member)).entry.acknowledgedAt, now);
   assert.equal(postResetNotice("new-director-reset", "Reset seen"), true);
   assert.deepEqual(hostInbox().holds(previous, resumed), { kind: "ownership", same: false });
-  assert.match(String(failures.at(-1)), /distinct Cairn IDs/u);
+  assert.match(String(failures.at(-1)), /distinct Harborwall IDs/u);
 });
 
 void test("a version zero double binding leaves each Cairn inbox readable without crossing the shared session", { timeout }, async context => {
@@ -1203,7 +1203,7 @@ void test("a version zero double binding leaves each Cairn inbox readable withou
   assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [after.id, newPost.id, safePost.id]);
   memberFeed.emit(agentList([boundDirector(oldRef.value), rawAgent("other")]));
   assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [oldPost.id]);
-  assert.match(String(failures.at(-1)), /distinct Cairn IDs/u);
+  assert.match(String(failures.at(-1)), /distinct Harborwall IDs/u);
 });
 
 void test("inbox creation publishes the staged database when hard links are unavailable", async context => {

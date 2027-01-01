@@ -3,6 +3,7 @@ import { museRefusalVerdict } from "./muse-restart.ts";
 import { geminiRefusalVerdict } from "./gemini-restart.ts";
 import { AGENT_SWITCH_REFUSALS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { CodexSpeed } from "@cairn/contract";
 import type { ListedPane } from "@cairn/herdr-client";
 
 import { shownSwitch, without, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch, type SwitchedLaunch } from "./agent-identities.ts";
@@ -40,6 +41,7 @@ export type SwitchStartOptions = Readonly<{
   readMode(sessionId: string, processStartedAt: number): Promise<string | undefined>;
   /** The mode a Codex session's newest record says; undefined where none is read. */
   readCodexMode(sessionId: string): Promise<string | undefined>;
+  readCodexSpeed?(sessionId: string, sinceMs: number): Promise<CodexSpeed | undefined>;
   readMuseMode?(sessionId: string, sinceMs: number): Promise<string | undefined>;
   /** Whether the settings these arguments and this folder give Claude start it in bypass. */
   settingsBypass(argv: readonly string[], cwd: string): Promise<SettingsBypass>;
@@ -381,8 +383,23 @@ export class SwitchStarts {
       const sinceMs = Math.max(startedAtMs, saved.endSentAtMs ?? startedAtMs, launchAt ?? startedAtMs);
       return await this.runsInCommittedMode(saved, progress, () => this.sweep.switches.readMuseMode?.(saved.sessionId, sinceMs));
     }
-    if (agentKind === "codex") return await this.runsInCommittedMode(saved, progress,
-      () => this.sweep.switches.readCodexMode(saved.sessionId));
+    if (agentKind === "codex") {
+      if (saved.codexSpeed !== undefined) {
+        const speed = await this.sweep.switches.readCodexSpeed?.(saved.sessionId, startedAtMs).catch((error: unknown) => {
+          this.sweep.log(`switch ${saved.id}: Codex speed unread`, error);
+          return undefined;
+        });
+        if (speed === undefined) {
+          progress.look = { reason: "start-unconfirmed", detail: AGENT_SWITCH_REFUSALS.speedUnread };
+          return false;
+        }
+        if (speed !== saved.codexSpeed) {
+          await this.end(saved, "closed", "start-refused", AGENT_SWITCH_REFUSALS.otherSpeed);
+          return false;
+        }
+      }
+      return await this.runsInCommittedMode(saved, progress, () => this.sweep.switches.readCodexMode(saved.sessionId));
+    }
     return agentKind !== "claude" || (argv !== undefined && await this.runsInWantedMode(saved, progress, info, argv, startedAtMs));
   }
 
@@ -420,6 +437,7 @@ export class SwitchStarts {
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
         ...(claude ? namedMode(saved) : {}),
         ...(saved.launch === undefined ? {} : { launch: saved.launch.to }),
+        ...(saved.codexSpeed === undefined ? {} : { codexSpeed: saved.codexSpeed, ownLogin: true as const }),
         ...(saved.agentRole === undefined ? {} : { agentRole: saved.agentRole }),
         ...way,
         // No list proves what is in a terminal now; only this reading, right before each line, does.

@@ -41,7 +41,7 @@ function expireProvider(provider: UsageProviderState): UsageProviderState {
 
 function sameResetNews(first: ResetNewsStatus | undefined, second: ResetNewsStatus | undefined): boolean {
   return first === second
-    || (first !== undefined && second !== undefined && first.si === second.si && first.when === second.when
+    || (first !== undefined && second !== undefined && first.si === second.si && first.when === second.when && first.posts === second.posts
       && first.announced.length === second.announced.length
       && first.announced.every((provider, index) => provider === second.announced[index]));
 }

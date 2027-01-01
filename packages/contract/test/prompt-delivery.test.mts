@@ -34,8 +34,8 @@ void test("PROMPT_DELIVERY_MODES covers every supported kind and way with exact 
       queue: { keys: ["ctrl+x", "enter"], submit: "keys", takenAt: "after-command", provenOn: ["win32", "darwin"], photosProvenOn: ["win32", "darwin"] },
     },
     codex: {
-      now: { keys: ["enter"], submit: "enter", takenAt: "immediately", provenOn: ["win32", "darwin"], photosProvenOn: [] },
-      queue: { keys: ["tab"], submit: "keys", takenAt: "turn-end", provenOn: ["win32", "darwin"], photosProvenOn: [] },
+      now: { keys: ["enter"], submit: "enter", takenAt: "immediately", provenOn: ["win32", "darwin"], photosProvenOn: ["win32"] },
+      queue: { keys: ["tab"], submit: "keys", takenAt: "turn-end", provenOn: ["win32", "darwin"], photosProvenOn: ["win32"] },
     },
     gemini: {
       now: { keys: ["alt+m"], submit: "keys", takenAt: "immediately", provenOn: ["win32", "darwin"], photosProvenOn: [] },
@@ -185,7 +185,7 @@ void test("promptDeliveryDefault and promptDeliveryChoices derive Enter defaults
     defaultWay: "queue",
     takenAt: { now: "immediately", queue: "turn-end" },
   });
-  assert.equal(promptDeliveryChoices("codex", "win32", true), undefined);
+  assert.deepEqual(promptDeliveryChoices("codex", "win32", true), promptDeliveryChoices("codex", "win32", false));
   assert.equal(promptDeliveryChoices("gemini", "darwin", true), undefined);
   assert.equal(promptDeliveryChoices("claude", "linux", false), undefined);
   assert.equal(promptDeliveryChoices("claude", undefined, false), undefined);

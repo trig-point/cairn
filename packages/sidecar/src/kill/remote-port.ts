@@ -108,6 +108,7 @@ export class RemoteKillPort implements KillDaemonPort {
             kind: "completed" as const,
             outcome: {
               kind: "stale-target" as const,
+              ...(request.expectedGeneration !== undefined && currentGeneration !== request.expectedGeneration ? { feedChanged: true as const } : {}),
               message: `Remote close of pane ${request.paneId} was proven under feed generation ${formatGeneration(request.expectedGeneration)}, but the current generation is ${formatGeneration(currentGeneration)}`,
             },
           };

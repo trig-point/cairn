@@ -1710,6 +1710,18 @@ void test("a stop reason repeats Cairn's own error text and no other", () => {
     ["AbortError", "TimeoutError", "Error", "Error"]);
 });
 
+void test("a stop reason retains only known listener failure reasons", () => {
+  const prefix = "Seat route listener could not be confirmed";
+  assert.equal(roundStop("Launch refused", { error: new Error(prefix) }).message, "Launch refused");
+  for (const detail of ["owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
+    "ambiguous socket rows", "malformed socket row", "socket holder unreadable", "account unavailable",
+    "invalid owner deadline", "invalid connection"]) {
+    const message = `${prefix}: ${detail}`;
+    assert.equal(roundStop("Launch refused", { error: new Error(message) }).message, `Launch refused: ${message}`);
+  }
+  assert.equal(roundStop("Launch refused", { error: new Error(`${prefix}: /private/socket`) }).message, "Launch refused");
+});
+
 async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {
   const round = await gatewayRound(context, listing);
   assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
@@ -2124,6 +2136,13 @@ void test("joined and reordered quick reviewers keep the calibrated roster key",
   const quick = options.seats.filter(seat => ["codex-gpt-6.2-sol", "conventions", "sonnet"].includes(seat.id)).reverse();
   assert.equal(panelProfile({ ...options, seats: quick }, undefined, routes, login).key, key(quick));
   assert.equal(panelProfile({ ...options, seats: [...quick].reverse() }, undefined, routes, login).key, key(quick));
+
+  const roster = resolveReviewRoster([{ provider: "codex", model: "fixture-codex", effort: "max", on: true }],
+    { model: "claude-sonnet-5-7", effort: "high" });
+  const supplied = parseReviewPanelOptions(["--repo", options.repo, "--request-id", "supplied-profile"], roster);
+  assert.ok(supplied !== "help");
+  const expected = reviewPanelProfile({ seatIds: supplied.seats.map(seat => seat.id) }, roster.map(row => row.seat));
+  assert.equal(panelProfile(supplied, undefined, routes, login).key, expected.key);
 });
 
 void test("with another company set up the request and the profile are named as before", posix, context => {

@@ -143,6 +143,11 @@ void test("the repository's architecture map passes the check: every text fits i
   const model: unknown = JSON.parse(read("apps/web/src/features/architecture/cairn-architecture.json")!);
   assert.deepEqual(checkArchitectureModel(model, read), []);
   assert.equal(mapFormProblem(read("apps/web/src/features/architecture/cairn-architecture.json")!), undefined);
+  const architecture = model as GroupedArchitectureModel;
+  assert.deepEqual([
+    architecture.boxes.find((entry) => entry.id === "operator")?.details?.includes("Harborwall's setup offers this computer first"),
+    architecture.connections.find((entry) => entry.id === "operator-runs-cli")?.label,
+  ], [true, "Chooses where to use Harborwall and runs cairn commands"]);
 });
 
 void test("Cairn's map in any other form is refused, with the command that rewrites it", () => {

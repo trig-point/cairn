@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_GATEWAY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
+import { START_REFUSAL_DISPLAY, GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_GATEWAY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -1810,6 +1810,33 @@ void test("refusal parser replaces untrusted codes with a generic refusal", () =
 void test("start refusal parser rejects arbitrary cause text", () => {
   const frame = { ...refusalFrame, action: "agent.start", reason: { code: "gateway-unreachable", cause: "model gateway unreachable: relay (refused)" } };
   assert.throws(() => parseConnectorFrame(JSON.stringify(frame)), /Invalid agent start refusal cause/u);
+});
+
+void test("start refusal parser accepts both product names during an update", () => {
+  assert.deepEqual(START_REFUSAL_DISPLAY, new Map([
+    ["Cairn can't read this agent's permission mode", "Harborwall can't read this agent's permission mode"],
+    ["Could not read connector.githubForAgentsWithoutRepository from the Cairn config.", "Could not read connector.githubForAgentsWithoutRepository from the Harborwall config."],
+    ["Cairn could not write agy's gateway settings.", "Harborwall could not write agy's gateway settings."],
+    ["Update Cairn to use this agy version.", "Update Harborwall to use this agy version."],
+    ["Resume it in Cairn Web", "Resume it in Harborwall Web"],
+    ["Launch it in Cairn Web", "Launch it in Harborwall Web"],
+    ["Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Harborwall Web"],
+    ["Cairn could not open the paid key's port.", "Harborwall could not open the paid key's port."],
+  ]));
+  for (const cause of [
+    "Cairn can't read this agent's permission mode", "Harborwall can't read this agent's permission mode",
+    "Could not read connector.githubForAgentsWithoutRepository from the Cairn config.",
+    "Could not read connector.githubForAgentsWithoutRepository from the Harborwall config.",
+    "Cairn could not write agy's gateway settings.", "Harborwall could not write agy's gateway settings.",
+    "Update Cairn to use this agy version.", "Update Harborwall to use this agy version.",
+    "Resume it in Cairn Web", "Resume it in Harborwall Web",
+    "Launch it in Cairn Web", "Launch it in Harborwall Web",
+    "Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Harborwall Web",
+    "Cairn could not open the paid key's port.", "Harborwall could not open the paid key's port.",
+  ]) {
+    const frame = { ...refusalFrame, action: "agent.start", reason: { code: "launch-precondition-failed", cause } };
+    assert.deepEqual(parseConnectorFrame(JSON.stringify(frame)), frame, cause);
+  }
 });
 
 void test("start refusal parser accepts a changed Gemini gateway route", () => {
