@@ -4366,7 +4366,7 @@ export class ActionExecutor {
       const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
       agy = guarded && deliveryKindOfAgent(agent) === "gemini";
       if (agy) return (await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline)).screen;
-      lineKind = classifyPaneAgent(agent) === "claude" ? "claude" : deliveryKindOfAgent(agent);
+      lineKind = classifyPaneAgent(agent) === "unverified" ? undefined : deliveryKindOfAgent(agent);
       if (deadline.expired() || lineKind === undefined) return undefined;
       for (;;) {
         screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");

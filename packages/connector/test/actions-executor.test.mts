@@ -7864,7 +7864,7 @@ const ansiFixture = (name: string): string => readFileSync(new URL(`fixtures/cla
 const sidecarPromptFixture = (name: string): string => readFileSync(new URL(`../../sidecar/test/fixtures/prompt/${name}.txt`, import.meta.url), "utf8");
 const UNCLEAR_SCREEN = "mid-redraw, no box";
 const lineCases: readonly Readonly<{
-  title: string; screens: readonly string[]; rows?: readonly string[]; reads?: number; kind?: string; lateMs?: number; failed?: true; unmarked?: true; clearable?: false;
+  title: string; screens: readonly string[]; rows?: readonly string[]; reads?: number; kind?: string; sessionKind?: string; lateMs?: number; failed?: true; unmarked?: true; clearable?: false;
 }>[] = [
   { title: "a marked prompt is refused over one row of text", screens: [boxScreen(["half a draft"])], rows: ["half a draft"] },
   { title: "a marked prompt is refused over wrapped text", screens: [ansiFixture("input-line-wrapped-ansi")], rows: [
@@ -7880,6 +7880,7 @@ const lineCases: readonly Readonly<{
   { title: "a marked prompt is typed after a late unclear read", screens: [UNCLEAR_SCREEN], lateMs: 800 },
   { title: "a marked prompt is typed when the read fails", screens: [], failed: true },
   { title: "a marked prompt to another kind is typed unread", screens: [], kind: "pi", reads: 0 },
+  { title: "a marked prompt to a mismatched session is typed unread", kind: "codex", sessionKind: "claude", screens: [ansiFixture("codex-0.179.0-twoline-ansi")], reads: 0 },
   { title: "a plain marked Codex prompt sends over an empty box", kind: "codex", screens: [ansiFixture("codex-0.179.0-empty-ansi")] },
   { title: "a plain marked Codex prompt refuses a draft", kind: "codex", screens: [ansiFixture("codex-0.179.0-twoline-ansi")], rows: ["first line draft", "second line draft"], clearable: false },
   { title: "a plain marked Codex prompt sends after an unclear read", kind: "codex", screens: [UNCLEAR_SCREEN], lateMs: 800 },
@@ -7893,7 +7894,7 @@ const lineCases: readonly Readonly<{
 
 function lineClient(lineCase: (typeof lineCases)[number], kind: string, clock: FakeClock): FakeDaemonClient {
   const client = new FakeDaemonClient();
-  client.enqueue("agent.get", { result: { agent: { agent: kind, agent_session: { agent: kind, value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+  client.enqueue("agent.get", { result: { agent: { agent: kind, agent_session: { agent: lineCase.sessionKind ?? kind, value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
   for (const text of lineCase.screens) {
     client.enqueue("pane.read", { result: { read: { text } }, afterAdmission: () => clock.advance(lineCase.lateMs ?? 0) });
   }
@@ -7925,7 +7926,7 @@ for (const lineCase of lineCases) {
       assert.deepEqual(refusalReason(world.link), { code: "prompt-draft-present", inputLine: { rows: lineCase.rows, ...(lineCase.clearable === false ? { clearable: false } : {}) } });
     } else assert.equal(replies(world.link)[0]?.outcome, "ok");
     const checks = diagnostics.filter((line) => line.includes("input-line request="));
-    assert.equal(checks.length, lineCase.unmarked === true || kind === "pi" ? 0 : 1);
+    assert.equal(checks.length, lineCase.unmarked === true || kind === "pi" || lineCase.sessionKind !== undefined ? 0 : 1);
     assert.doesNotMatch(checks.join(), /draft|left over|Pasted/u);
   });
 }

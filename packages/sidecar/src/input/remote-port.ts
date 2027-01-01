@@ -291,7 +291,7 @@ export class RemoteInputPort implements DaemonInputPort {
     return this.#clearLineFor(nodeId);
   }
 
-  /** Claude checks when Clear line is offered; delivery prompts also check Codex and Gemini lines. */
+  /** Operator prompts check the line when delivery or Clear line is available. */
   #inputLineCheck(nodeId: string, admission: InputAdmissionValidator, hasDelivery = false): { inputLineCheck?: true } {
     return admission.inputAdmission.origin === "operator" && (hasDelivery || this.#clearLineFor(nodeId))
       ? { inputLineCheck: true }
