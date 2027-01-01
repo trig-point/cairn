@@ -278,3 +278,28 @@ void test("historical reviewer IDs retain their names, companies and reading rol
     assert.deepEqual([parsed.name, parsed.company, parsed.kind === "conventions" ? false : parsed.readsFolder], [name, company, readsFolder], id);
   }
 });
+
+void test("Grok 5 has fixed versioned identities independent of a model ID", () => {
+  for (const [family, id] of [
+    ["review", "review.grok-5.v1"], ["approach", "approach.grok-5.v1"],
+  ] as const) {
+    const identity = reviewSeatIdentity(family, "grok-5");
+    assert.deepEqual([identity.id, identity.name, identity.company, identity.scoreKey, identity.label, identity.optionalWithoutVerdict],
+      [id, "grok-5", "xai", "review.grok-5.v1", "Grok 5", true]);
+    assert.deepEqual(contract.parseReviewSeatId(id, family), identity);
+    assert.equal(contract.parseReviewSeatId(id, family === "review" ? "approach" : "review"), undefined);
+  }
+  assert.equal(contract.parseReviewSeatId("review.grok-5.v2"), undefined);
+  assert.equal(contract.parseReviewSeatId("grok-5")?.name, "grok-5");
+});
+
+void test("the gateway route accepts only known review companies", () => {
+  assert.equal(contract.reviewGatewayRoute("xai"), "model-gateway");
+  for (const company of ["openai", "anthropic", "google", "zhipu", "deepseek", "moonshot",
+    "minimax", "ember", "alibaba", "meta", "xiaomi"]) {
+    assert.equal(contract.reviewGatewayRoute(company), "yo", company);
+  }
+  for (const company of ["", "unknown", "constructor"]) {
+    assert.throws(() => contract.reviewGatewayRoute(company), RangeError);
+  }
+});
