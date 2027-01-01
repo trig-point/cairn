@@ -32,27 +32,33 @@ export function modelChangeReducer(state: ModelState, event: ModelEvent): ModelS
       return { ...state, lastId: event.id, notice: null, sending: { kind: "sending", id: event.id, model: event.model,
         previous: event.previous, sawUnconfirmed: event.source === "unconfirmed", worked: false } };
     case "answer": {
-      if (state.sending.kind !== "sending" || state.sending.id !== event.id) return state;
-      const { reply } = event;
-      const switched = reply.outcome === "delivered" || (reply.outcome === "refused"
-        && (reply.reason === MODEL_SWITCH_NOTICES["default-changed"] || reply.reason === MODEL_SWITCH_NOTICES["default-unchecked"]));
-      if (switched) return { ...state, sending: { kind: "idle" }, pending: { ...state.sending, kind: "pending", worked: event.working },
-        notice: reply.outcome === "refused" ? reply.reason : null };
-      return { ...state, sending: { kind: "idle" }, notice: reply.outcome === "menu-open" ? "A menu is open on the agent"
-        : reply.outcome === "refused" ? reply.reason : "Model change unknown" };
+      const answer = (): ModelState => {
+        if (state.sending.kind !== "sending" || state.sending.id !== event.id) return state;
+        const { reply } = event;
+        const switched = reply.outcome === "delivered" || (reply.outcome === "refused"
+          && (reply.reason === MODEL_SWITCH_NOTICES["default-changed"] || reply.reason === MODEL_SWITCH_NOTICES["default-unchecked"]));
+        if (switched) return { ...state, sending: { kind: "idle" }, pending: { ...state.sending, kind: "pending", worked: event.working },
+          notice: reply.outcome === "refused" ? reply.reason : null };
+        return { ...state, sending: { kind: "idle" }, notice: reply.outcome === "menu-open" ? "A menu is open on the agent"
+          : reply.outcome === "refused" ? reply.reason : "Model change unknown" };
+      };
+      return answer();
     }
     case "reading": {
-      const active = state.sending.kind === "sending" ? state.sending.id : state.pending.kind === "pending" ? state.pending.id : state.lastId;
-      if (event.id !== active) return state;
-      const reported = event.model === UNRECORDED_LAUNCH_VALUE || event.model === "" ? undefined : event.model;
-      if (reported === state.reported && event.source === state.source) return state;
-      const next = { ...state, reported, source: event.source };
-      if (state.sending.kind === "sending") return event.source !== "unconfirmed" ? next
-        : { ...next, sending: { ...state.sending, sawUnconfirmed: true } };
-      if (state.pending.kind !== "pending") return next;
-      if (event.source === "unconfirmed") return { ...next, pending: { ...state.pending, sawUnconfirmed: true } };
-      return event.source === "live" && (state.pending.sawUnconfirmed || (reported !== undefined && reported !== state.pending.previous))
-        ? settle(next, state.pending, reported, event.agentKind) : next;
+      const reading = (): ModelState => {
+        const active = state.sending.kind === "sending" ? state.sending.id : state.pending.kind === "pending" ? state.pending.id : state.lastId;
+        if (event.id !== active) return state;
+        const reported = event.model === UNRECORDED_LAUNCH_VALUE || event.model === "" ? undefined : event.model;
+        if (reported === state.reported && event.source === state.source) return state;
+        const next = { ...state, reported, source: event.source };
+        if (state.sending.kind === "sending") return event.source !== "unconfirmed" ? next
+          : { ...next, sending: { ...state.sending, sawUnconfirmed: true } };
+        if (state.pending.kind !== "pending") return next;
+        if (event.source === "unconfirmed") return { ...next, pending: { ...state.pending, sawUnconfirmed: true } };
+        return event.source === "live" && (state.pending.sawUnconfirmed || (reported !== undefined && reported !== state.pending.previous))
+          ? settle(next, state.pending, reported, event.agentKind) : next;
+      };
+      return reading();
     }
     case "work":
       if (state.sending.kind === "sending" || state.pending.kind !== "pending" || state.pending.id !== event.id
@@ -80,7 +86,8 @@ export function AgentModelControl({ offer, reason, model, modelSource, agent, no
   const nextId = useRef(0);
   const latestAgent = useRef(agent);
   latestAgent.current = agent;
-  const activeId = state.sending.kind === "sending" ? state.sending.id : state.pending.kind === "pending" ? state.pending.id : state.lastId;
+  const activePickId = (): number => state.sending.kind === "sending" ? state.sending.id : state.pending.kind === "pending" ? state.pending.id : state.lastId;
+  const activeId = activePickId();
   useEffect(() => {
     dispatch({ kind: "reading", id: activeId, model, source: modelSource, agentKind: agent.agentKind });
   }, [activeId, model, modelSource, agent.agentKind]);
@@ -102,7 +109,8 @@ export function AgentModelControl({ offer, reason, model, modelSource, agent, no
   };
 
   const changing = state.sending.kind === "sending" || state.pending.kind === "pending" || state.source === "unconfirmed";
-  const shown = state.sending.kind === "sending" ? state.sending.model : state.pending.kind === "pending" ? state.pending.model : state.reported ?? "";
+  const shownModel = (): string => state.sending.kind === "sending" ? state.sending.model : state.pending.kind === "pending" ? state.pending.model : state.reported ?? "";
+  const shown = shownModel();
   const offReason = reason ?? (offer === undefined || offer.models.length === 0 ? "Feature unavailable"
     : state.sending.kind === "sending" ? "Changing model" : undefined);
   if (offer === undefined && state.notice === null && !changing) return null;
