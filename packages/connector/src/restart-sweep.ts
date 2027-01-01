@@ -903,7 +903,10 @@ export class RestartSweep {
     await this.options.idle();
     const store = await this.options.read();
     const record = store.kind === "ok" ? store.records.find((candidate) => candidate.cairnAgentId === cairnAgentId) : undefined;
-    return record?.attached !== undefined && record.attached.tried === tried && (tried === undefined || !holdsHarnessRestart(record));
+    if (record?.attached === undefined || record.attached.tried !== tried) return false;
+    if (tried === undefined || !holdsHarnessRestart(record)) return true;
+    await this.markTried(cairnAgentId, undefined, tried);
+    return false;
   }
 }
 

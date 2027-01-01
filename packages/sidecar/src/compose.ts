@@ -66,6 +66,7 @@ import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
 import { designDecisionCompliance } from "./design-decision-compliance.ts";
 import { designDecisionNotices } from "./design-decision-notices.ts";
+import { crewNoticeTargets, sendDecisionStartNotice, type CrewNoticeSubject } from "./crew-notice.ts";
 import { designDecisionReadings } from "./design-decision-readings-store.ts";
 import { readDesignDecisionsInForce } from "./design-decision-store.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
@@ -192,6 +193,7 @@ import {
   FeedConsumer,
   HerdrSocketFeedSource,
   LaunchRecordStore,
+  type AgentLaunchRecord,
   type DaemonFeedSource,
   type FeedEventListener,
   type FeedSourceLifecycle,
@@ -229,7 +231,7 @@ import { SessionKillHandler } from "./kill/index.ts";
 import { RemoteKillPort } from "./kill/remote-port.ts";
 import { RemoteKillObservationPort } from "./kill/observation-port.ts";
 import { agentCliRefusalLine, SpawnHandler, unqualifiedRouteReason, type SpawnDirectoryResolver } from "./spawn/index.ts";
-import { RemoteSpawnPort, remoteSpawnOwnershipLifetimeMs } from "./spawn/remote-port.ts";
+import { checkWaitingLaunchPane, RemoteSpawnPort, remoteSpawnOwnershipLifetimeMs } from "./spawn/remote-port.ts";
 import {
   createRemoteDirectoryListing,
   createRemoteDirectoryResolver,
@@ -1758,7 +1760,9 @@ async function composeStartedSidecar(
     launchRoutesFor: (nodeId: string) => uplink?.launchRoutesFor(nodeId),
     launchEnvironmentFor: (nodeId: string) => uplink?.launchEnvironmentFor(nodeId),
     corpusHelperFor: (nodeId: string) => uplink?.corpusHelperFor(nodeId),
-    corpusHostFor: (nodeId: string) => uplink?.corpusHostFor(nodeId),
+    outageDeadlineMs: uplink?.feedOutageDeadlineMs,
+    canonicalCorpusNodeId: config.corpus.canonicalNodeId,
+    corpusHostFor: (nodeId, browserDisplay) => uplink?.corpusHostFor(nodeId, browserDisplay),
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
     harnessReadFor: harnessStatus.harnessRead,
@@ -2141,23 +2145,16 @@ async function composeStartedSidecar(
     timer: options.fenceReadinessTimer,
     clock: options.fenceReadinessClock,
   });
+  const crewNotice = (subject: CrewNoticeSubject) => crewNoticeTargets(consumer, subject, readDesignatedDirector,
+    () => asks.readDirectedCrews(), trackedWork.access?.store(), diagnostics,
+    { fleet: () => readLanes(), policyFor: connectionId => trackedWork.access!.policyFor(connectionId) });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     starts,
     startStops: liftedStops,
     readDecisionStart: (key, signal) => trackedWork.access?.readDecisionStart?.(key, signal) ?? Promise.resolve({ kind: "clear" }),
     resumeTicket: resumeTicketLookup(sessionTickets, reservations),
-    decisionNotice: (parent, source, key, late, wanted) => {
-      const [orchestrator, other] = consumer.getRoster({ completedOnly: true }).filter(({ nodeId, message }) =>
-        parent.kind === "grouped" ? nodeId === parent.parentNode && message.agentId === parent.parentAgentId
-          : nodeId === source?.machine && message.name === source.agent && message.role === "orchestrator");
-      const target = other !== undefined || orchestrator?.message.sessionId == null ? undefined : {
-        nodeId: orchestrator.nodeId, sessionId: orchestrator.message.sessionId, occurrenceId: orchestrator.message.occurrenceId };
-      const director = directorPane(), text = late ? `${key} started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator.`
-        : `${key} can't start because it conflicts with an operator decision. Change the ticket or bring the proposed change to the operator.`;
-      const receipts = wanted === undefined ? undefined : { wanted, written: () => undefined, settled: () => undefined };
-      for (const pane of new Set([target, director?.nodeId === target?.nodeId && director?.sessionId === target?.sessionId ? target : director]))
-        if (pane !== undefined) reportPrompts.submitNotice(pane, text, receipts);
-    },
+    decisionNotice: (parent, source, key, late, wanted) =>
+      sendDecisionStartNotice(parent, source, key, late, wanted, crewNotice, reportPrompts, diagnostics),
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
@@ -3098,7 +3095,7 @@ async function composeStartedSidecar(
     notices: {
       reports: reportPrompts, asks, machineName: machineNameFor,
       inbox: { accepts: target => typeof noticesInbox.destination(target) === "object", withdraw: id => inbox.hostInbox.withdrawHostNotice(id).kind === "withdrawn" },
-      parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
+      parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector, crewNotice),
     },
   });
     consumer.setApiErrorRetry(retries.current.view);
@@ -3426,13 +3423,16 @@ export function apiErrorNoticeParent(
   feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "parentRosterUnread" | "rosterGenerationFor" | "locateSession" | "subscribe">,
   row: Parameters<NonNullable<Parameters<typeof apiErrorRetries>[0]["notices"]>["parentOf"]>[0],
   readDirector: () => DirectorDesignation | null,
-): ReturnType<typeof LaneFinishedNotices.parentOf> {
+  recipients: (subject: CrewNoticeSubject) => ReturnType<typeof crewNoticeTargets>,
+): ReturnType<NonNullable<Parameters<typeof apiErrorRetries>[0]["notices"]>["parentOf"]> {
   if (row.role === "lane" && (row.parentLinksUnavailable === true || feed.parentRosterUnread(row.nodeId, row.agentId))) return { kind: "wait" };
   if (row.role !== "orchestrator") return LaneFinishedNotices.parentOf(feed, row);
   const director = readDirector();
   if (director === null) return { kind: "none" };
-  const target = directorNoticeTarget(feed, director);
-  if (target !== undefined) return { kind: "found", target };
+  const targets = recipients({ node: row.nodeId, agentId: row.agentId });
+  if (targets.unread) return { kind: "wait" };
+  if (targets.director !== undefined) return { kind: "found", target: targets.director, ...(targets.unknown ? { unknownCrew: true } : {}) };
+  if (!targets.unknown && !targets.directed) return { kind: "none" };
   return feed.absenceProvenFor(director.ref.node) ? { kind: "none" } : { kind: "wait" };
 }
 
@@ -3743,23 +3743,28 @@ function composeRestartLaunches(reservations: LaneReservations | undefined, targ
 
 function composeLaunchRecovery(reservations: LaneReservations | undefined, consumer: FeedConsumer, registry: RevocableMachineRegistry,
   generationFor: (nodeId: string) => number | undefined, checkStartPane: ReturnType<typeof composeStartPaneCheck>, acceptingUsage: () => boolean) {
+  const recover = async (nodeId: string) => {
+    const inventory = consumer.liveFleetInventory(nodeId);
+    if (inventory === undefined || inventory === "stale") return;
+    for (const launch of reservations?.withLaunchStore(false, launches => launches.recoverable(nodeId)) ?? []) {
+      if (launch.paneId === null || generationFor(nodeId) !== launch.generation) continue;
+      const waiting = (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart;
+      if (waiting !== undefined && launch.terminalId === null) continue;
+      const terminalId = waiting === undefined ? null : launch.terminalId;
+      if (inventory.agents.some(agent => terminalId === null ? agent.paneId === launch.paneId : agent.agentId === terminalId
+        || (launch.cairnAgentId !== null && agent.cairnAgentIdStatus === "bound" && agent.cairnAgentId === launch.cairnAgentId))) continue;
+      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", launch.generation, terminalId) === "missing"
+        && acceptingUsage() && generationFor(nodeId) === launch.generation) {
+        reservations?.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
+      }
+    }
+  };
   let reconciling = false;
   return async () => {
     if (reservations === undefined || reconciling || !acceptingUsage()) return;
     reconciling = true;
     try {
-      for (const nodeId of registry.admittedGenerations().keys()) {
-        const inventory = consumer.liveFleetInventory(nodeId);
-        if (inventory === undefined || inventory === "stale") continue;
-        for (const launch of reservations.withLaunchStore(false, launches => launches.held(nodeId)) ?? []) {
-          if ((launch.phase !== "live" && launch.phase !== "ended") || launch.paneId === null
-            || generationFor(nodeId) !== launch.generation || inventory.agents.some(agent => agent.paneId === launch.paneId)) continue;
-          if (await checkStartPane(nodeId, launch.paneId, launch.phase === "ended", launch.generation) === "missing"
-            && acceptingUsage() && generationFor(nodeId) === launch.generation) {
-            reservations.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
-          }
-        }
-      }
+      for (const nodeId of registry.admittedGenerations().keys()) await recover(nodeId);
     } finally { reconciling = false; }
   };
 }
@@ -3770,9 +3775,11 @@ function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFo
     return () => clearTimeout(timeout);
   },
 ) {
-  return async (nodeId: string, paneId: string, fence = false, generation?: number): Promise<"live" | "missing" | "unknown"> => {
+  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null): Promise<"live" | "missing" | "unknown"> => {
     if (generation !== undefined && generationFor(nodeId) !== generation) return "unknown";
     const deadline = Deadline.after(budget, clock);
+    if (terminalId !== null) return await checkWaitingLaunchPane(authority, nodeId,
+      { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer);
     const readPane = async () => {
       const { leg, acknowledgedFence, daemonGeneration } = authority.controlReadiness(nodeId);
       if (leg === undefined || acknowledgedFence === undefined || daemonGeneration === undefined) return "unknown" as const;

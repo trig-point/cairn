@@ -11,6 +11,7 @@ import { type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { WorkflowCategory } from "@cairn/contract/tracked-work";
 import { FeedConsumer, type DaemonFeedSource, type FeedDiagnostic, type FeedEventListener, type FeedSourceLifecycle } from "../src/feed/index.ts";
 import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import type { AgentLaunchRecord } from "../src/feed/launch-records.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
 import { ReadinessStartStore, resumeTicketLookup } from "../src/readiness-start-store.ts";
@@ -212,6 +213,65 @@ void test("a standalone launch retries after SQLite releases a write lock", asyn
   assertDatabaseLocked(contention);
   assert.ok(key);
   assert.deepEqual(pool.launches.held(nodeId).map(row => row.id), [key.id]);
+});
+
+void test("waiting launch shares a slot only with its exact live source", () => {
+  for (const row of [
+    { name: "exact", source: {}, allowed: true },
+    { name: "pane", source: { paneId: "other" }, allowed: false },
+    { name: "terminal", source: { terminalId: "other" }, allowed: false },
+    { name: "identity", source: { cairnAgentId: "other" }, allowed: false },
+    { name: "generation", source: {}, generation: 8, allowed: false },
+    { name: "not live", source: {}, live: false, allowed: false },
+  ]) {
+    const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+    try {
+      const target = { nodeId, generation: 7, management: true };
+      const source = { ...binding, cairnAgentId: "source-id", ...row.source };
+      const old = pool.beginLaunch(target, { agentName: "source", harness: "claude" });
+      assert.ok(old);
+      assert.ok(pool.launches.bind(old, binding.paneId, binding.terminalId));
+      assert.ok(pool.launches.arm(old, binding.paneId, "source-id"));
+      if (row.live !== false) pool.launches.live(old, binding.paneId, binding.terminalId, "source-id");
+      const startWaiting = () => pool.beginLaunch({ ...target, generation: row.generation ?? 7 },
+        { agentName: "replacement", harness: "codex" }, { id: "replacement", source });
+      if (row.allowed) assert.ok(startWaiting(), row.name);
+      else assert.throws(startWaiting, /launch/u, row.name);
+    } finally { pool.close(); }
+  }
+});
+
+void test("waiting launch records keep their identity and refusal through recovery", () => {
+  for (const management of [true, false]) {
+    const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+    try {
+      const target = { nodeId, generation: 7, management };
+      const source = { nodeId, ...binding, cairnAgentId: "source-id", occurrenceId: "source-occurrence" };
+      const waitingStart = { source, workingDirectory: "/work", permissionMode: "default", repository: "example/repo" } as const;
+      const record = { agentName: "replacement", harness: "codex", waitingStart };
+      const launch = pool.beginLaunch(target, record, { id: "replacement-id", source });
+      assert.ok(launch);
+      assert.throws(() => pool.beginLaunch(target, record, { id: "replacement-id", source }));
+      assert.throws(() => pool.beginLaunch(target, record, { id: "another-id", source }));
+      assert.ok(pool.launches.bind(launch, "new-pane", "new-terminal"));
+      assert.ok(pool.launches.arm(launch, "new-pane", "new-id"));
+      pool.launches.finish(launch);
+      pool.launches.recordWaitingRefusal(launch, "refused");
+      pool.launches.describe(nodeId, "new-pane", { agentName: "replacement", harness: "codex" });
+      const saved = JSON.parse(pool.launches.read(launch.id)!.record) as AgentLaunchRecord;
+      assert.deepEqual(saved.waitingStart, { ...waitingStart, refusal: "refused" });
+      assert.ok(pool.launches.recoverable(nodeId).some(row => row.id === launch.id));
+      const occupant = { paneId: "new-pane", terminalId: "new-terminal", cairnAgentId: "new-id" };
+      for (const mismatch of [{ paneId: "other" }, { terminalId: "other" }, { cairnAgentId: "other" }]) {
+        assert.equal(pool.launches.endReplacement(target, { ...occupant, ...mismatch }), false);
+      }
+      assert.equal(pool.launches.endReplacement({ ...target, generation: 8 }, occupant), false);
+      assert.equal(pool.launches.endReplacement(target, occupant), true);
+      assert.partialDeepStrictEqual(pool.launches.read(launch.id), { phase: "ended", held: 0 });
+      assert.equal(pool.launches.endReplacement(target, occupant), true);
+      assert.equal(pool.launches.recoverable(nodeId).some(row => row.id === launch.id), false);
+    } finally { pool.close(); }
+  }
 });
 
 void test("a busy optional launch read still saves the reservation binding", async (context) => {

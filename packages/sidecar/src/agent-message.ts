@@ -545,7 +545,9 @@ export function reportInbox(options: InboxRouting & { inbox: Pick<ReturnType<typ
       const id = typeof delivery === "object" && "id" in delivery ? delivery.id : randomUUID();
       let stored = false;
       try {
-        if (receipts?.wanted?.() !== false) {
+        const wanted = receipts?.wanted?.();
+        if (wanted === "wait") return undefined;
+        if (wanted !== false) {
           const result = postHostNotice(inbox, owner, hostSender(target.nodeId), id, text, delivery);
           if (result.kind === "error") {
             diagnostics(result.detail);

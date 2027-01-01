@@ -2927,6 +2927,20 @@ void test("restore rechecks a harness hold under the attempt write", async conte
   assert.deepEqual(made.state.started, []);
 });
 
+void test("a hold arriving after the attempt write clears the unsent attempt", async context => {
+  const source = record(1);
+  const made: Awaited<ReturnType<typeof rig>> = await rig(context, [source], { read: async () => {
+    const store = await readAgentIdentities(made.path);
+    const current = store.kind === "ok" ? store.records[0] : undefined;
+    if (current?.attached?.tried === undefined || current.harnessEnd !== undefined) return store;
+    await updateHarnessEnd(made.path, source.cairnAgentId, () => heldHarnessEnd(source));
+    return await readAgentIdentities(made.path);
+  } });
+  await made.list([pane(1)]);
+  assert.equal(await made.tried(1), undefined);
+  assert.deepEqual(made.state.started, []);
+});
+
 void test("an already stored permission switch cannot restart a held occurrence", async context => {
   const source = record(1, { lastBoundTerminalId: "new-1", switch: goneSwitch() });
   const made = await rig(context, [{ ...source, harnessEnd: heldHarnessEnd(source) }], { gate: undefined });

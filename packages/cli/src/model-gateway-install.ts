@@ -37,6 +37,7 @@ export type { DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelG
 
 export const TEAMCLAUDE_IMAGE = MODEL_GATEWAY_IMAGES.claude.reference;
 export const CODEX_LB_IMAGE = MODEL_GATEWAY_IMAGES.codex.reference;
+const CLIPROXY_LOG_TMPFS_MB = 16;
 export { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
 
 export function teamClaudeCaPath(stateDirectory: string): string {
@@ -990,10 +991,14 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
       }
       readiness.throwIfAborted();
     }, true, signal);
-    await refreshGeminiModels(await openInstalledGeminiPool(adapter, record.modelGateway, signal, target.name), signal);
+    await refreshGeminiModels(await openInstalledGeminiPool(adapter, record.modelGateway, signal, target.name), signal, () => {
+      endLine();
+      inputs.print(`Gemini log limit could not be confirmed. Run again: ${inputs.rerunCommand}`);
+    });
     return undefined;
   } catch (error) {
     if (error instanceof ConfigPublicationError) throw error;
+    signal?.throwIfAborted();
     return cliproxyDiagnostic(error, cliproxyDiagnostic(lastRetry, "CLIProxyAPI setup incomplete."));
   }
 }
@@ -2368,7 +2373,7 @@ export function buildPlan(stateDirectory: string, override: ModelGatewayPlanOver
     restartPolicy: "always",
     // A failed request's body lands here despite request-log: false; a tmpfs keeps it off the volume.
     // When the pin moves, repeat the search for a marker prompt on the volume and in the container.
-    tmpfs: { path: `${CLIPROXY_AUTH_DIR}/logs`, options: "size=16m" },
+    tmpfs: { path: `${CLIPROXY_AUTH_DIR}/logs`, options: `size=${CLIPROXY_LOG_TMPFS_MB}m` },
   };
   const servers = [teamClaude, codexLb, ...(balancers.includes("gemini") ? [cliproxy] : [])];
   if (balancers.includes("gemini") && sidecarPort === cliproxy.ports[0]?.hostPort) return undefined;

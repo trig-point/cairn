@@ -127,11 +127,7 @@ import { agentStopPermission, type OrchestratorStop } from "../kill/agent-permis
 import type { GlossaryDefiner } from "../glossary/index.ts";
 import type { SpawnHandler, SpawnRequester, StartSource } from "../spawn/index.ts";
 import { type ReadSpawnProfile } from "../connector-uplink/agent-profile.ts";
-import type {
-  RouterDispositionTable,
-  RouterDiagnostics,
-  RouterHandlerContext,
-} from "./router.ts";
+import { isAutomationConnection, usesBrowserDisplay, type RouterDispositionTable, type RouterDiagnostics, type RouterHandlerContext } from "./router.ts";
 
 export type PaneAttachRuntimeOptions = Readonly<{
   maxQueueBytes: number;
@@ -681,7 +677,7 @@ export class FeedLeaseRouterController {
       this.contexts.set(context.ownerId, ownerContexts);
     }
     ownerContexts.add(context);
-    if (context.browserSocket === true && !isAutomationConnection(context) && context.setupHostCurrent === undefined) {
+    if (usesBrowserDisplay(context)) {
       this.resumableBrowserViews.add(context.ownerId);
     }
     this.corpusReadControllers.set(context, new Map());
@@ -871,7 +867,7 @@ export class FeedLeaseRouterController {
     const subscription = this.feedConsumer.subscribe(({ message, nodeId }) => {
       if (view === undefined) context.send({ ...message, nodeId });
       else view.deliver(nodeId, message);
-    }, { browserDisplay: !isAutomationConnection(context) && context.setupHostCurrent === undefined });
+    }, { browserDisplay: usesBrowserDisplay(context) });
     subscriptions.set(message.requestId, () => {
       view?.close();
       subscription();
@@ -2438,10 +2434,6 @@ function legacySpawnReservation(message: AgentSpawnMessage, context: RouterHandl
 
 function legacyLeaseNotification(requestId: string | undefined): { requestId?: string } {
   return requestId === "lane-start-lease" || requestId === "lane-start-release" ? { requestId: "lease-notification" } : {};
-}
-
-function isAutomationConnection(context: RouterHandlerContext): boolean {
-  return context.laneNodeId !== undefined || context.automationExpiresAt !== undefined;
 }
 
 const orchestratorRequest = (role: ReturnType<typeof operatorStartRole> | undefined): Pick<SpawnRequester, "orchestrator" | "onCairnAgentId" | "onStarted"> =>

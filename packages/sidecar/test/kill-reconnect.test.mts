@@ -106,12 +106,21 @@ void test("row A: a launch without a session, still in its pane, stalls and buri
 void test("row D: an empty completed roster publishes one departure and no stalled", async () => {
   const { fixture, originalOccurrenceId } = await killThenResetFeed();
   try {
+    const page: AgentFeedMessage[] = [];
+    fixture.consumer.subscribe(frame => page.push(frame), { browserDisplay: true });
+    assert.equal(fixture.port.writeCount, 1);
+    assert.equal(page[0]?.message.type, "agent.state");
+    assert.equal(page[0].message.occurrenceId, originalOccurrenceId);
+    assert.deepEqual(departureOccurrences(page), []);
+    fixture.source.close("recovery failed");
+    fixture.source.open(3);
     fixture.source.list([]);
     assert.deepEqual(departureOccurrences(fixture.published), [originalOccurrenceId]);
     assert.equal(fixture.stalled.length, 0);
     // A second list must not repeat the departure: the entry settled and was released.
     fixture.source.list([]);
     assert.deepEqual(departureOccurrences(fixture.published), [originalOccurrenceId]);
+    assert.deepEqual(departureOccurrences(page), [originalOccurrenceId]);
   } finally {
     fixture.close();
   }
