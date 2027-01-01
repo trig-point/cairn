@@ -2552,7 +2552,7 @@ async function composeStartedSidecar(
   const waitingPullRequests = new WaitingPullRequests();
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
   const decisions = () => readDesignDecisionsInForce(asks.openDatabase, diagnostics);
-  const decisionCache = designDecisionReadings(statePath, diagnostics);
+  const decisionCache = designDecisionReadings(statePath, diagnostics, () => hold !== undefined || shuttingDown);
   const directorPane = () => directorNoticeTarget(consumer, readDesignatedDirector());
   const decisionCompliance = designDecisionCompliance({
     decisions,

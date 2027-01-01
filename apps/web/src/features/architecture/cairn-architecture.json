@@ -486,7 +486,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
-      "details": "Host identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions and notices, readings, PRs, readiness answers, lifts, rulings and receipt checks. Host inboxes keep director entries, two boxes per orchestrator, send receipts, turn notices, live fault reasons and prompt attempts. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, device keys, history, latch and recovery permit.",
+      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions, notices, PRs, kept reading candidates, readiness answers, lifts, rulings and receipt checks. Host inboxes keep director entries, two boxes per orchestrator, receipts, turn notices, fault reasons and prompt attempts. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, device keys, history, latch and recovery permit.",
       "parent": "cairn",
       "pointers": [
         {
@@ -504,6 +504,10 @@
         {
           "path": "packages/sidecar/src/design-decision-store.ts",
           "symbol": "CREATE TABLE IF NOT EXISTS design_decisions "
+        },
+        {
+          "path": "packages/sidecar/src/design-decision-candidate-store.ts",
+          "symbol": "export function designDecisionCandidates("
         },
         {
           "path": "packages/sidecar/src/person-check-store.ts",

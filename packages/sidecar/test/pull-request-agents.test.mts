@@ -28,7 +28,7 @@ const agent = (name: string, { ticket, role = "lane", node = NODE, parent }: Sha
   ...ticket === undefined ? {} : { ticket: { status: "known", key: ticket } },
 } }) as unknown as AttributedAgentStateMessage;
 
-const open = (state: "open" | "closed" = "open", { title = "t", headBranch = "work", readAt = NOW + 2 * HOUR } = {}): GitHubPullRequestResponse =>
+const open = (state: "open" | "closed" | "merged" = "open", { title = "t", headBranch = "work", readAt = NOW + 2 * HOUR } = {}): GitHubPullRequestResponse =>
   ({ outcome: "read", readAt: new Date(readAt).toISOString(), pullRequest: { title, headBranch, state, checks: { state: "none" }, reviewDecision: "none" } });
 
 /** Tickets CAI-1 (pull requests 1 and 2) and CAI-2 (pull request 3), all links read now. */
@@ -152,6 +152,13 @@ void test("pull request authors survive a handover and host restart", async cont
   assert.deepEqual(authors().sort(), ["anthropic", "openai"]);
   world.github = open("closed"); assert.deepEqual(await read(40), ["not-open"]);
   world.github = open(); assert.deepEqual(authors().sort(), ["anthropic", "openai"]);
+  assert.equal(await name(40, undefined, "next"), "named");
+  world.roster = [{ ...next, message: { ...next.message, agentKind: "codex", model: "gemini-4-neon" } }];
+  world.listed(NODE);
+  world.roster = [];
+  world.github = open("merged"); assert.deepEqual(await read(40), ["not-open"]);
+  restart();
+  assert.deepEqual(authors().sort(), ["anthropic", "google", "openai"]);
 });
 
 void test("a late report from gh never undoes a handover", async (context) => {

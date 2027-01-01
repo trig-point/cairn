@@ -16,7 +16,7 @@ const complianceSlots = 2, retainedStopLimit = 100;
 const retryMs = 5 * 60_000;
 const modelId = (name: string) => name.trim().toLowerCase().replace(/^.*\//u, "").replace(/-(?:fast|priority|flex)$/u, "");
 const knownModels = new Set([...Object.values(BUILT_IN_LAUNCH_MODELS).flat(), ...repairSeats.map(seat => seat.model)].map(modelId));
-const companyOf = (model: string) => repairModels.find(seat => modelId(seat.model) === model)?.company;
+export const pullModelFamily = (model: string) => repairModels.find(seat => modelId(seat.model) === model)?.company;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export { hash as decisionHash };
 const ticketKey = ({ connectionId, issueId }: TicketRef) => JSON.stringify([connectionId, issueId]);
@@ -31,11 +31,11 @@ type Snapshot = Readonly<{ decisions: CheckedDesignDecision[]; decisionsHash: st
 type Inventory = Readonly<{ seats: typeof repairSeats; multipleCompanies: boolean; login: ReturnType<typeof readSeatLogin> }>;
 function installation(): Inventory {
   const login = readSeatLogin(repairSeats), seats = repairSeats.filter(seat => seatNotSetUp(seat, login) === undefined);
-  return { login, seats, multipleCompanies: new Set(seats.map(seat => companyOf(modelId(seat.model)))).size > 1 };
+  return { login, seats, multipleCompanies: new Set(seats.map(seat => pullModelFamily(modelId(seat.model)))).size > 1 };
 }
 function eligible(pair: Pair, inventory: Inventory, authors: readonly string[]): boolean {
   return inventory.login.kind !== "unreadable" && pair[0] !== pair[1] &&
-    (!inventory.multipleCompanies || companyOf(pair[0]) !== companyOf(pair[1])) &&
+    (!inventory.multipleCompanies || pullModelFamily(pair[0]) !== pullModelFamily(pair[1])) &&
     pair.every(model => !authors.includes(model) && inventory.seats.some(seat => modelId(seat.model) === model));
 }
 function choose(inventory: Inventory, authors: readonly string[]): Pair | undefined {

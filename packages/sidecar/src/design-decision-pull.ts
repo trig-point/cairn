@@ -2,7 +2,8 @@ import { comparedQuote, countsTowardPrSize, DESIGN_DECISION_MAX_WORDS_CHARS, git
 import { GITHUB_COMPARE_FILE_LIMIT } from "@cairn/contract/review-history-tools";
 import { approachBriefLimit } from "@cairn/critic-harness";
 import { holdsKey } from "@cairn/corpus-core/secret-shapes";
-import { decisionHash, decisionText, frameDecisionInput, ground, waitFor, type Vote, type designDecisionCompliance } from "./design-decision-compliance.ts";
+import { decisionHash, decisionText, frameDecisionInput, ground, pullModelFamily, waitFor, type Vote, type designDecisionCompliance } from "./design-decision-compliance.ts";
+import type { FollowsReading } from "./design-decision-candidate-store.ts";
 import type { Finding, PullReading, designDecisionReadings } from "./design-decision-readings-store.ts";
 import type { CheckedDesignDecision, readDesignDecisionsInForce } from "./design-decision-store.ts";
 import type { MergeReason, MergeStopSubject } from "@cairn/contract/lifted-stops";
@@ -19,7 +20,7 @@ const concurrent = 2, retainedLimit = 100, retryMs = 300_000;
 const maxEvidenceBytes = 32 * 1024, tooLarge = "Diff is too large to read against design decisions", badComparison = "GitHub did not return a complete pull request comparison";
 type Decision = { decision: CheckedDesignDecision; textHash: string };
 const verdictFailure = "Model verdicts could not be verified";
-type File = { name: string; previous: string | undefined; patch: string; excluded: boolean; missing: boolean };
+type File = { name: string; previous: string | undefined; patch: string; excluded: boolean; missing: boolean; seen: boolean };
 function comparison(body: unknown, baseTip: string) {
   const compare = record(body), base = record(compare?.merge_base_commit)?.sha;
   return typeof base === "string" && githubMergeShaSchema.safeParse(base).success && record(compare?.base_commit)?.sha === baseTip
@@ -32,7 +33,7 @@ function fileOf(row: unknown): File | undefined {
     changes < 0 || (patch !== undefined && typeof patch !== "string")) return undefined;
   const excluded = !countsTowardPrSize(name) && (previous === undefined || !countsTowardPrSize(previous));
   const missing = patch === undefined ? changes > 0 : patch.split("\n").filter(line => /^[+-]/u.test(line)).length !== changes;
-  return { name, previous, patch: patch ?? "", excluded, missing };
+  return { name, previous, patch: patch ?? "", excluded, missing, seen: changes > 0 && !missing };
 }
 function prepare(files: unknown, title: string, body: string, decisions: readonly Decision[]) {
   if (!Array.isArray(files)) return { cause: badComparison, transient: true };
@@ -52,7 +53,7 @@ function prepare(files: unknown, title: string, body: string, decisions: readonl
   if ([...operator.flatMap(fields => Object.values<string | boolean | undefined>(fields)), title, body, ...included.flatMap(({ name, previous, patch }) => [name, previous, patch]), `${instructions}\n${prompt}`]
     .some(value => typeof value === "string" && holdsKey(value))) return { cause: "Pull request prompt contains a key", transient: true };
   const lines = frameDecisionInput([title, body, ...included.flatMap(({ patch }) => patch.split("\n").filter(line => /^[+-]/u.test(line)))].join("\n"), null, "PULL REQUEST").lines;
-  return { prompt, excluded, lines };
+  return { prompt, excluded, lines, complete: changed.length > 0 && changed.every(file => file.seen) && excluded.length === 0 };
 }
 function checkVotes(decisionId: string, replies: Vote[][], input: { lines: ReturnType<typeof frameDecisionInput>["lines"]; excluded: string[] }): Finding | undefined {
   const [first, second] = replies.map(reply => reply.find(vote => vote.decisionId === decisionId)!);
@@ -90,6 +91,7 @@ export function pullDesignDecisionReader(options: {
   authors: (subject: Parameters<PullDesignDecisionReader>[0]["subject"]) => readonly string[];
   compliance: Pick<ReturnType<typeof designDecisionCompliance>, "pullModels" | "read">;
   diagnostics: (error: unknown) => void;
+  now?: () => Date;
 }) {
   const shutdown = new AbortController(), flights = new Map<string, Promise<DesignDecisionReading>>();
   const retained = new Map<string, PullReading>(), backoff = new Map<string, number>();
@@ -125,7 +127,7 @@ export function pullDesignDecisionReader(options: {
     if (signal.aborted || shutdown.signal.aborted || "failure" in response) return unreadDecision(badComparison);
     const compared = comparison(response.body, baseTip); if (!compared) return unreadDecision(badComparison);
     const ids = current.decisions.map(({ decision }) => decision.entry.id), authors = [...new Set(options.authors(subject))].sort();
-    const key = decisionHash([subject.commit, compared.base, titleBodyDigest, current.hash]);
+    const key = decisionHash([subject.repository.toLowerCase(), subject.number, subject.targetBranch, subject.commit, compared.base, titleBodyDigest, current.hash]);
     const flightKey = decisionHash([key, authors]);
     const show = (reading: PullReading) => ({ ...project(reading, current.decisions, subject.commit, compared.base, titleBodyDigest),
       decisionsHash: current.hash, stillEligible: () => eligible(reading, options.authors(subject)) });
@@ -145,16 +147,30 @@ export function pullDesignDecisionReader(options: {
       const models = options.compliance.pullModels(authors); if (!models) return unreadDecision("Two independent models were not available");
       const deadline = Date.now() + DESIGN_MERGE_WAIT_MS, stopped = AbortSignal.any([shutdown.signal, AbortSignal.timeout(DESIGN_MERGE_WAIT_MS)]);
       const replies = await options.compliance.read({ kind: "pull", models, authors, instructions, prompt: input.prompt, ids, deadline }, stopped);
-      if (stopped.aborted || snapshot()?.hash !== current.hash || !options.compliance.pullModels(options.authors(subject), models))
+      const latestAuthors = [...new Set([...authors, ...options.authors(subject)])].sort();
+      if (stopped.aborted || snapshot()?.hash !== current.hash || !options.compliance.pullModels(latestAuthors, models))
         return unreadDecision("Design decisions or model eligibility changed during the read");
       const findings = ids.map(id => checkVotes(id, replies, input)).filter(finding => finding !== undefined);
       const incomplete = findings.length !== ids.length;
       const reading: PullReading = { kind: "read", models, findings, excluded: input.excluded };
       const answer = show(reading);
-      if (!incomplete && options.cache.putPull(key, reading)) retained.delete(key);
-      else if (answer.reasons.some(({ kind }) => kind === "design-decision")) {
-        retained.set(key, reading);
-        if (retained.size > retainedLimit) retained.delete(retained.keys().next().value!);
+      const [firstFamily, secondFamily] = models.map(pullModelFamily);
+      const readAt = (options.now?.() ?? new Date()).toISOString();
+      const follows: FollowsReading[] = incomplete || !input.complete || !firstFamily || !secondFamily ? [] :
+        current.decisions.flatMap(({ decision, textHash: decisionDigest }) =>
+          findings.some(finding => finding.decisionId === decision.entry.id && finding.kind === "follows") ? [{
+            decisionId: decision.entry.id, revision: decision.entry.writtenAt, decisionHash: decisionDigest,
+            repository: subject.repository, number: subject.number, head: subject.commit, branch: subject.targetBranch,
+            baseTip, mergeBase: compared.base, textHash: titleBodyDigest, models, readAt,
+            readerFamilies: [firstFamily, secondFamily], authors: latestAuthors, votes: ["follows", "follows"],
+          }] : []);
+      if (!incomplete && options.cache.putPull(key, reading, follows)) retained.delete(key);
+      else {
+        backoff.delete(flightKey);
+        if (answer.reasons.some(({ kind }) => kind === "design-decision")) {
+          retained.set(key, reading);
+          if (retained.size > retainedLimit) retained.delete(retained.keys().next().value!);
+        }
       }
       return incomplete ? { ...answer, reasons: [...answer.reasons, ...unreadDecision(verdictFailure).reasons] } : answer;
     };
