@@ -4030,13 +4030,8 @@ export class ActionExecutor {
     try {
       if (checkAgent) {
         agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
-        const beforeScreen = stopped();
-        if (beforeScreen !== undefined) return { kind: "abort", reason: beforeScreen };
-        if (!sameDeliveryOccupant(delivery.initialAgent, agent)) return { kind: "abort", reason: "occupant-changed" };
-        if (asOptionalRecord(agent)?.agent_status === "blocked") return { kind: "abort", reason: "agent-blocked" };
-        if (needsGeminiQueueCheck(delivery, agent) && !(await this.readGeminiQueueSetting(entry, paneId, deadline)).ok) {
-          return { kind: "abort", reason: "queue-setting-changed" };
-        }
+        const hold = await this.checkDeliveryDraftOccupant(entry, paneId, delivery, agent, deadline);
+        if (hold !== undefined) return hold;
       }
       screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
     } catch (error: unknown) {
@@ -4049,6 +4044,18 @@ export class ActionExecutor {
     if (afterScreen !== undefined) return { kind: "abort", reason: afterScreen };
     const hold = deliveryDraftHold(delivery, screen, text, imagePrompt);
     return hold ?? { kind: isAgentAtRest(agent) ? "rest" : "ready" };
+  }
+
+  private async checkDeliveryDraftOccupant(entry: PendingAction, paneId: string, delivery: PromptDeliveryTarget,
+    agent: unknown, deadline: Deadline): Promise<DeliveryDraftHold | undefined> {
+    const stopped = deliveryDraftStopReason(entry, deadline);
+    if (stopped !== undefined) return { kind: "abort", reason: stopped };
+    if (!sameDeliveryOccupant(delivery.initialAgent, agent)) return { kind: "abort", reason: "occupant-changed" };
+    if (asOptionalRecord(agent)?.agent_status === "blocked") return { kind: "abort", reason: "agent-blocked" };
+    if (needsGeminiQueueCheck(delivery, agent) && !(await this.readGeminiQueueSetting(entry, paneId, deadline)).ok) {
+      return { kind: "abort", reason: "queue-setting-changed" };
+    }
+    return undefined;
   }
 
   private logDeliveryDraftHold(stage: "wait" | "before-write", check: DeliveryDraftHold,
