@@ -10501,6 +10501,13 @@ export class ActionExecutor {
       .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined));
   }
 
+  private daemonWriteConflict(entry: PendingAction, method: string, params: Readonly<Record<string, unknown>>,
+    readOnly: boolean | undefined): "busy" | "source-held" | undefined {
+    if (readOnly !== true && this.conflictsWithImagePrompt(entry, method, params.pane_id ?? params.target)) return "busy";
+    if (this.harnessRestartHeld(entry, method)) return "source-held";
+    return !MANAGED_LAUNCH_READS.has(method) && this.conflictsWithManagedLaunch(entry, params) ? "busy" : undefined;
+  }
+
   private async requestDaemon(
     entry: PendingAction,
     method: string,
@@ -10533,14 +10540,9 @@ export class ActionExecutor {
         admit: () => {
           const verdict = this.admit(entry);
           if (verdict.kind !== "ok") return verdict;
-          const pane = params.pane_id ?? params.target;
-          if (hooks?.readOnly !== true && this.conflictsWithImagePrompt(entry, method, pane)) return { kind: "busy" };
-          if (this.harnessRestartHeld(entry, method)) return { kind: "source-held" };
           try {
-            if (!MANAGED_LAUNCH_READS.has(method)
-              && this.conflictsWithManagedLaunch(entry, params)) {
-              return { kind: "busy" };
-            }
+            const conflict = this.daemonWriteConflict(entry, method, params, hooks?.readOnly);
+            if (conflict !== undefined) return { kind: conflict };
             // A plain terminal runs no agent, so neither the relay nor a bulk move holds it.
             const startsAgentPane = method === "workspace.create" && entry.request.action !== "terminal.open";
             if (startsAgentPane && this.startAttempts !== undefined && this.startAttempts.sourceHold() !== null) {
