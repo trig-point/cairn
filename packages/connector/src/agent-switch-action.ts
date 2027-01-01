@@ -592,43 +592,60 @@ export async function endHarnessAgent(payload: HarnessEndPayload, deps: HarnessE
     return await update(saved, null) ? { kind: "cancelled" } : { kind: "wait" };
   }
 
-  let marker = same ? saved : undefined;
-  if (step === "close" && (marker === undefined || marker.phase === "prepared")) {
-    if (saved !== undefined && !same && saved.phase !== "ended") throw deps.refuse(END_WORDS.recorded);
-    if (owner.lastBoundTerminalId !== target.terminalId || owner.lastBoundPaneId !== target.paneId
-      || providerTupleValue(owner.tuple) !== target.sessionId) throw deps.refuse(END_WORDS.binding);
-    const prepared: SavedHarnessEnd = marker ?? { target, id: randomUUID(), phase: "prepared", markedAtMs: deps.nowMs(), children: null };
-    deps.assertWanted();
-    if (marker === undefined && !await deps.update(cairnAgentId, current =>
-      isDeepStrictEqual(current.harnessEnd, saved) && current.lastBoundPaneId === target.paneId
-        && current.lastBoundTerminalId === target.terminalId && providerTupleValue(current.tuple) === target.sessionId
-        ? prepared : undefined)) return { kind: "wait" };
-    let pending: SavedHarnessEnd | undefined;
-    let written = false;
-    let phase: "pending" | "settled";
-    try {
-      phase = await deps.close(owner, async children => {
-        deps.assertWanted();
-        const next = { ...prepared, phase: "pending", children } as const;
-        if (!await update(prepared, next)) return false;
-        pending = next;
-        return true;
-      }, () => { written = true; });
-    } catch (error: unknown) {
-      if (!written) {
-        if (pending !== undefined) await update(pending, null);
-        throw error;
-      }
-      if (pending !== undefined && deps.acknowledged(error)) await update(pending, { ...pending, phase: "settled" });
-      deps.onError("Harness close unconfirmed", error);
-      return { kind: "wait" };
+  const marker = same ? saved : undefined;
+  const next = step === "close" && (marker === undefined || marker.phase === "prepared")
+    ? await sendHarnessClose(owner, target, marker, deps, update) : marker;
+  if (next === undefined || next.phase === "prepared") return { kind: "wait" };
+  return await proveHarnessEnd(target, next, deps, update);
+}
+
+type HarnessEndUpdate = (expected: SavedHarnessEnd, next: SavedHarnessEnd | null) => Promise<boolean>;
+
+function matchesHarnessTarget(record: AgentIdentityRecord, target: SavedHarnessEnd["target"]): boolean {
+  return record.lastBoundPaneId === target.paneId && record.lastBoundTerminalId === target.terminalId
+    && providerTupleValue(record.tuple) === target.sessionId;
+}
+
+async function prepareHarnessEnd(owner: AgentIdentityRecord, target: SavedHarnessEnd["target"],
+  deps: HarnessEndDependencies): Promise<SavedHarnessEnd | undefined> {
+  const saved = owner.harnessEnd;
+  if (saved !== undefined && saved.phase !== "ended") throw deps.refuse(END_WORDS.recorded);
+  if (!matchesHarnessTarget(owner, target)) throw deps.refuse(END_WORDS.binding);
+  const prepared = { target, id: randomUUID(), phase: "prepared", markedAtMs: deps.nowMs(), children: null } as const;
+  deps.assertWanted();
+  return await deps.update(owner.cairnAgentId, current =>
+    isDeepStrictEqual(current.harnessEnd, saved) && matchesHarnessTarget(current, target) ? prepared : undefined)
+    ? prepared : undefined;
+}
+
+async function sendHarnessClose(owner: AgentIdentityRecord, target: SavedHarnessEnd["target"], marker: SavedHarnessEnd | undefined,
+  deps: HarnessEndDependencies, update: HarnessEndUpdate): Promise<SavedHarnessEnd | undefined> {
+  const prepared = marker ?? await prepareHarnessEnd(owner, target, deps);
+  if (prepared === undefined) return undefined;
+  let pending: SavedHarnessEnd | undefined;
+  let written = false;
+  let phase: "pending" | "settled";
+  try {
+    phase = await deps.close(owner, async children => {
+      deps.assertWanted();
+      const next = { ...prepared, phase: "pending", children } as const;
+      if (!await update(prepared, next)) return false;
+      pending = next;
+      return true;
+    }, () => { written = true; });
+  } catch (error: unknown) {
+    if (!written) {
+      if (pending !== undefined) await update(pending, null);
+      throw error;
     }
-    if (!written || pending === undefined) throw deps.refuse(END_WORDS.unrecorded);
-    marker = { ...pending, phase };
-    if (phase === "settled" && !await update(pending, marker)) return { kind: "wait" };
+    if (pending !== undefined && deps.acknowledged(error)) await update(pending, { ...pending, phase: "settled" });
+    deps.onError("Harness close unconfirmed", error);
+    return undefined;
   }
-  if (marker === undefined || marker.phase === "prepared") return { kind: "wait" };
-  return await proveHarnessEnd(target, marker, deps, update);
+  if (!written || pending === undefined) throw deps.refuse(END_WORDS.unrecorded);
+  if (phase === "pending") return pending;
+  const settled: SavedHarnessEnd = { ...pending, phase };
+  return await update(pending, settled) ? settled : undefined;
 }
 
 async function proveHarnessEnd(target: SavedHarnessEnd["target"],

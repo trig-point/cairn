@@ -10491,6 +10491,16 @@ export class ActionExecutor {
     return imagePrompt !== undefined && imagePrompt !== entry;
   }
 
+  private harnessRestartHeld(entry: PendingAction, method: string): boolean {
+    if (method !== "agent.start" && method !== "pane.send_input") return false;
+    const local = this.localResumes.get(entry.request.requestId)?.target;
+    if (local?.unasked !== true) return false;
+    const stored = this.identities?.peek?.();
+    if (stored?.kind === "unreadable") return true;
+    return stored?.kind === "ok" && sessionRecords(stored.records, local)
+      .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined));
+  }
+
   private async requestDaemon(
     entry: PendingAction,
     method: string,
@@ -10511,7 +10521,6 @@ export class ActionExecutor {
   ): Promise<Readonly<Record<string, unknown>>> {
     this.assertRunnable(entry);
     let requestStartedAtMs: number | undefined;
-    const local = this.localResumes.get(entry.request.requestId)?.target;
     const daemonDeadline = deadline ?? (entry.request.action === "agent.prompt"
       ? Deadline.at(entry.deadline.atMs + (entry.request.lateReplyGraceMs ?? 0), this.clock)
       : entry.deadline);
@@ -10526,13 +10535,7 @@ export class ActionExecutor {
           if (verdict.kind !== "ok") return verdict;
           const pane = params.pane_id ?? params.target;
           if (hooks?.readOnly !== true && this.conflictsWithImagePrompt(entry, method, pane)) return { kind: "busy" };
-          if (local?.unasked === true && (method === "agent.start" || method === "pane.send_input")) {
-            const stored = this.identities?.peek?.();
-            if (stored?.kind === "unreadable" || (stored?.kind === "ok" && sessionRecords(stored.records, local)
-              .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined)))) {
-              return { kind: "source-held" };
-            }
-          }
+          if (this.harnessRestartHeld(entry, method)) return { kind: "source-held" };
           try {
             if (!MANAGED_LAUNCH_READS.has(method)
               && this.conflictsWithManagedLaunch(entry, params)) {

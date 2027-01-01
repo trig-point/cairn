@@ -1074,6 +1074,37 @@ async function recordHarnessTarget(path: string) {
   assert.equal((await recordAgentIdentity(path, record, [])).kind, "recorded");
 }
 
+const wireScenarios: ReadonlySet<string> = new Set(["working", "idle", "changed", "lost-before", "lost-after"]);
+
+async function checkHarnessEndOnWire(child: test.TestContext, scenario: string) {
+  let writes = 0;
+  let listed = true;
+  const loseReply = scenario === "lost-before" || scenario === "lost-after";
+  const harness = {
+    status: scenario === "idle" ? "idle" as const : "working" as const, pid: process.pid,
+    listed: () => listed, birth: () => listed ? 100 : 200,
+    close: () => { writes += 1; if (scenario === "lost-after") listed = false; return loseReply ? "lost" as const : "ok" as const; },
+  };
+  const { ask, path } = await wired(child, {
+    harness, ...(scenario === "changed" ? { paneSession: "other-session" } : {}),
+  });
+  await recordHarnessTarget(path);
+  const reply = await ask({ ...harnessTarget, step: "close", process: { ...harnessTarget.process, pid: harness.pid } });
+  const result = scenario === "changed" ? "refused" : "ok";
+  assert.equal(reply.outcome, result, JSON.stringify(reply));
+  if (scenario === "changed") {
+    assert.ok(reply.outcome === "refused");
+    assert.deepEqual(reply.reason, { code: "launch-precondition-failed", cause: HARNESS_END_REFUSALS.session });
+  }
+  else assert.ok(reply.outcome === "ok" && reply.action === "agent.harness.end" && reply.result.kind === "wait");
+  if (loseReply) {
+    const proof = await ask({ ...harnessTarget, step: "check", process: { ...harnessTarget.process, pid: harness.pid } });
+    assert.ok(proof.outcome === "ok" && proof.action === "agent.harness.end");
+    assert.equal(proof.result.kind, scenario === "lost-after" ? "ended" : "wait");
+  }
+  assert.equal(writes, scenario === "changed" ? 0 : 1);
+}
+
 void test("harness end follows one process occurrence through its guarded close and proof", async context => {
   const cases = [
     ["a working turn can be closed", "working"],
@@ -1088,33 +1119,8 @@ void test("harness end follows one process occurrence through its guarded close 
     ["a recycled process ID can prove the old process gone", "recycled"],
   ] as const;
   for (const [title, scenario] of cases) await context.test(title, async child => {
-    if (scenario === "working" || scenario === "idle" || scenario === "changed" || scenario === "lost-before" || scenario === "lost-after") {
-      let writes = 0;
-      let listed = true;
-      const loseReply = scenario === "lost-before" || scenario === "lost-after";
-      const harness = {
-        status: scenario === "idle" ? "idle" as const : "working" as const, pid: process.pid,
-        listed: () => listed, birth: () => listed ? 100 : 200,
-        close: () => { writes += 1; if (scenario === "lost-after") listed = false; return loseReply ? "lost" as const : "ok" as const; },
-      };
-      const { ask, path } = await wired(child, {
-        harness, ...(scenario === "changed" ? { paneSession: "other-session" } : {}),
-      });
-      await recordHarnessTarget(path);
-      const reply = await ask({ ...harnessTarget, step: "close", process: { ...harnessTarget.process, pid: harness.pid } });
-      const result = scenario === "changed" ? "refused" : "ok";
-      assert.equal(reply.outcome, result, JSON.stringify(reply));
-      if (scenario === "changed") {
-        assert.ok(reply.outcome === "refused");
-        assert.deepEqual(reply.reason, { code: "launch-precondition-failed", cause: HARNESS_END_REFUSALS.session });
-      }
-      else assert.ok(reply.outcome === "ok" && reply.action === "agent.harness.end" && reply.result.kind === "wait");
-      if (loseReply) {
-        const proof = await ask({ ...harnessTarget, step: "check", process: { ...harnessTarget.process, pid: harness.pid } });
-        assert.ok(proof.outcome === "ok" && proof.action === "agent.harness.end");
-        assert.equal(proof.result.kind, scenario === "lost-after" ? "ended" : "wait");
-      }
-      assert.equal(writes, scenario === "changed" ? 0 : 1);
+    if (wireScenarios.has(scenario)) {
+      await checkHarnessEndOnWire(child, scenario);
       return;
     }
     const { path } = await scratch(child);
