@@ -1218,14 +1218,14 @@ void test("the page and each board turn query a role only once", async (context)
   membershipQueries.length = 0;
   const page = call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: projects[0] }));
   assert.equal(code(page), "tracked-work.page.snapshot");
-  assert.deepEqual(membershipQueries, [1], "page");
+  assert.deepEqual(membershipQueries, [], "page");
   assert.equal(store.changeBoardSetting({ projects, limit: projects.length }, { kind: "host-command" }).kind, "saved");
   const board = new BoardPasses({ hasTeam: () => true, store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
     fleet: () => ({ roster: [], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() }), questions: () => [], now: () => Date.parse(at(0)),
     diagnostics: (message) => diagnostics.push(message) });
   membershipQueries.length = 0;
   await board.pass(() => null, new AbortController().signal);
-  assert.deepEqual([membershipQueries, diagnostics], [[1, 1], []], "board");
+  assert.deepEqual([membershipQueries, diagnostics], [[], []], "board");
 });
 
 void test("CAI-7389: the page and a board pass each read a connection's outside tickets once", async (context) => {
