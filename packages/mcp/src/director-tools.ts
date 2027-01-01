@@ -688,19 +688,20 @@ function waitsOf({readyWaits}: RailEntry): string[] {
 
 const inDoubt = ({readyWaits}: RailEntry): boolean => readyWaits !== undefined && (readyWaits.cannotTell > 0 || (readyWaits.judged !== "yes" && readyWaits.judged !== "no-plan"));
 
-function projectFields(entry: RailEntry) {
+function projectFields(entry: RailEntry, notReporting: TrackedWorkSummary["notReporting"]) {
 	const {status, readyWaits} = entry;
+	const notConnected = [...new Set([...(status.word === "blocked" || status.word === "idle" ? status.notConnected ?? [] : []), ...(notReporting ?? []).map(({machine}) => machine)])].sort();
 	return {project: projectName(entry), orchestrator: entry.namedOrchestrator?.name ?? entry.orchestrator?.name ?? null,
 		orchestratorState: entry.namedOrchestrator?.state ?? (entry.orchestrator === null ? null : "guessed"),
 		status: status.word, ...(status.word === "idle" ? {idleReason: status.reason} : {}),
-		...("notConnected" in status && status.notConnected !== undefined ? {notConnected: status.notConnected} : {}),
+		...(notConnected.length === 0 ? {} : {notConnected}),
 		oldestWait: readyWaits?.longestSince ?? (readyWaits?.judged === "yes" && readyWaits.cannotTell === 0 ? null : "not known"), waits: waitsOf(entry)};
 }
 
 /** The reads that decide which tickets there are and what the plans name; a ticket's own links and pull requests are told on its line. */
 const decidingReads = ({failedReads = []}: SummaryDetail) => failedReads.filter(({read}) => read === "project" || read === "membership" || read === "keel");
 
-function ticketsOf(entry: RailEntry, detail: SummaryDetail) {
+function ticketsOf(entry: RailEntry, detail: SummaryDetail, notReporting: TrackedWorkSummary["notReporting"]) {
 	const {readyTickets = [], members, keel} = detail;
 	const failed = inDoubt(entry) ? decidingReads(detail).map(failedReadText) : [];
 	const rows = readyTickets.map(ticket => {
@@ -708,7 +709,7 @@ function ticketsOf(entry: RailEntry, detail: SummaryDetail) {
 		return {key: ticket.identifier, ...(title === undefined ? {} : {title}), ..."since" in ticket ? {since: ticket.since} : {cannotTell: READY_DOUBT_TEXT[ticket.reason]}};
 	});
 	const stalled = detail.stalled?.map(({key, title, reason}) => ({key, title, ...(reason === undefined ? {} : {cannotTell: BOARD_STOP_WORDS[reason]})})) ?? null;
-	return {...projectFields(entry), ...(failed.length === 0 ? {} : {failedReads: failed}),
+	return {...projectFields(entry, notReporting), ...(failed.length === 0 ? {} : {failedReads: failed}),
 		waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row), stalled};
 }
 
@@ -747,7 +748,7 @@ async function readyAnswer(first: ServerMessage, link: Link, name: string | unde
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
 	const {numbers} = board;
-	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(projectFields),
+	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => projectFields(entry, board.notReporting)),
 		...await causesOf(board, link)}));
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
@@ -762,7 +763,7 @@ async function readyAnswer(first: ServerMessage, link: Link, name: string | unde
 			console.error("[cairn-mcp] tracked work summary: selected project missing");
 			return failure("board-unreadable");
 		}
-		projects.push(ticketsOf(entry, read.selection.detail));
+		projects.push(ticketsOf(entry, read.selection.detail, read.notReporting));
 	}
 	return line(JSON.stringify({sources, numbers, projects}));
 }

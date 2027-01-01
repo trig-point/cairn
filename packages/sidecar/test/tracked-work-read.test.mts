@@ -38,7 +38,8 @@ import { createRoleGuideNotifier, SenderIdentityStore } from "../src/sender-iden
 import { BoardPasses, stalledReader } from "../src/tracked-work-board-pass.ts";
 import type { ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
-import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
+import { pullRequestsOf as readyPullRequestsOf, ReadyWaits } from "../src/tracked-work-ready-waits.ts";
+import { ticketPrReads } from "../src/tracked-work-pr-status.ts";
 import { deriveTrackedWork, newestConfirmed } from "../src/tracked-work-state.ts";
 import { allowsRepository, createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, loadItemEvidence, REFUSAL_LOG_LIMIT, REFUSAL_LOG_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { HOST_START_MS } from "../src/tracked-work-status.ts";
@@ -46,7 +47,7 @@ import { ReadinessStartStore } from "../src/readiness-start-store.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
 import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
-import { at as boardAt, fleetOf, host as boardHost, MINUTE as BOARD_MINUTE, PROJECT as BOARD_PROJECT, pull as boardPull, START as BOARD_START } from "./support/tracked-work-board-host.mts";
+import { at as boardAt, fleetOf, host as boardHost, laneOn, MINUTE as BOARD_MINUTE, PROJECT as BOARD_PROJECT, pull as boardPull, START as BOARD_START } from "./support/tracked-work-board-host.mts";
 
 const policy: ConnectionPolicy = { derive: { refreshIntervalMs: { project: 60_000, membership: 60_000 }, reviewStates: new Map() }, staleAfterMs: 60_000 };
 const operator = { operatorAccess: TEST_OPERATOR_ACCESS };
@@ -167,7 +168,7 @@ void test("a summary reports started tickets using the board's current answers",
     run.commit(BOARD_PROJECT, { role: "project" }, { snapshot: project.confirmed.snapshot });
     run.commit(BOARD_PROJECT, scope, { snapshot: plan.confirmed.snapshot });
   };
-  const cases = ["open prerequisite", "outside plan", "unread pull requests", "failed pull requests", "failed plan", "stale plan", "failed membership", "stale membership", "lanes not set up", "roster not sent", "host starting", "post-merge", "readers missing", "questions unread", "reader throws"] as const;
+  const cases = ["open prerequisite", "outside plan", "unread pull requests", "failed pull requests", "failed plan", "stale plan", "failed membership", "stale membership", "lanes not set up", "roster not sent", "host starting", "post-merge", "readers missing", "questions unread", "reader throws", "membership before start", "team keys unread", "plan-only started"] as const;
   const expected = {
     "open prerequisite": [{ key: "TEST-1", title: "TEST-1" }],
     "outside plan": [{ key: "TEST-1", title: "TEST-1" }],
@@ -184,9 +185,14 @@ void test("a summary reports started tickets using the board's current answers",
     "readers missing": null,
     "questions unread": null,
     "reader throws": null,
+    "membership before start": null,
+    "team keys unread": null,
+    "plan-only started": [{ key: "TEST-1", title: "TEST-1" }],
   } satisfies Record<(typeof cases)[number], unknown>;
   for (const scenario of cases) await context.test(scenario, async (inner) => {
-    const run = boardHost(inner, { "TEST-1": "started", "TEST-2": "unstarted" }, scenario === "outside plan" ? [] : ["TEST-1", "TEST-2"]);
+    const run = boardHost(inner, scenario === "plan-only started" ? { "TEST-2": "unstarted" } : { "TEST-1": "started", "TEST-2": "unstarted" }, scenario === "outside plan" ? [] : ["TEST-1", "TEST-2"]);
+    if (scenario === "plan-only started") run.outside("TEST-1", "started");
+    if (scenario === "membership before start") run.now += 1;
     if (scenario !== "unread pull requests") run.links("TEST-1");
     if (scenario === "failed pull requests") {
       run.links("TEST-1", 7);
@@ -212,6 +218,7 @@ void test("a summary reports started tickets using the board's current answers",
       questions: () => scenario === "questions unread" ? undefined : [] };
     const access: TrackedWorkAccess = { store: () => run.store, connections: [{ connectionId: "linear" }], policyFor: () => ({ ...policy, staleAfterMs: 60 * BOARD_MINUTE }),
       refreshItem: () => {}, refreshInitiative: () => {}, cancelItem: () => {}, readsTeam: () => true };
+    Object.assign(access, { boardTeamsRead: () => scenario !== "team keys unread", boardHasTeam: () => true });
     const routes = createTrackedWorkDispositions(access, { now: () => run.now, fleet: () => run.fleet!, stalled: scenario === "readers missing" ? undefined : stalledReader(readers, access, run.now, () => {}) });
     const sent: Reply[] = [];
     const itemId = run.store.listItems()[0]!.itemId;
@@ -223,6 +230,42 @@ void test("a summary reports started tickets using the board's current answers",
     if (answer.selection.kind !== "project") return assert.fail(answer.selection.kind);
     const detail = answer.selection.detail as typeof answer.selection.detail & { stalled?: unknown };
     assert.deepEqual(detail.stalled, expected[scenario], scenario);
+  });
+  const facts = [
+    { lane: "there", pull: "there", expected: [] }, { lane: "there", pull: "absent", expected: [] }, { lane: "there", pull: "unknown", expected: [] },
+    { lane: "absent", pull: "there", expected: [] }, { lane: "absent", pull: "absent", expected: [{ key: "TEST-1", title: "TEST-1" }] },
+    { lane: "absent", pull: "unknown", expected: [{ key: "TEST-1", title: "TEST-1", reason: "pull-requests-not-read" }] },
+    { lane: "unknown", pull: "there", expected: [] }, { lane: "unknown", pull: "absent", expected: [{ key: "TEST-1", title: "TEST-1", reason: "lanes-not-read" }] },
+    { lane: "unknown", pull: "unknown", expected: [{ key: "TEST-1", title: "TEST-1", reason: "lanes-not-read" }] },
+    { lane: "unseen", pull: "absent", expected: [{ key: "TEST-1", title: "TEST-1", reason: "lane-not-visible" }] },
+    { lane: "absent", pull: "open and unread", expected: [] },
+    { lane: "absent", pull: "closed", expected: [{ key: "TEST-1", title: "TEST-1" }] },
+    { lane: "unconfirmed", pull: "absent", expected: [{ key: "TEST-1", title: "TEST-1", reason: "start-not-confirmed" }] },
+  ] as const;
+  for (const fact of facts) await context.test(`lane ${fact.lane}, pull request ${fact.pull}`, async (inner) => {
+    const run = boardHost(inner, { "TEST-1": "started" }, ["TEST-1"]);
+    if (fact.lane === "there") run.fleet = fleetOf([laneOn("box", "TEST-1")]);
+    if (fact.lane === "unknown") run.fleet = fleetOf([], { node: "offline" });
+    if (fact.lane === "unseen") { run.see(fleetOf([laneOn("lost", "TEST-1")], {}, ["box", "lost"])); run.fleet = fleetOf([], { lost: "offline" }); }
+    if (fact.lane === "unconfirmed") run.loseStart("box", "TEST-1");
+    if (fact.pull === "there" || fact.pull === "closed") { run.links("TEST-1", 7); run.status(7, fact.pull === "closed" ? "closed" : "open"); }
+    if (fact.pull === "open and unread") {
+      run.links("TEST-1", 7, 8); run.status(7); run.status(8, "closed"); run.fail(boardPull(8), { role: "pr-status" });
+      const reads = ticketPrReads(run.store, { connectionId: "linear", externalId: "id-TEST-1" }, (ref) => run.store.readObservation(ref, { role: "pr-status" }));
+      assert.equal(readyPullRequestsOf(reads, run.now).cover?.kind, "pull-request");
+    }
+    if (fact.pull === "absent") run.links("TEST-1");
+    const access: TrackedWorkAccess = { store: () => run.store, connections: [{ connectionId: "linear" }], policyFor: () => policy,
+      refreshItem: () => {}, refreshInitiative: () => {}, cancelItem: () => {}, readsTeam: () => true, boardTeamsRead: () => true, boardHasTeam: () => true };
+    const readers = { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => [] };
+    const route = createTrackedWorkDispositions(access, { now: () => run.now, fleet: () => run.fleet!, stalled: stalledReader(readers, access, run.now, () => {}) })["tracked-work.summary.get"];
+    if (route.kind !== "handler") return assert.fail("no summary handler");
+    const sent: Reply[] = [];
+    await route.handle({ type: "tracked-work.summary.get", requestId: "summary", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: run.store.listItems()[0]!.itemId }) },
+      { ...operator, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    const answer = summaryOf(sent[0]!);
+    if (answer.selection.kind !== "project") return assert.fail(answer.selection.kind);
+    assert.deepEqual(answer.selection.detail.stalled, fact.expected);
   });
 });
 

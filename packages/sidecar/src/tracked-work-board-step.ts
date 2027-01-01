@@ -365,11 +365,11 @@ const isStarted = ({ ticket }: BoardInput): boolean => "doubt" in ticket || tick
 const isNotBegun = ({ ticket }: BoardInput): boolean => "value" in ticket && isOpen(ticket.value.category) && ticket.value.category !== "started";
 /** What was read of a finished ticket's pull requests. */
 const deliveryOf = ({ ticket, delivery }: BoardInput) => "value" in ticket && !isOpen(ticket.value.category) && "value" in delivery ? delivery.value : undefined;
-const areLanesRead = ({ lanes }: BoardInput): boolean => lanes.doubt === null && lanes.lastSeenOn.length === 0;
+export const areLanesRead = ({ lanes }: BoardInput): boolean => lanes.doubt === null && lanes.lastSeenOn.length === 0;
 const hasNoLane = (input: BoardInput): boolean => areLanesRead(input) && input.lanes.seen.length === 0;
 
 /** The open pull requests, undefined when they were not read. The host hands over a finished ticket's only as its delivery. */
-function openOnes(input: BoardInput): readonly string[] | undefined {
+export function openOnes(input: BoardInput): readonly string[] | undefined {
   const { ticket, pullRequests: { open, doubt, readAt } } = input;
   if ("value" in ticket && !isOpen(ticket.value.category)) return deliveryOf(input)?.open;
   return "doubt" in ticket || doubt !== null || readAt === null ? undefined : open.map(({ id }) => id);

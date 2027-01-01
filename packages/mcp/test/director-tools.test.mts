@@ -980,6 +980,19 @@ void test("the ready tickets read counts every project in one read, and one that
 		{project: "Sample project muse", orchestrator: null, orchestratorState: null, status: "not-read-yet", oldestWait: "not known", waits: ["Cannot tell if tickets wait: plan or tickets not up to date"]},
 	]});
 	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 4, "each doubted project of the sample is read once more, for the cause");
+	const disconnected = await host(context, frame => {
+		const response = hostBoard(frame);
+		const summary = JSON.parse(response.summary) as TrackedWorkSummary;
+		summary.notReporting = [{machine: "node-c", reason: "offline"}];
+		const encoded = encodeTrackedWorkSummary(summary);
+		if (!encoded.ok) assert.fail(encoded.detail);
+		return {...response, summary: encoded.value};
+	});
+	const disconnectedCall = (await machine(context, disconnected.port, {})).call;
+	for (const name of [undefined, "Sample tracker"]) await context.test(`not reporting for ${name ?? "all projects"}`, async () => {
+		const answer = JSON.parse((await disconnectedCall(ready(name))).text) as {projects: {notConnected?: string[]}[]};
+		assert.deepEqual(answer.projects[0].notConnected, ["node-c"]);
+	});
 	const bare = await host(context, () => board(null, false));
 	const {projects} = JSON.parse((await (await machine(context, bare.port, {})).call(ready())).text) as {projects: {waits: string[]}[]};
 	assert.deepEqual([...new Set(projects.flatMap(({waits}) => waits))], ["Cannot tell: the host gives no lanes"]);

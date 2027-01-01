@@ -97,6 +97,7 @@ import {
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, closeWebSocket, localPageCredentials, openLocalPage, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
 import { credentialSubprotocol } from "../src/auth.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
+import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { pinDirectory } from "./pinned-workspace.mts";
 import { calibrationFixture, calibrationHarness } from "./support/lane-calibration.mts";
 import { CODEX_EMPTY_PROMPT_SCREEN } from "./feed-question-harness.mts";
@@ -2101,6 +2102,74 @@ function heldTeamReads() {
     },
   };
 }
+
+void test("the composed summary uses the board reader for a selected project", async context => {
+  const original = globalThis.fetch;
+  context.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    const address = new URL(url instanceof Request ? url.url : url);
+    if (address.hostname === "127.0.0.1" || address.hostname === "localhost") return original(url, init);
+    const teams = { data: { organization: { urlKey: "work" }, teams: { nodes: [{ key: "TEST" }], pageInfo: { hasNextPage: false, endCursor: null } } } };
+    return new Response(JSON.stringify(typeof init?.body === "string" && init.body.includes("query WorkspaceTeams") ? teams : { data: null, errors: [{ message: "not served here" }] }),
+      { headers: { "content-type": "application/json" } });
+  };
+  await withLocalWorld(async world => {
+    await withUplinkFixture(async register => {
+      const daemon = new CompositionFeedServer(world.daemonSocketPath);
+      register(() => daemon.close());
+      await daemon.ready();
+      const rosterPath = join(world.root, "dispatch-roster.json");
+      await writeFile(rosterPath, JSON.stringify({ version: 2, agents: {} }));
+      const tokenPath = join(world.root, "linear.key");
+      await writeFile(tokenPath, "lin_api_fixture", { mode: 0o600 });
+      const base = world.configWith([world.localRow]);
+      const token = new SecretValue(LOCAL_SECRET);
+      const linear = { connections: { work: { tokenPath, workspace: "work", reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 } } };
+      const connectorSection = configSchema.parse({ ...base, sidecar: { ...base.sidecar, authToken: null }, connector: {
+        paths: { stateRoot: world.root },
+        uplink: { url: "ws://127.0.0.1:1/connector", bindHost: "127.0.0.1", port: 1, credentialPath: world.localRow.credentialPath,
+          helloTimeoutMilliseconds: 5_000, keepaliveIntervalMilliseconds: 25_000, keepaliveTimeoutMilliseconds: 10_000,
+          reconnectInitialDelayMilliseconds: 250, reconnectMaxDelayMilliseconds: 1_000 },
+        daemon: { clientSocketUrl: world.daemonSocketUrl, protocolVersion: 20, forkCommit: "0000000", helloTimeoutMilliseconds: 5_000, maxFrameBytes: 4_194_304 },
+        session: { defaultGeometryWidth: 120, defaultGeometryHeight: 40, maxPendingFrames: 256, maxPendingBytes: 1_048_576,
+          reobserveBudget: 8, reobserveWindowMilliseconds: 60_000, baselineTimeoutMilliseconds: 10_000 },
+        transcript: { claudeHome: join(world.root, "claude-home") },
+      } }).connector;
+      const sidecar = await composeSidecar(world, { ...base, connector: connectorSection, fleet: { ...base.fleet, dispatchRosterPath: rosterPath },
+        sidecar: { ...base.sidecar, linear, authToken: token } });
+      register(() => sidecar.close());
+      const connector = localActionConnector(world, rosterPath);
+      register(() => connector.stop());
+      connector.start();
+      await waitForLocalActionCapability(sidecar, "workspace.create");
+      assert.deepEqual(await withTestDeadline(linearTeamsComplete(sidecar.address.port), "the team list"), ["TEST"]);
+      const opened = TrackedWorkStore.open(trackedWorkStorePath(world.statePath));
+      if (opened.kind !== "opened") return assert.fail(opened.kind);
+      const store = opened.store;
+      try {
+        const projectRef = { connectionId: "work", externalId: "project" };
+        const registered = store.register({ projectRef, words: "Project", tier: "now", doneCheck: { kind: "merged-prs" } });
+        if (registered.kind !== "registered") return assert.fail(registered.kind);
+        const now = new Date().toISOString();
+        const project = store.beginRefresh(projectRef, { role: "project" }, now);
+        if (project.kind !== "begun") return assert.fail(project.kind);
+        assert.equal(store.commitRefresh(project.ticket, { outcome: "read", readAt: now, sourceChangedAt: null,
+          snapshot: { name: "Project", url: "https://linear.app/work/project/project", keelSource: null } }).kind, "accepted");
+        const members = store.beginRefresh(projectRef, { role: "membership" }, now);
+        if (members.kind !== "begun") return assert.fail(members.kind);
+        assert.equal(store.commitRefresh(members.ticket, { outcome: "read", readAt: now, sourceChangedAt: null, snapshot: { members: [] } }).kind, "accepted");
+        const browser = await openBrowser(sidecar.address.port, "summary-hello", token, register);
+        browser.socket.send(JSON.stringify({ type: "tracked-work.summary.get", requestId: "summary", version: "1",
+          request: JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }) }));
+        await waitForCondition(() => browser.messages.some(message => "requestId" in message && message.requestId === "summary"), "the project summary");
+        const reply = browser.messages.find(message => "requestId" in message && message.requestId === "summary");
+        if (reply?.type !== "tracked-work.summary.snapshot") return assert.fail(JSON.stringify(reply));
+        const summary = JSON.parse(reply.summary);
+        assert.deepEqual(summary.selection.detail.stalled, []);
+      } finally { store.close(); }
+    }, async () => {});
+  });
+});
 
 void test("the composed sidecar refuses a managed start for a team its Linear workspace lacks", async context => {
   const original = globalThis.fetch;

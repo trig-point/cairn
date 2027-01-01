@@ -6,7 +6,7 @@ import type { PullRequestWorkers } from "./pull-request-agents.ts";
 import { loadBoardFacts, type BoardFacts, type BoardSources } from "./tracked-work-board-facts.ts";
 import { sameAnswer, type BoardEnd, type BoardFinding, type BoardPass, type BoardSubject, type ReadyOrder } from "./tracked-work-board-record.ts";
 import { ticketNaming, type HasTeam } from "./tracked-work-plan-reading.ts";
-import { BOARD_RULES_VERSION, BOARD_STOPS, boardStep, endsWithTicket, groupAndAction, isStopGone, RETURNING_STOPS, type BoardInput, type BoardSettings } from "./tracked-work-board-step.ts";
+import { BOARD_RULES_VERSION, BOARD_STOPS, areLanesRead, boardStep, endsWithTicket, groupAndAction, isStopGone, openOnes, RETURNING_STOPS, type BoardInput, type BoardSettings } from "./tracked-work-board-step.ts";
 import { BOARD_PASS_MISSED_AFTER_MS, BOARD_STOP_COUNTS_AFTER_MS } from "./tracked-work-limits.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
@@ -25,24 +25,31 @@ export function stalledReader(readers: BoardPassReaders, access: TrackedWorkAcce
     const selected = input.items.find(({ item }) => item.itemId === detail.itemId);
     if (selected === undefined || detail.members === null) return null;
     try {
+      if (access.boardTeamsRead?.(selected.item.projectRef.connectionId) !== true || access.boardHasTeam === undefined) return null;
+      const membership = newestConfirmed(selected.evidence.membership);
+      if (membership === null || Date.parse(membership.startedAt) < boardStartedAt) return null;
       const fleet = readers.fleet();
       const questions = readers.questions();
       if (questions === undefined || lanesNeverSetUp(fleet) || [...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return null;
       const evidence = new Map(input.items.map(({ item, evidence }) => [item.itemId, evidence]));
-      const facts = loadBoardFacts(selected.item, { store, hasTeam: access.readsTeam ?? (() => false), sessions: readers.sessions, starts: readers.starts,
+      const facts = loadBoardFacts(selected.item, { store, hasTeam: access.boardHasTeam, sessions: readers.sessions, starts: readers.starts,
         evidenceOf: (item) => evidence.get(item.itemId) ?? loadItemEvidence(store, item), fleet, questions, workersOf: readers.agents?.(),
         staleAfterMs: (connectionId) => access.policyFor(connectionId).staleAfterMs, now: input.evaluatedAt, startedAt: boardStartedAt,
         ...(input.outsideTickets === undefined ? {} : { outsideTickets: input.outsideTickets }) });
       if (facts.incomplete !== null) return null;
-      const members = new Map(detail.members.filter((member) => member.category === "started" && member.postMergeStatus === undefined).map((member) => [refKey(member.issueRef), member]));
-      const settings = { operatorFromRound: Number.MAX_SAFE_INTEGER, operatorSteps: new Set<never>(), clearedCauses: new Set<string>() };
+      const members = new Map(detail.members.map((member) => [refKey(member.issueRef), member]));
       return facts.inputs.flatMap((ticket) => {
         const member = members.get(ticket.issue);
-        if (member === undefined) return [];
-        const answer = boardStep(ticket, settings);
-        if (answer.kind !== "stop") return [];
-        if (answer.type === "started-without-work") return [{ key: member.identifier, title: member.title }];
-        return BOARD_STOPS[answer.type].unread ? [{ key: member.identifier, title: member.title, reason: answer.type }] : [];
+        if (member?.postMergeStatus !== undefined || ("value" in ticket.ticket && ticket.ticket.value.category !== "started")) return [];
+        const title = member?.title ?? detail.keel?.tasks.find((task) => task.ticket?.identifier === ticket.key)?.title ?? ticket.key;
+        const row = { key: ticket.key, title };
+        if ("doubt" in ticket.ticket) return [{ ...row, reason: "tickets-not-read" as const }];
+        const open = openOnes(ticket);
+        if (ticket.lanes.seen.length > 0 || (open?.length ?? 0) > 0) return [];
+        if (ticket.unconfirmed === "held") return [{ ...row, reason: "start-not-confirmed" as const }];
+        if (ticket.lanes.lastSeenOn.length > 0) return [{ ...row, reason: "lane-not-visible" as const }];
+        if (ticket.unconfirmed !== "none" || !areLanesRead(ticket)) return [{ ...row, reason: "lanes-not-read" as const }];
+        return open === undefined ? [{ ...row, reason: "pull-requests-not-read" as const }] : [row];
       });
     } catch (error) {
       diagnostics(`Tracked work board read failed: ${error instanceof Error ? error.message : String(error)}`);
