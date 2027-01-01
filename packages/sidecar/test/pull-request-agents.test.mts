@@ -116,7 +116,7 @@ function host(context: TestContext) {
   const authorModels = (number: number) => {
     const database = new DatabaseSync(join(directory, "named"));
     watched.push(database);
-    return database.prepare("SELECT companies FROM pull_request_author_sessions WHERE number = ?").all(number).map(row => JSON.parse(String(row.companies)));
+    return database.prepare("SELECT companies FROM pull_request_author_sessions WHERE number = ?").all(number).map((row): unknown => JSON.parse(String(row.companies)));
   };
   const clearAuthors = (number: number) => {
     const database = new DatabaseSync(join(directory, "named"));
