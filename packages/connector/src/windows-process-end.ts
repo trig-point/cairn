@@ -258,9 +258,9 @@ export type WindowsEndOptions = WindowsSwitchEnd | Readonly<{ drain: true }>;
  * another process has taken is left running. A process that has already exited is a failure here.
  */
 export async function endWindowsProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsEndOptions, runTool?: ToolRunner): Promise<WindowsProcessEnding> {
-  const drain = options !== undefined && "drain" in options;
   const script = endScript(targets, options !== undefined && "deadlineAtMs" in options ? options : undefined);
-  const outcome = await runScript(runTool, END_OPERATION, script, undefined, [], undefined, false, drain ? options : undefined);
+  const outcome = await runScript(runTool, END_OPERATION, script, undefined, [], undefined, false,
+    options !== undefined && "drain" in options ? options : undefined);
   if ("failure" in outcome) {
     throw new Error(`${outcome.failure.step}: ${outcome.failure.message}`);
   }

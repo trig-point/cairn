@@ -584,10 +584,9 @@ export async function endHarnessAgent(payload: HarnessEndPayload, deps: HarnessE
   const owner = store.records.find(record => record.cairnAgentId === cairnAgentId);
   if (owner === undefined) throw deps.refuse(END_WORDS.missing);
   const saved = owner.harnessEnd;
-  const same = saved?.id === switchId && isDeepStrictEqual(saved.target, target);
+  const marker = saved?.id === switchId && isDeepStrictEqual(saved.target, target) ? saved : undefined;
   const update = async (expected: SavedHarnessEnd | undefined, next: SavedHarnessEnd | null) =>
     await deps.update(cairnAgentId, current => isDeepStrictEqual(current.harnessEnd, expected) ? next : undefined);
-  const marker = same ? saved : undefined;
   if (step === "check" && marker === undefined) return { kind: "no-marker" };
 
   if (step === "release" || step === "cancel") {
@@ -613,8 +612,7 @@ async function withdrawHarnessEnd(step: "release" | "cancel", marker: SavedHarne
     return "unread";
   }) !== "alive") return harnessWait(marker);
   deps.assertWanted();
-  if (!await update(marker, null)) return harnessWait(marker);
-  return result;
+  return await update(marker, null) ? result : harnessWait(marker);
 }
 
 function matchesHarnessTarget(record: AgentIdentityRecord, target: SavedHarnessEnd["target"]): boolean {
@@ -624,8 +622,7 @@ function matchesHarnessTarget(record: AgentIdentityRecord, target: SavedHarnessE
 
 async function prepareHarnessEnd(owner: AgentIdentityRecord, target: SavedHarnessEnd["target"], switchId: string,
   deps: HarnessEndDependencies): Promise<SavedHarnessEnd | undefined> {
-  const saved = owner.harnessEnd;
-  if (saved !== undefined) throw deps.refuse(END_WORDS.recorded);
+  if (owner.harnessEnd !== undefined) throw deps.refuse(END_WORDS.recorded);
   if (owner.switch !== undefined && switchOpen(owner.switch)) throw deps.refuse(END_WORDS.permission);
   if (!matchesHarnessTarget(owner, target)) throw deps.refuse(END_WORDS.binding);
   const prepared = { target, id: switchId, phase: "prepared", markedAtMs: deps.nowMs(), children: null } as const;
@@ -666,12 +663,10 @@ async function sendHarnessClose(owner: AgentIdentityRecord, target: SavedHarness
 }
 
 async function proveHarnessEnd(target: SavedHarnessEnd["target"],
-  marker: SavedHarnessEnd, muse: boolean, deps: HarnessEndDependencies,
-  update: (expected: SavedHarnessEnd, next: SavedHarnessEnd) => Promise<boolean>): Promise<HarnessEndResult> {
+  marker: SavedHarnessEnd, muse: boolean, deps: HarnessEndDependencies, update: HarnessEndUpdate): Promise<HarnessEndResult> {
   try {
     if (await switchProcessState(target.process, deps) !== "gone") return harnessWait(marker);
-    const list = await deps.listAgents();
-    if (list.some(row => {
+    if ((await deps.listAgents()).some(row => {
       if (muse && row.agent === herdrAgentKindFor("muse")) {
         return row.agent_session === undefined || row.agent_session?.value === target.sessionId;
       }
@@ -689,6 +684,6 @@ async function proveHarnessEnd(target: SavedHarnessEnd["target"],
       survivorCensus: marker.children === null || survivors.some(child => child.state === "unread") ? "incomplete" : "complete" };
   } catch (error: unknown) {
     deps.onError("Harness end proof unavailable", error);
-    return harnessWait(marker);
   }
+  return harnessWait(marker);
 }

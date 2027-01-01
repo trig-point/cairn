@@ -45,15 +45,16 @@ export class AgentProcessReader {
       return;
     }
     const terminals = new Set(store.kind === "ok"
-      ? store.records.flatMap((record) => [
-        ...(hasReadableLaunch(record, herdrSession, museRead) && record.launchTerminalId !== undefined ? [record.launchTerminalId] : []),
-        ...(record.herdrSession === herdrSession && record.harnessEnd !== undefined ? [record.harnessEnd.target.terminalId] : []),
-      ])
+      ? store.records.flatMap((record) => (
+        hasReadableLaunch(record, herdrSession, museRead) && record.launchTerminalId !== undefined ? [record.launchTerminalId] : []
+      ))
       : []);
+    const ends = new Set(store.kind === "ok" ? store.records.flatMap(record =>
+      record.herdrSession === herdrSession && record.harnessEnd !== undefined ? [record.harnessEnd.target.terminalId] : []) : []);
     const listed = new Set<string>();
-    const read = this.#observePass(refresh);
+    const read = this.#observePass(refresh, ends, terminals);
     for (const agent of event.agents) {
-      if (!terminals.has(agent.terminal_id)) {
+      if (!terminals.has(agent.terminal_id) && !ends.has(agent.terminal_id)) {
         continue;
       }
       listed.add(agent.terminal_id);
@@ -68,12 +69,13 @@ export class AgentProcessReader {
     for (const terminalId of this.#feed.diagnosedMuseTerminals) if (!listed.has(terminalId)) this.#feed.diagnosedMuseTerminals.delete(terminalId);
   }
 
-  #observePass(refresh: (() => void) | undefined): (agent: RawAgentSnapshot) => void {
+  #observePass(refresh: (() => void) | undefined, ends: ReadonlySet<string>, launches: ReadonlySet<string>): (agent: RawAgentSnapshot) => void {
     let windowsTable: Promise<readonly ProcessTableRow[]> | undefined;
     return agent => {
+      const ended = ends.has(agent.terminal_id), launched = launches.has(agent.terminal_id);
       const readTable = supportedAgentKindFor(agent.agent) === "muse" ? this.#options.readWindowsMuseTable : undefined;
-      if (readTable === undefined) this.#read(agent);
-      else if (this.#museDue(agent)) this.#read(agent, () => windowsTable ??= readTable(), refresh);
+      if (readTable === undefined) this.#read(agent, ended, launched);
+      else if (this.#museDue(agent)) this.#read(agent, ended, launched, () => windowsTable ??= readTable(), refresh);
     };
   }
 
@@ -100,7 +102,7 @@ export class AgentProcessReader {
     return this.#feed.readings.get(terminalId);
   }
 
-  #read(agent: RawAgentSnapshot, museTable?: () => Promise<readonly ProcessTableRow[]>, refresh?: () => void): void {
+  #read(agent: RawAgentSnapshot, ended: boolean, launched: boolean, museTable?: () => Promise<readonly ProcessTableRow[]>, refresh?: () => void): void {
     const terminalId = agent.terminal_id;
     const listedSession = listedTuple(agent)?.value;
     const feed = this.#feed;
@@ -108,16 +110,21 @@ export class AgentProcessReader {
     const check = museTable === undefined ? undefined : museChecks.get(terminalId);
     pending.add(terminalId);
     const previous = readings.get(terminalId);
-    const readAtMs = Date.now();
-    const read = museTable === undefined
-      ? this.readHarnessProcess(agent.pane_id, supportedAgentKindFor(agent.agent)).then(process => process === undefined ? undefined : { process })
-      : this.#readWindowsMuse(agent.pane_id, museTable);
-    void read.then(
+    const readLaunch = () => this.readProcess(agent.pane_id).then(process => process === undefined ? undefined : { process });
+    const readAtMs = ended ? Date.now() : undefined;
+    const read = museTable !== undefined ? this.#readWindowsMuse(agent.pane_id, museTable)
+      : !ended ? readLaunch() : this.readHarnessProcess(agent.pane_id, supportedAgentKindFor(agent.agent))
+        .then(process => process === undefined ? undefined : { process });
+    const readHeld = async (markedAt: number) => {
+      const reading = await read;
+      return reading === undefined ? (launched ? await readLaunch() : undefined) : { ...reading, readAtMs: markedAt };
+    };
+    void (readAtMs === undefined ? read : readHeld(readAtMs)).then(
       (reading) => {
         if (reading === undefined || (check !== undefined && museChecks.get(terminalId) !== check)) {
           readings.delete(terminalId);
         } else {
-          readings.set(terminalId, { ...reading, listedSession, readAtMs });
+          readings.set(terminalId, { ...reading, listedSession });
         }
       },
       (error: unknown) => {

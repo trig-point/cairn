@@ -238,6 +238,26 @@ void test("the reader reads only bypass launch terminals, once at a time, and ke
   assert.deepEqual(world.reader.readingFor("term-1"), { process: LAUNCH_PROCESS, listedSession: "after-clear" });
 });
 
+void test("the reader keeps launch evidence when the same terminal also has a harness hold", async () => {
+  const session = { ...bypassRecord().tuple, agent: "muse", source: "herdr:muse" };
+  const record = bypassRecord({ agentKind: "muse", tuple: session, launchProcess: LAUNCH_PROCESS,
+    harnessEnd: { id: "switch-fixture", phase: "pending", markedAtMs: 1, children: null,
+      target: { paneId: "w1:p1", terminalId: "term-1", sessionId: SESSION, process: LAUNCH_PROCESS } } });
+  const store = bypassStore([record]);
+  const event = list({ ...snapshot("term-1", "w1:p1", SESSION), agent: "muse", agent_session: session });
+  const reader = new AgentProcessReader({
+    readProcessInfo: () => Promise.resolve({ foreground_process_group_id: 5151, foreground_processes: [{ pid: 5151, argv: ["replacement"] }] }),
+    readStartedAtMs: () => Promise.resolve(2_000),
+  });
+  reader.observe(event, store, "default", true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const reading = reader.readingFor("term-1");
+  const stamped = stampFeedEvent(event, store, "default", () => reading, undefined, undefined, true);
+  assert.ok(stamped.event.event === "agent.list");
+  assert.equal(stamped.event.agents[0]?.permission_mode, undefined);
+  assert.deepEqual(reading, { process: { pid: 5151, startedAtMs: 2_000 }, listedSession: SESSION });
+});
+
 void test("a failed or shell-led read, or a process with no start time, leaves no reading", async () => {
   const world = readerWorld();
   const event = list(snapshot("term-1", "w1:p1", SESSION));

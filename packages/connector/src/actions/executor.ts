@@ -5871,9 +5871,9 @@ export class ActionExecutor {
     const refuse = (words: string) => new ActionRefusalError("launch-precondition-failed", words, words);
     const deadline = Deadline.at(entry.deadline.atMs - CLOSE_REPLY_RESERVE_MS, this.clock);
     const bounds = () => ({ timeoutMs: deadline.remainingMs(), signal: entry.abort.signal });
-    const readBirth = (pid: number) => startProcessReader.readBirth(pid, bounds());
     return await endHarnessAgent(payload, {
-      read: () => identities.read(), update, processExists, readBirth, nowMs: () => this.wallClock().getTime(),
+      read: () => identities.read(), update, processExists, readBirth: pid => startProcessReader.readBirth(pid, bounds()),
+      nowMs: () => this.wallClock().getTime(),
       listAgents: () => this.listStartAgents(entry, deadline), onError: this.onDiagnostic, refuse,
       assertWanted: () => this.assertRunnable(entry),
       refusedClose: error => isDaemonNotFound(error, "confirmation_required")
@@ -5893,11 +5893,9 @@ export class ActionExecutor {
               () => this.paneAgent(entry, paneId, { readOnly: true }, deadline)));
             if (row?.pane_id !== paneId || row.terminal_id !== terminalId) throw refuse(END_WORDS.pane);
             const session = asOptionalRecord(row?.agent_session);
-            if (row.agent !== owner.tuple.agent
-              || session?.agent !== owner.tuple.agent || session.source !== owner.tuple.source || session.kind !== owner.tuple.kind
-              || typeof session.value !== "string" || providerTupleValue({ ...owner.tuple, value: session.value }) !== payload.sessionId) {
-              throw refuse(END_WORDS.session);
-            }
+            if (row.agent !== owner.tuple.agent || session?.agent !== owner.tuple.agent
+              || session.source !== owner.tuple.source || session.kind !== owner.tuple.kind || typeof session.value !== "string"
+              || providerTupleValue({ ...owner.tuple, value: session.value }) !== payload.sessionId) throw refuse(END_WORDS.session);
           },
         });
       },
@@ -10551,20 +10549,13 @@ export class ActionExecutor {
     return imagePrompt !== undefined && imagePrompt !== entry;
   }
 
-  private harnessRestartHeld(entry: PendingAction, method: string): boolean {
-    if (method !== "agent.start" && method !== "pane.send_input") return false;
+  private daemonWriteConflict(entry: PendingAction, method: string, params: Readonly<Record<string, unknown>>): "busy" | "source-held" | undefined {
     const local = this.localResumes.get(entry.request.requestId)?.target;
-    if (local?.unasked !== true) return false;
-    const stored = this.identities?.peek?.();
-    if (stored?.kind === "unreadable") return true;
-    return stored?.kind === "ok" && sessionRecords(stored.records, local)
-      .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined));
-  }
-
-  private daemonWriteConflict(entry: PendingAction, method: string, params: Readonly<Record<string, unknown>>,
-    readOnly: boolean | undefined): "busy" | "source-held" | undefined {
-    if (readOnly !== true && this.conflictsWithImagePrompt(entry, method, params.pane_id ?? params.target)) return "busy";
-    if (this.harnessRestartHeld(entry, method)) return "source-held";
+    if ((method === "agent.start" || method === "pane.send_input") && local?.unasked === true) {
+      const stored = this.identities?.peek?.();
+      if (stored?.kind === "unreadable" || (stored?.kind === "ok" && sessionRecords(stored.records, local)
+        .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined)))) return "source-held";
+    }
     return !MANAGED_LAUNCH_READS.has(method) && this.conflictsWithManagedLaunch(entry, params) ? "busy" : undefined;
   }
 
@@ -10600,8 +10591,10 @@ export class ActionExecutor {
         admit: () => {
           const verdict = this.admit(entry);
           if (verdict.kind !== "ok") return verdict;
+          const pane = params.pane_id ?? params.target;
+          if (hooks?.readOnly !== true && this.conflictsWithImagePrompt(entry, method, pane)) return { kind: "busy" };
           try {
-            const conflict = this.daemonWriteConflict(entry, method, params, hooks?.readOnly);
+            const conflict = this.daemonWriteConflict(entry, method, params);
             if (conflict !== undefined) return { kind: conflict };
             // A plain terminal runs no agent, so neither the relay nor a bulk move holds it.
             const startsAgentPane = method === "workspace.create" && entry.request.action !== "terminal.open";
@@ -11260,12 +11253,9 @@ function harnessEndChildren(tree: Extract<ProcessCapture, { status: "observed" }
   const births = new Map([...observed].map(([pid, identity]) => [pid, identity.startedAtMs]));
   const proved = membersStillRunning(tree, births, rootPid);
   if (proved.length !== tree.processes.length) return null;
-  return proved.filter(member => member.pid !== rootPid).map(member =>
-    ({ ...member, kind: harnessChildKind(observed.get(member.pid)!.basename) }));
-}
-
-function harnessChildKind(basename: string): string {
-  return harnessChildSchema.shape.kind.safeParse(basename).success ? basename : "process";
+  return proved.filter(member => member.pid !== rootPid).map(member => ({
+    ...member, kind: harnessChildSchema.shape.kind.safeParse(observed.get(member.pid)!.basename).data ?? "process",
+  }));
 }
 
 function wireCapture(capture: ProcessCapture, sampledAt: string): PaneProcessesActionResult {

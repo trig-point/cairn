@@ -106,7 +106,7 @@ const FILE_READ_ACTIONS: readonly string[] = ["file.read"];
 // Offered only by a connector with a model gateway, which these connectors are not (CAI-7029).
 const NOT_OFFERED_HERE: readonly string[] = [
   "app-agent.turn.start", "app-agent.tool.result", "app-agent.question.answer", "app-agent.stop", "app-agent.purge",
-  "agent.switch",
+  "agent.switch", "agent.harness.end",
   "agent.paid-model.read",
   "balancer.accounts",
   "balancer.gatewayEndpoints",

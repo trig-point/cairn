@@ -101,10 +101,9 @@ export function holdsHarnessRestart(record: AgentIdentityRecord, saved?: SavedSw
   const target = record.harnessEnd?.target;
   if (target === undefined) return false;
   if (saved !== undefined) return saved.sessionId === target.sessionId && isDeepStrictEqual(saved.process, target.process);
-  const attached = record.attached;
+  const reading = record.attached?.harnessEndRead;
   return providerTupleValue(record.tuple) === target.sessionId && record.lastBoundTerminalId === target.terminalId
-    && (attached?.harnessEndRead?.id !== record.harnessEnd?.id
-      || attached?.harnessEndRead === undefined || isDeepStrictEqual(attached.harnessEndRead.process, target.process));
+    && (reading === undefined || reading.id !== record.harnessEnd?.id || isDeepStrictEqual(reading.process, target.process));
 }
 
 export async function updateHarnessEnd(path: string, id: string,
