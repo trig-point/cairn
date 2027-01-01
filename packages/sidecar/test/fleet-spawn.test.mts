@@ -10,7 +10,7 @@ import { readLaneAttemptPage } from "@cairn/connector";
 import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN,
   type RawAgentSnapshot } from "@cairn/contract/fleet";
-import { FeedConsumer } from "../src/feed/index.ts";
+import { FeedConsumer, type FeedSourceLifecycle } from "../src/feed/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
@@ -1756,8 +1756,9 @@ void test("setup router allows occurrence.keys for its own target and refuses an
   const harness = spawnHarness();
   const setupName = "setup-check-1123456789abcdef0123";
   let pushFeed: ((event: { event: "agent.list"; agents: RawAgentSnapshot[] }) => void) | undefined;
+  let feedLifecycle: FeedSourceLifecycle | undefined;
   const consumer = new FeedConsumer([{ nodeId: SPAWN_NODE_ID,
-    subscribe: (listener, lifecycle) => { lifecycle.open(1); pushFeed = listener; return () => { pushFeed = undefined; }; },
+    subscribe: (listener, lifecycle) => { feedLifecycle = lifecycle; lifecycle.open(1); pushFeed = listener; return () => { pushFeed = undefined; }; },
   }], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
   const time = steppedTimers();
   const port = new RemoteSpawnPort({ authority: harness.authority, records: consumer,
@@ -1765,8 +1766,10 @@ void test("setup router allows occurrence.keys for its own target and refuses an
     protocolFor: () => CONNECTOR_PROTOCOL_VERSION, feedGenerationFor: () => 1,
     clock: time.clock, timer: time.timer,
     callDeadlineMs: 5_000, createdEntryLifetimeMs: 5_000 });
-  const baseRow = harness.observation({ agent: "agy", name: setupName, interactive_ready: true }).record;
-  const otherRow = { ...baseRow, terminal_id: "terminal-other", pane_id: "pane-other", name: "other-agent" };
+  const baseRow = harness.observation({ agent: "agy", name: setupName, interactive_ready: true,
+    agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: READY_SESSION } }).record;
+  const otherRow = { ...baseRow, terminal_id: "terminal-other", pane_id: "pane-other", name: "other-agent",
+    agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id" as const, value: "other-session" } };
   harness.dispatcher.onDispatch = (action) => {
     if (action === "agent.start") pushFeed?.({ event: "agent.list", agents: [otherRow, baseRow] });
   };
@@ -1777,7 +1780,8 @@ void test("setup router allows occurrence.keys for its own target and refuses an
     return Promise.resolve({ type: "keys.accepted", requestId: message.requestId, nodeId: message.nodeId, occurrenceId: message.occurrenceId } as const);
   } };
   const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
-    { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("setup gemini must not read managed profile")), inputHandler: inputStub as never });
+    { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("setup gemini must not read managed profile")), inputHandler: inputStub as never,
+      transcriptReader: { read: () => Promise.reject(new Error("offline read reached the reader")) } as never });
   context.after(() => { controller.close(); consumer.close(); });
   const repliesA: ServerMessage[] = [];
   const repliesB: ServerMessage[] = [];
@@ -1805,6 +1809,42 @@ void test("setup router allows occurrence.keys for its own target and refuses an
   await table["occurrence.keys"].handle({ type: "occurrence.keys", requestId: "keys-other-conn", nodeId: SPAWN_NODE_ID, agentId: spawned.agentId, occurrenceId: spawned.occurrenceId, epoch: 1, data: "Reply with READY\r" }, setupB);
   assert.partialDeepStrictEqual(repliesB.at(-1), { type: "error", requestId: "keys-other-conn", code: "unauthorized" });
   assert.deepEqual(delivered, [spawned.occurrenceId]);
+
+  await context.test("setup target reports a lost feed without authorizing another target", async () => {
+    assert.ok(feedLifecycle);
+    feedLifecycle.closed("connection lost");
+    assert.equal(table["lease.claim"].kind, "handler");
+    await table["lease.claim"].handle({ type: "lease.claim", requestId: "claim-offline", nodeId: SPAWN_NODE_ID, occurrenceId: spawned.occurrenceId }, setupA);
+    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "claim-offline", code: "feed-unavailable" });
+    await table["lease.claim"].handle({ type: "lease.claim", requestId: "claim-offline-other", nodeId: SPAWN_NODE_ID, occurrenceId: otherOccurrenceId }, setupA);
+    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "claim-offline-other", code: "unauthorized" });
+  });
+  await context.test("setup transcript reports a lost feed without authorizing another session", async () => {
+    assert.equal(table["transcript.read"].kind, "handler");
+    const read = { type: "transcript.read", requestId: "read-offline", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION,
+      vendor: "gemini", direction: "before", limit: 20 } as const;
+    table["transcript.read"].handle(read, setupA);
+    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "read-offline", code: "feed-unavailable" });
+    table["transcript.read"].handle({ ...read, requestId: "read-offline-other", sessionId: "another-session" }, setupA);
+    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "read-offline-other", code: "unauthorized" });
+  });
+  await context.test("setup lease follows the mapped occurrence after a feed reconnect", async () => {
+    assert.ok(feedLifecycle);
+    feedLifecycle.open(2);
+    pushFeed?.({ event: "agent.list", agents: [otherRow, baseRow] });
+    const resumed = consumer.occurrenceAfterReconnect(SPAWN_NODE_ID, spawned.occurrenceId);
+    assert.ok(resumed);
+    assert.notEqual(resumed, spawned.occurrenceId);
+    assert.deepEqual([spawned.sessionId, consumer.locateOccurrence(SPAWN_NODE_ID, resumed)?.sessionId], [READY_SESSION, READY_SESSION]);
+    assert.deepEqual([consumer.locateOccurrence(SPAWN_NODE_ID, resumed)?.agentId, consumer.locateOccurrence(SPAWN_NODE_ID, resumed)?.paneId], [spawned.agentId, spawned.paneId]);
+    assert.equal(table["lease.claim"].kind, "handler");
+    await table["lease.claim"].handle({ type: "lease.claim", requestId: "claim-resumed", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION }, setupA);
+    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "lease.granted", requestId: "claim-resumed", sessionId: READY_SESSION });
+    const grant = repliesA.at(-1);
+    assert.equal(grant?.type, "lease.granted");
+    assert.equal(table["lease.release"].kind, "handler");
+    await table["lease.release"].handle({ type: "lease.release", requestId: "release-resumed", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION, epoch: grant.epoch }, setupA);
+  });
 });
 
 void test("a pane closes while another agent's lease is held, and not while its own agent's is", async () => {
