@@ -90,7 +90,7 @@ function createArguments(container: GatewayStagingSource["containers"][number], 
   return new PrivateArguments(args, dockerArgumentPrivacy(args, imageIndex, container.plan.environment));
 }
 
-export function dockerArgumentPrivacy(args: readonly string[], imageIndex: number, defaults?: Readonly<Record<string, string>>): DockerArgumentPrivacy {
+function dockerArgumentPrivacy(args: readonly string[], imageIndex: number, defaults?: Readonly<Record<string, string>>): DockerArgumentPrivacy {
   const positions: number[] = [], output: number[] = [];
   // The install plan's environment contains no secrets.
   const publicEnvironment = new Set(Object.entries(defaults ?? {}).map(([key, value]) => `${key}=${value}`));
