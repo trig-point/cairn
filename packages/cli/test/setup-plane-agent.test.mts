@@ -39,6 +39,24 @@ function kills(plane: FakePlane): Extract<ClientMessage, { type: "agent.kill" }>
 function releases(plane: FakePlane): ClientMessage[] { return plane.received.filter(message => message.type === "lease.release" && message.requestId.startsWith("check-release")); }
 function markers(plane: FakePlane): ClientMessage[] { return plane.received.filter(message => message.type === "session.prompt" && message.requestId === "setup-check-prompt"); }
 
+void test("a reply read waits through a machine disconnect and resumes the check", SOCKET_TEST, async () => {
+  let markerSent = false;
+  let disconnected = false;
+  let waits = 0;
+  await withPlane({ onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true; },
+    requestReplies: message => {
+      if (message.type !== "transcript.read" || !markerSent || disconnected) return undefined;
+      disconnected = true;
+      return [{ type: "error", requestId: message.requestId, code: "machine-not-connected", message: "Machine is not connected." }];
+    } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, pause: () => { waits += 1; return Promise.resolve(); } });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(waits, 1);
+    assert.equal(kills(plane).length, 1);
+  });
+});
+
 
 void test("Codex waits for its exact brief reply and a fresh waiting reading before one marker", SOCKET_TEST, async () => {
   const items = [reply({ kind: "you", text: "READY" }), reply({ text: "READY extra" }),
@@ -685,8 +703,12 @@ for (const [daemonCode, fault] of [
 
 void test("a machine that disconnects while its reply is read keeps the plane's code", SOCKET_TEST, async () => {
   await withPlane({ transcript: "offline" }, async ({ runtime }) => {
-    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    const deadline = new AbortController();
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: deadline.signal,
+      pause: () => { deadline.abort(new Error("reply deadline")); return Promise.reject(deadline.signal.reason); } });
     assert.deepEqual([result.ok, result.stage, result.fault, result.code], [false, "reply", "uncertain", "machine-not-connected"], result.reason);
+    assert.match(result.reason ?? "", /not connected/u);
+    assert.ok(result.reason?.includes(result.name), result.reason);
   });
 });
 
