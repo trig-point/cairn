@@ -277,6 +277,30 @@ void test("an unconfirmed post prints the UUID reused by the retry", { timeout }
 const inbox = (context: TestContext, environment: NodeJS.ProcessEnv, ...args: string[]) =>
   runBin(context, environment, ["agent", "inbox", ...args]);
 
+void test("agent list prints the host's answer", { timeout }, async context => {
+  const result = { kind: "fleet", agents: [{ detail: "full", machine: "node-a", name: "worker", role: "lane", parent: { kind: "none" },
+    state: "idle", stateSeconds: null, ticket: null, unread: 1, model: null, provider: null },
+    { detail: "summary", machine: "node-b", name: "other-orch", state: "idle", laneCount: 0, laneMachines: [] },
+    { detail: "full", machine: "node-a", name: "unknown", role: "lane", parent: { kind: "none" },
+      state: null, stateSeconds: null, ticket: null, unread: null, model: null, provider: null }],
+  disconnected: [], unknownMachines: [], unplaced: 0 } as const;
+  const host = await startFakePlane({ statuses: [], path: "/lane", fleetAgentsReplies: request => [
+    { type: "fleet-agents-result", requestId: request.requestId, result: { ...result,
+      agents: [result.agents[0], { ...result.agents[1], laneMachines: [] }, result.agents[2]], disconnected: [], unknownMachines: [] } },
+  ] });
+  context.after(host.close);
+  const { environment } = await member(context, "w1:p7", host.endpoint.url);
+  const json = await runBin(context, environment, ["agent", "list", "--json"]);
+  assert.equal(json.code, 0, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout), result);
+  const human = await runBin(context, environment, ["agent", "list"]);
+  assert.equal(human.code, 0, human.stderr);
+  assert.match(human.stdout, /node-a \| worker \| lane.*unread: 1/u);
+  assert.match(human.stdout, /node-a \| unknown \| lane.*not known/u);
+  assert.match(human.stdout, /other-orch.*lanes: 0 \| machines: none/u);
+  assert.equal(host.received.filter(frame => frame.type === "fleet-agents-request").length, 2);
+});
+
 void test("agent inbox reads pages and acknowledges IDs through the caller pane", { timeout }, async context => {
   const entry = {
     kind: "message", source: "agent", id: "entry-1", seq: 1, box: "lanes", priority: "normal",

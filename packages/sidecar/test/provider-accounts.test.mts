@@ -85,6 +85,16 @@ void test("the browser route refuses the host's own usage read", async (context)
   assert.deepEqual(reached, []);
 });
 
+void test("a Grok claim without person verification never reaches the gateway", async (context) => {
+  const claim = JSON.stringify({ balancer: "gemini", op: "claim-grok" });
+  for (const verifier of [operator(), { ...operator(), personWebOrigin: origin }]) {
+    const { reached, replies, call } = await route(context, verifier);
+    assert.equal(await call({ origin }, "POST", claim), 403);
+    assert.match(replies[0] ?? "", /person-check-refused/u);
+    assert.deepEqual(reached, []);
+  }
+});
+
 void test("a bearer token is refused on a host without an Access verifier", async (context) => {
   const { reached, call } = await route(context, undefined);
   assert.equal(await call({ origin, authorization: "Bearer host-token" }), 403);

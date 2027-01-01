@@ -18,7 +18,7 @@ export const repositoryWorkflowSchema = zod.object({
     onVerify: label(200).optional(),
   }).strict().optional(),
 });
-export type RepositoryWorkflow = zod.output<typeof repositoryWorkflowSchema>;
+type RepositoryWorkflow = zod.output<typeof repositoryWorkflowSchema>;
 export const postMergeStatusNames = (postMerge: NonNullable<RepositoryWorkflow["postMerge"]>): string[] =>
   [...new Set([...postMerge.statuses ?? [], postMerge.onMerge, ...postMerge.onDeploy === undefined ? [] : [postMerge.onDeploy],
     ...postMerge.onVerify === undefined ? [] : [postMerge.onVerify]])];
@@ -58,6 +58,12 @@ export const keelSourceSchema = zod.object({
   ref: zod.string().max(200).regex(/^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/u).optional(),
 }).strict();
 export type KeelSource = zod.output<typeof keelSourceSchema>;
+export const workflowOverrideSchema = zod.discriminatedUnion("kind", [
+  zod.object({ kind: zod.literal("statuses"), postMerge: repositoryWorkflowSchema.shape.postMerge.unwrap() }).strict(),
+  zod.object({ kind: zod.literal("repository"), repository: keelSourceSchema.shape.repository }).strict(),
+]);
+export type WorkflowOverride = zod.output<typeof workflowOverrideSchema>;
+export const workflowSettingRecordSchema = zod.object({ current: workflowOverrideSchema.nullable(), previous: workflowOverrideSchema.nullable() }).strict();
 
 /** The longest task number, task title, task text and section title the page carries, so the keel snapshot and the page agree. */
 export const KEEL_TASK_NUMBER_MAX = 32;
@@ -154,6 +160,7 @@ export type TrackedInitiative = Readonly<{ initiativeId: string; name: string }>
  */
 export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
   keelSource: KeelSource | null;
+  workflowOverride?: WorkflowOverride | null;
   canonicalProjectId: string | null;
   /** Absent for a project tracked on its own. */
   initiative?: TrackedInitiative;

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { resolveAgentCliInLoginShell } from "@cairn/host-service/agent-cli-lookup";
-import { gatewayAnswerTokenLimit, repairModels, type SeatOutcome } from "@cairn/contract/review-panel";
+import { gatewayAnswerTokenLimit, qwenReviewModelId, repairModels, type SeatOutcome } from "@cairn/contract/review-panel";
 import { assembleStreamedResponse } from "./core/stream-response.ts";
 import { type ApproachView } from "./approach-view.ts";
 import type { ChatMessage } from "./core/provider-types.ts";
@@ -36,7 +36,7 @@ export const approachSeats: readonly ApproachSeat[] = [
   // 65,536 is the most one Neon request answers with; past it needs long decode, which chat completions lacks.
   { id: "gemini-neon", kind: "gemini", model: "gemini-4-neon", effort: "xhigh", billing: "Gemini gateway", tokens: 65_536 },
   { id: "muse-ember", kind: "muse", model: "muse-ember-1.1", effort: "max", billing: "Muse Code plan" },
-  { id: "qwen3.8", kind: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", billing: "yo gateway", tokens: gatewayAnswerTokenLimit },
+  { id: "qwen3.8", kind: "gateway", model: qwenReviewModelId, effort: "default", billing: "yo gateway", tokens: gatewayAnswerTokenLimit },
 ];
 
 const repairRoutes: Readonly<Record<(typeof repairModels)[number]["company"], Omit<ApproachSeat, "id" | "model">>> = {

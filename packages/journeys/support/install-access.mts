@@ -711,7 +711,7 @@ export function installedReadinessEvidence(directory: string, kind: BrowserAgent
   };
 }
 
-export async function captureBrowserPane(environment: NodeJS.ProcessEnv, agent: { name: string; kind: BrowserAgent; paneId?: string | undefined }, run = captureHerdrCommand): Promise<void> {
+export async function captureBrowserPane(environment: NodeJS.ProcessEnv, agent: { name: string; kind: BrowserAgent; paneId?: string | undefined }, run = captureHerdrCommand, secrets: readonly string[] = []): Promise<void> {
   try {
     const { CAIRN_INSTALLED_HERDR_TOOLS: tools, CAIRN_INSTALLED_HERDR_CONFIG_HOME: configHome, CAIRN_INSTALLED_PANES_LOG: base } = environment;
     if (!tools || !configHome || !base?.endsWith(".log")) throw new Error("Capture paths missing");
@@ -736,7 +736,15 @@ export async function captureBrowserPane(environment: NodeJS.ProcessEnv, agent: 
       read(["pane", "process-info", "--pane", paneId]).catch(() => "Herdr process-info unavailable"),
     ]);
     if (!stripVTControlCharacters(screen).trim()) throw new Error("Agent pane empty");
-    await writeConfigFileAtomically(panePath(base, agent.kind), `${screen}\n\nHerdr process-info:\n${processInfo.trimEnd()}\n`, { replaceExisting: false });
+    let output = `${secrets.length > 0 ? stripVTControlCharacters(screen) : screen}\n\nHerdr process-info:\n${processInfo.trimEnd()}\n`;
+    for (const secret of secrets.filter(Boolean)) {
+      for (const value of [secret, Buffer.from(secret).toString("base64url")]) {
+        const pattern = Array.from(value, character => character.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("(?:\\r?\\n[ \\t]*)?");
+        output = output.replace(new RegExp(pattern, "gu"), "[REDACTED]");
+      }
+      output = redactCredentials(output, secret);
+    }
+    await writeConfigFileAtomically(panePath(base, agent.kind), output, { replaceExisting: false });
   } catch {
     throw new Error(BROWSER_PANE_READ_FAILED);
   }

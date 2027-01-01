@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { GITHUB_WEB_ORIGIN, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH } from "@cairn/contract";
+import {
+  GITHUB_WEB_ORIGIN, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, PERSON_CHECK_PATH,
+  PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_WEB_KEY_MISSING, SEND_WORKFLOW_CHANGE, personCheckContent,
+} from "@cairn/contract";
+import { createHash } from "node:crypto";
 import { WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH, WORKFLOW_CHANGE_RETURN_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH } from "@cairn/contract/workflow-change-view";
 
 import { LOCAL_SIGN_IN_STORAGE_KEY } from "../src/features/transport/localSignIn.ts";
@@ -117,16 +121,52 @@ void test("a load and a reload send nothing, Send posts the shown digest once, a
   await page.getByText("Out of date. Reload the page.").waitFor({ state: "hidden" });
   assert.equal(await send.isEnabled(), true);
   assert.deepEqual(posts, []);
+  const fields = { id: listed.id, version: 3, digest: view.digest };
+  const checks: unknown[] = [];
+  await page.route(`**${PERSON_CHECK_PATH}`, (route) => {
+    checks.push(route.request().postDataJSON());
+    return route.fulfill({ json: { outcome: "no-web-key" } });
+  });
+  const person = page.getByRole("dialog", { name: "Confirm sending this workflow change." });
   await send.click();
+  await person.getByText(PERSON_CHECK_WEB_KEY_MISSING).waitFor();
+  await person.getByRole("button", { name: "Cancel" }).click();
+  await send.and(page.locator(":enabled")).waitFor();
+  assert.deepEqual(posts, []);
+  await send.click();
+  await person.getByRole("button", { name: "Continue" }).click();
   await page.getByText("The branch has moved.").waitFor();
+  const check = { action: SEND_WORKFLOW_CHANGE, content: createHash("sha256").update(personCheckContent(fields)).digest("hex") };
+  assert.deepEqual(checks, [check, check]);
   await page.getByRole("button", { name: "Discard", exact: true }).click();
   const confirm = page.getByRole("alertdialog", { name: "Discard change" });
   await confirm.waitFor();
-  const press = { path: WORKFLOW_CHANGE_PRESS_API_PATH, body: { id: listed.id, version: 3, digest: view.digest } };
+  const press = { path: WORKFLOW_CHANGE_PRESS_API_PATH, body: fields };
   assert.deepEqual(posts, [press]);
   await confirm.getByRole("button", { name: "Discard" }).click();
   await page.getByRole("heading", { name: "Workflow changes" }).waitFor();
   assert.deepEqual(posts, [press, { path: WORKFLOW_CHANGE_DISCARD_API_PATH, body: { id: listed.id, version: 3 } }]);
+});
+
+void test("Send posts the device proof from its confirmation challenge", async context => {
+  const change = await openWorkflowChanges(answers, `/${listed.id}`);
+  context.after(change.close);
+  const { page } = change;
+  const answer = { id: "test-credential", type: "public-key" };
+  await page.evaluate(response => {
+    Object.defineProperty(navigator.credentials, "get", {
+      value: () => Promise.resolve(Object.create(PublicKeyCredential.prototype, { toJSON: { value: () => response } })),
+    });
+  }, answer);
+  const challengeId = "test-challenge";
+  await page.route(`**${PERSON_CHECK_PATH}`, route => route.fulfill({
+    json: { outcome: "challenge", id: challengeId, options: { challenge: "dGVzdA", userVerification: "required" } },
+  }));
+  const posted = page.waitForRequest(request => new URL(request.url()).pathname === WORKFLOW_CHANGE_PRESS_API_PATH);
+  await page.getByRole("button", { name: "Send to GitHub" }).click();
+  await page.getByRole("dialog", { name: "Confirm sending this workflow change." }).getByRole("button", { name: "Verify" }).click();
+  assert.equal(await (await posted).headerValue(PERSON_CHECK_PROOF_HEADER), JSON.stringify({ id: challengeId, response: answer }));
+  await page.getByText("The branch has moved.").waitFor();
 });
 
 void test("with no change left, the list page still clears the access it shows, by its press", async (context) => {

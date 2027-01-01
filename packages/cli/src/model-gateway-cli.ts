@@ -41,12 +41,19 @@ export async function runModelGatewayCli(argumentList: readonly string[], signal
   const started = process.hrtime.bigint();
   const refusal = goesDuringMove(argumentList) ? undefined : await readGatewayMoveRefusal(environment);
   if (refusal !== undefined) {
-    warn(refusal);
+    if (argumentList[1] === "grok") {
+      const { grokGatewayRefusal } = await import("./cliproxy-endpoint-command.ts");
+      warn(await grokGatewayRefusal(environment));
+    } else warn(refusal);
     await emitCommandRun("model-gateway-cli.ts", started, 1, environment);
     return 1;
   }
   const adapter = createAdapter(process.platform, environment);
   if (argumentList[1] === "endpoint") return runModelGatewayEndpointCli(argumentList.slice(2), adapter, signal, environment);
+  if (argumentList[1] === "grok") {
+    const { runGrokClaimCommand } = await import("./cliproxy-endpoint-command.ts");
+    return runGrokClaimCommand(argumentList.slice(2), { environment, adapter, signal, print: line => { process.stdout.write(`${line}\n`); } });
+  }
   if (argumentList[1] === "usage") return runModelGatewayUsageCli(argumentList.slice(1), adapter, signal, environment);
   const print = (line: string) => { process.stdout.write(`${line}\n`); };
   if (argumentList[1] === "open" || argumentList[1] === "close") {

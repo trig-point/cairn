@@ -10,6 +10,7 @@ import type {
   PullVerification,
 } from "../github-pull-request.ts";
 import type {
+  WorkflowOverride,
   BoardSettingChangeRequest,
 } from "../tracked-work.ts";
 export type LocalSignInsChangedMessage = {
@@ -438,6 +439,53 @@ export type DirectorInboxResultMessage = {
     kind: "error";
     code: "unauthenticated" | "unauthorized" | "invalid" | "not-found" | "conflict" | "inbox-full" | "unavailable";
     detail?: string | undefined;
+  });
+};
+
+export type FleetAgentsRequestMessage = {
+  type: "fleet-agents-request";
+  requestId: string;
+  paneId: string;
+};
+
+export type FleetAgentsResultMessage = {
+  type: "fleet-agents-result";
+  requestId: string;
+  result: ({
+    kind: "fleet";
+    agents: Array<({
+      detail: "full";
+      machine: string;
+      name: string;
+      role: "director" | "orchestrator" | "lane" | "unknown";
+      parent: ({
+        kind: "named";
+        name: string;
+      } | {
+        kind: "none";
+      } | {
+        kind: "unknown";
+      });
+      state: "working" | "background" | "idle" | "in PR" | "waiting on run" | "question" | "blocked" | "starting" | "running" | "checking the screen" | "input unknown, screen not read" | "input unknown" | "activity unknown" | null;
+      stateSeconds: number | null;
+      ticket: string | null;
+      unread: number | null;
+      model: string | null;
+      provider: string | null;
+    } | {
+      detail: "summary";
+      machine: string;
+      name: string;
+      state: "working" | "background" | "idle" | "in PR" | "waiting on run" | "question" | "blocked" | "starting" | "running" | "checking the screen" | "input unknown, screen not read" | "input unknown" | "activity unknown" | null;
+      laneCount: number | null;
+      laneMachines: Array<string> | null;
+    })>;
+    disconnected: Array<string> | null;
+    unknownMachines: Array<string> | null;
+    unplaced: number | null;
+  } | {
+    kind: "error";
+    detail: string;
   });
 };
 
@@ -2376,6 +2424,10 @@ export type TrackedWorkDirectorRequestMessage = {
     projects?: Array<string> | undefined;
     limit?: number | undefined;
     operatorFromRound?: number | undefined;
+  } | {
+    action: "workflow-setting";
+    itemId: string;
+    value?: WorkflowOverride | null | undefined;
   });
 };
 
@@ -2446,6 +2498,10 @@ export type TrackedWorkDirectorResultMessage = {
         }) | null;
       } | null;
     };
+  } | {
+    kind: "workflow-setting";
+    current: WorkflowOverride | null;
+    previous: WorkflowOverride | null;
   } | {
     kind: "move-status";
     reading: ({
@@ -2534,6 +2590,20 @@ export type TrackedWorkBoardSettingResultMessage = {
       }) | null;
     } | null;
   };
+};
+
+export type TrackedWorkWorkflowSettingRequestMessage = {
+  type: "tracked-work.workflow-setting.request";
+  requestId: string;
+  itemId: string;
+  value?: WorkflowOverride | null | undefined;
+};
+
+export type TrackedWorkWorkflowSettingResultMessage = {
+  type: "tracked-work.workflow-setting.result";
+  requestId: string;
+  current: WorkflowOverride | null;
+  previous: WorkflowOverride | null;
 };
 
 export type GlossaryDefineMessage = {
@@ -4836,6 +4906,7 @@ export type ClientMessage =
   | DirectorCrewRequestMessage
   | RepositoryRenameRequestMessage
   | DirectorInboxRequestMessage
+  | FleetAgentsRequestMessage
   | AgentInboxRequestMessage
   | WorkflowChangeRequestMessage
   | DesignDecisionRequestMessage
@@ -4869,6 +4940,7 @@ export type ClientMessage =
   | GatewayMoveAgentsRequestMessage
   | TrackedWorkDirectorRequestMessage
   | TrackedWorkBoardSettingRequestMessage
+  | TrackedWorkWorkflowSettingRequestMessage
   | GlossaryDefineMessage
   | FleetJoinAnswerMessage
   | HelloMessage
@@ -4938,6 +5010,7 @@ export type ServerMessage =
   | DirectorCrewResultMessage
   | RepositoryRenameResultMessage
   | DirectorInboxResultMessage
+  | FleetAgentsResultMessage
   | AgentInboxResultMessage
   | WorkflowChangeResultMessage
   | ReceiptCheckResultMessage
@@ -4966,6 +5039,7 @@ export type ServerMessage =
   | GatewayMoveAgentsResultMessage
   | TrackedWorkDirectorResultMessage
   | TrackedWorkBoardSettingResultMessage
+  | TrackedWorkWorkflowSettingResultMessage
   | GlossaryDefinitionMessage
   | FleetJoinResultMessage
   | UpdateNoticeMessage

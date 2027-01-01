@@ -12,6 +12,7 @@ import { QuestionAnswerHandler } from "../src/answer/index.ts";
 import { API_ERROR_LABELS, apiErrorRetries, observeQuestionAnswers } from "../src/api-error-retries.ts";
 import { FeedConsumer, type RawAgentSnapshot } from "../src/feed/index.ts";
 import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
+import { occupiedLineReason } from "../src/input/occupied-line.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { LaneFinishedNotices } from "../src/router/lane-finished-notices.ts";
@@ -27,8 +28,8 @@ const minutes = (count: number) => count * 60_000;
 type Port = Parameters<DaemonInputPort["submitPrompt"]>;
 const settle = async () => { for (let turn = 0; turn < 10; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-async function fixture(context: TestContext, { enabled = true, saved, parent = true, finished = false, storeNotices = false }:
-  { enabled?: boolean; saved?: string; parent?: boolean; finished?: boolean; storeNotices?: boolean } = {}) {
+async function fixture(context: TestContext, { enabled = true, saved, parent = true, finished = false, storeNotices = false, screen }:
+  { enabled?: boolean; saved?: string; parent?: boolean; finished?: boolean; storeNotices?: boolean; screen?: string } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "api-error-retries-"));
   if (saved !== undefined) await writeFile(join(directory, "retries.json"), saved);
   const source = new ScriptedFeedSource(node);
@@ -54,6 +55,7 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
   const leases = new LeaseRegistry({ ttlMs: timeout });
   const input = new SessionInputHandler({
     leases, occurrenceLocator: feed,
+    ...(screen === undefined ? {} : { readScreen: () => Promise.resolve(screen), occupiedLineReason }),
     locator: { locate: (nodeId, sessionId) => feed.locateSession(nodeId, sessionId) },
     port: {
       submitPrompt: (...[, , , validator, lateReceipt, , options]: Port) => {
@@ -220,6 +222,17 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     },
   };
 }
+
+void test("an API error retry types once over the highlighted hint", { timeout }, async context => {
+  const rule = "─".repeat(60);
+  const screen = [rule, "❯\u00a0\u001b[0m\u001b[7mS\u001b[0m\u001b[2mend a message to try again\u001b[0m\r", rule].join("\n");
+  const agent = await fixture(context, { screen });
+  await agent.ends("turn-1");
+  await agent.pass(1);
+  assert.deepEqual(agent.typed, [{ after: 1, turnId: "turn-1" }]);
+  await agent.pass(1);
+  assert.equal(agent.typed.length, 1);
+});
 
 void test("an agent that stopped on an API error goes on after a minute, over that turn", { timeout }, async context => {
   const agent = await fixture(context);
