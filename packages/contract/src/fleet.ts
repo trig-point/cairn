@@ -19,7 +19,7 @@ export * from "./fleet/provider-account-usage.ts";
 export * from "./fleet/usage-summary.ts";
 export * from "./fleet/roster.ts";
 export * from "./fleet/provider-usage-wire.ts";
-export { REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentials } from "./fleet/review-credentials.ts";
+export { isReviewCredentialSeatId, MAX_REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentials } from "./fleet/review-credentials.ts";
 export { LANE_LOGIN_TTL_MS, type LaneCredential, type LaneCredentials } from "./fleet/lane-credentials.ts";
 export { GATEWAY_HEALTH_TTL_MS, type GatewayHealth } from "./fleet/gateway-health.ts";
 export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
