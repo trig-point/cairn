@@ -149,13 +149,13 @@ type GatewayLaunch = Omit<GatewayMoveContainer, "volumeBytes">;
 export async function readHeldGatewayLaunch(inputs: LaunchInputs & Pick<ReadOldGatewayInputs, "stateDirectory">,
   held: readonly HeldGateway[]): Promise<readonly GatewayLaunch[]> {
   const logDriver = await dockerText(inputs.adapter, ["info", "--format", "{{.LoggingDriver}}"], "read the engine's log driver", inputs.signal);
-  const kinds = held.flatMap(({ server }) => server === undefined ? [] : [server.kind]);
+  const kinds = setUpBalancers(inputs.gateway, undefined, inputs.stateDirectory);
   const plan = buildPlan(inputs.stateDirectory, undefined, kinds);
-  if (plan === undefined || kinds.length === 0 || new Set(kinds).size !== kinds.length) throw new Error("The saved stop has no valid gateway plan.");
+  if (plan === undefined || kinds.length === 0) throw new Error("The saved stop has no valid gateway plan.");
   const launches: GatewayLaunch[] = [];
-  for (const entry of held) {
-    if (entry.server === undefined) continue;
-    const { kind } = entry.server;
+  for (const kind of kinds) {
+    const [entry, ...duplicates] = held.filter(item => item.server?.kind === kind);
+    if (entry === undefined || duplicates.length > 0) throw new Error(`The saved stop does not identify ${gatewayName(kind)}.`);
     const launch = await readLaunch(inputs, { ...plannedContainer(plan, kind), name: entry.name, volume: entry.volume }, kind, logDriver, entry);
     if ("code" in launch) throw new Error(launch.message);
     launches.push(launch);
@@ -189,7 +189,7 @@ async function readLaunch(inputs: LaunchInputs, plan: ContainerPlan, kind: Model
   if (kind === "gemini" && !await isInstalledGemini(inputs, name, container.Name, held)) {
     return refusal("gemini-identity", `${name} is not the Gemini container Cairn installed.`, { gateway: kind, container: name });
   }
-  const cannot = settingsThatStay(container, image, kind, plan, logDriver);
+  const cannot = settingsThatStay(container, image, kind, plan, logDriver, held?.restart);
   const volume = await dockerText(adapter, ["volume", "inspect", "--format", "{{.Driver}} {{len .Options}}", plan.volume], `read volume ${plan.volume}`, signal);
   if (volume !== "local 0") cannot.push("volume driver");
   if (cannot.length > 0) return refusal("setting-cannot-move", `${name} has settings that cannot move: ${cannot.join(", ")}.`, { gateway: kind, container: name, settings: cannot });
@@ -209,7 +209,7 @@ async function readLaunch(inputs: LaunchInputs, plan: ContainerPlan, kind: Model
     ...(stopTimeout === undefined ? {} : { stopTimeout }),
     ports: Object.entries(container.HostConfig.PortBindings ?? {}).flatMap(([port, bindings]) =>
       (bindings ?? []).map((binding) => ({ hostPort: Number(binding.HostPort), containerPort: Number.parseInt(port, 10) }))),
-    restartPolicy: container.HostConfig.RestartPolicy.Name,
+    restartPolicy: held?.restart ?? container.HostConfig.RestartPolicy.Name,
     createdByCairn: resource?.kind === "container" && resource.created && resource.containerId === container.Id,
   };
 }
@@ -247,7 +247,7 @@ function loopbackOnly(portBindings: Inspected["HostConfig"]["PortBindings"], pla
 }
 
 /** The names of the settings of an old container that the new one would not get. */
-function settingsThatStay(container: Inspected, image: InspectedImage, kind: ModelBalancerId, plan: ContainerPlan, logDriver: string): string[] {
+function settingsThatStay(container: Inspected, image: InspectedImage, kind: ModelBalancerId, plan: ContainerPlan, logDriver: string, heldRestart?: string): string[] {
   const { HostConfig: host, Config: config, Mounts: mounts } = container;
   const found: string[] = GATEWAY_UNSET_SETTINGS.filter((name) => !unset(host[name]));
   const gemini = kind === "gemini";
@@ -265,7 +265,7 @@ function settingsThatStay(container: Inspected, image: InspectedImage, kind: Mod
     Entrypoint: !same(config.Entrypoint, image.Config.Entrypoint) && (config.Entrypoint?.length ?? 0) !== 1,
     Env: (config.Env ?? []).some((entry) => !entry.includes("=") && !imageEnvironment.has(entry)),
     IpcMode: !unset(host["IpcMode"]) && host["IpcMode"] !== "private" && host["IpcMode"] !== "shareable",
-    RestartPolicy: (host.RestartPolicy.MaximumRetryCount ?? 0) > 0,
+    RestartPolicy: heldRestart === undefined ? (host.RestartPolicy.MaximumRetryCount ?? 0) > 0 : heldRestart.includes(":"),
   }).filter(([, stays]) => stays).map(([name]) => name));
   if (!onlyVolume(mounts, plan)) found.push("Mounts");
   if (Object.keys(container.NetworkSettings.Networks ?? {}).some((network) => network !== "bridge")) found.push("Networks");

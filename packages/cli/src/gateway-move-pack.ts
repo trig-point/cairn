@@ -10,6 +10,7 @@ import { dataFrames, FRAME, frame, jsonFrame, PackProblem } from "./gateway-move
 import { checkGatewayCertificate, checkStores, helperArguments, helperOutput, listVolume, namedHelperArguments, readCodexStore, type CodexStore, type HelperJournal } from "./gateway-move-volume.ts";
 import { readStillStopped, type HeldGateway } from "./model-gateway-move-stop.ts";
 import type { StopRun } from "./model-gateway-stop.ts";
+import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 type PackedVolume = Readonly<{ name: string; kind: ModelBalancerId }>;
 type PackedFile = Readonly<{ name: GatewayMoveFileName; sha256: string }>;
@@ -31,6 +32,7 @@ export type PackGatewayInputs = Readonly<{
   claudeCaPath: string;
   signal: AbortSignal;
   progress?: (step: string) => void;
+  volumeAdapter?: ModelGatewayDockerAdapter;
   journal?: (sourceId: string) => HelperJournal;
   confirmOpen?: () => Promise<unknown>;
 }>;
@@ -88,7 +90,7 @@ async function readValues({ containers, connector, claudeCaPath }: PackGatewayIn
  * and any later failure errors the stream without its end mark.
  */
 export async function packGateway(inputs: PackGatewayInputs): Promise<Readable> {
-  const { run: { adapter }, containers, signal, journal } = inputs;
+  const { volumeAdapter: adapter = inputs.run.adapter, containers, signal, journal } = inputs;
   if (adapter.stream === undefined) throw new PackProblem("This Docker connection cannot stream.");
   for (const { id, plan } of containers) {
     if (!inputs.held.some(entry => entry.id === id && entry.volume === plan.volume)) throw new PackProblem(`${plan.name} was not stopped. Nothing was packed.`);
@@ -110,7 +112,7 @@ export async function packGateway(inputs: PackGatewayInputs): Promise<Readable> 
 }
 
 async function* packed(inputs: PackGatewayInputs, manifest: PackedManifest, files: Awaited<ReturnType<typeof readFiles>>): AsyncGenerator<Buffer> {
-  const { run: { adapter }, containers, signal, journal, progress = () => undefined } = inputs;
+  const { volumeAdapter: adapter = inputs.run.adapter, containers, signal, journal, progress = () => undefined } = inputs;
   const listed = Buffer.from(JSON.stringify(manifest));
   signal.throwIfAborted();
   yield* frame(FRAME.manifest, listed);

@@ -76,29 +76,33 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     return authority;
   }
 
-  async function removePackHelper(docker: ModelGatewayDockerAdapter, helper: NonNullable<GatewayMoveState["packHelper"]>): Promise<void> {
-    const { name, sourceId } = helper;
+  async function clearPackHelper(docker: ModelGatewayDockerAdapter, saved: GatewayMoveState | undefined): Promise<void> {
+    if (saved?.packHelper === undefined) return;
+    const { name, sourceId } = saved.packHelper;
     const stays: GatewayMoveRefusal[] = [];
     await removeOwnedContainer(docker, name, sourceId, stays, true);
     if (stays.length > 0) throw new Error(stays.map(({ message }) => message).join(" "));
     if ((await gatewayMoveOwnership(docker, "container", name, sourceId)).kind !== "missing") {
       throw new Error(`Could not confirm removal of container ${name}.`);
     }
+    await saveGatewayMoveState(site, { ...saved, packHelper: undefined });
   }
 
   return {
     holdSource: () => lock(async (opened) => {
       await requirePhase("old", "open");
       const saved = await read();
+      const run = runFor(opened.record, opened);
+      await clearPackHelper(run.adapter, saved);
       let originalHeld = saved?.held;
       const save = (held: readonly HeldGateway[]) => {
         originalHeld ??= held;
-        return saveGatewayMoveState(site, { ...saved, held: held.map(item => {
+        return saveGatewayMoveState(site, { ...saved, packHelper: undefined, held: held.map(item => {
           const original = originalHeld?.find(prior => prior.id === item.id)?.wasDown;
           return original === undefined ? item : { ...item, wasDown: original };
         }) });
       };
-      const result = await stopGatewaysForMove(runFor(opened.record, opened), save, saved?.held);
+      const result = await stopGatewaysForMove(run, save, saved?.held);
       if (result.problems.length > 0) throw new Error(result.problems.join(" "));
       await save(result.held);
     }),
@@ -111,9 +115,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       const run = runFor(opened.record, opened);
       let packHelper = saved.packHelper;
       const clean = async () => {
-        if (packHelper === undefined) return;
-        await removePackHelper(run.adapter, packHelper);
-        await saveGatewayMoveState(site, { ...saved, packHelper: undefined });
+        await clearPackHelper(run.adapter, { ...saved, packHelper });
         packHelper = undefined;
       };
       await clean();
@@ -129,7 +131,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       const signal = AbortSignal.any([inputs.signal, stop.signal]);
       let stream: Readable | undefined;
       try {
-        stream = await packGateway({ ...inputs, signal, run, held, containers, stateDirectory, claudeCaPath: run.gateway.publicCaPath, confirmOpen,
+        stream = await packGateway({ ...inputs, signal, run, volumeAdapter: run.context.adapter, held, containers, stateDirectory, claudeCaPath: run.gateway.publicCaPath, confirmOpen,
           journal: sourceId => ({ sourceId, save: async name => {
             await clean();
             const helper = { name, sourceId };
@@ -166,10 +168,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     releaseSourceUnderRestartLocks: async () => {
       await requirePhase("old", "went-back");
       const saved = await read();
-      if (saved?.packHelper !== undefined) {
-        await removePackHelper(adapter(), saved.packHelper);
-        await saveGatewayMoveState(site, { ...saved, packHelper: undefined });
-      }
+      if (saved?.packHelper !== undefined) await clearPackHelper(adapter(), saved);
       if (saved?.held === undefined) return clearGatewayMoveState(site);
       const paths = resolveHostInstallPaths(environment, entry.previousMachine!);
       const problems: string[] = [];

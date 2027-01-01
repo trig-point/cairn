@@ -12,6 +12,7 @@ import { recordMoveOutcome, recordOpenMove, type HostRecordEntry } from "@cairn/
 import { ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { tryTakeRunLock } from "@cairn/host-service";
+import { admissionClock } from "../src/admission-probe.ts";
 import { gatewayMoveDockerSteps } from "../src/gateway-move-docker-steps.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
 import { PrivateEnvironment, type GatewayMoveSource } from "../src/gateway-move-source-types.ts";
@@ -47,8 +48,16 @@ void test("packing from a saved source stop", async context => {
   const helpers = new Map<string, string>();
   let startedAt = "stopped";
   let tarStarted = Promise.withResolvers<void>();
-  let tarMode: "normal" | "rerun" | "wait" = "normal";
+  let tarMode: "normal" | "rerun" | "wait" | "go-back" = "normal";
   let removeFails = false;
+  let now = 0;
+  const scheduled = new Map<() => void, number>();
+  const clock = { ...admissionClock, now: () => now, schedule: (work: () => void, delay: number) => {
+    scheduled.set(work, now + delay);
+    return () => { scheduled.delete(work); };
+  } };
+  let shortCheckHasDeadline = false;
+  let onVolumeList: ((signal: AbortSignal | undefined) => Promise<void>) | undefined;
   const answer = (stdout = "", exitCode = 0, stderr = "") => ({ stdout, exitCode, stderr });
   const inspect = (reference: string, format: string) => {
     if (format.includes("cairn.move")) return helpers.has(reference) ? answer(`${helpers.get(reference)}|${fakeContainerId(reference)}|running|no`)
@@ -74,7 +83,7 @@ void test("packing from a saved source stop", async context => {
   };
   const adapter: ModelGatewayDockerAdapter = {
     hostPath: path => Promise.resolve(path),
-    run: async args => {
+    run: async (args, _mode, signal) => {
       const reference = args.at(-1)!;
       if (args[0] === "info") return answer("json-file");
       if (args[0] === "volume") return answer("local 0");
@@ -85,15 +94,21 @@ void test("packing from a saved source stop", async context => {
         return answer();
       }
       if (args[0] === "run") {
-        helpers.delete(await declare(args));
+        const helper = await declare(args);
+        if (args.includes("sh")) await onVolumeList?.(signal);
+        if (signal?.aborted) return answer("", 1);
+        helpers.delete(helper);
         return answer(args.some(value => value.includes("alembic_version")) ? '{"version":"1","revisions":[]}' : "");
       }
+      if (args[1] === "ls" && args.includes(`volume=${volume}`)) return answer([...helpers.keys()].join("\n"));
+      if (args[1] === "inspect" && args[3]!.includes(".State.Status") && reference === id) shortCheckHasDeadline ||= scheduled.size > 0;
       if (args[1] === "inspect") return inspect(reference, args[3]!);
       return answer();
     },
     stream: async (args, _input, signal) => {
       const helper = await declare(args);
       if (tarMode === "rerun") startedAt = "ran-again";
+      if (tarMode === "go-back") await recordMoveOutcome(entry, "went-back", environment, operations);
       if (tarMode !== "wait") {
         helpers.delete(helper);
         return { output: Readable.from([Buffer.from("tar")]), result: Promise.resolve(answer()) };
@@ -106,7 +121,8 @@ void test("packing from a saved source stop", async context => {
       return { output, result };
     },
   };
-  const steps = gatewayMoveDockerSteps({ environment, entry, dockerHost: null, operations, dockerAt: () => adapter, print: () => undefined });
+  const steps = gatewayMoveDockerSteps({ environment, entry, dockerHost: null, operations, dockerAt: () => adapter, clock,
+    progress: { isTerminal: false, write: () => undefined }, print: () => undefined });
   const pack = (consume: (stream: Readable) => Promise<Buffer> = buffer, signal = new AbortController().signal) =>
     steps.packSource({ connector: undefined, connectorStateRoot: root, signal }, consume);
   await context.test("packing refuses a missing hold or one from another move", async () => {
@@ -153,6 +169,44 @@ void test("packing from a saved source stop", async context => {
     assert.equal(helpers.size, 0);
     assert.equal((await readGatewayMoveState(site))?.packHelper, undefined);
   });
+  await context.test("a repeated hold clears the pack helper before examining volumes", async () => {
+    const helper = "killed-before-hold";
+    helpers.set(helper, id);
+    await saveGatewayMoveState(site, { held, packHelper: { name: helper, sourceId: id } });
+    try {
+      await steps.holdSource();
+      assert.equal(helpers.has(helper), false);
+      assert.equal((await readGatewayMoveState(site))?.packHelper, undefined);
+    } finally {
+      helpers.delete(helper);
+      await saveGatewayMoveState(site, { held });
+    }
+  });
+  await context.test("volume reads outlive short Docker deadlines and still accept cancellation", async () => {
+    onVolumeList = signal => {
+      now += 10 * 60_000;
+      for (const [expire, deadline] of scheduled) {
+        if (deadline <= now) {
+          scheduled.delete(expire);
+          expire();
+        }
+      }
+      assert.equal(signal?.aborted, false);
+      return Promise.resolve();
+    };
+    try {
+      assert.ok((await pack()).length > 0);
+      assert.equal(shortCheckHasDeadline, true);
+      const stop = new AbortController();
+      onVolumeList = signal => {
+        stop.abort();
+        assert.equal(signal?.aborted, true);
+        return Promise.resolve();
+      };
+      await assert.rejects(pack(buffer, stop.signal));
+      assert.equal(helpers.size, 0);
+    } finally { onVolumeList = undefined; }
+  });
   await context.test("retry leaves a foreign helper and retains its saved name", async () => {
     const helper = "taken-helper";
     helpers.set(helper, fakeContainerId("foreign"));
@@ -161,13 +215,18 @@ void test("packing from a saved source stop", async context => {
     await assert.rejects(pack(), /taken-helper/u);
     assert.equal(helpers.has(helper), true);
     assert.deepEqual((await readGatewayMoveState(site))?.packHelper, packHelper);
+    helpers.delete(helper);
+  });
+  await context.test("packing refuses to finish when the move ceases to be open during tar", async () => {
+    tarMode = "go-back";
+    await assert.rejects(pack(), /does not permit this move step/u);
+    tarMode = "normal";
   });
   await context.test("going back removes the tar helper from a killed pack before releasing the stop", async () => {
     const helper = "killed-tar";
     const packHelper = { name: helper, sourceId: id };
     helpers.set(helper, id);
     await saveGatewayMoveState(site, { held, packHelper });
-    await recordMoveOutcome(entry, "went-back", environment, operations);
     await assert.rejects(pack(), /does not permit/u);
     const lock = await tryTakeRunLock(paths.lockPath);
     assert.equal(lock.kind, "held");
