@@ -97,7 +97,7 @@ void test("the catalog is read once per interval, and a status Linear rejects dr
   assert.equal(reads(), 6);
 });
 
-void test("with the single-read share used, every mirror send defers and polls can still run", async () => {
+void test("mirror polls use the poll share while write attempts use the single share", async () => {
   const now = () => new Date("2026-12-05T12:00:00.000Z");
   const quota = new LinearQuota(now);
   for (let sends = 0; sends < 250; sends += 1) {
@@ -107,9 +107,11 @@ void test("with the single-read share used, every mirror send defers and polls c
   }
   assert.equal(quota.headroom(), null, "a follow-up read still fits");
   const { mirror, calls } = linear({}, { quota, now });
+  assert.equal((await mirror.readStatuses(signal)).kind, "read");
+  assert.equal((await mirror.readProject("tracked-work", signal, "poll")).kind, "read");
   assert.deepEqual(await mirror.readProject("tracked-work", signal), { kind: "deferred", reason: "hourly-request-budget" });
   assert.deepEqual(await mirror.setStatus(PROJECT_UUID, "status-started", signal), { kind: "deferred", reason: "hourly-request-budget" });
-  assert.equal(calls.length, 0);
+  assert.deepEqual(calls.map((call) => call.name), ["MirrorStatuses", "MirrorStatuses", "MirrorProject"]);
 });
 
 void test("each refusal is classified once: missing, archived, refused or unreadable fail; limits and server errors are transient or unresolved", async () => {

@@ -225,7 +225,8 @@ export class BoardPasses {
     const [fleet, now] = [this.#read("lanes", this.#options.fleet), this.#now()];
     const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), workersOf: run.workersOf, staleAfterMs: staleOrNull, now, startedAt: this.#startedAt, outsideTickets: run.outsideTickets });
     const order = this.#read(`ready tickets of ${item.itemId}`, () => readyOrderOf(item, own, { items: store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) })), evaluatedAt: now, fleet,
-      policyFor: (connectionId, itemId) => ({ staleAfterMs: staleOrNull(connectionId, itemId) }), outsideTickets: run.outsideTickets }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId, item.itemId), evidenceOf, run.outsideTickets))) ?? "not-judged";
+      policyFor: (connectionId, itemId) => ({ staleAfterMs: staleOrNull(connectionId, itemId) }), outsideTickets: run.outsideTickets }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId, item.itemId), evidenceOf, run.outsideTickets,
+        (holder) => staleOrNull(holder.projectRef.connectionId, holder.itemId)))) ?? "not-judged";
     return { ...facts, isReviewed, order, inputs: isReviewed ? facts.inputs : facts.inputs.map(withoutReviews) };
   }
 

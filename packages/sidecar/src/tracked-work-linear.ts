@@ -473,7 +473,7 @@ export class LinearDriver implements TrackerDriver {
     this.#quota = options.quota;
     this.refreshIntervalMs = options.connection.refreshIntervalSeconds * 1000;
     if (options.connection.mirror !== undefined) {
-      this.mirror = new LinearMirror(options.connection.mirror, (query, variables, signal) => this.#mirrorSend(query, variables, signal), this.#now, this.refreshIntervalMs);
+      this.mirror = new LinearMirror(options.connection.mirror, (query, variables, signal, kind) => this.#mirrorSend(query, variables, signal, kind), this.#now, this.refreshIntervalMs);
     }
   }
 
@@ -911,7 +911,7 @@ export class LinearDriver implements TrackerDriver {
     return { kind: "replied", status: response.status, ok: response.ok, cost, limited, bodyLate, body, errors };
   }
 
-  async #mirrorSend(query: string, variables: Fields, signal: AbortSignal): Promise<Exchange> {
+  async #mirrorSend(query: string, variables: Fields, signal: AbortSignal, kind: LinearQuotaKind): Promise<Exchange> {
     if (signal.aborted) return { kind: "unsent", reason: "aborted", deferred: true };
     let token: string;
     try {
@@ -921,7 +921,7 @@ export class LinearDriver implements TrackerDriver {
       const unavailable = error instanceof ReadFailure && error.reason === "credential-store-unavailable";
       return { kind: "unsent", reason: unavailable ? "credential-store-unavailable" : "token-unreadable", deferred: unavailable };
     }
-    const admission = this.#quota.admit("single");
+    const admission = this.#quota.admit(kind);
     if ("refusal" in admission) return { kind: "unsent", reason: admission.refusal, deferred: true };
     const sent = await LinearDriver.#send({ fetch: this.#fetch, quota: this.#quota }, token, signal, query, variables, admission.spend);
     if (sent.kind === "no-reply") return sent;

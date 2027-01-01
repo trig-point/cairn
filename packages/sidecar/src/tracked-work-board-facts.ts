@@ -191,6 +191,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   }
 
   function planOf({ item: tracked, evidence }: Entry): PlanRead {
+    const staleAfterMs = sources.staleAfterMs(tracked.projectRef.connectionId, tracked.itemId);
     const keel = keelObservation(tracked, evidence);
     const read = readinessOf(tracked, evidence, [], board, outside, { now, staleAfterMs, hasTeam: sources.hasTeam, holderIsCurrent: (holder) => current.has(holder.itemId) });
     const [project] = evidence.project;
@@ -288,7 +289,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     const workedMs = workedMsOf(ticket);
     const isOlder = (readAt: string) => !(Date.parse(readAt) > workedMs);
     if (found?.member.category === "completed") {
-      const read = deliveries.get(found.entry) ?? deliveryOf(found.entry.evidence);
+      const read = deliveries.get(found.entry) ?? deliveryOf(found.entry);
       deliveries.set(found.entry, read);
       const delivery = read(found.member);
       // A lane nearly always works a little after its merge, and a merge is final, so only a read without one needs a later read.
@@ -331,7 +332,8 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   }
 
   /** What became of a completed member's pull requests. A merge is final; the links and an open pull request are read again every sweep. */
-  function deliveryOf(evidence: ItemEvidence): (member: Member) => BoardInput["delivery"] {
+  function deliveryOf({ item: tracked, evidence }: Entry): (member: Member) => BoardInput["delivery"] {
+    const staleAfterMs = sources.staleAfterMs(tracked.projectRef.connectionId, tracked.itemId);
     const read = deliveryReader(evidence, renamed ??= namesOfReviews(reviews));
     const links = new Map(evidence.links.map(({ subject, rows }) => [refKey(subject), rows]));
     const merges = new Map(evidence.merges.map(({ subject, rows }) => [refKey(subject), rows]));

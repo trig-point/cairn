@@ -294,6 +294,7 @@ export type ReadyWaitsOptions = Readonly<{
   hasTeam: HasTeam;
   now?: () => number;
   diagnostics?: (message: unknown) => void;
+  staleAfterFor?: (item: TrackedItem) => number | null;
 }>;
 
 /** Tracks, for each project, when each ready ticket first had nobody on it. */
@@ -330,9 +331,9 @@ export class ReadyWaits {
   }
 
   /** An abandoned project has no waits. `loaded` hands over the reads this same synchronous pass took from the store; they also feed the kept index, so never pass older ones. */
-  answer(item: TrackedItem, staleAfterMs: number | null, loaded?: (item: TrackedItem) => Evidence, outside?: (connectionId: string) => OutsideEntries): ReadyWaitsAnswer {
+  answer(item: TrackedItem, staleAfterMs: number | null, loaded?: (item: TrackedItem) => Evidence, outside?: (connectionId: string) => OutsideEntries, staleAfterFor?: (item: TrackedItem) => number | null): ReadyWaitsAnswer {
     if (item.abandonment !== null) return { waits: [], cannotTell: [], switchedOff: [], judged: "yes" };
-    return readyWaits(this.#load(item, staleAfterMs, this.readFleet(), loaded, outside));
+    return readyWaits(this.#load(item, staleAfterMs, this.readFleet(), loaded, outside, staleAfterFor));
   }
 
   /** The current lanes when they differ from the last call's, so a repeated list skips a pass. */
@@ -359,7 +360,7 @@ export class ReadyWaits {
   }
 
   #load(item: TrackedItem, staleAfterMs: number | null, fleet: FleetReading | undefined, loaded?: (item: TrackedItem) => Evidence,
-    outsideOf?: (connectionId: string) => OutsideEntries): ReadyWaitsInput {
+    outsideOf?: (connectionId: string) => OutsideEntries, staleAfterFor = this.#options.staleAfterFor): ReadyWaitsInput {
     const { store } = this.#options;
     const outsideEntries = (outsideOf ?? ((connectionId: string) => store.outsideTickets(connectionId)))(item.projectRef.connectionId);
     const readsOf = loaded ?? ((wanted: TrackedItem) => ({
@@ -373,7 +374,7 @@ export class ReadyWaits {
       const known = holders.get(holder.itemId);
       if (known !== undefined) return known;
       const read = loaded === undefined ? store.readObservation(holder.projectRef, { role: "membership" }) : loaded(holder).membership[0];
-      const current = isCurrentRead(read, now, staleAfterMs);
+      const current = isCurrentRead(read, now, staleAfterFor === undefined ? staleAfterMs : staleAfterFor(holder));
       holders.set(holder.itemId, current);
       return current;
     };

@@ -24,12 +24,17 @@ type TicketReader = Readonly<{ readTicket(key: string, signal: AbortSignal, with
 
 export const readsTickets = <Driver extends object>(driver: Driver): driver is Driver & TicketReader => "readTicket" in driver;
 
-type TicketChoice = Readonly<{ refusal: LinearTicketRefusal }> | Readonly<{ scope: KeptScope; reader: TicketReader }>;
+type TicketChoice = Readonly<{ refusal: LinearTicketRefusal; reason?: string }> | Readonly<{ scope: KeptScope; reader: TicketReader }>;
 
 /** The connection that may read a team's ticket, decided from memory with no call. `connections` is in registry order. */
 export function chooseTicketConnection(connections: readonly (readonly [string, object])[], settled: boolean, teamKeys: LinearTeamKeys, teamKey: string): TicketChoice {
-  const { teams, unread } = teamKeys.list(connections.map(([connectionId]) => connectionId));
-  if (!settled || unread) return { refusal: "not-ready" };
+  const ids = connections.map(([connectionId]) => connectionId);
+  const { teams, unread } = teamKeys.list(ids);
+  if (!settled) return { refusal: "not-ready" };
+  if (unread) {
+    const reason = teamKeys.unreadFailure(ids);
+    return reason === undefined ? { refusal: "not-ready" } : { refusal: "quota", reason };
+  }
   const held = teams.filter((team) => team.key === teamKey);
   if (held.length > 1) return { refusal: "shared-team" };
   const [team] = held;

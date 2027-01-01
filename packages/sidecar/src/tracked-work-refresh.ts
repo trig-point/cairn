@@ -1968,10 +1968,11 @@ export class TrackedWorkRefresher {
 
 type KeelNoticeReaders = Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> & Readonly<{ ready?: Omit<NonNullable<KeelNoticeOptions["ready"]>, "answer"> }>;
 
-function keelNoticesFor(store: TrackedWorkStore | undefined, readers: KeelNoticeReaders | undefined, waits: ReadyWaits | undefined, diagnostics: (message: unknown) => void): KeelNotices | undefined {
+function keelNoticesFor(store: TrackedWorkStore | undefined, readers: KeelNoticeReaders | undefined, waits: ReadyWaits | undefined, diagnostics: (message: unknown) => void,
+  staleAfterFor: NonNullable<KeelNoticeOptions["staleAfterFor"]>): KeelNotices | undefined {
   if (store === undefined || readers === undefined) return undefined;
   const { ready, ...others } = readers;
-  return new KeelNotices({ ...others, store, diagnostics,
+  return new KeelNotices({ ...others, store, diagnostics, staleAfterFor,
     ...ready === undefined || waits === undefined ? {} : { ready: { ...ready, answer: (item, staleAfterMs) => waits.answer(item, staleAfterMs) } } });
 }
 
@@ -2107,8 +2108,10 @@ export async function startTrackedWork(options: Readonly<{
   };
   const teamKeys = new LinearTeamKeys(diagnostics);
   const waits = store === undefined || options.keelNotices === undefined ? undefined
-    : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix) });
-  const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics);
+    : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix),
+      staleAfterFor: (item) => refresher?.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs ?? (snapshot.policies.get(item.projectRef.connectionId) ?? unconfigured).staleAfterMs });
+  const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics,
+    (connectionId, itemId) => refresher?.policyFor(connectionId, itemId).staleAfterMs ?? (snapshot.policies.get(connectionId) ?? unconfigured).staleAfterMs);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const mayStarts = new KeptReads<MayStartAnswer>(0);
   const freshTicketReads = new KeptReads<TicketRead>(0);

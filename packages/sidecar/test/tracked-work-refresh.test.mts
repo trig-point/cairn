@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { format, inspect } from "node:util";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, type CairnConfig } from "@cairn/contract/config";
+import { repairSeats } from "@cairn/connector/review-seat-login";
 import { BUILD_TOKENS_SUBJECT, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, ticketApproach, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { CredentialVault } from "../src/credential-vault.ts";
 import { readReadyOwners, type OwnerAccess } from "../src/github-access.ts";
@@ -21,6 +22,7 @@ import type { DescriptionReader } from "../src/tracked-work-ticket-requirements.
 import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type TrackerDriver } from "../src/tracked-work-drivers.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
+import { designDecisionCompliance } from "../src/design-decision-compliance.ts";
 import { storedRepositoryNames } from "../src/repository-names.ts";
 import { readReviewTokens } from "../src/host-review-reads.ts";
 import { REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
@@ -88,7 +90,8 @@ function steppedSchedule(now = () => 0) {
   } };
 }
 
-function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota) {
+function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota,
+  decisionCompliance?: ReturnType<typeof designDecisionCompliance>) {
   const current = typeof source === "function" ? source : () => source;
   const calls: Call[] = [];
   const diagnostics: unknown[] = [];
@@ -102,10 +105,34 @@ function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source
     attachmentPageSize: 2,
     quota: quota ?? new LinearQuota(now),
   });
-  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota },
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota }, decisionCompliance,
     diagnostics: (message) => diagnostics.push(message) });
   return { refresher, driver, calls, diagnostics };
 }
+
+void test("a scheduled decision pre-read uses the poll share through the refresher", async () => {
+  const quota = new LinearQuota(() => NOW);
+  for (let count = 0; count < 250; count += 1) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  const store = openStore();
+  register(store);
+  const decision = { entry: { id: "decision", words: "Use the chosen route", covers: "route", proof: "fixture", node: "host",
+    receipt: { kind: "none" as const, reason: "fixture", conversation: "test" }, tickets: [], writtenAt: "date", saidAt: "date" }, check: { result: "found" as const } };
+  const compliance = designDecisionCompliance({ decisions: () => ({ kind: "read", decisions: [decision] }), cache: { get: () => undefined, put: () => true },
+    inventory: () => ({ seats: repairSeats.filter((seat) => seat.kind === "claude" || seat.kind === "codex"), multipleCompanies: true, login: { kind: "own" } }),
+    diagnostics: () => {}, run: async ({ seat }) => ({ exitCode: 0, text: "[]", observedModel: seat.model }) });
+  const source: Source = { issues: [issue("issue-17", "started", { identifier: "FAKE-17" })], respond: (call) => call.name === "TicketByKey"
+    ? { data: { issue: { id: "issue-17", identifier: "FAKE-17", previousIdentifiers: [], title: "A ticket", description: "Use the chosen route",
+      updatedAt: NOW.toISOString(), trashed: null, state: { name: "Doing", type: "started" }, project: null } } } : undefined };
+  const run = linearRefresher(store, source, steppedSchedule().schedule, () => NOW, quota, compliance);
+  await run.refresher.start();
+  await run.refresher.idle();
+  assert.equal(run.calls.filter(({ name }) => name === "TicketByKey").length, 1);
+  await run.refresher.stop();
+});
 
 const membershipOf = (store: TrackedWorkStore, ref = projectRef()) => store.readObservation(ref, { role: "membership" });
 

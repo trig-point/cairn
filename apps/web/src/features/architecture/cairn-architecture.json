@@ -89,7 +89,7 @@
       "name": "Linear",
       "technology": "GraphQL API, webhooks",
       "description": "Tickets shown on the Tracked Work page, kept fresh by webhooks.",
-      "details": "Cairn reads tickets, their blockers, descriptions and review states from Linear's GraphQL API for the Tracked Work page, plus team keys, single tickets and batches of plan ticket names on request. There is one connection per workspace, each with its own API key in a file or the host's vault. Each read has its own request and cost budget; one Linear user's connections share an hourly ledger. Linear can also post signed webhooks to a route on the sidecar, which accepts only bodies signed with the webhook's signing secret from the configured workspace and records the project reads they ask for.",
+      "details": "Cairn reads tickets, blockers, descriptions and review states for Tracked Work, and team keys, single tickets and plan ticket batches on request. Each workspace has a connection with a key in a file or the host's vault. Reads have request and cost budgets; one Linear user's connections share an hourly ledger with 1,000 poll requests and 250 individual requests, and the same split for points. Linear can post signed webhooks to the sidecar; it accepts only signatures from the configured workspace and records the requested project reads.",
       "parent": null,
       "pointers": [
         {

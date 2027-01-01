@@ -36,6 +36,9 @@ const REFUSED: Readonly<Record<LinearTicketRefusal, string>> = {
   unavailable: "Linear is not available",
 };
 
+const limitWords = (reason: string | undefined): string | undefined => reason === "rate-limited" ? "Linear's rate limit is reached"
+  : reason === "hourly-request-budget" || reason === "hourly-points-budget" ? REFUSED.quota : undefined;
+
 export type MayStartOptions = Readonly<{
   store: () => TrackedWorkStore | undefined;
   choose: (teamKey: string) => Choice;
@@ -117,7 +120,7 @@ export function createMayStart(options: MayStartOptions): MayStart {
   let asked = 0;
   return async (key, meter) => {
     const chosen = options.choose(key.slice(0, key.lastIndexOf("-")));
-    if ("refusal" in chosen) return mayStartNotRead(REFUSED[chosen.refusal]);
+    if ("refusal" in chosen) return mayStartNotRead(limitWords(chosen.reason) ?? REFUSED[chosen.refusal]);
     if (running >= MAY_START_IN_FLIGHT) return "busy";
     const limit = new AbortController();
     const cancel = options.schedule(MAY_START_LIMIT_MS, () => limit.abort());
@@ -212,7 +215,7 @@ async function answerFromPlans({ store, github, hasTeam, staleAfterMs, diagnosti
   const { found } = second;
   if (found !== undefined && found.kind !== "ready") return found;
   const unplaced: PlanReading[] = placed.filter(({ plan }) => plan === "unknown" || plan === "deleted")
-    .map(({ project, item, plan }): PlanReading => ({ project, item, kind: plan === "deleted" ? "deleted" : "failed", reason: plan === "deleted" ? `Plan of ${project}: the project is deleted in Linear` : `Plan of ${project}: its Keel link is not read or names no plan` }));
+    .map(({ project, item, plan, failure }): PlanReading => ({ project, item, kind: plan === "deleted" ? "deleted" : "failed", reason: limitWords(failure) ?? (plan === "deleted" ? `Plan of ${project}: the project is deleted in Linear` : `Plan of ${project}: its Keel link is not read or names no plan`) }));
   const ownReading: PlanReading | undefined = first.plans[0] ?? (own === "unknown" ? { project: read.ticket.project ?? "", item: ownItem, kind: "failed", reason: "The project's Keel link names no plan" } : undefined);
   const view = (reading: PlanReading) => planView(reading, saved, issue, freshNames);
   const otherReadings = [...second.plans, ...unplaced];
@@ -283,21 +286,22 @@ function planView(reading: PlanReading, saved: TrackedWorkStore, issue: Readonly
 }
 
 async function readUnknownNames(names: readonly string[], reader: OutsideTicketReader, signal: AbortSignal, connectionId: string,
-  hasTeam: HasTeam, diagnostics: MayStartOptions["diagnostics"], answers: Map<string, ReturnType<ReturnType<typeof ticketNaming>["named"]>>): Promise<boolean> {
+  hasTeam: HasTeam, diagnostics: MayStartOptions["diagnostics"], answers: Map<string, ReturnType<ReturnType<typeof ticketNaming>["named"]>>): Promise<string | undefined> {
   let reads: Awaited<ReturnType<OutsideTicketReader["readTickets"]>>["reads"];
   try {
     ({ reads } = await reader.readTickets(names, signal));
   } catch (error) {
     diagnostics(error);
-    return false;
+    return "read-error";
   }
   for (const name of names) {
     const answer = reads.get(name);
+    if (answer?.kind === "failed" && limitWords(answer.reason) !== undefined) return answer.reason;
     if (answer?.kind !== "answered") continue;
     if (answer.ticket !== null) answers.set(name, { kind: "issue", issueRef: { connectionId, externalId: answer.ticket.issueId } });
     else if (hasTeam(connectionId, name.slice(0, name.lastIndexOf("-")))) answers.set(name, { kind: "no-ticket" });
   }
-  return true;
+  return undefined;
 }
 
 type PlanViews = Readonly<{ views: ReturnType<typeof planView>[]; doubt: string | null }>;
@@ -313,8 +317,8 @@ async function answerPlanDoubt({ viewsOfPlans, known, reader, signal, connection
   const unknown = [...new Set(views.flatMap(({ unknownNames }) => unknownNames.map((name) => name.toUpperCase())))];
   if (doubt === "ticket-not-read" && unknown.length > 0) {
     if (known.hold !== undefined) return known.hold;
-    const answered = await readUnknownNames(unknown, reader, signal, connectionId, hasTeam, diagnostics, freshAnswers);
-    if (!answered) return mayStartNotRead(views.find(({ unknown }) => unknown)?.reason ?? doubt);
+    const failure = await readUnknownNames(unknown, reader, signal, connectionId, hasTeam, diagnostics, freshAnswers);
+    if (failure !== undefined) return mayStartNotRead(limitWords(failure) ?? views.find(({ unknown }) => unknown)?.reason ?? doubt);
     found = await judgeResolvedPlans(readings, judge, found);
     if (found !== undefined && found.kind !== "ready") return found;
     ({ views, doubt } = meter(() => viewsOfPlans(found)));
@@ -362,7 +366,7 @@ const planFailure = (project: string, source: KeelSource, plan: RefreshResult<"k
 
 /** `none` is a project without a plan; `unknown` is one whose Keel link was not read or names no plan. */
 type Address = KeelSource | "none" | "unknown";
-type OtherPlan = Readonly<{ project: string; plan: Exclude<Address, "none"> | "deleted"; item: TrackedItem | undefined }>;
+type OtherPlan = Readonly<{ project: string; plan: Exclude<Address, "none"> | "deleted"; item: TrackedItem | undefined; failure?: string }>;
 type PlacedPlan = Readonly<{ project: string; plan: KeelSource; item: TrackedItem | undefined }>;
 const isPlaced = (other: OtherPlan): other is PlacedPlan => typeof other.plan === "object";
 
@@ -384,7 +388,7 @@ async function placeOthers(others: readonly OtherProject[], own: Address | "not-
   for (const { project, item, id } of others) {
     const read = reads.get(id);
     const plan = read?.kind === "answered" && read.link === null ? "deleted" : addressOf(item, read?.kind === "answered" ? read.link : null);
-    if (plan !== "none") placed.set(typeof plan === "object" ? idOf(plan) : id, { project, plan, item });
+    if (plan !== "none") placed.set(typeof plan === "object" ? idOf(plan) : id, { project, plan, item, ...(read?.kind === "failed" ? { failure: read.reason } : {}) });
   }
   if (typeof own === "object") placed.delete(idOf(own));
   return [...placed.values()];
@@ -450,7 +454,6 @@ function heldAnswer(verdict: Held, title?: string): MayStartAnswer {
 function answerOf(verdict: ReadinessVerdict, unread: string, title?: string, reason?: string): MayStartAnswer {
   if (verdict.kind === "held") return heldAnswer(verdict, title);
   if (verdict.kind === "ready") return { kind: "ready" };
-  if (verdict.missing === "earlier-task") return mayStartNotRead(reason === "rate-limited" ? "Linear's rate limit is reached"
-    : reason === "hourly-request-budget" || reason === "hourly-points-budget" ? REFUSED.quota : `Earlier ticket ${unread} could not be read`);
+  if (verdict.missing === "earlier-task") return mayStartNotRead(limitWords(reason) ?? `Earlier ticket ${unread} could not be read`);
   return mayStartNotRead(verdict.missing === "description" ? "The ticket's description could not be read" : "Not all of the ticket's blockers could be read");
 }

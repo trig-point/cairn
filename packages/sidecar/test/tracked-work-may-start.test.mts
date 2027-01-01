@@ -57,6 +57,10 @@ type World = {
   lifts?: readonly Lift[] | "broken";
   blockersRateLimited?: boolean;
   ticketRateLimited?: boolean;
+  projectLinksRateLimited?: boolean;
+  initialPollsFull?: boolean;
+  initialSinglesFull?: boolean;
+  initialRateLimit?: boolean;
   decision?: StartReason;
 };
 type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean; later?: readonly (readonly [string, string])[] }>;
@@ -169,7 +173,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
       return { data: { issue: { id: `uuid-${String(variables.id)}`, identifier: variables.id, previousIdentifiers: world.earlierKeys ?? [], title: "A ticket", updatedAt: NOW.toISOString(), trashed: null, state: { name: ticket.type, type: ticket.type }, ...holdFields(world.holds?.[String(variables.id)]), project } } };
     }
     if (name === "IssueBlockers") return { data: { issue: { inverseRelations: holdFields({ blockers: world.holds?.[String(variables.id).replace("uuid-", "")]?.later ?? [] }).inverseRelations } } };
-    if (name === "ProjectLinks") return projectLinks(world, variables);
+    if (name === "ProjectLinks") return world.projectLinksRateLimited ? new Response(null, { status: 429 }) : projectLinks(world, variables);
     if (name !== "IssueTickets") return undefined;
     if (world.blockersRateLimited) return new Response(null, { status: 429 });
     const asked = Object.entries(variables).map(([alias, key]) => [alias.replace("id", "issue"), String(key), ticketOf(key)] as const);
@@ -200,6 +204,17 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
   }) as typeof fetch;
   const now = () => NOW;
   const quota = new LinearQuota(now);
+  for (let count = 0; count < (world.initialPollsFull ? 1_000 : 0); count += 1) {
+    const admission = quota.admit("poll");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  for (let count = 0; count < (world.initialSinglesFull ? 250 : 0); count += 1) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  if (world.initialRateLimit) quota.coolDown(60);
   const driver = new LinearDriver({ connectionId: "work", connection: { reviewStates: {}, pullRequestConnectionId: "github", refreshIntervalSeconds: 900 },
     keySource: () => Promise.resolve({ kind: "key", key: "fixture" }), fetchRequest: linear.fetchRequest, now, quota });
   const teamKeys = new LinearTeamKeys(() => {});
@@ -217,7 +232,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     } },
     schedule: (delay, callback) => { delays.push(delay); timers.add(callback); return () => void timers.delete(callback); },
   });
-  const ready = teamKeys.read("work", driver, new AbortController().signal).then(() => { linear.calls.length = 0; });
+  const ready = teamKeys.read("work", driver, new AbortController().signal, "poll").then(() => { if (!world.initialSinglesFull) linear.calls.length = 0; });
   return { store, driver, github, quota, ready, reported, plansAsked, linearCalls: linear.calls, delays, fireTimers: () => { for (const callback of [...timers]) callback(); },
     fireShortest: () => [...timers].at(-1)!(),
     ask: async (key: string) => { await ready; return mayStart(key, (work) => work()); } };
@@ -227,6 +242,19 @@ const waitsFor = (ticket: string | null, task: string) => ({ kind: "waits-for-ta
 const notInPlan = { kind: "not-in-plan", repository: "acme/app", ref: "main", file: "openspec/changes/board-plan/tasks.md" };
 const notRead = (reason: string) => ({ kind: "not-read", reason });
 const other = (type: string) => ({ type, project: "other" }) as const;
+
+void test("a new connection reads its teams and checks a start when polls are full", async (context) => {
+  const run = setup(context, { tickets: { "FAKE-17": "completed" }, plans: {}, initialPollsFull: true });
+  assert.deepEqual(await run.ask("FAKE-17"), { kind: "finished" });
+});
+
+void test("an unread team list names the limit that refused it", async (context) => {
+  const base: World = { tickets: { "FAKE-17": "completed" }, plans: {} };
+  const limited = setup(context, { ...base, initialSinglesFull: true });
+  assert.deepEqual(await limited.ask("FAKE-17"), notRead("Cairn's allowance for single Linear requests is used up"));
+  assert.equal(limited.linearCalls.length, 0);
+  assert.deepEqual(await setup(context, { ...base, initialRateLimit: true }).ask("FAKE-17"), notRead("Linear's rate limit is reached"));
+});
 
 void test("a start check reads its ticket when polls have used their share", async (context) => {
   const run = setup(context, { tickets: { "FAKE-17": "completed" }, plans: {} });
@@ -276,6 +304,16 @@ void test("a refused earlier ticket names Cairn's allowance", async (context) =>
     run.quota.settle(admission.spend, 1);
   }
   assert.deepEqual(await run.ask("FAKE-17"), notRead("Cairn's allowance for single Linear requests is used up"));
+});
+
+void test("a refused project link names Linear's rate limit", async (context) => {
+  const run = setup(context, { tickets: { "FAKE-17": "unstarted" }, plans: { "board-plan": [] }, projectLinksRateLimited: true });
+  assert.deepEqual(await run.ask("FAKE-17"), notRead("Linear's rate limit is reached"));
+});
+
+void test("a refused unknown plan name names Linear's rate limit", async (context) => {
+  const run = setup(context, { tickets: { "FAKE-17": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "FAKE-19" }] }, blockersRateLimited: true });
+  assert.deepEqual(await run.ask("FAKE-17"), notRead("Linear's rate limit is reached"));
 });
 
 void test("the answer follows the plan and Linear as they are now, not the stored copy", async (context) => {
