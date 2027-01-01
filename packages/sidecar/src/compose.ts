@@ -6,7 +6,7 @@ import { mountAppSurface } from "./app-surface/http.ts";
 import { createCorpusApprovalWriter } from "@cairn/connector/corpus-approval";
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
-import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget, REVIEW_MODEL_SETTINGS_FILE_NAME } from "@cairn/contract";
+import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget, REVIEW_MODEL_SETTINGS_FILE_NAME, SUPPORTED_AGENT_KINDS } from "@cairn/contract";
 import { readReviewGatewayModels } from "@cairn/connector/yo-adapter";
 import { createReviewModelSettings } from "./review-model-settings.ts";
 import { reviewModelSettingsDisposition } from "./review-model-settings-socket.ts";
@@ -87,7 +87,6 @@ import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
-import { composeMachineCheck } from "./machine-check.ts";
 import { createMachineUpdates, type MachineUpdates, updateHoldReader } from "./machine-update.ts";
 import { directorMachines } from "./director-machines.ts";
 import { fleetDisks } from "./fleet-disks.ts";
@@ -2279,6 +2278,7 @@ async function composeStartedSidecar(
   const inboxAttempts = new ReportAttemptSource(diagnostics);
   const inbox: ReturnType<typeof directorInboxDisposition> = directorInboxDisposition({
     path: statePath + DIRECTOR_INBOX_SUFFIX,
+    inboxPredecessors: successors.inboxPredecessors,
     hosted: configuredUplink !== undefined, feed: consumer,
     identities: senderIdentity, asks: { readDirectorDesignation: () => asks.readDirectorDesignation(),
       postInboxAsk: (...args) => asks.postInboxAsk(...args) }, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
@@ -2286,6 +2286,7 @@ async function composeStartedSidecar(
   });
   void afterOpen(() => { inbox.open(); });
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
+    successor: successors.successor,
     savedCairnRefs: () => senderIdentity.listRoles().map(row => row.ref),
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
@@ -2295,6 +2296,7 @@ async function composeStartedSidecar(
   const noticesInbox = reportInbox(messageRouting);
   const agentMessageMachines = messageFleet.machines;
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
+    successor: successors.successor,
     routeHeld: message => routeHeldMessage(messageRouting, message),
     mayWrite: (message, target) => mayStillType(messageFleet, message, target),
     feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
@@ -2440,7 +2442,20 @@ async function composeStartedSidecar(
     admitted: () => fleetStateReadable && !updateHeld() ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,
     runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true,
-    ...composeMachineCheck(hostNodeId, options.stateEnvironment ?? process.env, () => consumer.readFeedStatuses(), diagnostics) });
+    installedKinds: nodeId => {
+      const presence = uplink?.agentCliPresenceFor(nodeId);
+      return SUPPORTED_AGENT_KINDS.filter(kind => presence?.[kind] === "present");
+    },
+    machineStatus: nodeId => {
+      const build = reportedBuilds.get(nodeId);
+      return { status: uplink?.hasControlLeg(nodeId) === true ? "feed-available" : "feed-unavailable",
+        rosterComplete: consumer.listedAgents(nodeId) !== undefined,
+        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }) };
+    } });
+  const stopUpdateRoster = consumer.onRosterComplete(nodeId => updates.statusChanged(nodeId));
+  const stopUpdateStatus = consumer.subscribe(({ nodeId, message }) => {
+    if (message.type === "agent.feed.status") updates.statusChanged(nodeId);
+  });
   paneProtection.useRunHolds({
     holds: terminalId => askRuns.holds(terminalId) || updates.holds(terminalId),
     mayClose: terminalId => askRuns.mayClose(terminalId) || updates.mayClose(terminalId),
@@ -3083,6 +3098,7 @@ async function composeStartedSidecar(
   }));
   defer(() => { wake.current = directorInboxWake({
     inbox, asks, feed: consumer,
+    predecessors: successors.predecessors,
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
       recipients: () => orchestratorWakeRecipients(messageRouting, senderIdentity),
@@ -3158,9 +3174,8 @@ async function composeStartedSidecar(
         openPullsLoop?.stop();
         lookupsStopping.abort();
         laneAutoClose?.close();
-        // While the router still answers: a check's helper needs its connection to end the agent it started.
-        const checksStopped = updates.stopChecks();
-        if (checksStopped !== undefined) await checksStopped;
+        stopUpdateStatus();
+        stopUpdateRoster();
         const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.

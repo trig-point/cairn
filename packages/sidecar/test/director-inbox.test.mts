@@ -56,7 +56,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   const memberFeed = new ScriptedFeedSource(member);
   const feedDiagnostics: unknown[] = [];
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
-  const { successor } = harnessSuccessors(asks.openDatabase);
+  const { successor, inboxPredecessors } = harnessSuccessors(asks.openDatabase);
   const feed = new FeedConsumer([hostFeed, memberFeed], { heartbeatSilenceMs: timeout, successor, onDiagnostic: event => { feedDiagnostics.push(event); } });
   hostFeed.open();
   hostFeed.emit(agentList([rawAgent("orch"), rawAgent("director")]));
@@ -73,7 +73,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   let at = new Date(now);
   const failures: unknown[] = [];
   const openInbox = () => directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities: roles,
-    asks, crewFor: node => crews.get(node), now: () => at, onError: error => { failures.push(error); },
+    asks, inboxPredecessors, crewFor: node => crews.get(node), now: () => at, onError: error => { failures.push(error); },
   });
   let inbox = openInbox();
   const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"));
@@ -927,6 +927,30 @@ void test("a host reset notice uses the same inbox entry after restart", async c
   assert.partialDeepStrictEqual(confirmed[0]?.body, { text: "Codex reset landed." });
 });
 
+void test("a first landing reopens an acknowledged reset notice once", async context => {
+  const { inbox, request, openEntries } = await fixture(context);
+  const cases = [
+    ["posted", "@thsottiaux mentioned a reset."],
+    ["announced", "Codex reset announced."],
+  ] as const;
+  for (const [kind, text] of cases) {
+    const key = `codex:${kind}:post:123`;
+    assert.equal(inbox.postResetNotice(key, host, text), true);
+    const [entry] = openEntries();
+    assert.ok(entry);
+    await request({ action: "ack", id: entry.id }, "entry", member);
+    assert.equal(inbox.postResetNotice(key, host, `${text}\nData from SI Resets`, true), true);
+    assert.deepEqual(openEntries(), []);
+    assert.equal(inbox.postResetNotice(key, host, "Codex reset reported.", "landed"), true);
+    assert.deepEqual(openEntries().map(item => item.id), [entry.id]);
+    assert.partialDeepStrictEqual(openEntries()[0]?.body, { text: "Codex reset reported." });
+    await request({ action: "ack", id: entry.id }, "entry", member);
+    assert.equal(inbox.postResetNotice(key, host, "Codex reset reported.", "landed"), true);
+    assert.equal(inbox.postResetNotice(key, host, "Codex reset landed.\nAccount 1: 70% to 0%", true), true);
+    assert.deepEqual(openEntries(), []);
+  }
+});
+
 void test("A pre-upgrade reset report can still receive one confirmation", async context => {
   const { inboxPath, postResetNotice, openEntries } = await fixture(context);
   const key = "codex:landed:post:123";
@@ -1183,6 +1207,31 @@ void test("alias bindings cannot join distinct Cairn IDs across old sessions", a
   database().prepare("INSERT INTO aliases VALUES (?, ?)").run(fleetParentRefKey(fleetParentRefFromWire(second)), fleetParentRefKey(fleetParentRefFromWire(director)));
   assert.deepEqual(inbox.holds(first, director), { kind: "ownership", same: false });
 });
+
+for (const scenario of ["conflicting bindings", "one binding", "unread count"] as const) {
+  void test(`a successor inbox handles ${scenario} for a session predecessor`, { timeout }, async context => {
+    const { asks, hostInbox, inboxPath } = await fixture(context);
+    const primary = cairnDirector("previous-id"), next = cairnDirector("next-id");
+    const inbox = hostInbox();
+    assert.equal(inbox.bindAlias({ ref: primary, provenAlias: director }).kind, "bound");
+    storedId(inbox.send({ ref: scenario === "conflicting bindings" ? director : primary }, sendRequest(), laneMail));
+    if (scenario === "conflicting bindings") {
+      const database = new DatabaseSync(inboxPath);
+      try {
+        const key = (ref: typeof primary | typeof director) => fleetParentRefKey(fleetParentRefFromWire(ref));
+        database.prepare("INSERT INTO aliases VALUES (?, ?)").run(key(director), key(cairnDirector("conflicting-id")));
+      } finally { database.close(); }
+    }
+    const predecessor = scenario === "unread count" ? primary : director;
+    asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", predecessor.value,
+      JSON.stringify({ predecessor: { ref: predecessor, sessionRef: director }, children: [] }),
+      JSON.stringify({ ref: next, sessionRef: { ...director, value: '["codex","next-session"]' } }));
+    if (scenario === "unread count") assert.deepEqual(inbox.unreadCount({ ref: next }), { kind: "count", count: 1 });
+    const page = inbox.read({ ref: next }, "lanes");
+    assert.equal(page.kind, "page");
+    assert.equal(page.entries.length, scenario === "conflicting bindings" ? 0 : 1);
+  });
+}
 
 void test("a resumed director can read and post under a new Cairn ID on a previously bound session", { timeout }, async context => {
   const { request, memberFeed, failures, postResetNotice, hostInbox } = await fixture(context);

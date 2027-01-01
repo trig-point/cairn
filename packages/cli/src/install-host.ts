@@ -1008,7 +1008,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
   if (readiness.status !== "written") return readiness;
   if (request.modelGateway !== true) {
     const clock = context.clock ?? admissionClock;
-    const lines = await installWait({ progress: context.progress }, "checking gateway versions", clock, () => earlierGatewayPinLines(context.docker, record, clock));
+    const lines = await installWait({ progress: context.progress }, "checking gateway versions", clock, () => earlierGatewayPinLines(context.docker, record, clock, context.signal));
     for (const line of lines) context.print?.(line);
     await addHostGeminiPage(context, record);
     return readiness;

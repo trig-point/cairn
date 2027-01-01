@@ -6,7 +6,7 @@ import { performance } from "node:perf_hooks";
 import { normalizePullRequestAnswer, normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestNotRead, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkWorkflowSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, itemPatchSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
-  GITHUB_NO_ACCESS, decodeTrackedWorkPageRequest,
+  GITHUB_NO_ACCESS, decodeTrackedWorkPageRequest, unfilteredDirectorRefusalSchema,
   decodeTrackedWorkSliceRequest,
   encodeBoardList,
   encodeReadinessStarts, encodeReviewTokensList,
@@ -530,7 +530,9 @@ export function createTrackedWorkDispositions(
       const result = operation.action === "move-status"
         ? await directorMoveStatus(paneId, context)
         : directorWrite(operation, paneId, context);
-      if (result.kind === "error") logRefusal(`Tracked work director ${operation.action} refused: ${result.code}, machine ${context.laneNodeId ?? "none"}`);
+      if (result.kind === "error" && !(operation.action === "directed-crews" && unfilteredDirectorRefusalSchema.safeParse(result.code).success)) {
+        logRefusal(`Tracked work director ${operation.action} refused: ${result.code}, machine ${context.laneNodeId ?? "none"}`);
+      }
       context.send({ type: "tracked-work.director.result", requestId, result });
     } },
     "tracked-work.board-setting.request": { kind: "handler", handle({ requestId, change }, context) {

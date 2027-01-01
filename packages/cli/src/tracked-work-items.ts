@@ -2,17 +2,17 @@ import { randomUUID } from "node:crypto";
 import { askMayStart, askPullRequestRead, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, normalizePullRequestAnswer, parsePullRequestRef, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_DEADLINE_MS, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestNotRead, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import { normalizeTicketKey, workflowOverrideSchema } from "@cairn/contract/tracked-work";
 import {
-  BOARD_OVER_LIMIT_WORDS, BOARD_RECORD_LIMITS_TEXT, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReadinessStartsTolerant, decodeReviewTokensListTolerant, type ReadinessStart, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, failedReadText, workflowProblemLines, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  BOARD_OVER_LIMIT_WORDS, BOARD_RECORD_LIMITS_TEXT, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReadinessStartsTolerant, decodeReviewTokensListTolerant, DIRECTED_CREWS_READ_TIMEOUT_MS, type ReadinessStart, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, failedReadText, filterDirectedProjects, unfilteredDirectorRefusalSchema, workflowProblemLines, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type BoardList, type NamedOrchestrator, type PageCodecResult, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { escapeUnprintable } from "./setup/cloudflare-client.ts";
 import { loadHostPlaneEndpoint, NotHostError } from "./setup-plane-client.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection, openPlaneConnectionWithRetry, planeConnectFailure, sendAndWait, type PlaneConnection, type PlaneEndpoint } from "@cairn/host-service/plane-client";
+import { callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, openPlaneConnectionWithRetry, planeConnectFailure, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 export const TRACKED_WORK_ITEMS_USAGE = [
-  "  cairn tracked-work list [--json]",
+  "  cairn tracked-work list [--all] [--json] (directors see their crews' projects, others see all)",
   "  cairn tracked-work show <item id> [--json]",
   "  cairn tracked-work review-tokens [--json]",
   "  cairn tracked-work may-start <ticket key> [--json]",
@@ -29,7 +29,7 @@ const PULL_REQUEST_MAX_REPLY_BYTES = 256 * 1024;
 export const MAY_START_NOT_READ_EXIT = 75;
 const REGISTER_LINE = "Register projects with the Track form on the Tracked work page.";
 
-type ItemsContext = Pick<ProgressContext, "progress"> & Readonly<{ environment: NodeJS.ProcessEnv; print: (line: string) => void; warn: (line: string) => void }>;
+type ItemsContext = Pick<ProgressContext, "progress"> & Readonly<{ environment: NodeJS.ProcessEnv; print: (line: string) => void; warn: (line: string) => void; checkPane?: PaneCheck }>;
 type MayStartClock = Readonly<{ deadline: (milliseconds: number) => AbortSignal; wait: (milliseconds: number, signal: AbortSignal) => Promise<void> }>;
 const mayStartClock: MayStartClock = { deadline: (milliseconds) => AbortSignal.timeout(milliseconds), wait: (milliseconds, signal) => admissionClock.wait(milliseconds, signal) };
 
@@ -177,11 +177,41 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
   ];
 }
 
-async function listItems(context: ItemsContext, json: boolean): Promise<number> {
+async function directedCrews(context: ItemsContext): Promise<{kind: "unknown" | "all"} | {kind: "director"; crews: string[]}> {
+  if (!context.environment.HERDR_PANE_ID?.trim()) return {kind: "all"};
+  const caller = callerPane(context.environment);
+  if ("refusal" in caller) return {kind: "unknown"};
+  try {
+    if (await (context.checkPane ?? createPaneCheck(context.environment))(caller.paneId) !== undefined) return {kind: "unknown"};
+    const signal = AbortSignal.timeout(DIRECTED_CREWS_READ_TIMEOUT_MS);
+    const plane = await openPlaneConnection(await loadEndpoint(context.environment, signal, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES), signal);
+    try {
+      const reply = await sendAndWait(plane, {type: "tracked-work.director.request", requestId: randomUUID(), paneId: caller.paneId, operation: {action: "directed-crews"}}, signal);
+      if (reply.type === "tracked-work.director.result" && reply.result.kind === "directed-crews") return {kind: "director", crews: reply.result.crews};
+      if (reply.type === "tracked-work.director.result" && reply.result.kind === "error" && unfilteredDirectorRefusalSchema.safeParse(reply.result.code).success) return {kind: "all"};
+      return {kind: "unknown"};
+    } finally { plane.close("terminate"); }
+  } catch (error) {
+    console.error("[cairn] directed crews not read:", error instanceof Error ? error.name : typeof error);
+    return {kind: "unknown"};
+  }
+}
+
+const emptyListMessage = (filtered: boolean) => filtered ? "No projects for your crews." : "No tracked items.";
+
+async function listItems(context: ItemsContext, json: boolean, all: boolean): Promise<number> {
   const summary = await readSummary(context, null);
-  if (json) context.print(escapeUnprintable(JSON.stringify({ readAt: summary.readAt, sources: summary.sources, items: summary.rail })));
-  else if (summary.rail.length === 0) context.print("No tracked items.");
-  else for (const entry of summary.rail) context.print(`${entry.itemId}  ${printable(entry.tier)}  ${statusText(entry.status)}  ${nameOf(entry)}`);
+  const scope = all ? {kind: "all" as const} : await waiting(context, "Reading directed crews", () => directedCrews(context));
+  const filtered = scope.kind === "director" ? filterDirectedProjects(summary.rail, scope.crews) : undefined;
+  const items = filtered?.projects ?? summary.rail;
+  const notice = scope.kind === "unknown" ? "List is not filtered." : undefined;
+  if (json) context.print(escapeUnprintable(JSON.stringify({ readAt: summary.readAt, sources: summary.sources, items, ...(filtered === undefined ? {} : {omitted: filtered.omitted}), ...(notice === undefined ? {} : {notice}) })));
+  else {
+    if (items.length === 0) context.print(emptyListMessage(filtered !== undefined));
+    else for (const entry of items) context.print(`${entry.itemId}  ${printable(entry.tier)}  ${statusText(entry.status)}  ${nameOf(entry)}`);
+    if (filtered !== undefined) context.print(`Omitted: ${filtered.omitted.unassigned} unassigned, ${filtered.omitted.assignedToOthers} assigned to others.`);
+    if (notice !== undefined) context.print(notice);
+  }
   return 0;
 }
 
@@ -544,7 +574,7 @@ async function workflowSetting(context: ItemsContext, itemId: string, raw: strin
 }
 
 export type TrackedWorkItemsCommand =
-  | Readonly<{ verb: "list"; json: boolean }>
+  | Readonly<{ verb: "list"; json: boolean; all: boolean }>
   | Readonly<{ verb: "review-tokens"; json: boolean }>
   | Readonly<{ verb: "show"; itemId: string; json: boolean }>
   | Readonly<{ verb: "may-start"; key: string; json: boolean }>
@@ -562,12 +592,14 @@ export function parseTrackedWorkItemsCommand(args: readonly string[]): TrackedWo
     return undefined;
   }
   const json = rest.includes("--json");
-  const operands = rest.filter(argument => argument !== "--json");
+  const all = verb === "list" && rest.includes("--all");
+  const operands = rest.filter(argument => argument !== "--json" && !(verb === "list" && argument === "--all"));
   const expectedOperands = verb === "list" || verb === "review-tokens" ? 0 : 1;
-  if (rest.length - operands.length > 1 || operands.length !== expectedOperands || operands.some(operand => operand.startsWith("-"))) {
+  if (rest.filter(argument => argument === "--json").length > 1 || rest.filter(argument => argument === "--all").length > 1 || operands.length !== expectedOperands || operands.some(operand => operand.startsWith("-"))) {
     return undefined;
   }
-  if (verb === "list" || verb === "review-tokens") return { verb, json };
+  if (verb === "list") return { verb, json, all };
+  if (verb === "review-tokens") return { verb, json };
   if (verb === "show") return { verb, itemId: operands[0]!, json };
   if (verb === "may-start") {
     const key = normalizeTicketKey(operands[0]!);
@@ -596,7 +628,7 @@ export async function runTrackedWorkItems(args: readonly string[], context: Item
   try {
     if (parsed.verb === "board-setting") return await boardSetting(context, parsed.asked);
     if (parsed.verb === "review-tokens") return await showReviewTokens(context, parsed.json);
-    return parsed.verb === "list" ? await listItems(context, parsed.json) : await showItem(context, parsed.itemId, parsed.json);
+    return parsed.verb === "list" ? await listItems(context, parsed.json, parsed.all) : await showItem(context, parsed.itemId, parsed.json);
   } catch (error) {
     return commandFailed(context, error);
   }

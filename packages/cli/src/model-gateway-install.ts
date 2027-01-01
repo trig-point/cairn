@@ -1,4 +1,4 @@
-import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
+import { LOCAL_TOOL_HANG_CEILING_MS, WSL_HOLDER_START_MILLISECONDS } from "./outside-command-limits.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { spawn } from "node:child_process";
 import { createDockerBackendSelector, securePrivateDirectory } from "@cairn/host-service";
@@ -275,35 +275,82 @@ const SYSTEM_HEALTH_POLLING: ModelGatewayHealthPolling = {
   wait: (milliseconds) => new Promise<void>((resolveWait) => setTimeout(resolveWait, milliseconds)),
 };
 
+const DOCKER_SETTLE_MILLISECONDS = 3 * WSL_HOLDER_START_MILLISECONDS;
+
+type GatewayDockerBackend = "native" | "wsl";
+type ContainerSearch = Readonly<{ kind: "found"; backend: GatewayDockerBackend }>
+  | Readonly<{ kind: "not-found"; native: "absent" | "unavailable"; wsl: "absent" | "unavailable" }>;
+
+export async function findGatewayDocker(runner: DockerProgramRunner, ids: ReadonlySet<string>, clock: AdmissionClock,
+  caller?: AbortSignal): Promise<ContainerSearch> {
+  const args = ["container", "ls", "--all", "--no-trunc", "--format", "{{.ID}}"];
+  const inspect = async (program: string, argumentsList: readonly string[]): Promise<"found" | "absent" | Readonly<{ unavailable: unknown }>> => {
+    try {
+      // WSL may have to start before Docker can answer.
+      const result = await withinGatewayReadiness(clock, clock.now() + WSL_HOLDER_START_MILLISECONDS,
+        signal => runner(program, argumentsList, "capture", signal), false, caller);
+      if (result.exitCode !== 0) return { unavailable: result };
+      return result.stdout.split(/\r?\n/u).some(id => ids.has(id.trim())) ? "found" : "absent";
+    } catch (error) {
+      caller?.throwIfAborted();
+      return { unavailable: error };
+    }
+  };
+  const native = await inspect("docker", args);
+  if (native === "found") return { kind: "found", backend: "native" };
+  const wsl = await inspect("wsl.exe", ["--exec", "docker", ...args]);
+  return wsl === "found" ? { kind: "found", backend: "wsl" }
+    : { kind: "not-found", native: native === "absent" ? native : "unavailable", wsl: wsl === "absent" ? wsl : "unavailable" };
+}
+
 export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runner: DockerProgramRunner = runDockerProgram,
   host: Readonly<{ homeDirectory: string; exists: (path: string) => boolean; username?: () => string }> = { homeDirectory: homedir(), exists: existsSync, username: () => userInfo().username },
   inputRunner: typeof runDockerProgramWithInput = runDockerProgramWithInput, cleanupRunner: DockerProgramRunner = runner,
-  configuredEndpoint: () => string | undefined = () => undefined): ModelGatewayDockerAdapter {
+  configuredEndpoint: () => string | undefined = () => undefined,
+  readGateway?: () => Promise<Readonly<{ gateway?: ModelGatewayInstallRecord | undefined }>>, clock = admissionClock): ModelGatewayDockerAdapter {
   let endpoint: string | undefined;
   try { endpoint = configuredEndpoint(); }
   catch (error) { return unreadableEndpointAdapter(error); }
   if (endpoint !== undefined) return endpointDockerAdapter(endpoint, runner, inputRunner, cleanupRunner);
   let backend: "native" | "wsl" | undefined;
-  let selection: Promise<DockerCommandResult> | undefined;
+  let selection: Promise<DockerCommandResult | undefined> | undefined;
   let unavailableReason: string | undefined;
   let failedServerProbes: ModelGatewayDockerAdapter["failedServerProbes"];
-  // The first call's limit ends the check too, or a hung Docker would hold that call's lock.
-  let checkSignal: AbortSignal | undefined;
-  const chooseBackend = createDockerBackendSelector((program, argumentsList) => runner(program, argumentsList, "capture", checkSignal));
-  const discover = (signal?: AbortSignal): Promise<DockerCommandResult> => selection ??= (async () => {
-    const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
-    checkSignal = signal === undefined ? ceiling : AbortSignal.any([signal, ceiling]);
-    const chosen = await chooseBackend();
-    backend = chosen.backend;
-    if (backend === undefined && chosen.wsl !== undefined) {
-      failedServerProbes = { native: chosen.native, wsl: chosen.wsl };
-      unavailableReason = wslDockerPermissionHint(`${chosen.wsl.stderr ?? ""}\n${chosen.wsl.stdout}`)
-        ?? `Docker is missing or unreachable. Native Docker: ${dockerProbeFailure(chosen.native)}. WSL Docker: ${dockerProbeFailure(chosen.wsl)}.`;
-    }
-    return chosen.result;
-  })().then(result => { if (backend === undefined && checkSignal?.aborted) selection = undefined; return result; },
-    (error: unknown) => { selection = undefined; throw error; });
-  const select = async (signal?: AbortSignal): Promise<DockerCommandResult> => {
+  const discover = (signal?: AbortSignal): Promise<DockerCommandResult | undefined> => {
+    if (selection !== undefined) return selection;
+    let pending: Promise<DockerCommandResult | undefined> | undefined = undefined;
+    pending = (async () => {
+      const gateway = readGateway === undefined ? undefined : (await readGateway()).gateway;
+      const ids = new Set(gateway?.resources.flatMap(entry => entry.kind === "container" && entry.containerId !== undefined ? [entry.containerId] : []));
+      const located = ids.size > 0 ? await findGatewayDocker(runner, ids, clock, signal) : undefined;
+      signal?.throwIfAborted();
+      if (pending !== undefined && selection !== pending) return undefined;
+      if (located?.kind === "found") {
+        backend = located.backend;
+        unavailableReason = failedServerProbes = undefined;
+        return undefined;
+      }
+      const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
+      const checkSignal = signal === undefined ? ceiling : AbortSignal.any([signal, ceiling]);
+      const chosen = await createDockerBackendSelector((program, args) => runner(program, args, "capture", checkSignal))();
+      if (selection !== pending) return chosen.result;
+      if (chosen.backend === undefined && checkSignal.aborted) selection = undefined;
+      backend = chosen.backend;
+      if (backend !== undefined) unavailableReason = failedServerProbes = undefined;
+      else if (chosen.wsl !== undefined) {
+        failedServerProbes = { native: chosen.native, wsl: chosen.wsl };
+        unavailableReason = wslDockerPermissionHint(`${chosen.wsl.stderr ?? ""}\n${chosen.wsl.stdout}`)
+          ?? `Docker is missing or unreachable. Native Docker: ${dockerProbeFailure(chosen.native)}. WSL Docker: ${dockerProbeFailure(chosen.wsl)}.`;
+      }
+      return chosen.result;
+    })().catch((error: unknown) => {
+      if (selection === pending) selection = undefined;
+      throw error;
+    });
+    selection = pending;
+    return pending;
+  };
+  const select = async (signal?: AbortSignal): Promise<DockerCommandResult | undefined> => {
     signal?.throwIfAborted();
     const pending = selection;
     if (pending === undefined || signal === undefined) return discover(signal);
@@ -312,6 +359,19 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
     return Promise.race([pending, cancelled.promise]).finally(() => listener[Symbol.dispose]());
   };
   return {
+    settleDocker: async signal => {
+      if (platform !== "win32") return;
+      let pending: typeof selection;
+      await withinGatewayReadiness(clock, clock.now() + DOCKER_SETTLE_MILLISECONDS, limit => {
+        const result = select(limit);
+        pending = selection;
+        return result;
+      }, false, signal).catch((cause: unknown) => {
+        if (backend === undefined && selection === pending) selection = undefined;
+        return { cause };
+      });
+      signal?.throwIfAborted();
+    },
     get commandPrefix() { return backend === "wsl" ? "wsl.exe --exec docker" : "docker"; },
     get unavailableReason() { return unavailableReason; },
     get failedServerProbes() { return failedServerProbes; },
@@ -333,7 +393,7 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
         return runner("docker", argumentsList, outputMode, signal, undefined, privateArguments);
       }
       const result = await select(signal);
-      if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format"
+      if (result !== undefined && argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format"
         && argumentsList[2] === "{{.ServerVersion}}") return result;
       if (backend === undefined) throw new Error(unavailableReason);
       return runner(backend === "wsl" ? "wsl.exe" : "docker",
@@ -356,7 +416,7 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
     runCleanup: async (argumentsList, outputMode = "capture", signal) => {
       if (platform === "win32") {
         const result = await select(signal);
-        if (backend === undefined) return result;
+        if (backend === undefined && result !== undefined) return result;
       }
       return cleanupRunner(backend === "wsl" ? "wsl.exe" : "docker",
         [...(backend === "wsl" ? ["--exec", "docker"] : []), ...argumentsList], outputMode, signal);
@@ -697,6 +757,7 @@ export async function inspectGatewayContainers(inputs: Readonly<{ adapter: Model
   if (!containers.every((container) => findResource(inputs.record, "container", container.name) !== undefined)) return { state: "absent" };
   const clock = inputs.clock ?? admissionClock;
   try {
+    await inputs.adapter.settleDocker?.(inputs.signal);
     return await withinGatewayReadiness(clock, clock.now() + 5_000, async (signal) => {
       for (const container of containers) {
         const observed = await inspectContainer(inputs.adapter, container, signal);
@@ -2446,10 +2507,11 @@ async function printBlockedEarlierPins(inputs: ModelGatewayResourceInputs, plan:
 }
 
 /** What an upgrade that does not touch the gateway says about balancers on earlier pins. A read that fails says nothing. */
-export async function earlierGatewayPinLines(adapter: ModelGatewayDockerAdapter, record: InstallRecord, clock: AdmissionClock): Promise<string[]> {
+export async function earlierGatewayPinLines(adapter: ModelGatewayDockerAdapter, record: InstallRecord, clock: AdmissionClock, caller?: AbortSignal): Promise<string[]> {
   const containers = (record.modelGateway?.resources ?? []).filter((entry) => entry.kind === "container");
   if (containers.length === 0) return [];
   if (openGatewayMove(record.modelGateway)) return [GATEWAY_MOVE_OPEN];
+  await adapter.settleDocker?.(caller);
   const [read] = await Promise.allSettled([withinGatewayReadiness(clock, clock.now() + 5_000, async (signal) => {
     const found = new Set<string>();
     for (const { name, image } of containers) {
@@ -2460,7 +2522,7 @@ export async function earlierGatewayPinLines(adapter: ModelGatewayDockerAdapter,
       if (line !== undefined) found.add(line);
     }
     return [...found];
-  })]);
+  }, false, caller)]);
   return read.status === "fulfilled" ? read.value : [];
 }
 

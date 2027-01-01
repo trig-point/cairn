@@ -89,7 +89,7 @@
       "name": "Linear",
       "technology": "GraphQL API, webhooks",
       "description": "Tickets shown on the Tracked Work page, kept fresh by webhooks.",
-      "details": "Harborwall reads tickets, their blockers, descriptions and review states from Linear's GraphQL API for the Tracked Work page, plus team keys, single tickets and batches of plan ticket names on request. There is one connection per workspace, each with its own API key in a file or the host's vault. Each read has a request and cost budget; one Linear user's connections share an hourly ledger. Linear can also post signed webhooks to a route on the sidecar, which accepts only bodies signed with the webhook's signing secret from the configured workspace and records the project reads they ask for.",
+      "details": "Harborwall reads tickets, blockers, descriptions and review states for Tracked Work, and team keys, single tickets and plan ticket batches on request. Each workspace has a connection with a key in a file or the host's vault. Reads have request and cost budgets; one Linear user's connections share an hourly ledger with 1,000 poll requests and 250 individual requests, and the same split for points. Linear can post signed webhooks to the sidecar; it accepts only signatures from the configured workspace and records the requested project reads.",
       "parent": null,
       "pointers": [
         {
@@ -167,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "The designated host serves the web build, /healthz, browser WebSockets and connector uplinks. In a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it after the command. It persists redacted app-agent events before delivery, schedules director wakes and hourly checks and supports guarded orchestrator wakes.",
+      "details": "The host serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can serve just the move record. The host checks origin and Access or a token, tracks machines and revocations, routes spawns and input, owns typing leases and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it on completion. It saves redacted app-agent events before delivery, runs hourly checks and schedules director and guarded orchestrator wakes. Mail and wakes follow harness successors.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -315,7 +315,7 @@
       "name": "Model gateway",
       "technology": "Docker: teamclaude, codex-lb, optional cliproxyapi",
       "description": "Optional shared Claude Code and Codex accounts, and Gemini and Muse via cliproxyapi, on one machine.",
-      "details": "TeamClaude and codex-lb serve shared accounts. CLIProxyAPI serves Gemini and Muse, forwards endpoints, holds paid OpenAI keys and serves its management page. One Grok sign-in can be claimed under paid-grok. Setup pins images, supports custom codex-lb images, creates logins, tracks removals and stages the Muse usage helper. Install preserves sign-ins, and new pins leave containers running. During moves, commands refuse changes and stop reads saved Docker signals. Packs carry the validated Muse cooldown. Unpacking waits at least 30 minutes before probing. Members use the relay.",
+      "details": "TeamClaude and codex-lb share accounts. CLIProxyAPI serves Gemini and Muse, forwards endpoints, holds paid OpenAI keys and has a management page. Claim one Grok sign-in under paid-grok. Setup pins images, supports custom codex-lb, creates logins, tracks removals and stages the Muse usage helper. Install keeps sign-ins and leaves containers running on new pins. On Windows the CLI uses the Docker that holds the recorded containers. Moves block changes. Stop reads saved Docker signals. Packs carry validated Muse cooldowns. Unpacking waits at least 30 minutes to probe. Members use the relay.",
       "parent": "cairn",
       "libraries": [],
       "pointers": [
@@ -692,8 +692,8 @@
       "kind": "part",
       "name": "Reset news",
       "technology": "TypeScript",
-      "description": "Reads trackers for reset news and reports the status of configured SocialData searches.",
-      "details": "The sidecar combines public reset reports for installed accounts. It compares weekly Codex and Gemini readings already sent by the connector and tracks Muse catalog presence by machine, including explicit withdrawal. The connector keys Codex and Gemini account IDs with gateway-local secrets. It stores tracker status, samples and reset incidents. One incident keeps the inbox entry, tracker reports and confirmed account changes together across restarts.",
+      "description": "Reads reset trackers and configured SocialData searches and sends reset notices.",
+      "details": "The sidecar combines public reset reports for installed accounts. It compares weekly Codex and Gemini readings already sent by the connector and tracks Muse catalog presence by machine, including explicit withdrawal. The connector keys Codex and Gemini account IDs with gateway-local secrets. It stores tracker status, samples and reset incidents. SocialData mentions join tracker reports by product and post number. One incident keeps the inbox entry, reports and confirmed account changes together across restarts.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -788,7 +788,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "Publishes agent states, departures and feed status. Rows survive a lost link or feed for one recovery window. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. Gemini's start time marks the old model as changing until its next answer. It reads Claude and Codex turn endings. The router updates browsers. Input and spawn find session panes, and lane count uses the roster.",
+      "details": "The sidecar sends states and holds rows after feed or link loss. Chat says reconnecting when the connector is away. Fleet Health follows the list. Confirmed idle panes stay idle after one bad read or reconnect to that agent. Automated input waits for a fresh read. The feed reads model, effort and permission mode for host Claude, Codex and Gemini, and Muse on macOS and Windows. It reads Claude and Codex turn endings. Gemini's start time marks the old model as changing until its next answer. Input and spawn find panes. Lane count uses the roster.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -899,7 +899,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds Tracked Work from Linear and GitHub reads and webhooks, moves merged tickets and records PR verification.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, end reasons, order and commits. Records eligible moves before updating Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and director if directed, or the director if the crew is unknown. Notifies orchestrators, marks lane progress.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, author companies, end reasons, order and commits. Records eligible moves, updates Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and its director, if any, or the director if unknown. Notifies orchestrators, marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -925,6 +925,10 @@
         {
           "path": "packages/sidecar/src/named-director.ts",
           "symbol": "export function checkNamedDirector("
+        },
+        {
+          "path": "packages/sidecar/src/pull-request-agents.ts",
+          "symbol": "export class PullRequestAgents"
         }
       ]
     },
@@ -949,7 +953,7 @@
       "name": "Connector core",
       "technology": "TypeScript",
       "description": "Handles each frame from the sidecar and sends replies and feed records back.",
-      "details": "FleetConnector handles the sidecar's action requests, fence raises and heartbeat acks. Heartbeats report credential status for review seat IDs. It replies and sends feed records on the same link, forwards corpus and lane start requests from local sockets, and redials with a growing delay. Before a permission switch closes a Claude session, it reads that session's model and effort for the restart. While it restarts agents after a herdr restart, it holds a lock file. The local agent identity store records which process occurrence is held back from automatic restart for a harness switch.",
+      "details": "FleetConnector handles the sidecar's action requests, fence raises and heartbeat acks, and reports review seat credentials with heartbeats. It advertises harness end to the host. It replies and sends feed records on one link, forwards corpus and lane start requests from local sockets, and redials with growing delay. Before a permission switch closes a Claude session, it reads its model and effort for the restart. Restarting agents after a herdr restart holds a lock file. The local agent identity store records which process occurrence is held back from automatic restart for a harness switch.",
       "parent": "connector",
       "pointers": [
         {
@@ -3238,7 +3242,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Review panel: who works on the pull request?",
+      "label": "Reads pull request workers and author companies",
       "pointers": [
         {
           "path": "packages/host-service/src/pull-request-agent-client.ts",

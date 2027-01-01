@@ -26,7 +26,7 @@ import { RATE_LIMITED_SENT, type AccessDecision, type GitHubMergeReader, type Me
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows, type MayStartAnswer } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { keyFileSource, reconcileLinearConnections, settingsPolling } from "./tracked-work-linear-connections.ts";
-import { HOUR_MS, leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
+import { HOUR_MS, leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota, type LinearQuotaKind } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { moveMergedTickets } from "./tracked-work-merge-moves.ts";
 import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, DIRECTOR_SWEEP_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
@@ -432,19 +432,19 @@ export class TrackedWorkRefresher {
   }
 
   /** Not awaited by the pass, so a slow answer does not delay any item. */
-  readTeamKeys(connectionId: string): void {
+  readTeamKeys(connectionId: string, kind: LinearQuotaKind = "single"): void {
     const driver = this.#driverOf(connectionId);
     if (this.#teamKeys === undefined || driver === undefined || !readsTeamKeys(driver)) return;
     if (this.#held.has(connectionId) || this.#shutdown.signal.aborted) return;
-    this.#spawn(this.#teamKeys.read(connectionId, driver, this.#shutdown.signal).then(() => undefined));
+    this.#spawn(this.#teamKeys.read(connectionId, driver, this.#shutdown.signal, kind).then(() => undefined));
   }
 
   /** Not awaited by the pass either. */
-  readWebhook(connectionId: string): void {
+  readWebhook(connectionId: string, kind: LinearQuotaKind = "single"): void {
     const driver = this.#driverOf(connectionId);
     if (this.#webhooks === undefined || driver === undefined || !readsWebhooks(driver)) return;
     if (this.#held.has(connectionId) || this.#shutdown.signal.aborted) return;
-    this.#spawn(this.#webhooks.read(connectionId, driver, this.#shutdown.signal));
+    this.#spawn(this.#webhooks.read(connectionId, driver, this.#shutdown.signal, kind));
   }
 
   /** One pass over the connection's items, after its earlier queued pass; a removed connection's pass sends nothing and records its items as unknown. */
@@ -545,8 +545,8 @@ export class TrackedWorkRefresher {
   async #pass(items: () => readonly TrackedItem[], connectionIds: readonly string[], fresh = false): Promise<void> {
     for (const connectionId of connectionIds) {
       this.#passing.add(connectionId);
-      this.readTeamKeys(connectionId);
-      this.readWebhook(connectionId);
+      this.readTeamKeys(connectionId, "poll");
+      this.readWebhook(connectionId, "poll");
     }
     const rounds = connectionIds.flatMap((connectionId) => {
       const driver = this.#driverOf(connectionId);
@@ -734,7 +734,7 @@ export class TrackedWorkRefresher {
       if (this.#shutdown.signal.aborted || !available(connectionId) || driver === undefined || !readsTickets(driver)) return undefined;
       let reading: Awaited<ReturnType<typeof read>> | undefined;
       await this.#track(decisionRead(connectionId), true, async (signal) => {
-        const result = await driver.readTicket(issueId, signal, "text"), key = refKey({ connectionId, externalId: issueId });
+        const result = await driver.readTicket(issueId, signal, "text", "poll"), key = refKey({ connectionId, externalId: issueId });
         if (result.kind !== "read" || result.issueId !== issueId || signal.aborted || driver !== this.#driverOf(connectionId)) return;
         const fresh = this.#readyTickets();
         if (result.ticket.status.category === "started" || fresh.members.has(key) || [...fresh.outside.values()].some(refs => refs.some(ref => refKey(ref) === key)))
@@ -1449,7 +1449,7 @@ export class TrackedWorkRefresher {
     const startedAt = this.#now().toISOString();
     const wanted = dueOutsideKeys(outside, stored, (readAt) => this.#aged(readAt, OUTSIDE_TICKET_MS, Math.min(driver.refreshIntervalMs, OUTSIDE_TICKET_MS)));
     // No key can be asked before the connection's first team list arrives, so wait for the read the pass started.
-    if (wanted.length > 0 && teamKeys.list([connectionId]).unread && readsTeamKeys(driver)) await teamKeys.read(connectionId, driver, this.#shutdown.signal);
+    if (wanted.length > 0 && teamKeys.list([connectionId]).unread && readsTeamKeys(driver)) await teamKeys.read(connectionId, driver, this.#shutdown.signal, "poll");
     if (signal.aborted || this.#driverOf(connectionId) === undefined) return;
     // A renamed team's old key has a prefix no team has now. It may still resolve, so it is asked, each alone and last.
     const hasTeam = (key: string) => teamKeys.holds(connectionId, key.slice(0, key.lastIndexOf("-")));
@@ -1459,7 +1459,7 @@ export class TrackedWorkRefresher {
     let cost = NO_COST;
     for (const batch of [due.filter(hasTeam), ...due.filter((key) => !hasTeam(key)).map((key) => [key])]) {
       if (batch.length === 0) continue;
-      const answered = await driver.readTickets(batch, signal);
+      const answered = await driver.readTickets(batch, signal, "poll");
       if (signal.aborted || this.#driverOf(connectionId) === undefined) return;
       for (const [key, read] of answered.reads) reads.set(key, read);
       for (const [key, at] of answered.askedAt ?? []) askedAt.set(key, at);
@@ -1840,7 +1840,7 @@ export class TrackedWorkRefresher {
       const startedAt = this.#now().toISOString();
       const asked = batch.map(({ externalId }) => externalId);
       refusal ??= this.#quota.headroom();
-      const reads = refusal === null ? await driver.readLinks(asked, signal, true) : await yieldToEventLoop(refusedLinks(asked, refusal, startedAt));
+      const reads = refusal === null ? await driver.readLinks(asked, signal) : await yieldToEventLoop(refusedLinks(asked, refusal, startedAt));
       spent = addCost(spent, reads.cost);
       if (signal.aborted) return spent;
       for (const issue of batch) {
@@ -2179,7 +2179,7 @@ export async function startTrackedWork(options: Readonly<{
   const lookups = new AbortController();
   const webhooks = options.linearWebhookVault === undefined || options.config.sidecar.webhooks === undefined ? undefined : new LinearWebhookRegistry({
     vault: options.linearWebhookVault, retryMs: DISCOVERY_RETRY_MS, schedule, diagnostics,
-    onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
+    onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId, "poll"); },
   }, snapshot);
   const refresher: TrackedWorkRefresher | undefined = store === undefined ? undefined : new TrackedWorkRefresher({ store, decisionCompliance: options.decisionCompliance, decisionNotices: options.decisionNotices, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
     schedule, awaitingConnections: !settled, discover, catchUpOnStart: options.catchUpOnStart, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics), directorSweep });
@@ -2214,8 +2214,8 @@ export async function startTrackedWork(options: Readonly<{
           refresher?.release(name);
           // A rejected write leaves the connection in place with its keys and webhook state dropped and no pass coming.
           if (settled) continue;
-          refresher?.readTeamKeys(name);
-          refresher?.readWebhook(name);
+          refresher?.readTeamKeys(name, "poll");
+          refresher?.readWebhook(name, "poll");
         }
       }
       await swap(planned, replaced);

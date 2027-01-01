@@ -34,7 +34,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS harness_switch_link ON harness_switches (prede
 
 const refKey = (ref: FleetParentRefWire) => fleetParentRefKey(fleetParentRefFromWire(ref));
 
-type LookupRef = FleetParentRefWire | { kind: "legacy-session"; node: string; value: string };
 type SavedLink = SwitchRecord & { id: string; successor: Identity | null };
 
 function validRef(ref: StableRef | undefined): boolean {
@@ -116,38 +115,37 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     }
   };
 
-  function matches(rows: readonly SavedLink[], ref: LookupRef, child?: StableRef): SavedLink[] {
-    if (ref.kind === "legacy-session") return rows.filter(({ predecessor }) => predecessor.ref.node === ref.node && sessionOf(predecessor) === ref.value);
+  function matches(rows: readonly SavedLink[], ref: FleetParentRefWire, child?: StableRef): SavedLink[] {
     const key = refKey(ref);
     return rows.filter(({ predecessor, children }) => owns(predecessor, key)
       || (child !== undefined && ref.node === predecessor.ref.node && children.some(candidate => refKey(candidate) === refKey(child))
         && ((ref.kind === "name" && ref.value === predecessor.name) || (ref.kind === "id" && ref.value === predecessor.agentId))));
   }
 
-  function follow(rows: readonly SavedLink[], ref: LookupRef, child?: StableRef): Identity | undefined {
+  function follow(rows: readonly SavedLink[], ref: FleetParentRefWire, child?: StableRef): Identity | undefined {
     if (rows.length === 0) return undefined;
     const candidates = matches(rows, ref, child).filter(row => row.successor !== null);
     return candidates.map(row => chain(rows, row)).find(path => path && candidates.every(candidate => path.includes(candidate)))?.at(-1)?.successor ?? undefined;
   }
 
-  function predecessors(keys: readonly string[]): StableRef[] {
+  function predecessors(keys: readonly string[]): StableRef[][] {
     const rows = links();
     return rows.flatMap(({ predecessor }) => {
       const successor = follow(rows, predecessor.ref);
-      return successor !== undefined && keys.includes(refKey(successor.ref)) ? [predecessor.ref, predecessor.sessionRef] : [];
+      return successor !== undefined && keys.includes(refKey(successor.ref)) ? [[predecessor.ref, predecessor.sessionRef]] : [];
     });
   }
 
   return {
-    successor: (reference: LookupRef, child?: StableRef) => follow(links(), reference, child),
-    pending(reference: LookupRef) {
+    successor: (reference: FleetParentRefWire, child?: StableRef) => follow(links(), reference, child),
+    pending(reference: FleetParentRefWire) {
       const rows = links(), current = follow(rows, reference);
       return (current === undefined ? matches(rows, reference)
         : rows.filter(({ predecessor }) => sameIdentity(predecessor, current)))
         .some(row => row.successor === null);
     },
-    predecessors: (reference: StableRef) => predecessors([refKey(reference)]),
-    inboxPredecessors: (keys: readonly string[]) => predecessors(keys).map(refKey),
+    predecessors: (reference: StableRef) => predecessors([refKey(reference)]).flat(),
+    inboxPredecessors: (keys: readonly string[]) => predecessors(keys).map(refs => refs.map(refKey)),
   };
 }
 
