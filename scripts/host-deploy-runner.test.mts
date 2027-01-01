@@ -212,6 +212,47 @@ void test("registration resumes after changing the pointer before changing the t
   assert.equal(readPointer(root).current.nodePath, nodePath);
 });
 
+void test("the start file runs the selected version self-test", async (context) => {
+  const root = scratch(context);
+  const { installRunner } = await import("./host-deploy-pointer.mts");
+  const bundleHash = runner.runnerBundleHash();
+  await installRunner(root, runner.runnerFiles(), bundleHash, process.execPath, () => Promise.resolve());
+  const worker = new Worker(pathToFileURL(join(root, runner.RUNNER_FILENAME)), { argv: ["self-test", bundleHash], stdout: true });
+  let output = "";
+  worker.stdout.on("data", (chunk: Buffer) => { output += chunk.toString("utf8"); });
+  const ended = new Promise<void>((resolve) => worker.stdout.on("end", resolve));
+  const exit = new Promise<number>((resolve, reject) => { worker.on("error", reject); worker.on("exit", resolve); });
+  assert.equal(await exit, 0);
+  await ended;
+  assert.equal(output, `${runner.runnerSelfTestLine(bundleHash)}\n`);
+});
+
+void test("runner files use the checkout beside the module before the installed start root", (context) => {
+  const root = scratch(context);
+  process.env.CAIRN_DEPLOY_START_ROOT = root;
+  try {
+    const files = runner.runnerFiles();
+    assert.equal(files.find(({ name }) => name === "host-deploy-start.mts")?.source, fileURLToPath(new URL("./host-deploy-start.mts", import.meta.url)));
+    assert.equal(files.find(({ name }) => name === "host-deploy-pointer.mts")?.source, fileURLToPath(new URL("./host-deploy-pointer.mts", import.meta.url)));
+  } finally { delete process.env.CAIRN_DEPLOY_START_ROOT; }
+});
+
+void test("runner files use the installed start root when the version has no launcher files", async (context) => {
+  const root = scratch(context);
+  const version = join(root, "version");
+  mkdirSync(version);
+  for (const { name, source } of runner.runnerFiles()) {
+    if ([runner.RUNNER_FILENAME, runner.RUN_JOURNAL_FILENAME, runner.RUN_JOB_FILENAME].includes(name)) writeFileSync(join(version, name), readFileSync(source));
+  }
+  process.env.CAIRN_DEPLOY_START_ROOT = root;
+  try {
+    const selected = await import(pathToFileURL(join(version, runner.RUNNER_FILENAME)).href) as typeof runner;
+    const files = selected.runnerFiles();
+    assert.equal(files.find(({ name }) => name === "host-deploy-start.mts")?.source, join(root, runner.RUNNER_FILENAME));
+    assert.equal(files.find(({ name }) => name === "host-deploy-pointer.mts")?.source, join(root, "host-deploy-pointer.mts"));
+  } finally { delete process.env.CAIRN_DEPLOY_START_ROOT; }
+});
+
 void test("registration refuses before any writes when the second task is read-only", async () => {
   const calls: string[] = [];
   await assert.rejects(runner.registerDeployTasks(apply => {
@@ -219,6 +260,35 @@ void test("registration refuses before any writes when the second task is read-o
     return Promise.resolve({ [runner.TASK_NAME]: "needed", [runner.RESUME_TASK_NAME]: "refused" });
   }, () => { calls.push("refresh files"); return Promise.resolve(); }), /Cairn-deploy-resume: refused\. When neither deploy task is Running, run Unregister-ScheduledTask -TaskName 'Cairn-deploy-resume' in an administrator window\. Then run register in a normal window\./u);
   assert.deepEqual(calls, ["inspect both"]);
+});
+
+void test("registration refuses an open update before changing runner files", async (context) => {
+  const root = scratch(context);
+  const original = process.cwd();
+  const profile = "profile";
+  const owned = win32.join(profile, ".local", "cairn-deploy-runner", "private");
+  const digest = "c".repeat(64);
+  process.chdir(root);
+  try {
+    const journal = join(owned, "runs", digest, "journal.json");
+    mkdirSync(dirname(journal), { recursive: true });
+    writeFileSync(journal, JSON.stringify({ version: 1, run: "host-update", id: digest, startedAt: "2026-01-01T00:00:00Z", direction: "forward", reason: null, end: null, steps: [] }));
+    const entry = fileURLToPath(new URL("./host-deploy-runner.mts", import.meta.url));
+    const environment = Object.fromEntries(isolatedHome.variables.map((name) => [name, process.env[name]!]));
+    Object.assign(environment, { PATH: process.env.PATH ?? "", TMPDIR: root, TEMP: root, TMP: root });
+    const worker = new Worker(`
+      const { parentPort, workerData } = require("node:worker_threads");
+      Object.defineProperty(process, "platform", { value: "win32" });
+      process.env.USERPROFILE = workerData.profile;
+      process.argv[1] = workerData.entry;
+      process.argv[2] = "register";
+      import(workerData.modulePath).then(() => parentPort.postMessage("unexpected success"), error => parentPort.postMessage(error.message));
+    `, { eval: true, env: environment, workerData: { profile, entry, modulePath: pathToFileURL(entry).href } });
+    const message = await new Promise<string>((resolve, reject) => { worker.once("message", resolve); worker.once("error", reject); });
+    await worker.terminate();
+    assert.equal(message, "An update is open");
+    assert.equal(existsSync(win32.join(profile, ".local", "cairn-deploy-runner", "pointer.json")), false);
+  } finally { process.chdir(original); }
 });
 
 void test("an interrupted update chooses recovery from durable steps and the final word", () => {
@@ -4456,6 +4526,23 @@ void test("a runner displaced before it takes the lock does no work", async (con
   try {
     await assert.rejects(runner.withRunLock(paths, () => { worked = true; return Promise.resolve(); }), /runner changed/u);
     assert.equal(worked, false);
+  } finally { delete process.env.CAIRN_DEPLOY_START_ROOT; }
+});
+
+void test("the selected runner takes the lock and performs work", async (context) => {
+  const { paths } = harness(context, trackGo("cairn"));
+  const bundleHash = runner.runnerBundleHash();
+  const version = join(paths.root, "versions", bundleHash);
+  mkdirSync(version, { recursive: true });
+  for (const { name, source } of runner.runnerFiles()) {
+    if ([runner.RUNNER_FILENAME, runner.RUN_JOURNAL_FILENAME, runner.RUN_JOB_FILENAME].includes(name)) writeFileSync(join(version, name), readFileSync(source));
+  }
+  writeFileSync(join(paths.root, "host-deploy-pointer.mts"), readFileSync(new URL("./host-deploy-pointer.mts", import.meta.url)));
+  writeFileSync(join(paths.root, "pointer.json"), JSON.stringify({ current: { bundleHash, nodePath: process.execPath }, previous: null }));
+  process.env.CAIRN_DEPLOY_START_ROOT = paths.root;
+  try {
+    const selected = await import(pathToFileURL(join(version, runner.RUNNER_FILENAME)).href) as typeof runner;
+    assert.equal(await selected.withRunLock(paths, () => Promise.resolve("worked")), "worked");
   } finally { delete process.env.CAIRN_DEPLOY_START_ROOT; }
 });
 

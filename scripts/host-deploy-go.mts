@@ -783,7 +783,7 @@ try{$health=${DEPLOY_HEALTH_REQUEST}}catch{$health=if($detail=$_.ErrorDetails.Me
 function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)".ToLower() } else { $null } }
 $staged=Hash ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\cairn-${target}.tar.gz`)}
 $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-${rollback.release}.tar.gz`)}
-Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');journalSha256=Hash (Join-Path $root ${literal(RUN_JOURNAL_FILENAME)});execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();runnerLimit=[string]$runner.Settings.ExecutionTimeLimit;resumeState=[string]$resume.State;recoveryRegistered=$registered;jobSha256=Hash (Join-Path $root ${literal(RUN_JOB_FILENAME)});tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;accessVerification=$health.accessVerification;staged=$staged;rollback=$rollback})`;
+Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();runnerLimit=[string]$runner.Settings.ExecutionTimeLimit;resumeState=[string]$resume.State;recoveryRegistered=$registered;tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;accessVerification=$health.accessVerification;staged=$staged;rollback=$rollback})`;
 }
 
 function runnerFactsScript(): string {

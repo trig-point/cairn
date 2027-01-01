@@ -52,6 +52,13 @@ void test("the sender accepts the version named by the pointer", () => {
   assert.match(gateProblems({ ...facts(), runnerSha256: hostDeploy.installedRunnerHash({ ...reading, versionHash: null }, expected), repoRunnerSha256: versionHash }).join("\n"), /node scripts\/host-deploy-runner\.mts register/u);
   assert.equal(hostDeploy.installedRunnerHash({ ...reading, runnerSha256: null }, expected), null);
   assert.equal(hostDeploy.installedRunnerHash({ ...reading, startSha256: runnerSha256 }, expected), null);
+  assert.equal(hostDeploy.installedRunnerHash({ ...reading, readerSha256: runnerSha256 }, expected), null);
+});
+
+void test("the host facts read leaves runner hashes to the pointer read", () => {
+  const script = factsScript("cairn", "stage", target, watchdog.deploy!);
+  assert.doesNotMatch(script, /(?:runnerSha256|journalSha256|jobSha256)=Hash/u);
+  assert.match(script, /staged=\$staged;rollback=\$rollback/u);
 });
 
 void test("the Windows deploy gates require Linux CI, Windows CI and spawn evidence", () => {

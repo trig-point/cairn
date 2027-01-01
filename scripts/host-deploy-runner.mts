@@ -704,12 +704,14 @@ export function runnerJournalSource(): string {
 
 export function runnerFiles(): { name: string; source: string }[] {
   const startRoot = process.env.CAIRN_DEPLOY_START_ROOT;
+  const start = fileURLToPath(new URL("./host-deploy-start.mts", import.meta.url));
+  const pointer = fileURLToPath(new URL("./host-deploy-pointer.mts", import.meta.url));
   return [
     { name: RUN_JOURNAL_FILENAME, source: runnerJournalSource() },
     { name: RUN_JOB_FILENAME, source: runnerJobSource() },
     { name: RUNNER_FILENAME, source: fileURLToPath(import.meta.url) },
-    { name: "host-deploy-start.mts", source: startRoot === undefined ? fileURLToPath(new URL("./host-deploy-start.mts", import.meta.url)) : join(startRoot, RUNNER_FILENAME) },
-    { name: "host-deploy-pointer.mts", source: startRoot === undefined ? fileURLToPath(new URL("./host-deploy-pointer.mts", import.meta.url)) : join(startRoot, "host-deploy-pointer.mts") },
+    { name: "host-deploy-start.mts", source: existsSync(start) || startRoot === undefined ? start : join(startRoot, RUNNER_FILENAME) },
+    { name: "host-deploy-pointer.mts", source: existsSync(pointer) || startRoot === undefined ? pointer : join(startRoot, "host-deploy-pointer.mts") },
   ];
 }
 
