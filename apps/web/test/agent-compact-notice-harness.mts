@@ -87,7 +87,7 @@ export function mountDraftSurface(): { refresh(): void } {
   const host = document.createElement("div");
   document.body.append(host);
   const send: CommandActions["send"] = () => Promise.resolve({ outcome: "delivered" });
-  const props = LeaseYours.args as AgentSurfaceProps;
+  const props = LeaseYours.args;
   const agent: AgentSurfaceProps["agent"] = { ...props.agent, agentKind: "claude", assignment: "waiting",
     liveness: "idle", questionId: null };
   delete agent.background;
@@ -102,7 +102,7 @@ export function mountDraftSurface(): { refresh(): void } {
 export function mountFixedSize(): { sent(): readonly boolean[] } {
   const host = document.createElement("div");
   document.body.append(host);
-  const props = LeaseYours.args as AgentSurfaceProps;
+  const props = LeaseYours.args;
   const agent = { ...props.agent, paneSize: "kept" as const, cairnAgentId: "agent-a" };
   const sent: boolean[] = [];
   createRoot(host).render(createElement(PaneSizeContext.Provider, { value: (_target, fixed) => { sent.push(fixed); return Promise.resolve(true); } },
