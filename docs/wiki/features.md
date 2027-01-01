@@ -57,15 +57,18 @@ page shows `Not sent:` with the message's text, and the message comes back once 
 Several refused messages come back one at a time, the first sent first. A message that may have arrived
 does not come back, and neither does a slash command or an answer to a question.
 
-Claude Code and Gemini can have text standing in the input line, for example a message you stopped within a few
-seconds. Your next message would be typed behind it, so Cairn types nothing and says `Input line has
-text`, with the rows as they stand. Press **Clear line** to remove exactly those rows, then send; in Terminal view it stands under the terminal. A
-slash command held back this way returns to the box too. On the Operator asks page the same notice
-names the agent, and **Retry delivery** sends the saved answer once the line is clear.
+When you send an ordinary text message to an idle Claude Code, Codex or Gemini agent, Cairn checks its
+input line if the machine supports Clear line. If Cairn finds text there, it types nothing and says
+`Input line has text`. It shows the rows if they fit. For Claude Code and Gemini, press **Clear line**
+if the button appears. For Codex, or when the button is unavailable, clear the line in Terminal view.
+Then send the message again. A slash command held back this way returns to the box too. On the Operator
+asks page, the same notice names the agent. Once the line is clear, use **Retry delivery** to try the
+saved answer again.
 
-Cairn lets the message go when it cannot read the screen in time, when the machine does not offer
-Clear line yet, and for agents other than Claude Code and Gemini.
-A starting agent's page shows the rows without **Clear line**.
+For an ordinary text message to an idle agent, Cairn lets the message go if it cannot read the screen in
+time or the machine does not support Clear line. When you choose how to deliver a message to a working
+agent, Cairn checks the line even if the machine does not support Clear line. If it cannot read the
+screen, it holds the message back.
 
 The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
 the oldest message go first.
