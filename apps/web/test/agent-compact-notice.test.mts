@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { agentStateSchema, LOCAL_SIGN_IN_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type ServerMessage } from "@cairn/contract";
 import { chromium, type JSHandle, type Locator, type Page } from "playwright";
 
 import type { CompactNoticeStory } from "./agent-compact-notice-harness.mts";
@@ -180,6 +181,8 @@ void test("Compact names every ending and offers Compact anyway only after a kno
       ["host-restarted", "Host restarted", true],
       [undefined, "Compact result unknown", false],
     ] as const;
+    const reasonSchema = agentStateSchema.shape.compactPress.unwrap().shape.reason.unwrap();
+    assert.deepEqual(endings.flatMap(([reason]) => reason === undefined ? [] : [reason]).toSorted(), [...reasonSchema.options].toSorted());
     for (const [reason, text, allowAnyway] of endings) {
       await story.evaluate((mounted, reason) => mounted.readPress({ step: "ended", reason }), reason);
       await page.getByText(text, { exact: true }).waitFor();
@@ -193,6 +196,15 @@ void test("Compact names every ending and offers Compact anyway only after a kno
     await anyway.click();
     await page.getByText("Compact request unconfirmed").waitFor();
     assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["anyway"]);
+    assert.equal(await anyway.count(), 0);
+    await story.evaluate((mounted) => mounted.readPress({ step: "compacting" }));
+    const compacting = page.getByRole("status").filter({ hasText: /^Compacting/u });
+    await compacting.waitFor();
+    assert.equal(await compacting.textContent(), "Compacting");
+    await story.evaluate((mounted) => mounted.readPress({ step: "ended", reason: "compacted" }));
+    const notice = page.getByRole("status").filter({ hasText: /^Compacted$/u });
+    await notice.waitFor();
+    assert.equal(await notice.getAttribute("title"), "Compacted");
     assert.equal(await anyway.count(), 0);
   });
 });
@@ -209,4 +221,43 @@ void test("Compact shows a refused start and disables itself on a machine withou
     assert.equal(await compact.isDisabled(), true);
     assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["start"]);
   });
+});
+
+void test("The live agent page passes Compact from the host to the button", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    const nodeId = "machine-a";
+    const sessionId = "session-a";
+    await page.route(`**${LOCAL_SIGN_IN_PATH}`, (route) => route.fulfill({ json: { mode: "access", person: true } }));
+    await page.routeWebSocket("**/ws", (socket) => {
+      const send = (message: ServerMessage): void => socket.send(JSON.stringify(message));
+      const agent = { type: "agent.state", nodeId, sessionId, agentId: "agent-a", occurrenceId: "occurrence-a",
+        paneId: "pane-a", name: "Compact test agent", agentKind: "claude", state: "waiting", parentAgentId: null, questionId: null } as const;
+      socket.onMessage((raw) => {
+        const request = JSON.parse(String(raw)) as { type: string; requestId: string; step?: string };
+        if (request.type === "hello") send({ type: "hello.ack", nodeId, ownerId: "operator", requestId: request.requestId,
+          protocolVersion: PROTOCOL_VERSION_MAX, protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+          capabilities: ["agent.compact"] });
+        if (request.type === "agent.feed.subscribe") {
+          send(agent);
+          send({ type: "agent.feed.status", nodeId, status: "feed-available", actionCapabilities: ["agent.compact.proof"] });
+        }
+        if (request.type === "agent.compact.request" && request.step === "start") {
+          send({ type: "agent.compact.result", requestId: request.requestId, outcome: "accepted" });
+          send({ ...agent, compactPress: { step: "handoff" } });
+        }
+      });
+    });
+    await page.goto(`${sharedWebTestServerUrl()}/agents/${sessionId}?node=${nodeId}&occurrence=occurrence-a`);
+    const compact = page.getByRole("button", { name: "Compact", exact: true });
+    await page.getByRole("heading", { name: "Compact test agent" }).waitFor();
+    assert.equal(await compact.count(), 1);
+    assert.equal(await compact.isEnabled(), true);
+    await compact.click();
+    await page.getByText("Updating handoff", { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+  }
 });

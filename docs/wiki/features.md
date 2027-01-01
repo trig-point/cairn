@@ -97,9 +97,10 @@ the oldest message go first.
 - Beside it, **New conversation** asks first, then sends `/clear`. The chat shows a
   `Session changed` line once the agent reports the new conversation. After a reload only the new
   conversation is shown. The old one stays in the folder's resume list, and unsent text stays in
-  the message box. It is off whenever **Compact** is.
-- A Claude Code or Codex agent's page has a **Model** list on such a machine. A pick switches that
-  agent for this session only, and it is off whenever **Compact** is. An agent on a paid key has none.
+  the message box. **New conversation** is off while **Cancel Compact** is shown.
+- A Claude Code or Codex agent's page has a **Model** list on a machine that takes session
+  commands. A pick switches the model for this session only. It is off while the agent works or has an open question.
+  An agent on a paid key has none.
   Until the next answer the page shows the model and effort as `changing`: a switch can move both.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the

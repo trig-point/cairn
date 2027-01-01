@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { AgentActionConfirmation } from "../../../shared/components/AgentActionConfirmation.tsx";
@@ -12,10 +12,11 @@ const after = (milliseconds: number, callback: () => void): (() => void) => {
 };
 
 type Press = NonNullable<AgentStateMessage["compactPress"]>;
+type PressReading = Readonly<{ step: Press["step"] | undefined; reason: Press["reason"]; detail: Press["detail"] }>;
 type RequestState =
   | { kind: "pending" }
-  | { kind: "refused"; reason: string }
-  | { kind: "unknown"; previousEnding: Press["reason"] };
+  | { kind: "refused"; reason: string; reading: PressReading }
+  | { kind: "unknown"; reading: PressReading };
 
 const ENDINGS = {
   compacted: { text: "Compacted", retry: false },
@@ -30,8 +31,8 @@ const ENDINGS = {
   "host-restarted": { text: "Host restarted", retry: true },
 } as const satisfies Record<NonNullable<Press["reason"]>, { text: string; retry: boolean }>;
 
-function compactStatus(press: Press | undefined): string | undefined {
-  switch (press?.step) {
+function compactStatus(press: PressReading): string | undefined {
+  switch (press.step) {
     case "handoff": return "Updating handoff";
     case "compacting": return "Compacting";
     case "ended":
@@ -41,16 +42,20 @@ function compactStatus(press: Press | undefined): string | undefined {
   }
 }
 
-function compactPresentation(press: Press | undefined, request: RequestState | undefined,
+function compactRequestNotice(request: RequestState | undefined, reading: PressReading): string | undefined {
+  if (request === undefined || request.kind === "pending" || request.reading !== reading) return undefined;
+  return request.kind === "refused" ? request.reason : "Compact request unconfirmed";
+}
+
+function compactPresentation(press: PressReading, request: RequestState | undefined,
   compact: CompactControl | undefined, startingConversation: boolean, busy: boolean) {
   const compactPending = request?.kind === "pending";
-  const requestNotice = request?.kind === "refused" ? request.reason
-    : request?.kind === "unknown" ? "Compact request unconfirmed" : undefined;
-  const compactRunning = press?.step === "handoff" || press?.step === "compacting";
+  const requestNotice = compactRequestNotice(request, press);
+  const compactRunning = press.step === "handoff" || press.step === "compacting";
   const unavailable = compact?.kind === "unavailable" ? compact.reason : undefined;
   const compactOff = compact?.kind !== "available" || compactPending || startingConversation || (!compactRunning && busy);
-  const retry = press?.step === "ended" && press.reason !== undefined && ENDINGS[press.reason].retry
-    && (request?.kind !== "unknown" || request.previousEnding !== press.reason);
+  const retry = press.step === "ended" && press.reason !== undefined && ENDINGS[press.reason].retry
+    && (request?.kind !== "unknown" || request.reading.reason !== press.reason);
   const notice = [compactStatus(press), requestNotice, unavailable].filter(Boolean).join(" · ");
   return { compactPending, compactRunning, unavailable, compactOff, retry, notice };
 }
@@ -68,8 +73,10 @@ export function AgentCommandControls({ actions, compact, press, disabled, asking
   const [state, setState] = useState<{ notice: string; running: boolean } | null>(null);
   const off = disabled || actions === undefined;
   const [request, setRequest] = useState<RequestState>();
+  const { step, reason, detail } = press ?? {};
+  const reading = useMemo(() => ({ step, reason, detail }), [step, reason, detail]);
   const { compactPending, compactRunning, unavailable, compactOff, retry, notice } =
-    compactPresentation(press, request, compact, state?.running === true, disabled || asking);
+    compactPresentation(reading, request, compact, state?.running === true, disabled || asking);
   const [confirming, setConfirming] = useState(false);
   const latest = useRef({ actions, off });
   latest.current = { actions: actions ?? latest.current.actions, off };
@@ -84,8 +91,8 @@ export function AgentCommandControls({ actions, compact, press, disabled, asking
     const reply = await compact.request(step);
     switch (reply.outcome) {
       case "accepted": setRequest(undefined); break;
-      case "refused": setRequest({ kind: "refused", reason: reply.reason }); break;
-      case "unknown": setRequest({ kind: "unknown", previousEnding: press?.reason }); break;
+      case "refused": setRequest({ kind: "refused", reason: reply.reason, reading }); break;
+      case "unknown": setRequest({ kind: "unknown", reading }); break;
     }
   };
 
@@ -128,7 +135,7 @@ export function AgentCommandControls({ actions, compact, press, disabled, asking
         </AgentActionConfirmation>
       )}
       {noticeTarget === null || notice === "" ? null : createPortal(
-        <span role="status" data-command-state="" data-outcome="">
+        <span role="status" data-command-state="" data-outcome="" title={notice}>
           {notice}
         </span>,
         noticeTarget,

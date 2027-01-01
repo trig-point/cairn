@@ -275,8 +275,14 @@ void test("Compact sends only a host request and requires both capability report
     const [payload] = fixture.sentPayloads.splice(0);
     const frame = JSON.parse(payload ?? "null") as { requestId: string };
     assert.deepEqual(frame, { type: "agent.compact.request", requestId: frame.requestId, ...leaseKey, step });
-    deliver(fixture, { type: "agent.compact.result", requestId: frame.requestId, outcome: "refused", reason: "Agent is busy" });
-    assert.deepEqual(await reply, { outcome: "refused", reason: "Agent is busy" });
+    const responses = {
+      start: [{ type: "agent.compact.result", outcome: "accepted" }, { outcome: "accepted" }],
+      cancel: [{ type: "agent.compact.result", outcome: "refused", reason: "Already sent" }, { outcome: "refused", reason: "Already sent" }],
+      anyway: [{ type: "error", code: "validation-failed", message: "Input line has text" }, { outcome: "refused", reason: "Input line has text" }],
+    } as const;
+    const [response, expected] = responses[step];
+    deliver(fixture, { ...response, requestId: frame.requestId });
+    assert.deepEqual(await reply, expected);
   }
   const pending = control.request("start");
   fixture.bridge.callbacks.onClose({} as CloseEvent);
