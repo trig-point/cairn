@@ -66,6 +66,7 @@ import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
 import { designDecisionCompliance } from "./design-decision-compliance.ts";
 import { designDecisionNotices } from "./design-decision-notices.ts";
+import { crewNoticeTargets, sendDecisionStartNotice, type CrewNoticeSubject } from "./crew-notice.ts";
 import { designDecisionReadings } from "./design-decision-readings-store.ts";
 import { readDesignDecisionsInForce } from "./design-decision-store.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
@@ -2132,23 +2133,15 @@ async function composeStartedSidecar(
     timer: options.fenceReadinessTimer,
     clock: options.fenceReadinessClock,
   });
+  const crewNotice = (subject: CrewNoticeSubject) => crewNoticeTargets(consumer, subject, readDesignatedDirector,
+    () => asks.readDirectedCrews(), trackedWork.access?.store(), diagnostics);
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     starts,
     startStops: liftedStops,
     readDecisionStart: (key, signal) => trackedWork.access?.readDecisionStart?.(key, signal) ?? Promise.resolve({ kind: "clear" }),
     resumeTicket: resumeTicketLookup(sessionTickets, reservations),
-    decisionNotice: (parent, source, key, late, wanted) => {
-      const [orchestrator, other] = consumer.getRoster({ completedOnly: true }).filter(({ nodeId, message }) =>
-        parent.kind === "grouped" ? nodeId === parent.parentNode && message.agentId === parent.parentAgentId
-          : nodeId === source?.machine && message.name === source.agent && message.role === "orchestrator");
-      const target = other !== undefined || orchestrator?.message.sessionId == null ? undefined : {
-        nodeId: orchestrator.nodeId, sessionId: orchestrator.message.sessionId, occurrenceId: orchestrator.message.occurrenceId };
-      const director = directorPane(), text = late ? `${key} started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator.`
-        : `${key} can't start because it conflicts with an operator decision. Change the ticket or bring the proposed change to the operator.`;
-      const receipts = wanted === undefined ? undefined : { wanted, written: () => undefined, settled: () => undefined };
-      for (const pane of new Set([target, director?.nodeId === target?.nodeId && director?.sessionId === target?.sessionId ? target : director]))
-        if (pane !== undefined) reportPrompts.submitNotice(pane, text, receipts);
-    },
+    decisionNotice: (parent, source, key, late, wanted) =>
+      sendDecisionStartNotice(parent, source, key, late, wanted, crewNotice, reportPrompts, diagnostics),
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
@@ -2561,7 +2554,7 @@ async function composeStartedSidecar(
   let verificationPacketsStore: VerificationPacketsStore | undefined;
   const verificationPackets = () => shuttingDown ? undefined : verificationPacketsStore;
   const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, verificationPackets,
-    pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
+    pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, recipients: crewNotice, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
@@ -3088,7 +3081,7 @@ async function composeStartedSidecar(
     notices: {
       reports: reportPrompts, asks, machineName: machineNameFor,
       inbox: { accepts: target => typeof noticesInbox.destination(target) === "object", withdraw: id => inbox.hostInbox.withdrawHostNotice(id).kind === "withdrawn" },
-      parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
+      parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector, crewNotice),
     },
   });
     consumer.setApiErrorRetry(retries.current.view);
@@ -3416,13 +3409,16 @@ export function apiErrorNoticeParent(
   feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "parentRosterUnread" | "rosterGenerationFor" | "locateSession" | "subscribe">,
   row: Parameters<NonNullable<Parameters<typeof apiErrorRetries>[0]["notices"]>["parentOf"]>[0],
   readDirector: () => DirectorDesignation | null,
-): ReturnType<typeof LaneFinishedNotices.parentOf> {
+  recipients: (subject: CrewNoticeSubject) => ReturnType<typeof crewNoticeTargets>,
+): ReturnType<NonNullable<Parameters<typeof apiErrorRetries>[0]["notices"]>["parentOf"]> {
   if (row.role === "lane" && (row.parentLinksUnavailable === true || feed.parentRosterUnread(row.nodeId, row.agentId))) return { kind: "wait" };
   if (row.role !== "orchestrator") return LaneFinishedNotices.parentOf(feed, row);
   const director = readDirector();
   if (director === null) return { kind: "none" };
-  const target = directorNoticeTarget(feed, director);
-  if (target !== undefined) return { kind: "found", target };
+  const targets = recipients({ node: row.nodeId, agentId: row.agentId });
+  if (targets.unread) return { kind: "wait" };
+  if (targets.director !== undefined) return { kind: "found", target: targets.director, ...(targets.unknown ? { unknownCrew: true } : {}) };
+  if (!targets.unknown && !targets.directed) return { kind: "none" };
   return feed.absenceProvenFor(director.ref.node) ? { kind: "none" } : { kind: "wait" };
 }
 

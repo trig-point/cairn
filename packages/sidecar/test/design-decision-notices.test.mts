@@ -12,6 +12,10 @@ import type { NoticeReceipts } from "../src/router/report-prompts.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
 import { notFound } from "./tracked-work-linear-fake.mts";
+import { crewNoticeTargets } from "../src/crew-notice.ts";
+import { FeedConsumer } from "../src/feed/consumer.ts";
+import { ScriptedFeedSource, agentList, rawAgent } from "./feed-question-harness.mts";
+import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 void test("director notices batch linked tickets and rearm only after confirmed open work", async context => {
   const folder = mkdtempSync(join(tmpdir(), "design-notices-"));
@@ -44,7 +48,7 @@ void test("director notices batch linked tickets and rearm only after confirmed 
   });
   const make = () => designDecisionNotices({
     statePath: join(folder, "state"), decisions: () => ({ kind: "read", decisions }),
-    director: () => { if (directorFails || (failSecond && sent.length === 1)) throw new Error("Director read failed"); return { nodeId: "host", sessionId: "director", occurrenceId: "one" }; },
+    recipients: () => { if (directorFails || (failSecond && sent.length === 1)) throw new Error("Director read failed"); return { director: { nodeId: "host", sessionId: "director", occurrenceId: "one" }, directed: true, unknown: false, unread: false }; },
     reports: { submitNotice: (_target, text, receipts) => {
       assert.ok(receipts);
       if (fail) { receipts.settled("not-written"); throw new Error("Queue failed"); }
@@ -97,4 +101,49 @@ void test("director notices batch linked tickets and rearm only after confirmed 
   await poll(); assert.match(sent[5]!.text, /"first"/u);
   decisions.splice(0);
   await poll(); assert.equal(db.prepare("SELECT 1 FROM notices").get(), undefined);
+});
+
+void test("unbuilt decisions reach the writer's crew and only its director", async context => {
+  const folder = mkdtempSync(join(tmpdir(), "decision-crew-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const source = new ScriptedFeedSource("node-crew"), manager = new ScriptedFeedSource("node-director");
+  const feed = new FeedConsumer([source, manager], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const crew = rawAgent("crew", { name: "crew-one", role: "orchestrator", agent_status: "idle" });
+  const lane = rawAgent("lane", { name: "writer", role: "lane", parent_agent_id: crew.terminal_id });
+  const director = rawAgent("director", { name: "director", role: "director", agent_status: "idle" });
+  const designation = { ref: { kind: "session" as const, node: manager.nodeId, value: JSON.stringify(["claude", "session-director"]) },
+    label: "director", updatedAt: new Date(0).toISOString() };
+  const reader = { readDecisionTicketStates: () => Promise.resolve({ reads: new Map([["FOX-1", { kind: "read", state: "canceled" }]]) }) };
+  try {
+    source.open(1); manager.open(1); manager.emit(agentList([director]));
+    for (const scenario of [
+      { name: "directed", crews: ["crew-one"], expected: ["session-crew", "session-director"] },
+      { name: "foreign", crews: [], expected: ["session-crew"] },
+      { name: "unknown writer", crews: [], expected: ["session-director"], unknown: true },
+      { name: "duplicate crew", crews: ["crew-one"], expected: ["session-director"], duplicate: true, unknown: true },
+      { name: "unreadable crews", crews: ["crew-one"], expected: ["session-crew"], unread: true },
+    ] as const) {
+      source.emit(agentList([crew, lane, ...("duplicate" in scenario ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
+      const entry: CheckedDesignDecision = { entry: { id: scenario.name, tickets: ["FOX-1"], words: "Words", covers: "work", proof: "test", node: source.nodeId,
+        writtenBy: "unknown" in scenario && !("duplicate" in scenario) ? "missing" : "writer", receipt: { kind: "none", reason: "test", conversation: "test" }, writtenAt: "date", saidAt: "date" }, check: { result: "found" } };
+      let unread = "unread" in scenario;
+      const sent: { sessionId: string; text: string; receipts: NoticeReceipts }[] = [], errors: unknown[] = [];
+      const notices = designDecisionNotices({ statePath: join(folder, scenario.name), decisions: () => ({ kind: "read", decisions: [entry] }),
+        recipients: subject => crewNoticeTargets(feed, subject, () => designation, () => { if (unread) throw new Error("Crew list unreadable"); return scenario.crews; }, undefined, error => errors.push(error)),
+        reports: { submitNotice: (target, text, receipts) => { assert.ok(receipts); sent.push({ sessionId: target.sessionId, text, receipts }); } }, diagnostics: error => errors.push(error) });
+      const poll = () => notices(() => ({ reader } as never), new AbortController().signal);
+      await poll();
+      assert.deepEqual(sent.map(notice => notice.sessionId), scenario.expected, scenario.name);
+      assert.equal(sent.some(notice => notice.text.includes("No crew could be determined")), "unknown" in scenario, scenario.name);
+      for (const notice of sent) notice.receipts.written();
+      if (unread) {
+        assert.ok(errors.length > 0);
+        unread = false;
+        await poll();
+        assert.deepEqual(sent.map(notice => notice.sessionId), ["session-crew", "session-director"]);
+      }
+      await poll();
+      assert.equal(sent.length, scenario.expected.length + ("unread" in scenario ? 1 : 0), scenario.name);
+    }
+  } finally { feed.close(); }
 });

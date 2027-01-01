@@ -7,6 +7,7 @@ import type { chooseTicketConnection } from "./linear-ticket-lookup.ts";
 import type { NoticeTarget, ReportOutcome, ReportPrompts } from "./router/report-prompts.ts";
 import type { LinearDriver } from "./tracked-work-linear.ts";
 import { isOpen } from "./tracked-work-state.ts";
+import type { CrewNoticeResult, CrewNoticeSubject } from "./crew-notice.ts";
 
 type States = Map<string, WorkflowCategory | "not-found">;
 type Choose = (team: string) => ReturnType<typeof chooseTicketConnection>;
@@ -41,10 +42,10 @@ async function readStates(keys: readonly string[], choose: Choose, signal: Abort
   return states;
 }
 
-export function designDecisionNotices({ statePath, decisions, director, reports, diagnostics }: Readonly<{
+export function designDecisionNotices({ statePath, decisions, recipients, reports, diagnostics }: Readonly<{
   statePath: string;
   decisions: () => ReturnType<typeof readDesignDecisionsInForce>;
-  director: () => NoticeTarget | undefined;
+  recipients: (subject: CrewNoticeSubject) => CrewNoticeResult;
   reports: Pick<ReportPrompts, "submitNotice">;
   diagnostics: (error: unknown) => void;
 }>) {
@@ -67,27 +68,32 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
     for (const [key, receipt] of receipts) if (!active.has(receipt.id)) receipts.delete(key);
     for (const [key, attempt] of pending) if (!active.has(attempt.id)) pending.delete(key);
   }
-  function send(id: string, hash: string, signal: AbortSignal) {
-    const key = JSON.stringify([id, hash]), attempt = { id };
+  function send(id: string, hash: string, subject: CrewNoticeSubject, audience: "crew" | "director", target: NoticeTarget,
+    unknown: boolean, signal: AbortSignal) {
+    const savedHash = audience === "crew" ? `${hash}:crew` : hash;
+    const key = JSON.stringify([id, savedHash]), attempt = { id };
     function finish(outcome: ReportOutcome) {
       if (pending.get(key) !== attempt) return;
       pending.delete(key);
       if (outcome === "possibly-written") return;
-      receipts.set(key, { id, hash, outcome });
+      receipts.set(key, { id, hash: savedHash, outcome });
       try { withStore(save); } catch (error) { diagnostics(error); }
     }
     try {
-      const target = director();
-      if (target === undefined || pending.has(key) || receipts.has(key)) return;
-      if (withStore(db => db.prepare("INSERT OR IGNORE INTO notices VALUES (?, ?, 'possibly-written')").run(id, hash).changes) === 0) return;
+      if (pending.has(key) || receipts.has(key)) return;
+      if (withStore(db => db.prepare("INSERT OR IGNORE INTO notices VALUES (?, ?, 'possibly-written')").run(id, savedHash).changes) === 0) return;
       pending.set(key, attempt);
-      reports.submitNotice(target, `Automated notice: nobody builds this design decision (${JSON.stringify(id)}).`, {
+      reports.submitNotice(target, `Automated notice: nobody builds this design decision (${JSON.stringify(id)}).${unknown ? " No crew could be determined." : ""}`, {
         wanted: () => {
           try {
             if (signal.aborted || pending.get(key) !== attempt || wanted.get(id) !== hash) return false;
-            const current = decisions(), pane = director();
+            const current = decisions();
+            if (current.kind !== "read") return false;
+            const entry = current.decisions.find(decision => decision.entry.id === id)?.entry;
+            if (entry === undefined || ticketsHash(entry.tickets) !== hash) return false;
+            const pane = recipients({ node: entry.node, name: entry.writtenBy })[audience];
             return pane?.nodeId === target.nodeId && pane.sessionId === target.sessionId && pane.occurrenceId === target.occurrenceId &&
-              current.kind === "read" && current.decisions.some(({ entry }) => entry.id === id && ticketsHash(entry.tickets) === hash);
+              entry.node === subject.node && entry.writtenBy === subject.name;
           } catch (error) { diagnostics(error); return false; }
         },
         written: () => finish("written"),
@@ -119,13 +125,21 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
           if (answers.some(state => state !== undefined && state !== "not-found" && isOpen(state))) {
             db.prepare("DELETE FROM notices WHERE decision_id = ?").run(id);
             for (const [key, attempt] of pending) if (attempt.id === id) pending.delete(key);
-          } else if (answers.every(state => state === "canceled" || state === "not-found") &&
-            (pending.has(JSON.stringify([id, hash])) ||
-              db.prepare("SELECT 1 FROM notices WHERE decision_id = ? AND tickets_hash = ?").get(id, hash) === undefined)) next.set(id, hash);
+          } else if (answers.every(state => state === "canceled" || state === "not-found")) next.set(id, hash);
         }
       });
       wanted = next;
-      for (const [id, hash] of next) send(id, hash, signal);
+      for (const [id, hash] of next) {
+        try {
+          const entry = current.decisions.find(decision => decision.entry.id === id)!.entry;
+          const subject = { node: entry.node, name: entry.writtenBy };
+          const targets = recipients(subject);
+          if (targets.crew !== undefined) send(id, hash, subject, "crew", targets.crew, false, signal);
+          if (targets.director !== undefined && (targets.crew?.nodeId !== targets.director.nodeId || targets.crew.sessionId !== targets.director.sessionId))
+            send(id, hash, subject, "director", targets.director, targets.unknown, signal);
+          if (targets.crew === undefined && targets.director === undefined) diagnostics(`Design decision ${id}: notice not sent, no receiver available`);
+        } catch (error) { diagnostics(error); }
+      }
     } catch (error) { wanted.clear(); diagnostics(error); }
     finally { reading = false; }
   };
