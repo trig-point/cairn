@@ -103,7 +103,10 @@ import { CODEX_EMPTY_PROMPT_SCREEN } from "./feed-question-harness.mts";
 import { SteppedClock } from "./spawn-stages-harness.mts";
 import { useTemporaryStateHome } from "./private-file-fixtures.mts";
 
-beforeEach(context => useTemporaryStateHome(context));
+beforeEach(context => {
+  writeSync(2, `Test started: ${context.name}\n`);
+  return useTemporaryStateHome(context);
+});
 
 let pendingPhase = "world setup";
 function inPhase<TValue>(name: string, operation: () => Promise<TValue>): Promise<TValue> {
@@ -2311,7 +2314,8 @@ async function assertRelayWithRemoteSource(sidecar: ComposedSidecar, port: numbe
 }
 
 void test("managed resume recovery waits for a matching provider session across restarts", async () => {
-  for (const loss of ["daemon-reply", "uplink-reply", "replacement", "connector-reset", "refusal"] as const) await withLocalWorld(async world => {
+  for (const loss of ["daemon-reply", "uplink-reply", "uplink-background", "replacement", "connector-reset", "refusal"] as const) await withLocalWorld(async world => {
+    const uplinkLoss = loss === "uplink-reply" || loss === "uplink-background";
     const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
     const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
     const rosterPath = join(world.root, "dispatch-roster.json");
@@ -2326,7 +2330,7 @@ void test("managed resume recovery waits for a matching provider session across 
     let savedLaunch: unknown;
     const daemon = new CompositionFeedServer(world.daemonSocketPath, {
       startAgent: agent => {
-        const launched = { ...agent, agent_session: loss === "uplink-reply" ? tuple : null, interactive_ready: true };
+        const launched = { ...agent, agent_session: uplinkLoss ? tuple : null, interactive_ready: true };
         agentShown.resolve(launched);
         return launched;
       },
@@ -2411,7 +2415,7 @@ void test("managed resume recovery waits for a matching provider session across 
         sample.resolve({ shell_pid: 100, foreground_process_group_id: 200, foreground_processes: [{ pid: 200 }] });
       }
       assert.deepEqual(reading()?.launchCredits, []);
-      if (loss === "uplink-reply") {
+      if (uplinkLoss) {
         const original = browser;
         browser = await openBrowser(sidecar.address.port, "duplicate-after-dispatch", token);
         try {
@@ -2431,6 +2435,16 @@ void test("managed resume recovery waits for a matching provider session across 
       if (loss === "connector-reset") connector.start();
       browser = await openBrowser(sidecar.address.port, "resume-retry", token);
       await enroll();
+      if (loss === "uplink-background") {
+        assert.ok(agent !== undefined);
+        publish(agent);
+        const attempts = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`, { readOnly: true });
+        try {
+          await waitForCondition(() => attempts.prepare("SELECT json_extract(state, '$.reply.sessionId') AS session FROM lane_attempts").get()?.session === sessionId, "background recovery saved reply");
+        } finally { attempts.close(); }
+        assert.ok(frames.map(parseSidecarFrame).some(frame => frame.type === "connector.action.request"
+          && frame.action === "agent.start.attempt" && frame.payload.revoke));
+      }
       const pending = await reply("web-spawn-2");
       if (loss === "refusal") {
         assert.deepEqual(pending, { type: "error", requestId: "web-spawn-2", code: "spawn-failed", message: "Start refused (invalid-payload)", dispatch: "dispatch unconfirmed" });
@@ -2439,7 +2453,7 @@ void test("managed resume recovery waits for a matching provider session across 
         assert.equal(daemon.requestsFor("workspace.create").length, 1);
         return;
       }
-      if (loss !== "uplink-reply") {
+      if (!uplinkLoss) {
         assert.ok(pending?.type === "agent.spawn.placement");
         const { reason, ...facts } = pending;
         assert.deepEqual(facts, { type: "agent.spawn.placement", requestId: "web-spawn-2", status: "replay", nodeId: LOCAL_NODE_ID });
@@ -2448,6 +2462,10 @@ void test("managed resume recovery waits for a matching provider session across 
         assert.deepEqual(reading()?.launchCredits, []);
         assert.partialDeepStrictEqual(await reply("capacity", "bc02ac66-b401-4d08-93ad-b9da708b3d54"),
           { status: "reusable", message: "Machine at lane capacity" });
+      } else {
+        assert.ok(pending?.type === "agent.spawn.placement");
+        assert.partialDeepStrictEqual(pending, { type: "agent.spawn.placement", requestId: "web-spawn-2", status: "replay", nodeId: LOCAL_NODE_ID });
+        if (pending?.result !== undefined) assert.partialDeepStrictEqual(pending.result, { sessionId, cairnAgentId: keptId });
       }
       if (loss !== "replacement" && agent !== undefined) {
         browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "resumed-feed" }));
@@ -2456,7 +2474,7 @@ void test("managed resume recovery waits for a matching provider session across 
         const recovered = await reply("recovered");
         assert.equal(reading()?.slotOccupancy, 1);
         assert.equal(reading()?.launchCredits.length, 1);
-        if (loss === "uplink-reply") {
+        if (uplinkLoss) {
           assert.partialDeepStrictEqual(recovered, { status: "replay", result: { sessionId, cairnAgentId: keptId } });
           await browser.close();
           await sidecar.close();
@@ -2478,10 +2496,10 @@ void test("managed resume recovery waits for a matching provider session across 
       assert.equal(daemon.requestsFor("workspace.create").length, 1);
       assert.equal(daemon.requestsFor("agent.start").length, 1);
       assert.equal(daemon.requestsFor("agent.prompt").length, 0);
-      await waitForCondition(() => frames.map(parseSidecarFrame).some(frame => frame.type === "connector.action.request"
-        && frame.action === "agent.start.attempt" && !frame.payload.revoke), "recovery attempt requested");
-      assert.ok(frames.map(parseSidecarFrame).some(frame => frame.type === "connector.action.request"
-        && frame.action === "agent.start.attempt" && !frame.payload.revoke));
+      const recoveredAttempt = () => frames.map(parseSidecarFrame).some(frame => frame.type === "connector.action.request"
+        && frame.action === "agent.start.attempt" && (frame.payload.revoke === false || uplinkLoss && frame.payload.revoke === true));
+      await waitForCondition(recoveredAttempt, "recovery attempt requested");
+      assert.ok(recoveredAttempt());
     } finally {
       sample.resolve(undefined);
       try {
