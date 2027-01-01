@@ -72,6 +72,7 @@ export interface IssueRow {
 export interface LaneGroup {
   readonly lane: LaneView | null;
   readonly orchestrator?: Assignment["orchestrator"];
+  readonly postMergeStatus?: string;
   readonly rows: readonly IssueRow[];
 }
 
@@ -227,7 +228,12 @@ export function issuesByLane(detail: ProjectDetail, fleetAgents: readonly FleetA
       return { key: member.identifier, member, keel, title: member.title, request: openRequest(keel, member.issueRef), rowState, target };
     });
   const laneGroups: LaneGroup[] = [...groups.values()];
-  if (loose.length > 0) laneGroups.push({ lane: null, rows: loose });
+  const unclaimed = loose.filter((row) => row.member?.postMergeStatus === undefined);
+  if (unclaimed.length > 0) laneGroups.push({ lane: null, rows: unclaimed });
+  for (const status of detail.workflow?.statuses ?? []) {
+    const rows = loose.filter((row) => row.member?.postMergeStatus === status);
+    if (rows.length > 0) laneGroups.push({ lane: null, postMergeStatus: status, rows });
+  }
   return laneGroups;
 }
 
