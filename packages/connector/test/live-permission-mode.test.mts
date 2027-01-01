@@ -559,8 +559,8 @@ void test("a Codex fleet row hides a tier from before the current process", asyn
     home, undefined, model => model === "gpt-6.2-sol");
   await codex.readLive(sessionId);
   const reader = new LivePermissionModeReader({ readClaude: () => Promise.resolve({}), codex, onDiagnostic: () => {} });
-  const event = { event: "agent.list", agents: [{ agent: "codex", terminal_id: "term", pane_id: "pane",
-    agent_status: "idle", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }] } as RawFeedEvent;
+  const event = { event: "agent.list", agents: [{ agent: "codex", terminal_id: "term", pane_id: "pane", workspace_id: "work",
+    agent_status: "idle", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }] } satisfies RawFeedEvent;
   let startedAtMs = Date.parse("2027-01-01T03:57:33.000Z");
   const reading = () => ({ process: { pid: 41, startedAtMs }, listedSession: sessionId });
   const shown = () => {
