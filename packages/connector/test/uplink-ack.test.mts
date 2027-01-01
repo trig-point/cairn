@@ -440,6 +440,9 @@ void test("the connector refuses harness end without its dependencies before rea
   try {
     connector.start();
     socket.open();
+    const hello = parseConnectorFrame(socket.sent[0]!);
+    assert.ok(hello.type === "connector.hello");
+    assert.equal(hello.capabilities?.includes("agent.harness.end"), false);
     socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
     socket.receive(serializeFrame({ type: "connector.action.request", requestId: "staged-end", nodeId: CREDENTIAL.nodeId,
       action: "agent.harness.end", budgetMs: 1_000, fence: 0, daemonGeneration: 0,

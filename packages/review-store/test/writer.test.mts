@@ -14,7 +14,7 @@ import type { TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
 import { dispatchBackfillPreview, dispatchReviewHistoryTool, dispatchScorecardVerify, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight, REVIEW_SERVICE_VERSION, writeReviewMutation } from "../src/index.ts";
 import { subscriptionJudgeIdentities } from "@cairn/critic-harness/judge-identity-node";
-import { reviewPanelRoster } from "@cairn/critic-harness";
+import { fallbackReviewRoster, reviewPanelRoster } from "@cairn/critic-harness";
 import { judgeLeaseMilliseconds } from "../src/judge-owner.ts";
 import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall, type SubscriptionJudgeAdmission,
   type SubscriptionJudgeChoice } from "../src/judge-round.ts";
@@ -2128,6 +2128,65 @@ const reported = (at: string, ...seatIds: string[]) =>
 const sol = "codex-gpt-6.2-sol", glm = "glm-gw";
 const heliumNames = ["gemini-helium", "gemini-helium-minimal", "gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"];
 
+void test("the built-in round counts the same with an enabled-only setup report", () => {
+  const seats = fallbackReviewRoster.filter(row => row.selection === "default" || row.selection === "alone");
+  const at = "2026-12-28T00:00:00.000Z";
+  const current = seats.filter(row => row.selection === "default");
+  const run = countRun("built-in", current.map(({ seat }) => [seat.id, "SHIP", { askedModel: seat.model }]));
+  const enabled = reported(at, ...seats.map(({ seat }) => seat.id));
+  const legacy = { ...enabled, reviewers: [...enabled.reviewers, { seatId: "gemini-4-neon", state: "not-set-up" as const }] };
+  const before = counted([run], { setUp: [legacy] });
+  assert.deepEqual([before.result, before.size, before.counted], ["passed", "full", { ship: 8, hold: 0 }]);
+  assert.deepEqual(counted([run], { setUp: [{ ...enabled, enabledOnly: true }] }), before);
+});
+
+void test("a family of two models supplies one vote and declines stay with their own HOLD", context => {
+  const first = "review.gateway.high.glm-5.3", second = "review.gateway.high.glm-5.4";
+  const pair = countRun("pair", [[first, "SHIP"], [second, "SHIP"]]);
+  const countedPair = counted([pair], { setUp: [reported("2026-12-28T00:00:00.000Z", first, second)] });
+  assert.deepEqual([countedPair.result, countedPair.size, countedPair.counted], ["no-result", "neither", { ship: 1, hold: 0 }]);
+
+  const { call, read } = storeCalls(context);
+  const timed = { durationSource: "measured", timedOut: false };
+  const seats = [panelSeat(first, "VERDICT: HOLD", { ...timed, askedModel: "glm-5.3" }),
+    panelSeat(second, "VERDICT: HOLD", { ...timed, askedModel: "glm-5.4" }),
+    panelSeat("sonnet", "VERDICT: SHIP", { ...timed, askedModel: "claude-sonnet-5-6" })];
+  assert.equal(call("review_run_record", panelRun({ seats })).status, "recorded");
+  const decided = (reviewer: string) => call("review_findings_record", { runId: "panel-run-1", findings: [],
+    declinedHolds: [{ reviewer, reason: "fixture decline" }] }) as Recorded;
+  assert.equal(decided("glm").status, undefined);
+  assert.equal(decided("review.gateway.high.glm-5.3-onprem").status, undefined);
+  const one = decided(first);
+  assert.equal(one.status, "recorded");
+  assert.deepEqual([one.count?.result, one.count?.counted, one.count?.openHolds.map(hold => hold.reviewer)],
+    ["held", { ship: 1, hold: 1 }, [second]]);
+  const markdown = read().readAidbReviewDocument(one.roundKey!)?.markdown ?? "";
+  assert.match(markdown, /glm-5\.3 \| zhipu \| .* \| HOLD \| declined \| fixture decline/u);
+  assert.match(markdown, /glm-5\.4 \| zhipu \| .* \| HOLD \| HOLD \|/u);
+});
+
+void test("a decline for another GLM model cannot clear the only GLM HOLD", context => {
+  const { call } = storeCalls(context);
+  const runId = "panel-run-1";
+  const seats = [panelSeat("glm-gw", "VERDICT: HOLD", { askedModel: "glm-5.4" })];
+  assert.equal(call("review_run_record", panelRun({ runId, seats })).status, "recorded");
+  const decide = (reviewer: string) => call("review_findings_record", { runId, findings: [],
+    declinedHolds: [{ reviewer, reason: "fixture decline" }] });
+  const refused = decide("review.gateway.high.glm-5.3");
+  assert.equal(refused.code, "BAD_INPUT");
+  assert.ok(refused.message);
+  assert.match(refused.message, /review\.gateway\.high\.glm-5\.3.*a HOLD/u);
+  assert.equal(decide("review.gateway.high.glm-5.4").status, "recorded");
+});
+
+void test("legacy full coverage excludes new models from opt-in companies", () => {
+  const seats = [countRun("legacy", [[sol, "SHIP"], ["sonnet", "SHIP"], ["review.muse.max.muse-future", "SHIP"]])];
+  const legacy = counted(seats, { setUp: [] });
+  assert.deepEqual([legacy.size, legacy.counted], ["quick", { ship: 3, hold: 0 }]);
+  const setup = { ...reported("2026-12-28T00:00:00.000Z", ...seats[0]!.seats.map(({ seatId }) => seatId)), enabledOnly: true as const };
+  assert.equal(counted(seats, { setUp: [setup] }).size, "full");
+});
+
 void test("Terra counts toward Full when Codex is alone and is optional when Claude is set up", () => {
   const terra = "codex-gpt-6.1-terra";
   const at = "2026-12-28T00:00:00.000Z";
@@ -2259,13 +2318,13 @@ void test("a commit's result is counted from its stored verdicts by companies, m
 
 void test("countReview counts Muse Ember as a Meta reviewer distinct from Wonder", () => {
   const emberOnly = counted([countRun("r1", [["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(emberOnly.version, 8);
+  assert.equal(emberOnly.version, 9);
   assert.equal(emberOnly.result, "passed", emberOnly.missing.join("; "));
   assert.deepEqual(emberOnly.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
     ["muse-ember", "meta"], ["sonnet", "anthropic"],
   ]);
   const bothMuse = counted([countRun("r1", [["musewonder-1.0", "SHIP"], ["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(bothMuse.version, 8);
+  assert.equal(bothMuse.version, 9);
   assert.equal(bothMuse.result, "passed", bothMuse.missing.join("; "));
   assert.deepEqual([bothMuse.own, bothMuse.counted], [{ ship: 3, hold: 0 }, { ship: 3, hold: 0 }]);
   assert.deepEqual(bothMuse.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
@@ -2321,7 +2380,7 @@ void test("a stored decline still applies when the derived seat becomes pinned",
 
 void test("historical minimax-m3.1-flash-gw verdicts still count while its setup reports stay opt-in", () => {
   const historical = counted([countRun("r1", [["minimax-m3.1-flash-gw", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(historical.version, 8);
+  assert.equal(historical.version, 9);
   assert.equal(historical.result, "passed", historical.missing.join("; "));
   assert.deepEqual([historical.own, historical.counted], [{ ship: 2, hold: 0 }, { ship: 2, hold: 0 }]);
   assert.deepEqual(historical.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
@@ -4428,7 +4487,7 @@ void test("Grok 5 votes independently of the older Grok reviewer and its HOLD ca
   assert.equal(record({ runId: shipRun, commit: "f".repeat(40),
     seats: [seats[0], seats[2], panelSeat(grok5Review, "VERDICT: SHIP")] }).status, "recorded");
   assert.deepEqual(decide(shipRun).count?.counted, { ship: 3, hold: 0 });
-  assert.equal((call("review_run_read", { repository: "owner/repo", commit }).count as unknown as ReturnType<typeof countReview>).version, 8);
+  assert.equal((call("review_run_read", { repository: "owner/repo", commit }).count as unknown as ReturnType<typeof countReview>).version, 9);
 
   const grokCommit = "e".repeat(40);
   const onlyGrok = { machine: "one", runId: "only-grok" };

@@ -101,10 +101,10 @@
     {
       "id": "reset-trackers",
       "kind": "outside-service",
-      "name": "AI limit reset trackers",
+      "name": "AI limit reset news sources",
       "technology": "HTTPS JSON APIs",
-      "description": "Community news about AI account limit resets.",
-      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. The host matches reports to account drops by provider and time, and keeps poll times and source readings in SQLite.",
+      "description": "Community trackers and public post search for AI account reset news.",
+      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. A configured host also searches for posts from three reset news sources through SocialData. The host matches reports to account drops by provider and time, and keeps poll times and source readings in SQLite.",
       "parent": null,
       "pointers": [
         {
@@ -425,7 +425,7 @@
       "name": "Role move programs",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "launchd or Task Scheduler runs the program under a SQLite lock. Rollback uses a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. The host saves remote attempts and results in program-runs/gateway-step-attempts.json so interrupted steps resume. A fixed-name job restarts services under the install lock and saves its result. An admitted replacement connector confirms success. End and uninstall clear abandoned jobs. Move end removes Docker helpers listed in program-runs/gateway-check-helpers.json.",
+      "details": "launchd or Task Scheduler runs the program under a SQLite lock. Rollback uses a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. The host saves remote attempts and results in program-runs/gateway-step-attempts.json so interrupted steps resume. A fixed-name job restarts services under the install lock; an admitted new connector confirms success. End and uninstall clear abandoned jobs. Move end removes Docker helpers listed in program-runs/gateway-check-helpers.json. Local cleanup then restores the role files.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -692,7 +692,7 @@
       "kind": "part",
       "name": "Reset news",
       "technology": "TypeScript",
-      "description": "Reads trackers hourly and posts reset news.",
+      "description": "Reads trackers for reset news and reports the status of configured SocialData searches.",
       "details": "The sidecar combines public reset reports for installed accounts. It compares weekly Codex and Gemini readings already sent by the connector and tracks Muse catalog presence by machine, including explicit withdrawal. The connector keys Codex and Gemini account IDs with gateway-local secrets. It stores tracker status, samples and reset incidents. One incident keeps the inbox entry, tracker reports and confirmed account changes together across restarts.",
       "parent": "sidecar",
       "pointers": [
@@ -735,7 +735,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "Checks machine, directory and gateway account, refuses Muse bypass and orchestrators where Muse is unreadable, picks a machine if asked, gives a fresh ticket its own worktree, opens a workspace, waits for shell, starts the agent and watches the feed. With the switch on, a start can wait up to 11 seconds and be refused. A failed step closes an empty pane and says why. An agent not ready after 2 minutes (5 if writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane with an undelivered brief notifies its parent.",
+      "details": "Checks machine, folder and account. Refuses Muse bypass and orchestrators where Muse is unreadable. Picks a machine if asked, creates ticket worktrees, waits for the shell, starts agents and watches the feed. Start can wait up to 11 seconds and be refused. Closes empty panes on failure. Asks the operator once after 2 minutes (5 if writing) and withdraws the ask when ready or gone. Notifies the parent of a ready lane with no brief. A harness-switch start shares the source folder and management slot, reads trust and verifies the Cairn ID and empty composer.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -899,7 +899,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds Tracked Work from Linear and GitHub reads and webhooks, moves merged tickets and records PR verification.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR evidence, waits, steps, agents, end reasons, order and commits. Records eligible moves before updating Linear and checks the result. Refreshes on loopback webhooks. Settings manages connections. Directors set projects, orchestrators, boards and workflows. Local review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and director if directed, or the director if the crew is unknown. Notifies orchestrators and marks lane progress.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, end reasons, order and commits. Records eligible moves before updating Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and director if directed, or the director if the crew is unknown. Notifies orchestrators, marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -949,7 +949,7 @@
       "name": "Connector core",
       "technology": "TypeScript",
       "description": "Handles each frame from the sidecar and sends replies and feed records back.",
-      "details": "FleetConnector handles the sidecar's action requests, fence raises and heartbeat acks. It replies and sends feed records on the same link, forwards corpus and lane start requests from local sockets, and redials with a growing delay. Before a permission switch closes a Claude session, it reads that session's model and effort for the restart. While it restarts agents after a herdr restart, it holds a lock file. The local agent identity store records which process occurrence is held back from automatic restart for a harness switch.",
+      "details": "FleetConnector handles the sidecar's action requests, fence raises and heartbeat acks, and reports review seat credentials with heartbeats. It advertises harness end to the host. It replies and sends feed records on one link, forwards corpus and lane start requests from local sockets, and redials with growing delay. Before a permission switch closes a Claude session, it reads its model and effort for the restart. Restarting agents after a herdr restart holds a lock file. The local agent identity store records which process occurrence is held back from automatic restart for a harness switch.",
       "parent": "connector",
       "pointers": [
         {
@@ -1597,7 +1597,7 @@
       "from": "sidecar-spawn",
       "to": "sidecar-uplink",
       "kind": "call",
-      "label": "workspace.create, agent.start",
+      "label": "workspace.create, agent.start, pane.read",
       "pointers": [
         {
           "path": "packages/sidecar/src/spawn/remote-port.ts",
@@ -2606,6 +2606,19 @@
       ]
     },
     {
+      "id": "sidecar-searches-reset-posts",
+      "from": "sidecar-reset-news",
+      "to": "reset-trackers",
+      "kind": "http",
+      "label": "Searches SocialData for reset posts",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/reset-news.ts",
+          "symbol": "private async fetchPosts("
+        }
+      ]
+    },
+    {
       "id": "uplink-reads-usage",
       "from": "connector-uplink",
       "to": "model-gateway",
@@ -2833,7 +2846,7 @@
       "from": "cli",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Reads risk and reviewers, stores review history and setup",
+      "label": "Reads risk and setup, stores review facts and provenance",
       "pointers": [
         {
           "path": "packages/cli/src/review-request.ts",

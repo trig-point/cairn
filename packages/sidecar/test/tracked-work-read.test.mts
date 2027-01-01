@@ -35,17 +35,20 @@ import type { TicketAsk } from "../src/operator-asks.ts";
 import type { NoticeReceipts, NoticeTarget } from "../src/router/report-prompts.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { createRoleGuideNotifier, SenderIdentityStore } from "../src/sender-identity.ts";
-import { BoardPasses } from "../src/tracked-work-board-pass.ts";
+import { BoardPasses, stalledReader } from "../src/tracked-work-board-pass.ts";
 import type { ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
-import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
+import { pullRequestsOf as readyPullRequestsOf, ReadyWaits } from "../src/tracked-work-ready-waits.ts";
+import { ticketPrReads } from "../src/tracked-work-pr-status.ts";
 import { deriveTrackedWork, newestConfirmed } from "../src/tracked-work-state.ts";
 import { allowsRepository, createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, loadItemEvidence, REFUSAL_LOG_LIMIT, REFUSAL_LOG_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { HOST_START_MS } from "../src/tracked-work-status.ts";
+import { PR_STATUS_MAX_AGE_MS } from "../src/tracked-work-limits.ts";
 import { ReadinessStartStore } from "../src/readiness-start-store.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
 import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
+import { at as boardAt, fleetOf, host as boardHost, laneOn, MINUTE as BOARD_MINUTE, PROJECT as BOARD_PROJECT, pull as boardPull, START as BOARD_START } from "./support/tracked-work-board-host.mts";
 
 const policy: ConnectionPolicy = { derive: { refreshIntervalMs: { project: 60_000, membership: 60_000 }, reviewStates: new Map() }, staleAfterMs: 60_000 };
 const operator = { operatorAccess: TEST_OPERATOR_ACCESS };
@@ -130,6 +133,177 @@ const railOf = (reply: Reply) => {
   const decoded = decodeTrackedWorkPage(reply.page);
   return decoded.ok ? decoded.value.rail : assert.fail(decoded.detail);
 };
+
+void test("a summary reports started tickets using the board's current answers", async (context) => {
+  const membersOf = (run: ReturnType<typeof boardHost>, postMerge = false) => {
+    const observation = run.store.readObservation(BOARD_PROJECT, { role: "membership" });
+    if (!("latest" in observation) || observation.confirmed?.snapshot == null) return assert.fail("members not read");
+    return observation.confirmed.snapshot.members.map((entry) => {
+      if (entry.presence !== "present") return entry;
+      const { completion, ...member } = entry;
+      void completion;
+      return postMerge && member.identifier === "TEST-1" ? { ...member, workflowStateName: "Awaiting deploy" } : member;
+    });
+  };
+  const stalePlan = (run: ReturnType<typeof boardHost>) => {
+    run.now += 61 * BOARD_MINUTE;
+    const project = run.store.readObservation(BOARD_PROJECT, { role: "project" });
+    if (!("latest" in project) || project.confirmed?.snapshot == null) return assert.fail("project not read");
+    run.commit(BOARD_PROJECT, { role: "project" }, { snapshot: project.confirmed.snapshot });
+    run.commit(BOARD_PROJECT, { role: "membership" }, { snapshot: { members: membersOf(run) } });
+  };
+  const postMerge = (run: ReturnType<typeof boardHost>) => {
+    run.links("TEST-1", 7);
+    run.status(7, "merged", boardAt(BOARD_START - BOARD_MINUTE));
+    run.now += BOARD_MINUTE;
+    run.poll();
+    run.commit(BOARD_PROJECT, { role: "workflow", repository: KEEL_SOURCE.repository }, { snapshot: { version: 1, postMerge: { onMerge: "Awaiting deploy" } } });
+    run.commit(BOARD_PROJECT, { role: "membership" }, { snapshot: { members: membersOf(run, true) } });
+  };
+  const staleMembership = (run: ReturnType<typeof boardHost>) => {
+    run.now += 61 * BOARD_MINUTE;
+    const project = run.store.readObservation(BOARD_PROJECT, { role: "project" });
+    const scope = { role: "keel", ...KEEL_SOURCE } as const;
+    const plan = run.store.readObservation(BOARD_PROJECT, scope);
+    if (!("latest" in project) || project.confirmed?.snapshot == null || !("latest" in plan) || plan.confirmed?.snapshot == null) return assert.fail("project or plan not read");
+    run.commit(BOARD_PROJECT, { role: "project" }, { snapshot: project.confirmed.snapshot });
+    run.commit(BOARD_PROJECT, scope, { snapshot: plan.confirmed.snapshot });
+  };
+  const setTitles = (run: ReturnType<typeof boardHost>, memberTitle: boolean) => {
+    const scope = { role: "keel", ...KEEL_SOURCE } as const;
+    const observation = run.store.readObservation(BOARD_PROJECT, scope);
+    if (!("latest" in observation) || observation.confirmed?.snapshot === null) return assert.fail("plan not read");
+    run.commit(BOARD_PROJECT, scope, { snapshot: { ...observation.confirmed.snapshot, tasks: observation.confirmed.snapshot.tasks.map((task) => task.ticket === "TEST-1" ? { ...task, title: "Plan title" } : task) } });
+    if (memberTitle) run.commit(BOARD_PROJECT, { role: "membership" }, { snapshot: { members: membersOf(run).map((member) => member.presence === "present" && member.identifier === "TEST-1" ? { ...member, title: "Member title" } : member) } });
+  };
+  const setReadConditions = (run: ReturnType<typeof boardHost>, scenario: string) => {
+    if (scenario === "failed plan") run.fail(BOARD_PROJECT, { role: "keel", ...KEEL_SOURCE });
+    if (scenario === "failed membership") run.fail(BOARD_PROJECT, { role: "membership" });
+    if (scenario === "stale plan") stalePlan(run);
+    if (scenario === "stale membership") staleMembership(run);
+  };
+  const cases = ["open prerequisite", "outside plan", "unread pull requests", "failed pull requests", "failed plan", "stale plan", "failed membership", "stale membership", "lanes not set up", "roster not sent", "host starting", "post-merge", "readers missing", "questions unread", "reader throws", "membership before start", "team keys unread", "plan-only started", "member title", "plan-only title"] as const;
+  const planOnlyCases: ReadonlySet<string> = new Set(["plan-only started", "plan-only title"]);
+  const titleCases: ReadonlyMap<string, boolean> = new Map([["member title", true], ["plan-only title", false]]);
+  const expected = {
+    "open prerequisite": [{ key: "TEST-1", title: "TEST-1" }],
+    "outside plan": [{ key: "TEST-1", title: "TEST-1" }],
+    "unread pull requests": [{ key: "TEST-1", title: "TEST-1", reason: "pull-requests-not-read" }],
+    "failed pull requests": [{ key: "TEST-1", title: "TEST-1", reason: "pull-requests-not-read" }],
+    "failed plan": null,
+    "stale plan": null,
+    "failed membership": null,
+    "stale membership": null,
+    "lanes not set up": null,
+    "roster not sent": null,
+    "host starting": [{ key: "TEST-1", title: "TEST-1", reason: "lanes-not-read" }],
+    "post-merge": [],
+    "readers missing": null,
+    "questions unread": null,
+    "reader throws": null,
+    "membership before start": null,
+    "team keys unread": null,
+    "plan-only started": [{ key: "TEST-1", title: "TEST-1" }],
+    "member title": [{ key: "TEST-1", title: "Member title" }],
+    "plan-only title": [{ key: "TEST-1", title: "Plan title" }],
+  } satisfies Record<(typeof cases)[number], unknown>;
+  for (const scenario of cases) await context.test(scenario, async (inner) => {
+    const planOnly = planOnlyCases.has(scenario);
+    const run = boardHost(inner, planOnly ? { "TEST-2": "unstarted" } : { "TEST-1": "started", "TEST-2": "unstarted" }, scenario === "outside plan" ? [] : ["TEST-1", "TEST-2"]);
+    if (planOnly) run.outside("TEST-1", "started");
+    if (scenario === "membership before start") run.now += 1;
+    if (scenario !== "unread pull requests") run.links("TEST-1");
+    if (scenario === "failed pull requests") {
+      run.links("TEST-1", 7);
+      run.fail(boardPull(7), { role: "pr-status" });
+    }
+    const memberTitle = titleCases.get(scenario);
+    if (memberTitle !== undefined) setTitles(run, memberTitle);
+    if (scenario === "open prerequisite") {
+      const scope = { role: "keel", ...KEEL_SOURCE } as const;
+      const observation = run.store.readObservation(BOARD_PROJECT, scope);
+      if (!("latest" in observation) || observation.confirmed?.snapshot === null) return assert.fail("plan not read");
+      const snapshot = observation.confirmed.snapshot;
+      run.commit(BOARD_PROJECT, scope, { snapshot: { ...snapshot, tasks: snapshot.tasks.map((task) => task.ticket === "TEST-1" ? { ...task, dependsOn: ["1.2"] } : task) } });
+    }
+    setReadConditions(run, scenario);
+    if (scenario === "lanes not set up") run.fleet = fleetOf([], {}, []);
+    if (scenario === "roster not sent") run.fleet = fleetOf([], { node: "roster-not-sent" });
+    if (scenario === "host starting") run.fleet = fleetOf([], { node: "offline" });
+    if (scenario === "post-merge") postMerge(run);
+    const readers = { fleet: () => { if (scenario === "reader throws") throw new Error("read failed"); return run.fleet!; }, sessions: run.sessions, starts: run.pool,
+      questions: () => scenario === "questions unread" ? undefined : [] };
+    const access: TrackedWorkAccess = { store: () => run.store, connections: [{ connectionId: "linear" }], policyFor: () => ({ ...policy, staleAfterMs: 60 * BOARD_MINUTE }),
+      refreshItem: () => {}, refreshInitiative: () => {}, cancelItem: () => {}, readsTeam: () => true };
+    Object.assign(access, { boardTeamsRead: () => scenario !== "team keys unread", boardHasTeam: () => true });
+    const routes = createTrackedWorkDispositions(access, { now: () => run.now, fleet: () => run.fleet!, stalled: scenario === "readers missing" ? undefined : stalledReader(readers, access, scenario === "membership before start" ? run.now : BOARD_START, () => {}) });
+    const sent: Reply[] = [];
+    const itemId = run.store.listItems()[0]!.itemId;
+    const route = routes["tracked-work.summary.get"];
+    if (route.kind !== "handler") return assert.fail("no summary handler");
+    await route.handle({ type: "tracked-work.summary.get", requestId: "summary", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: itemId }) },
+      { ...operator, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    const answer = summaryOf(sent[0]!);
+    if (answer.selection.kind !== "project") return assert.fail(answer.selection.kind);
+    const detail = answer.selection.detail as typeof answer.selection.detail & { stalled?: unknown };
+    assert.deepEqual(detail.stalled, expected[scenario], scenario);
+  });
+  const facts = [
+    { lane: "there", pull: "there", expected: [] }, { lane: "there", pull: "absent", expected: [] }, { lane: "there", pull: "unknown", expected: [] },
+    { lane: "absent", pull: "there", expected: [] }, { lane: "absent", pull: "absent", expected: [{ key: "TEST-1", title: "TEST-1" }] },
+    { lane: "absent", pull: "unknown", expected: [{ key: "TEST-1", title: "TEST-1", reason: "pull-requests-not-read" }] },
+    { lane: "unknown", pull: "there", expected: [] }, { lane: "unknown", pull: "absent", expected: [{ key: "TEST-1", title: "TEST-1", reason: "lanes-not-read" }] },
+    { lane: "unknown", pull: "unknown", expected: [{ key: "TEST-1", title: "TEST-1", reason: "lanes-not-read" }] },
+    { lane: "unseen", pull: "absent", expected: [{ key: "TEST-1", title: "TEST-1", reason: "lane-not-visible" }] },
+    { lane: "absent", pull: "open and unread", expected: [] },
+    { lane: "absent", pull: "open then failed", expected: [] },
+    { lane: "absent", pull: "open too old", expected: [{ key: "TEST-1", title: "TEST-1", reason: "pull-requests-not-read" }] },
+    { lane: "absent", pull: "open before work and unread", expected: [{ key: "TEST-1", title: "TEST-1", reason: "pull-requests-not-read" }] },
+    { lane: "there", pull: "merged", expected: [] },
+    { lane: "absent", pull: "merged and open", expected: [] },
+    { lane: "absent", pull: "merged", expected: [{ key: "TEST-1", title: "TEST-1", reason: "tickets-not-read" }] },
+    { lane: "absent", pull: "closed", expected: [{ key: "TEST-1", title: "TEST-1" }] },
+    { lane: "unconfirmed", pull: "absent", expected: [{ key: "TEST-1", title: "TEST-1", reason: "start-not-confirmed" }] },
+  ] as const;
+  for (const fact of facts) await context.test(`lane ${fact.lane}, pull request ${fact.pull}`, async (inner) => {
+    const run = boardHost(inner, { "TEST-1": "started" }, ["TEST-1"]);
+    if (fact.lane === "there") run.fleet = fleetOf([laneOn("box", "TEST-1")]);
+    if (fact.lane === "unknown") run.fleet = fleetOf([], { node: "offline" });
+    if (fact.lane === "unseen") { run.see(fleetOf([laneOn("lost", "TEST-1")], {}, ["box", "lost"])); run.fleet = fleetOf([], { lost: "offline" }); }
+    if (fact.lane === "unconfirmed") run.loseStart("box", "TEST-1");
+    if (fact.pull === "there" || fact.pull === "closed") { run.links("TEST-1", 7); run.status(7, fact.pull === "closed" ? "closed" : "open"); }
+    if (fact.pull === "open and unread") {
+      run.links("TEST-1", 7, 8); run.status(7); run.status(8, "closed"); run.fail(boardPull(8), { role: "pr-status" });
+      const reads = ticketPrReads(run.store, { connectionId: "linear", externalId: "id-TEST-1" }, (ref) => run.store.readObservation(ref, { role: "pr-status" }));
+      assert.equal(readyPullRequestsOf(reads, run.now).cover?.kind, "pull-request");
+    }
+    if (fact.pull === "open then failed") { run.links("TEST-1", 7); run.status(7); run.fail(boardPull(7), { role: "pr-status" }); }
+    if (fact.pull === "merged" || fact.pull === "merged and open") {
+      run.links("TEST-1", 7, ...fact.pull === "merged and open" ? [8] : []);
+      run.status(7, "merged", boardAt(run.now));
+      if (fact.pull === "merged and open") run.status(8);
+    }
+    if (fact.pull === "open too old") {
+      run.status(7); run.now += PR_STATUS_MAX_AGE_MS + 1; run.poll(); run.links("TEST-1", 7);
+    }
+    if (fact.pull === "open before work and unread") {
+      run.status(7); run.now += BOARD_MINUTE; run.see(fleetOf([laneOn("box", "TEST-1", "waiting", "lane", boardAt(run.now))]));
+      run.see(fleetOf()); run.now += 2 * BOARD_MINUTE; run.poll(); run.links("TEST-1", 7, 8); run.status(8, "closed"); run.fail(boardPull(8), { role: "pr-status" });
+    }
+    if (fact.pull === "absent") run.links("TEST-1");
+    const access: TrackedWorkAccess = { store: () => run.store, connections: [{ connectionId: "linear" }], policyFor: () => policy,
+      refreshItem: () => {}, refreshInitiative: () => {}, cancelItem: () => {}, readsTeam: () => true, boardTeamsRead: () => true, boardHasTeam: () => true };
+    const readers = { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => [] };
+    const route = createTrackedWorkDispositions(access, { now: () => run.now, fleet: () => run.fleet!, stalled: stalledReader(readers, access, run.now, () => {}) })["tracked-work.summary.get"];
+    if (route.kind !== "handler") return assert.fail("no summary handler");
+    const sent: Reply[] = [];
+    await route.handle({ type: "tracked-work.summary.get", requestId: "summary", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: run.store.listItems()[0]!.itemId }) },
+      { ...operator, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    const answer = summaryOf(sent[0]!);
+    if (answer.selection.kind !== "project") return assert.fail(answer.selection.kind);
+    assert.deepEqual(answer.selection.detail.stalled, fact.expected);
+  });
+});
 
 void test("CAI-5279: register, read back and register again with changed words: one item, unchanged, refreshed once", (t) => {
   const { register, read, refreshed, store } = harness(t);

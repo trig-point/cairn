@@ -2931,13 +2931,18 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
   });
   let failHealth = false;
   const unreadDisk = { nodeId: "test-member", name: "desk", use: "state", ageMs: 0, expiresInMs: 0 } as const;
+  const knownSeats = [
+    ["codex-gpt-6.2-sol", "codex-chatgpt-file"], ["sonnet", "claude-first-party"],
+    ["conventions", "claude-first-party"], ["musewonder-1.0", "unknown"],
+  ] as const;
+  const reviewStatus = { platform: "process-containment-unavailable", login: "unknown", version: "unknown", policy: "unknown" } as const;
   const router = new MessageRouter({ dispositions: controller.createDispositionTable(), nodeIdDefault: "test-host",
     readFleetHealth: () => failHealth ? Promise.reject(new Error("private diagnostic")) : readFleetHealth(),
     readGatewayKeyFailures: () => [{ nodeId: "test-host", balancer: "codex", reason: "key-left", removedNodeIds: ["test-member"], withoutKeyNodeIds: [] }],
     readDisks: () => [unreadDisk],
     readReviewCredentials: () => fleetReviewCredentials(["test-member"], () => ({
-      receivedAt: 100, readings: [{ seat: "sonnet", platform: "process-containment-unavailable",
-        login: "unknown", version: "unknown", policy: "unknown", ageMs: 0 }],
+      receivedAt: 100, readings: [...knownSeats.map(([seat]) => ({ seat, ...reviewStatus, ageMs: 0 })),
+        { seat: "review.codex.high.gpt-6.2-sol", ...reviewStatus, ageMs: 0 }],
     }), 110),
     readLaneCredentials: () => fleetLaneCredentials(["test-member"], () => ({
       receivedAt: 100, readings: { codex: { setup: "present", qualification: "allowed", authMode: "own-login", cliVersion: "1.2.3",
@@ -2967,9 +2972,9 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
     assert.equal(reply.requestId, "health-request");
     assert.deepEqual(reply.disks, [unreadDisk]);
     assert.deepEqual(reply.gatewayKeyFailures, [{ nodeId: "test-host", balancer: "codex", reason: "key-left", removedNodeIds: ["test-member"], withoutKeyNodeIds: [] }]);
-    assert.deepEqual(reply.reviewCredentials, [{ nodeId: "test-member", seat: "sonnet",
-      platform: "process-containment-unavailable", login: "unknown", version: "unknown", policy: "unknown",
-      ageMs: 10, expiresInMs: 89_990, providerAcceptance: "unverified", requiredAuthMode: "claude-first-party" }]);
+    assert.deepEqual(reply.reviewCredentials, knownSeats.map(([seat, requiredAuthMode]) => ({
+      nodeId: "test-member", seat, ...reviewStatus, ageMs: 10, expiresInMs: 89_990, providerAcceptance: "unverified", requiredAuthMode,
+    })));
     assert.deepEqual(reply.laneCredentials, [{ nodeId: "test-member", agent: "codex",
       setup: "present", qualification: "allowed", authMode: "own-login", cliVersion: "1.2.3",
       ageMs: 10, expiresInMs: 74_990, providerAcceptance: "unverified",

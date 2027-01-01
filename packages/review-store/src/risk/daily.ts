@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
+import { GEMINI_HELIUM_MODEL, reviewConventionsIdentity } from "@cairn/contract";
 import { readChangeRounds, type ReportRound } from "../report-rounds.ts";
 import type { Window } from "../report-window.ts";
 import { canonicalReviewSeatId } from "../round/payload.ts";
@@ -73,7 +73,7 @@ function readPayloads(database: DatabaseSync, keys: readonly string[]): Map<stri
   return new Map(rows.map((row) => [row.round_key, row]));
 }
 
-const isFast = (judged: Round, id: string) => (judged.fastSeatIds ?? RISK_RULES.quickSeats)
+const isFast = (judged: Round, id: string) => id === reviewConventionsIdentity.id || (judged.fastSeatIds ?? RISK_RULES.quickSeats)
   .some((candidate) => candidate === id || (judged.fastSeatIds !== undefined && sameReviewer(candidate, id)));
 export const ranFull = (judged: Round) => judged.reviewed.some((id) => !isFast(judged, id));
 /** Named by no quick seat, in a round that had other seats. */

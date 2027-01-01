@@ -214,11 +214,13 @@ export function fleetReviewCredentials(
       seat, platform: "unknown", policy: "unknown", version: "unknown", login: "unknown", ageMs: 0,
     } as const));
     for (const reading of readings) {
+      const seat = REVIEW_CREDENTIAL_SEATS.find(id => id === reading.seat);
+      if (seat === undefined) continue;
       const ageMs = boundedAge(now - (evidence?.receivedAt ?? now) + reading.ageMs);
       const expiresInMs = Math.max(0, REVIEW_CREDENTIAL_TTL_MS - ageMs);
-      const requiredAuthMode = reading.seat === "codex-gpt-6.2-sol" ? "codex-chatgpt-file"
-        : reading.seat === "musewonder-1.0" ? "unknown" : "claude-first-party";
-      rows.push({ ...reading, nodeId, ageMs, expiresInMs, providerAcceptance: "unverified", requiredAuthMode,
+      const requiredAuthMode = seat === "codex-gpt-6.2-sol" ? "codex-chatgpt-file"
+        : seat === "musewonder-1.0" ? "unknown" : "claude-first-party";
+      rows.push({ ...reading, seat, nodeId, ageMs, expiresInMs, providerAcceptance: "unverified", requiredAuthMode,
         login: expiresInMs === 0 && reading.login !== "unknown" ? "stale" : reading.login });
     }
   }
