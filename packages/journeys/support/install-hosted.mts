@@ -253,7 +253,6 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE" }
   Copy-Item -LiteralPath __BUNDLE__ -Destination (Join-Path $root 'bundle') -Recurse
   Copy-Item -LiteralPath __NODEDIR__ -Destination (Join-Path $root 'node') -Recurse
-  [IO.File]::WriteAllText((Join-Path $root 'answers.json'), __ANSWERS__)
   Mark 1 'user created, bundle and Node copied'
   $worker = @'
 $ErrorActionPreference = 'Continue'
@@ -271,10 +270,14 @@ Mark 1 'installing Codex CLI prerequisite without signing in'
 $code = $LASTEXITCODE
 Mark 1 "Codex CLI install exit=$code"
 if ($code -ne 0) { [IO.File]::WriteAllText((Join-Path $root 'exit.txt'), [string]$code); exit $code }
+$answersPath = Join-Path $env:USERPROFILE 'cairn-hosted-answers.json'
+[IO.File]::WriteAllText($answersPath, __ANSWERS__)
+& icacls.exe $answersPath /inheritance:r /grant:r "$($env:USERNAME):(F)" *>> $log
+if ($LASTEXITCODE -ne 0) { Mark 3 "answers ACL exit=$LASTEXITCODE"; [IO.File]::WriteAllText((Join-Path $root 'exit.txt'), [string]$LASTEXITCODE); exit $LASTEXITCODE }
 Mark 2 'running install.cmd'
 Mark 3 'installer includes setup using local host answers, no model or GitHub sign-in'
 Set-Location (Join-Path $root 'bundle')
-& cmd.exe /d /c install.cmd --ref __BUILD__ --downloads __DOWNLOADS__ --answers (Join-Path $root 'answers.json') *>> $log
+& cmd.exe /d /c install.cmd --ref __BUILD__ --downloads __DOWNLOADS__ --answers $answersPath *>> $log
 $code = $LASTEXITCODE
 Mark 2 "installer exit=$code"
 Mark 3 "installer and setup exit=$code"
@@ -312,6 +315,7 @@ exit $code
   $port = $config.sidecar.port
   $response = Invoke-RestMethod -Uri "http://127.0.0.1:$port__HEALTH__" -TimeoutSec 10
   Write-Output ("Health: " + ($response | ConvertTo-Json -Compress))
+  if ($response.ready -ne $true -or $response.build -ne __BUILD_QUOTED__) { throw "Health did not report the selected build ready" }
   $connection = Get-NetTCPConnection -LocalPort $port -State Listen
   foreach ($item in $connection) { Get-CimInstance Win32_Process -Filter "ProcessId=$($item.OwningProcess)" | Select-Object ProcessId,ParentProcessId,Name | Format-List | Out-String | Write-Output }
   Mark 4 'service process rights not shown'
@@ -323,7 +327,7 @@ exit $code
 }
 `.replace("__BUNDLE__", quote(bundle(context))).replace("__NODEDIR__", quote(dirname(process.execPath)))
     .replace("__ANSWERS__", quote(JSON.stringify(answers))).replace("__BUILD__", context.selected.build)
-    .replace("__CODEX__", quote(managedCodexInstall().at(-1)!)).replace("__DOWNLOADS__", quote(context.selected.downloads)).replace("__HEALTH__", SIDECAR_HEALTHZ_PATH);
+    .replace("__BUILD_QUOTED__", quote(context.selected.build)).replace("__CODEX__", quote(managedCodexInstall().at(-1)!)).replace("__DOWNLOADS__", quote(context.selected.downloads)).replace("__HEALTH__", SIDECAR_HEALTHZ_PATH);
   const result = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { signal: context.signal });
   console.log(result.output);
   if (result.code !== 0) throw new Error(`User probe exited ${result.code}`);
