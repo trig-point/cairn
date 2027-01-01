@@ -1260,6 +1260,7 @@ void test("CAI-7389: the page and a board pass each read a connection's outside 
 void test("a damaged observation only fails a summary that asks for it", (context) => {
   context.after(() => database.close());
   const { register, call, store, diagnostics, path } = harness(context, { platform: SEEDED.platform });
+  // An external write can change a row without advancing its sequence.
   const database = new DatabaseSync(path);
   const track = (externalId: string) => {
     const reply = register(registration({ projectRef: { connectionId: "linear", externalId } }));
