@@ -41,6 +41,7 @@ import {
   LEASE_RENEW_CAPABILITY,
   LOCAL_SIGN_IN_HEADER,
   LINEAR_TEAM_KEYS_PATH,
+  LINEAR_WEB_ORIGIN,
   linearTeamKeysResponseSchema,
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
@@ -2154,7 +2155,7 @@ void test("the composed summary uses the board reader for a selected project", a
         const project = store.beginRefresh(projectRef, { role: "project" }, now);
         if (project.kind !== "begun") return assert.fail(project.kind);
         assert.equal(store.commitRefresh(project.ticket, { outcome: "read", readAt: now, sourceChangedAt: null,
-          snapshot: { name: "Project", url: "https://linear.app/work/project/project", keelSource: null } }).kind, "accepted");
+          snapshot: { name: "Project", url: `${LINEAR_WEB_ORIGIN}/work/project/project`, keelSource: null } }).kind, "accepted");
         const members = store.beginRefresh(projectRef, { role: "membership" }, now);
         if (members.kind !== "begun") return assert.fail(members.kind);
         assert.equal(store.commitRefresh(members.ticket, { outcome: "read", readAt: now, sourceChangedAt: null, snapshot: { members: [] } }).kind, "accepted");
