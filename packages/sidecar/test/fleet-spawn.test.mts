@@ -135,10 +135,10 @@ void test("a waiting harness start shares one management slot and recovers a los
         ...("permissionUnknown" in row ? {} : { live_permission_mode: "default" }),
         ...("noRepository" in row ? {} : { github_repo: "example/worktree" }) }, source.occurrenceId);
       harness.records.retain(listedSource);
-      const directoryResolver: SpawnDirectoryResolver = { resolve: async (_node, absolutePath) => {
+      const directoryResolver: SpawnDirectoryResolver = { resolve: (_node, absolutePath) => {
         if ("concurrent" in row) pool.beginLaunch(target, { agentName: "other-attempt", harness: "codex" }, { id: replacementId, source });
         if ("changedBeforeCreate" in row) harness.records.emit({ ...listedSource, record: { ...listedSource.record, cwd: "/changed-folder" } });
-        return { absolutePath };
+        return Promise.resolve({ absolutePath });
       } };
       const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true },
         port: harness.port, reservations: pool, directoryResolver,

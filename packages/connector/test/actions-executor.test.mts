@@ -1015,9 +1015,9 @@ void test("waiting start checks workspace trust, limits permissions and clears t
   const client = new FakeDaemonClient();
   const folder = join(tmpdir(), "worktree");
   const reads: unknown[] = [];
-  const world = actionWorld(client, { workspaceTrust: { seedTrust: async request => {
+  const world = actionWorld(client, { workspaceTrust: { seedTrust: request => {
     reads.push(request);
-    return "seeded";
+    return Promise.resolve("seeded");
   } } });
   const request = actionRequest("agent.start", { paneId: "pane-a", name: "switch-new", kind: "codex",
     args: [], workingDirectory: folder, waitingStart: { terminalId: "terminal-a" } }, "waiting-guards");
