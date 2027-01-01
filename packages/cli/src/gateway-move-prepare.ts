@@ -89,6 +89,7 @@ const probeReasons = new Map([
   ["image-unread", "The Docker helper image could not be inspected."],
   ["image-pull", "The Docker helper image could not be pulled."],
   ["image-unknown", "The source runs a gateway image that Cairn does not know."],
+  ["custom-image", "The source runs a custom image that cannot move yet. Use an approved image before retrying."],
   ["setting-cannot-move", "A source container has settings that cannot move. Check the source container configuration."],
   ["nothing-set-up", "No gateway is set up on the source."],
   ["gateway-down", "Start the source gateways before retrying."],

@@ -1,4 +1,5 @@
 type Billing = "paid" | "gateway budget" | "subscription" | "not recorded";
+export const unrecordedTokenModel = "not recorded";
 
 /** One seat's or judge's part of a round; `tokens` is null when the store does not know them. */
 export type TokenRun = Readonly<{
@@ -20,7 +21,7 @@ const count = (value: unknown): value is number => Number.isSafeInteger(value) &
 export function seatRun(seat: string, outcome: Record<string, unknown> | undefined): TokenRun {
   const usage = (outcome?.usage ?? {}) as Record<string, unknown>;
   const { inputTokens: input, cachedInputTokens: cached, outputTokens: output, pool } = usage;
-  const model = typeof outcome?.observedModel === "string" ? outcome.observedModel : "not recorded";
+  const model = typeof outcome?.observedModel === "string" ? outcome.observedModel : unrecordedTokenModel;
   const billing = pools.get(pool) ?? "not recorded";
   // An API seat whose provider reported nothing is stored as zeros.
   if (!count(input) || !count(cached) || !count(output) || input + output === 0) {
@@ -97,7 +98,7 @@ export function tokenReport(rounds: readonly TokenRound[]) {
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([, own]) => {
       const { seatId, seat, model } = own[0] as TokenRun;
-      const unnamed = model === "not recorded" ? [] : runs.filter((run) => run.seatId === seatId && run.model === "not recorded");
+      const unnamed = model === unrecordedTokenModel ? [] : runs.filter((run) => run.seatId === seatId && run.model === unrecordedTokenModel);
       return { seat, model, sums: sums(own, unnamed) };
     });
   const unknownSeats = [...Map.groupBy(runs, (run) => run.seat)]

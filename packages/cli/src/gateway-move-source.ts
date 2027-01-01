@@ -6,6 +6,7 @@ import { helperOutput } from "./gateway-move-volume.ts";
 import { GatewayDockerUnreachable, failedStep, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { buildPlan, type ContainerPlan } from "./model-gateway-install.ts";
 import { gatewayName, resolveInstalledGemini, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
+import type { HeldGateway } from "./model-gateway-move-stop.ts";
 import type { ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 
 import { PrivateEnvironment, type GatewayMoveContainer, type GatewayMoveSource } from "./gateway-move-source-types.ts";
@@ -119,7 +120,7 @@ async function readGateways(inputs: ReadOldGatewayInputs, containers: GatewayMov
 }
 
 type Inspected = Readonly<{
-  Id: string; Image: string;
+  Id: string; Image: string; Name: string;
   State: Readonly<{ Running: boolean; Restarting: boolean; Paused: boolean; Health?: Readonly<{ Status: string }> }>;
   NetworkSettings: Readonly<{ Networks: Readonly<Record<string, unknown>> | null }>;
   Config: Readonly<Record<string, unknown>> & Readonly<{ Image: string; Env: readonly string[] | null; Cmd: readonly string[] | null; Entrypoint: readonly string[] | null; Hostname: string; StopTimeout?: number }>;
@@ -133,41 +134,76 @@ type InspectedImage = Readonly<{ Size: number; Architecture: string; RepoDigests
   Config: Readonly<Record<string, unknown>> & Readonly<{ Env?: readonly string[] | null; Cmd?: readonly string[] | null; Entrypoint?: readonly string[] | null }> }>;
 
 async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, kind: ModelBalancerId, logDriver: string, helpers: CheckHelpers): Promise<GatewayMoveContainer | GatewayMoveRefusal> {
+  const launch = await readLaunch(inputs, plan, kind, logDriver);
+  if ("code" in launch) return launch;
+  if ("stream" in launch.transfer) return refusal("custom-image", `${plan.name} runs a custom image that cannot move yet.`, { container: plan.name });
+  const { adapter, signal } = inputs;
+  const measured = await helperOutput(adapter, ["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "du",
+    "--volume", `${plan.volume}:/measure:ro`, launch.imageId, "-sk", "/measure"], `Docker could not measure volume ${plan.volume}.`, signal ?? new AbortController().signal, [], helpers);
+  return { ...launch, volumeBytes: Number.parseInt(measured, 10) * 1024 };
+}
+
+type LaunchInputs = Pick<ReadOldGatewayInputs, "adapter" | "gateway" | "codexGatewayImage" | "signal">;
+type GatewayLaunch = Omit<GatewayMoveContainer, "volumeBytes">;
+
+/** The saved hold identifies the source even after Docker has renamed its containers. */
+export async function readHeldGatewayLaunch(inputs: LaunchInputs & Pick<ReadOldGatewayInputs, "stateDirectory">,
+  held: readonly HeldGateway[]): Promise<readonly GatewayLaunch[]> {
+  const logDriver = await dockerText(inputs.adapter, ["info", "--format", "{{.LoggingDriver}}"], "read the engine's log driver", inputs.signal);
+  const kinds = setUpBalancers(inputs.gateway, undefined, inputs.stateDirectory);
+  const plan = buildPlan(inputs.stateDirectory, undefined, kinds);
+  if (plan === undefined || kinds.length === 0) throw new Error("The saved stop has no valid gateway plan.");
+  const launches: GatewayLaunch[] = [];
+  for (const kind of kinds) {
+    const [entry, ...duplicates] = held.filter(item => item.server?.kind === kind);
+    if (entry === undefined || duplicates.length > 0) throw new Error(`The saved stop does not identify ${gatewayName(kind)}.`);
+    const launch = await readLaunch(inputs, { ...plannedContainer(plan, kind), name: entry.name, volume: entry.volume }, kind, logDriver, entry);
+    if ("code" in launch) throw new Error(launch.message);
+    launches.push(launch);
+  }
+  return launches;
+}
+
+async function readLaunch(inputs: LaunchInputs, plan: ContainerPlan, kind: ModelBalancerId, logDriver: string,
+  held?: HeldGateway): Promise<GatewayLaunch | GatewayMoveRefusal> {
   const { adapter, gateway } = inputs;
   const name = plan.name;
   const { signal } = inputs;
-  const found = await adapter.run(["container", "inspect", "--format", "{{json .}}", name], "capture", signal);
+  const found = await adapter.run(["container", "inspect", "--format", "{{json .}}", held?.id ?? name], "capture", signal);
   signal?.throwIfAborted();
   if (found.exitCode !== 0) return refusal("gateway-down", `${gatewayName(kind)} has no container ${name}.`, { gateway: kind, container: name });
   const container = dockerInspection<Inspected>(found.stdout, name);
   const { Running, Restarting, Paused, Health } = container.State;
-  if (!Running || Restarting || Paused || Health?.Status === "unhealthy") return refusal("gateway-down", `${gatewayName(kind)} is not running well. Start it first.`, { gateway: kind, container: name });
+  if (held !== undefined ? container.Id !== held.id || Running || Restarting || Paused :
+    !Running || Restarting || Paused || Health?.Status === "unhealthy") {
+    return refusal("gateway-down", held === undefined ? `${gatewayName(kind)} is not running well. Start it first.` : `${name} is not the saved stopped gateway.`,
+      { gateway: kind, container: name });
+  }
   const image = dockerInspection<InspectedImage>(await dockerText(adapter, ["image", "inspect", "--format", "{{json .}}", container.Image], `read ${name}'s image`, signal), `${name}'s image`);
   const reference = container.Config.Image;
   const pin = findGatewayPin(kind, reference);
-  const named = kind === "codex" && inputs.codexGatewayImage === container.Image;
-  if (!named && (pin === undefined || !(image.RepoDigests ?? []).includes(pin.repoDigest))) {
+  const digest = image.RepoDigests?.find(candidate => candidate === pin?.repoDigest);
+  const named = digest === undefined && kind === "codex" && inputs.codexGatewayImage === container.Image;
+  if (!named && digest === undefined) {
     return refusal("image-unknown", `${name} runs an image that Cairn does not know.`, { gateway: kind, container: name });
   }
-  if (kind === "gemini" && await resolveInstalledGemini(gateway, adapter, signal ?? new AbortController().signal, name) === undefined) {
+  const resource = gateway.resources.find((entry) => entry.kind === "container" && entry.name === name);
+  if (kind === "gemini" && !await isInstalledGemini(inputs, name, container.Name, held)) {
     return refusal("gemini-identity", `${name} is not the Gemini container Cairn installed.`, { gateway: kind, container: name });
   }
-  const cannot = settingsThatStay(container, image, kind, plan, logDriver);
+  const cannot = settingsThatStay(container, image, kind, plan, logDriver, held?.restart);
   const volume = await dockerText(adapter, ["volume", "inspect", "--format", "{{.Driver}} {{len .Options}}", plan.volume], `read volume ${plan.volume}`, signal);
   if (volume !== "local 0") cannot.push("volume driver");
   if (cannot.length > 0) return refusal("setting-cannot-move", `${name} has settings that cannot move: ${cannot.join(", ")}.`, { gateway: kind, container: name, settings: cannot });
-  const measured = await helperOutput(adapter, ["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "du",
-    "--volume", `${plan.volume}:/measure:ro`, container.Image, "-sk", "/measure"], `Docker could not measure volume ${plan.volume}.`, signal ?? new AbortController().signal, [], helpers);
   const imageEnvironment = new Set(image.Config.Env ?? []);
   const environment = (container.Config.Env ?? []).filter((entry) => !imageEnvironment.has(entry))
     .map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)] as const);
-  const resource = gateway.resources.find((entry) => entry.kind === "container" && entry.name === name);
   const { Cmd: command, Entrypoint: entrypoint, StopTimeout: stopTimeout } = container.Config;
   const ownEntrypoint = entrypoint !== null && !same(entrypoint, image.Config.Entrypoint);
   return {
     kind, plan, id: container.Id, image: named ? container.Image : reference, imageId: container.Image, architecture: image.Architecture,
-    transfer: named ? { stream: true } : { pull: pin!.repoDigest },
-    imageBytes: image.Size, volumeBytes: Number.parseInt(measured, 10) * 1024,
+    transfer: named ? { stream: true } : { pull: digest! },
+    imageBytes: image.Size,
     environment: new PrivateEnvironment(new Map(environment)),
     // Docker drops the image's command beside another entrypoint, so the command goes along then.
     ...(command === null || !ownEntrypoint && same(command, image.Config.Cmd) ? {} : { command }),
@@ -175,9 +211,18 @@ async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, 
     ...(stopTimeout === undefined ? {} : { stopTimeout }),
     ports: Object.entries(container.HostConfig.PortBindings ?? {}).flatMap(([port, bindings]) =>
       (bindings ?? []).map((binding) => ({ hostPort: Number(binding.HostPort), containerPort: Number.parseInt(port, 10) }))),
-    restartPolicy: container.HostConfig.RestartPolicy.Name,
+    restartPolicy: held?.restart ?? container.HostConfig.RestartPolicy.Name,
     createdByCairn: resource?.kind === "container" && resource.created && resource.containerId === container.Id,
   };
+}
+
+async function isInstalledGemini({ gateway, adapter, signal }: LaunchInputs, name: string, dockerName: string, held?: HeldGateway): Promise<boolean> {
+  const active = signal ?? new AbortController().signal;
+  if (held === undefined) return await resolveInstalledGemini(gateway, adapter, active, name) !== undefined;
+  const resource = gateway.resources.find(entry => entry.kind === "container" && entry.name === name);
+  if (resource?.kind !== "container" || resource.containerId !== held.id) return false;
+  const renamed = dockerName.slice(1);
+  return await resolveInstalledGemini({ resources: [{ ...resource, name: renamed }] }, adapter, active, renamed) !== undefined;
 }
 
 function dockerInspection<Value>(text: string, name: string): Value {
@@ -204,7 +249,7 @@ function loopbackOnly(portBindings: Inspected["HostConfig"]["PortBindings"], pla
 }
 
 /** The names of the settings of an old container that the new one would not get. */
-function settingsThatStay(container: Inspected, image: InspectedImage, kind: ModelBalancerId, plan: ContainerPlan, logDriver: string): string[] {
+function settingsThatStay(container: Inspected, image: InspectedImage, kind: ModelBalancerId, plan: ContainerPlan, logDriver: string, heldRestart?: string): string[] {
   const { HostConfig: host, Config: config, Mounts: mounts } = container;
   const found: string[] = GATEWAY_UNSET_SETTINGS.filter((name) => !unset(host[name]));
   const gemini = kind === "gemini";
@@ -222,7 +267,7 @@ function settingsThatStay(container: Inspected, image: InspectedImage, kind: Mod
     Entrypoint: !same(config.Entrypoint, image.Config.Entrypoint) && (config.Entrypoint?.length ?? 0) !== 1,
     Env: (config.Env ?? []).some((entry) => !entry.includes("=") && !imageEnvironment.has(entry)),
     IpcMode: !unset(host["IpcMode"]) && host["IpcMode"] !== "private" && host["IpcMode"] !== "shareable",
-    RestartPolicy: (host.RestartPolicy.MaximumRetryCount ?? 0) > 0,
+    RestartPolicy: heldRestart === undefined ? (host.RestartPolicy.MaximumRetryCount ?? 0) > 0 : heldRestart.includes(":"),
   }).filter(([, stays]) => stays).map(([name]) => name));
   if (!onlyVolume(mounts, plan)) found.push("Mounts");
   if (Object.keys(container.NetworkSettings.Networks ?? {}).some((network) => network !== "bridge")) found.push("Networks");

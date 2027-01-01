@@ -123,9 +123,9 @@ function LaneGroupBox({ group, namedOrchestrator, onOpenTask, lanesSetUp }: { re
   const count = group.rows.length;
   const otherCrew = namedOrchestrator !== undefined && group.orchestrator !== undefined && group.orchestrator.name !== namedOrchestrator ? group.orchestrator.name : null;
   return (
-    <GroupBox className="tracked-issues__lane" label={lane?.lane.name ?? (lanesSetUp ? "No lane" : "Tickets")}>
+    <GroupBox className="tracked-issues__lane" label={lane?.lane.name ?? group.postMergeStatus ?? (lanesSetUp ? "No lane" : "Tickets")}>
       <div className="tracked-issues__lane-head">
-        {lane === null ? lanesSetUp && <span>No lane</span> : <LaneName view={lane} />}
+        {lane === null ? (group.postMergeStatus !== undefined ? <span>{group.postMergeStatus}</span> : lanesSetUp && <span>No lane</span>) : <LaneName view={lane} />}
         {lane !== null && <span className="tracked-issues__muted">{lane.lane.node}</span>}
         {otherCrew !== null && <span className="tracked-issues__muted" data-other-crew="">Orchestrator: {otherCrew}</span>}
         <span className="tracked-issues__muted">{count} {count === 1 ? "ticket" : "tickets"}</span>
@@ -151,7 +151,7 @@ function IssuesByLane({ detail, fleetAgents, onOpenTask, lanesSetUp, namedOrches
       </h3>
       {total === 0 && detail.members !== null && !hasOtherOpen(detail) && <p className="tracked-issues__muted">No open tickets</p>}
       {groups.map((group) => (
-        <LaneGroupBox key={group.lane === null ? "unclaimed" : `${group.lane.lane.node}/${group.lane.lane.agentId}`} group={group} namedOrchestrator={namedOrchestrator} onOpenTask={onOpenTask} lanesSetUp={lanesSetUp} />
+        <LaneGroupBox key={group.lane === null ? `unclaimed/${group.postMergeStatus ?? ""}` : `${group.lane.lane.node}/${group.lane.lane.agentId}`} group={group} namedOrchestrator={namedOrchestrator} onOpenTask={onOpenTask} lanesSetUp={lanesSetUp} />
       ))}
     </section>
   );

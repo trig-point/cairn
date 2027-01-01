@@ -1,47 +1,54 @@
 /** Packs a stopped gateway into one stream. The old machine's data is only read. */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import type { CairnConfigInput, ModelBalancerId } from "@cairn/contract/config";
 import { museLimitsFileSchema } from "@cairn/contract/fleet";
+import { gatewayPackedManifestSchema } from "@cairn/contract/gateway-move-state";
 import { gatewayMoveSourceFiles, museLimitsPath, type GatewayMoveFileName, type GatewayMoveValues } from "./gateway-move-items.ts";
 import type { GatewayMoveContainer } from "./gateway-move-source-types.ts";
 import { dataFrames, FRAME, frame, jsonFrame, PackProblem } from "./gateway-move-stream.ts";
-import { checkGatewayCertificate, checkStores, helperArguments, helperOutput, listVolume, readCodexStore, type CodexStore } from "./gateway-move-volume.ts";
+import { checkGatewayCertificate, checkStores, helperArguments, helperOutput, listVolume, namedHelperArguments, readCodexStore, type CodexStore, type HelperJournal } from "./gateway-move-volume.ts";
 import { readStillStopped, type HeldGateway } from "./model-gateway-move-stop.ts";
 import type { StopRun } from "./model-gateway-stop.ts";
+import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 type PackedVolume = Readonly<{ name: string; kind: ModelBalancerId }>;
 type PackedFile = Readonly<{ name: GatewayMoveFileName; sha256: string }>;
-export type PackedManifest = Readonly<{
+type PackedManifest = Readonly<{
   volumes: readonly PackedVolume[];
   files: readonly PackedFile[];
   values: GatewayMoveValues;
   codex?: CodexStore;
+  launch?: NonNullable<ReturnType<typeof gatewayPackedManifestSchema.parse>["launch"]>;
 }>;
 
 export type PackGatewayInputs = Readonly<{
   run: StopRun;
   /** The clean list the stop returned. */
   held: readonly HeldGateway[];
-  containers: readonly GatewayMoveContainer[];
+  containers: readonly Omit<GatewayMoveContainer, "volumeBytes">[];
   stateDirectory: string;
   connectorStateRoot: string;
   connector: CairnConfigInput["connector"];
   claudeCaPath: string;
   signal: AbortSignal;
   progress?: (step: string) => void;
+  volumeAdapter?: ModelGatewayDockerAdapter;
+  journal?: (sourceId: string) => HelperJournal;
+  confirmOpen?: () => Promise<unknown>;
+  includeLaunch?: true;
 }>;
 
 export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 
-async function needStopped({ run, held, containers, signal }: PackGatewayInputs): Promise<void> {
+export async function confirmGatewayPackStop({ run, held, signal }: Pick<PackGatewayInputs, "run" | "held" | "signal">): Promise<void> {
+  signal.throwIfAborted();
   const { gone } = await readStillStopped(run, held, "Nothing was packed.");
   if (gone.length > 0) throw new PackProblem(`${gone.join(", ")} is gone. Nothing was packed.`);
-  for (const { plan } of containers) {
-    if (!held.some((entry) => entry.volume === plan.volume)) throw new PackProblem(`${plan.name} was not stopped. Nothing was packed.`);
-    const running = await helperOutput(run.adapter, ["container", "ls", "--quiet", "--filter", `volume=${plan.volume}`, "--filter", "status=running"], "Docker could not be read.", signal);
-    if (running.trim() !== "") throw new PackProblem(`A running container uses volume ${plan.volume}. Nothing was packed.`);
+  for (const volume of new Set(held.map(entry => entry.volume))) {
+    const running = await helperOutput(run.adapter, ["container", "ls", "--quiet", "--filter", `volume=${volume}`, "--filter", "status=running"], "Docker could not be read.", signal);
+    if (running.trim() !== "") throw new PackProblem(`A running container uses volume ${volume}. Nothing was packed.`);
   }
 }
 
@@ -51,8 +58,8 @@ async function readFiles(inputs: PackGatewayInputs): Promise<readonly Readonly<{
     try { found.push({ name, bytes: await readFile(path) }); }
     catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT") throw new PackProblem(`${path} cannot be read.`, { cause: code });
-      if (required) throw new PackProblem(`Your config names ${path}, which is not there.`);
+      if (code !== "ENOENT") throw new PackProblem(`The gateway file ${name} cannot be read.`, { cause: code });
+      if (required) throw new PackProblem(`Your config names a ${name} file, which is not there.`);
     }
   }
   return found;
@@ -76,9 +83,8 @@ async function readValues({ containers, connector, claudeCaPath }: PackGatewayIn
   const claude = containers.some((container) => container.kind === "claude");
   const claudeCa = claude ? await readFile(claudeCaPath, "utf8").catch((error: NodeJS.ErrnoException) => { throw new PackProblem("TeamClaude's exported certificate is missing.", { cause: error.code }); }) : undefined;
   const port = connector?.modelGateway?.mode === "gateway" ? connector.modelGateway.codex?.port : undefined;
-  const image = connector?.codexGatewayImage;
   return { codexReader: port !== undefined && connector?.providerUsage?.codex?.port === port,
-    ...claudeCa === undefined ? {} : { claudeCa }, ...image === undefined ? {} : { codexGatewayImage: image } };
+    ...claudeCa === undefined ? {} : { claudeCa } };
 }
 
 /**
@@ -86,46 +92,66 @@ async function readValues({ containers, connector, claudeCaPath }: PackGatewayIn
  * and any later failure errors the stream without its end mark.
  */
 export async function packGateway(inputs: PackGatewayInputs): Promise<Readable> {
-  const { run: { adapter }, containers, signal } = inputs;
+  const { volumeAdapter: adapter = inputs.run.adapter, containers, signal, journal } = inputs;
   if (adapter.stream === undefined) throw new PackProblem("This Docker connection cannot stream.");
-  await needStopped(inputs);
+  for (const { id, plan } of containers) {
+    if (!inputs.held.some(entry => entry.id === id && entry.volume === plan.volume)) throw new PackProblem(`${plan.name} was not stopped. Nothing was packed.`);
+  }
+  await confirmGatewayPackStop(inputs);
   const files = await readFiles(inputs);
   const museCooldownUntil = await readMuseCooldown(inputs);
   const values = { ...await readValues(inputs), ...(museCooldownUntil === undefined ? {} : { museCooldownUntil }) };
-  for (const { kind, imageId, plan } of containers) {
-    const problem = kind === "claude" ? await checkGatewayCertificate(adapter, imageId, plan.volume, signal) : undefined;
+  for (const { kind, imageId, id, plan } of containers) {
+    const problem = kind === "claude" ? await checkGatewayCertificate(adapter, imageId, plan.volume, signal, journal?.(id)) : undefined;
     if (problem !== undefined) throw new PackProblem(problem);
   }
   const codex = containers.find((container) => container.kind === "codex");
+  const launch = inputs.includeLaunch === true ? containers.map(({ id, plan, transfer, ports, environment, command, entrypoint, stopTimeout }) => {
+    if (!("pull" in transfer)) throw new PackProblem(`${plan.name} runs a custom image. Packing requires an approved gateway image pin.`);
+    return { id, pin: transfer.pull, ports: [...ports], environment: environment.entries().map(([key, value]): [string, string] => [key, value]),
+      ...(command === undefined ? {} : { command: [...command] }), ...(entrypoint === undefined ? {} : { entrypoint }),
+      ...(stopTimeout === undefined ? {} : { stopTimeout }) };
+  }) : undefined;
   const manifest: PackedManifest = {
     volumes: containers.map(({ kind, plan }) => ({ name: plan.volume, kind })), files: fileSums(files), values,
-    ...codex === undefined ? {} : { codex: await readCodexStore(adapter, codex.imageId, codex.plan.volume, signal) },
+    ...codex === undefined ? {} : { codex: await readCodexStore(adapter, codex.imageId, codex.plan.volume, signal, journal?.(codex.id)) },
+    ...launch === undefined ? {} : { launch },
   };
-  return Readable.from(packed(inputs, manifest, files), { objectMode: false });
+  if (!gatewayPackedManifestSchema.safeParse(manifest).success) throw new PackProblem("The gateway manifest is invalid.");
+  return Readable.from(packed(inputs, manifest, files), { objectMode: false, signal });
 }
 
 async function* packed(inputs: PackGatewayInputs, manifest: PackedManifest, files: Awaited<ReturnType<typeof readFiles>>): AsyncGenerator<Buffer> {
-  const { run: { adapter }, containers, signal, progress = () => undefined } = inputs;
+  const { volumeAdapter: adapter = inputs.run.adapter, containers, signal, journal, progress = () => undefined } = inputs;
   const listed = Buffer.from(JSON.stringify(manifest));
+  signal.throwIfAborted();
   yield* frame(FRAME.manifest, listed);
-  for (const { kind, imageId, plan } of containers) {
+  for (const { kind, imageId, id, plan } of containers) {
     progress(`Packing ${plan.volume}`);
-    const list = await listVolume(adapter, imageId, plan.volume, signal);
-    for (const socket of list.sockets) progress(`Not sent: socket ${socket} in ${plan.volume}`);
-    await checkStores(adapter, kind, imageId, plan.volume, signal);
+    const helper = journal?.(id);
+    const list = await listVolume(adapter, imageId, plan.volume, signal, undefined, helper);
+    if (list.sockets.length > 0) progress(`Skipped ${list.sockets.length} sockets in ${plan.volume}.`);
+    await checkStores(adapter, kind, imageId, plan.volume, signal, undefined, helper);
     yield* jsonFrame(FRAME.item, { volume: plan.volume });
-    const { output, result } = await adapter.stream!([...helperArguments(imageId, plan.volume, "tar", true), "-C", "/v", "--numeric-owner", "-cf", "-", "."], undefined, signal);
+    const args = [...helperArguments(imageId, plan.volume, "tar", true), "-C", "/v", "--numeric-owner", "-cf", "-", "."];
+    const named = helper === undefined ? args : await namedHelperArguments(`cairn-move-helper-${randomUUID()}`, args, helper);
+    signal.throwIfAborted();
+    const { output, result } = await adapter.stream!(named, undefined, signal);
     const hash = createHash("sha256");
     let cutBy: string | undefined;
     try {
       for await (const chunk of output) {
+        signal.throwIfAborted();
         hash.update(chunk as Buffer);
         yield* dataFrames(chunk as Buffer);
       }
     } catch (error) {
       // tar's words can hold file names made of accounts, so only the kind of error goes along.
       cutBy = (error as Error).name;
-    } finally { output.destroy(); }
+    } finally {
+      output.destroy();
+      await result;
+    }
     const { exitCode } = await result;
     if (cutBy !== undefined || exitCode !== 0) throw new PackProblem(`Volume ${plan.volume} could not be packed (exit code ${exitCode}).`, { cause: cutBy });
     yield* jsonFrame(FRAME.itemEnd, { sha256: hash.digest("hex"), files: list.files });
@@ -136,8 +162,10 @@ async function* packed(inputs: PackGatewayInputs, manifest: PackedManifest, file
     yield* jsonFrame(FRAME.itemEnd, { sha256: sha256(bytes) });
   }
   // A gateway running in between may have changed what was already sent, and the connector may have changed a file.
-  await needStopped(inputs);
+  await inputs.confirmOpen?.();
   if (JSON.stringify(fileSums(await readFiles(inputs))) !== JSON.stringify(manifest.files)) throw new PackProblem("A gateway file changed while it was packed.");
   if (await readMuseCooldown(inputs) !== manifest.values.museCooldownUntil) throw new PackProblem("Muse cooldown changed while it was packed.");
+  await confirmGatewayPackStop(inputs);
+  signal.throwIfAborted();
   yield* frame(FRAME.end, Buffer.from(sha256(listed)));
 }

@@ -29,6 +29,11 @@ void test("the agent config keeps the provisioned Codex line and Claude's other 
   assert.deepEqual(JSON.parse(claudeState('{"projects":{"/w":{}},"hasCompletedOnboarding":false}')), { projects: { "/w": {} }, hasCompletedOnboarding: true });
 });
 
+void test("the one-computer Claude starts in manual mode while keeping its other permission settings", () => {
+  const settings = JSON.parse(claudeSettings('{"permissions":{"allow":["Read"],"defaultMode":"auto"}}', STAND_IN_PORT, true)) as { permissions: unknown };
+  assert.deepEqual(settings.permissions, { allow: ["Read"], defaultMode: "default" });
+});
+
 void test("the stand-in fails visibly when it never answered or an agent the journey started never asked it", () => {
   assert.deepEqual(standInFailures(false, undefined, [], {}), ["STAND_IN_UNAVAILABLE"]);
   const counts = requestCounts(["/v1/messages?beta=true", "/v1/models"]);

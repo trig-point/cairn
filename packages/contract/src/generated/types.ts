@@ -7,8 +7,10 @@ import type {
 } from "../director-inbox.ts";
 import type {
   MergeCheckAnswer,
+  PullVerification,
 } from "../github-pull-request.ts";
 import type {
+  WorkflowOverride,
   BoardSettingChangeRequest,
 } from "../tracked-work.ts";
 export type LocalSignInsChangedMessage = {
@@ -2109,6 +2111,7 @@ export type TrackedWorkPullRequestResultMessage = {
         recordedBy?: string | undefined;
       }>;
     };
+    verification?: PullVerification | undefined;
   } | {
     kind: "changed";
     firstCommit: string;
@@ -2374,6 +2377,10 @@ export type TrackedWorkDirectorRequestMessage = {
     projects?: Array<string> | undefined;
     limit?: number | undefined;
     operatorFromRound?: number | undefined;
+  } | {
+    action: "workflow-setting";
+    itemId: string;
+    value?: WorkflowOverride | null | undefined;
   });
 };
 
@@ -2444,6 +2451,10 @@ export type TrackedWorkDirectorResultMessage = {
         }) | null;
       } | null;
     };
+  } | {
+    kind: "workflow-setting";
+    current: WorkflowOverride | null;
+    previous: WorkflowOverride | null;
   } | {
     kind: "move-status";
     reading: ({
@@ -2532,6 +2543,20 @@ export type TrackedWorkBoardSettingResultMessage = {
       }) | null;
     } | null;
   };
+};
+
+export type TrackedWorkWorkflowSettingRequestMessage = {
+  type: "tracked-work.workflow-setting.request";
+  requestId: string;
+  itemId: string;
+  value?: WorkflowOverride | null | undefined;
+};
+
+export type TrackedWorkWorkflowSettingResultMessage = {
+  type: "tracked-work.workflow-setting.result";
+  requestId: string;
+  current: WorkflowOverride | null;
+  previous: WorkflowOverride | null;
 };
 
 export type GlossaryDefineMessage = {
@@ -4891,6 +4916,7 @@ export type ClientMessage =
   | GatewayMoveAgentsRequestMessage
   | TrackedWorkDirectorRequestMessage
   | TrackedWorkBoardSettingRequestMessage
+  | TrackedWorkWorkflowSettingRequestMessage
   | GlossaryDefineMessage
   | FleetJoinAnswerMessage
   | HelloMessage
@@ -4989,6 +5015,7 @@ export type ServerMessage =
   | GatewayMoveAgentsResultMessage
   | TrackedWorkDirectorResultMessage
   | TrackedWorkBoardSettingResultMessage
+  | TrackedWorkWorkflowSettingResultMessage
   | GlossaryDefinitionMessage
   | FleetJoinResultMessage
   | UpdateNoticeMessage

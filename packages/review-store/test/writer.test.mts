@@ -2259,13 +2259,13 @@ void test("a commit's result is counted from its stored verdicts by companies, m
 
 void test("countReview counts Muse Ember as a Meta reviewer distinct from Wonder", () => {
   const emberOnly = counted([countRun("r1", [["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(emberOnly.version, 6);
+  assert.equal(emberOnly.version, 7);
   assert.equal(emberOnly.result, "passed", emberOnly.missing.join("; "));
   assert.deepEqual(emberOnly.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
     ["muse-ember", "meta"], ["sonnet", "anthropic"],
   ]);
   const bothMuse = counted([countRun("r1", [["musewonder-1.0", "SHIP"], ["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(bothMuse.version, 6);
+  assert.equal(bothMuse.version, 7);
   assert.equal(bothMuse.result, "passed", bothMuse.missing.join("; "));
   assert.deepEqual([bothMuse.own, bothMuse.counted], [{ ship: 3, hold: 0 }, { ship: 3, hold: 0 }]);
   assert.deepEqual(bothMuse.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
@@ -2289,9 +2289,39 @@ void test("opt-in Muse setup reports do not raise the two-company bar for later 
   assert.equal(codexOnly.oneCompany, true);
 });
 
+void test("derived IDs from opt-in companies count as set up only in an enabled setup report", () => {
+  const setup = {
+    machine: "one", at: timestamp, receivedAt: timestamp,
+    reviewers: ["review.muse.max.muse-wonder-2.0", "review.gateway.high.ember-2", "review.gateway.high.minimax-m4"].map(seatId =>
+      ({ seatId, state: "set-up" as const })),
+  };
+  for (const reviewer of setup.reviewers) {
+    const withCodex = { ...setup, reviewers: [{ seatId: sol, state: "set-up" as const }, reviewer] };
+    assert.equal(companiesNowOf([withCodex]).state, "one", reviewer.seatId);
+    assert.equal(companiesNowOf([withCodex, { ...setup, machine: "two", reviewers: [reviewer] }]).state, "unknown", reviewer.seatId);
+    assert.equal(companiesNowOf([{ ...withCodex, enabledOnly: true }]).state, "several", reviewer.seatId);
+  }
+});
+
+void test("a stored decline still applies when the derived seat becomes pinned", (context) => {
+  const { sql, call } = storeCalls(context);
+  const commit = "a".repeat(40);
+  const seatId = "review.claude.high.claude-sonnet-5-6";
+  const run = { machine: "one", runId: "panel-run-1" };
+  assert.equal(call("review_run_record", panelRun({ seats: [panelSeat(seatId, "VERDICT: HOLD", { askedModel: "claude-sonnet-5-6" })] })).status, "recorded");
+  assert.equal(call("review_record", { correlationId: "before-pin", repo: "owner/repo", targetRef: commit, changedFiles: ["a.ts"],
+    findings: [], census: [{ seatId, inspected: [], outcome: { status: "reviewed", text: "VERDICT: HOLD", usage: null } }] }).status, "recorded");
+  // Read the previously accepted decline without revalidating it against the current pin table.
+  sql.prepare("UPDATE review_round SET payload_json = json_set(payload_json, '$.runs', json(?), '$.declinedHolds', json(?))")
+    .run(JSON.stringify([run]), JSON.stringify([{ ...run, reviewer: "sonnet", reason: "already handled", recordedBy: "two" }]));
+  const count = call("review_run_read", { repository: "owner/repo", commit }).count as unknown as ReturnType<typeof countReview>;
+  assert.equal(count.reviewers.find(reviewer => reviewer.reviewer === "sonnet")?.effective, "declined");
+  assert.deepEqual(count.openHolds, []);
+});
+
 void test("historical minimax-m3.1-flash-gw verdicts still count while its setup reports stay opt-in", () => {
   const historical = counted([countRun("r1", [["minimax-m3.1-flash-gw", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(historical.version, 6);
+  assert.equal(historical.version, 7);
   assert.equal(historical.result, "passed", historical.missing.join("; "));
   assert.deepEqual([historical.own, historical.counted], [{ ship: 2, hold: 0 }, { ship: 2, hold: 0 }]);
   assert.deepEqual(historical.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
@@ -2965,11 +2995,11 @@ void test("a repair receipt counts for one head, is never the author's, and ends
   provisionReviewReceipts(options);
   const writer = open();
   let operation = 0;
-  const call = (name: ReviewHistoryOperation["name"], sent: object) => {
+  const call = (name: ReviewHistoryServeOperation["name"], sent: object) => {
     const reader = openReviewHistory(options);
     try {
       const operationId = `op-${operation += 1}`;
-      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryOperation,
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryServeOperation,
         { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
       const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
       return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never> & { cause: string; count: { targetBranch?: string }; findings: { id: string; state: string }[] };
@@ -3045,13 +3075,28 @@ void test("a repair receipt counts for one head, is never the author's, and ends
   const scopedRecord = { headDiff, reviewDigest: scoped.reviewDigest, basisMergeBase: mergeBase };
   assert.equal(record({ ...scopedRecord, basisMergeBase: "d".repeat(40) }).code, "REPAIR_REFUSED");
   assert.equal(record(scopedRecord).status, "recorded");
+  const published = { status: "published", path: "_global/review.md", sha256: "e".repeat(64), publishedAt: timestamp } as const;
+  sql.prepare("UPDATE review_round SET review_service_version = ? WHERE correlation_id = ?").run(REVIEW_SERVICE_VERSION, correction.correlationId);
+  const { round_key: publishedKey } = sql.prepare("SELECT round_key FROM review_round WHERE correlation_id = ? AND target_ref = ?")
+    .get(correction.correlationId, correction.targetRef)!;
+  writer.recordAidbPublication(String(publishedKey), published);
   const reader = openReviewHistory(options);
   try {
+    assert.deepEqual(reader.readRound(String(publishedKey))?.aidbReview, published);
     const pull = { repository: asked.repository, number: asked.pr, head, targetBranch: asked.targetBranch, mergeBase, headFiles: ["a.ts"] };
     const withoutFiles = { repository: pull.repository, number: pull.number, head, mergeBase, targetBranch: pull.targetBranch };
     const [matching, differentBase, differentFiles, omitted] = reader.queryMergeReviews({ pullRequests: [
       pull, { ...pull, mergeBase: "d".repeat(40) }, { ...pull, headFiles: ["b.ts"] }, withoutFiles,
     ] });
+    const [fromHost] = mergeReviewsReply.parse(call("host_merge_reviews", { pullRequests: [pull] }));
+    assert.equal(typeof fromHost?.basisProof?.version, "number");
+    assert.deepEqual(fromHost?.basisProof, { reviewed, mergeBase, version: fromHost?.basisProof?.version,
+      files: [{ path: "a.ts", readers: ["codex", "sonnet"] }], runs: [{ machine: "one", runId: "panel-run-1" }],
+      excludedPaths: [], reviewServiceVersion: REVIEW_SERVICE_VERSION, aidbReview: published });
+    const failedPublication = { status: "failed", error: "", attemptedAt: timestamp } as const;
+    writer.recordAidbPublication(String(publishedKey), failedPublication);
+    assert.deepEqual(mergeReviewsReply.parse(call("host_merge_reviews", { pullRequests: [pull, withoutFiles] }))
+      .map(entry => entry.basisProof?.aidbReview), [failedPublication, failedPublication]);
     assert.deepEqual([matching?.basis?.size, differentBase?.repair.result, differentFiles?.repair.result], ["quick", "not-checked", "not-checked"]);
     assert.deepEqual([omitted?.repair.result, omitted?.basis?.size], ["pass", undefined]);
     const movedDiff = { mergeBase, files: ["b.ts"] };
@@ -3187,6 +3232,8 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
   const sameHead = address(10, commit2);
   const [own, sharedHead, release, pushed] = mergeReads(sameHead, address(11, commit2), address(10, commit2, "release"), address(10, "f".repeat(40)));
   assert.equal(own?.repair.result, "pass");
+  assert.deepEqual(own?.proof?.runs, [{ machine: "one", runId: "r2" }]);
+  assert.deepEqual(own?.proof?.files, [{ path: "a.ts", readers: ["codex", "sonnet"] }]);
   assert.deepEqual(own?.findings.map(({ id, commit }) => [id, commit]), [["F-1", commit1], ["F-minor", commit1], ["F-1", commit2]]);
   assert.equal(sharedHead?.headCount.result, "not-recorded");
   assert.deepEqual(sharedHead?.findings, []);
@@ -4032,7 +4079,7 @@ void test("an effort change keeps one vote and its open HOLD", () => {
   assert.deepEqual(old.own, { ship: 0, hold: 1 });
   for (const [first, second] of [["grok-4.6", "grok-4.7"], ["glm-5.3", "glm-5.4"]] as const)
     assert.equal(sameReviewer(first, second), true);
-  assert.equal(sameReviewer("grok-4.7", "review.gateway.high.grok-4.7"), false);
+  assert.equal(sameReviewer("grok-4.7", "review.gateway.high.grok-4.7"), true);
 });
 
 void test("a Muse reviewer added in Settings can record a typed refusal", (context) => {

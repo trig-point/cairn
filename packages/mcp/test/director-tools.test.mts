@@ -69,6 +69,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_ready_read",
 	"tracked_work_set_orchestrator",
 	"tracked_work_starts_read",
+	"tracked_work_workflow_setting",
 ];
 /** Listed for every agent. */
 const EVERY_AGENT_TOOLS = ["agent_inbox_ack", "agent_inbox_read", "agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read", "review_model_settings_read"];
@@ -536,6 +537,7 @@ void test("each call sends the pane ID and the contract's operation over the lan
 		[setTo(null), {action: "set-orchestrator", itemId: "item-1", name: null}, {kind: "orchestrator-cleared", itemId: "item-1"}, "Orchestrator cleared."],
 		[{name: "tracked_work_board_setting_read", arguments: {}}, {action: "board-setting"}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
 		[{name: "tracked_work_board_setting_change", arguments: {projects: ["item-1"], limit: 2, operatorFromRound: 3}}, {action: "set-board-setting", projects: ["item-1"], limit: 2, operatorFromRound: 3}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
+		[{name: "tracked_work_workflow_setting", arguments: {itemId: "item-1", value: {kind: "repository", repository: "example/repo"}}}, {action: "workflow-setting", itemId: "item-1", value: {kind: "repository", repository: "example/repo"}}, {kind: "workflow-setting", current: {kind: "repository", repository: "example/repo"}, previous: null}, JSON.stringify({current: {kind: "repository", repository: "example/repo"}, previous: null})],
 	] as const) {
 		const sidecar = await host(context, () => result(reply));
 		const {call} = await machine(context, sidecar.port);
@@ -577,11 +579,15 @@ void test("a lost reply says that a change may have been made only after a chang
 	context.mock.method(console, "error", () => undefined);
 	const read = {name: "tracked_work_board_setting_read", arguments: {}};
 	const changing = {name: "tracked_work_board_setting_change", arguments: {limit: 2}};
+	const workflowRead = {name: "tracked_work_workflow_setting", arguments: {itemId: "item-1"}};
+	const workflowChange = {name: "tracked_work_workflow_setting", arguments: {itemId: "item-1", value: null}};
 	for (const [reply, options] of [[{type: "error", code: "internal", message: "detail"}, {}], [{}, {closeOnRequest: 1011}]] as const) {
 		const sidecar = await host(context, () => reply, options);
 		const {call} = await machine(context, sidecar.port);
 		assert.deepEqual(await call(read), {text: "[no-answer] The host did not answer the request.", isError: true});
 		assert.match((await call(changing)).text, /^\[unconfirmed\].*may have been made/u);
+		assert.deepEqual(await call(workflowRead), {text: "[no-answer] The host did not answer the request.", isError: true});
+		assert.match((await call(workflowChange)).text, /^\[unconfirmed\].*may have been made/u);
 	}
 	const sidecar = await host(context, () => result({kind: "board-setting", setting: SETTING}));
 	const {call} = await machine(context, sidecar.port);

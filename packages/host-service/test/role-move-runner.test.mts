@@ -12,9 +12,9 @@ import {
   ROLE_MOVE_START_COMMAND, roleMoveId, roleMoveServiceTarget, roleMoveSteps, runRoleMove, tryTakeRunLock,
   type RoleMoveParts, type RoleMoveRequest, type RoleMoveStepRegistry, type ServiceManager,
 } from "../src/index.ts";
+import { moveTestClock as fastClock } from "./support/move-test-clock.mts";
 
 const target = roleMoveServiceTarget("darwin", ROLE_MOVE_SERVICE_NAME);
-const fastClock: RetryClock = { now: () => Date.now(), wait: () => Promise.resolve() };
 
 async function fixture(context: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-runner-")));

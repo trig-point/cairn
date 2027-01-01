@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
-import { gatewayAnswerTokenLimit, glmReviewModelId, museEmberReviewSeatId, museReviewSeatId, type ReviewPool } from "@cairn/contract/review-panel";
+import { deepseekReviewModelId, emberReviewModelId, gatewayAnswerTokenLimit, glmReviewModelId, kimiReviewModelId, minimaxReviewModelId,
+  museEmberReviewSeatId, museReviewSeatId, qwenReviewModelId, type ReviewPool } from "@cairn/contract/review-panel";
 import { credentialEndpoint } from "../seat-credential.ts";
 import { neonReviewEffort } from "../seat-neon.ts";
 import { signedInReviewSeatPins, type SignedInReviewSeatInput } from "../seat-signed-in.ts";
@@ -74,16 +75,16 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli(museReviewSeatId, "muse", "muse-cap"),
   cli(museEmberReviewSeatId, "muse", "muse-cap", { model: museEmberReviewSeatId, effort: "max" }),
   // At temperature 0 its thinking repeats itself until the token limit, and no review comes.
-  api("deepseek-v4.1-flash-1214-gw", "deepseek-v4.1-flash-1214",
-    { kind: "gateway", provider: "deepseek", model: "deepseek-v4.1-flash-1214", effort: "high", temperature: 1 }),
-  api("kimi-k3.1-pro-gw", "kimi-k3.1-pro",
-    { kind: "gateway", provider: "kimi", model: "kimi-k3.1-pro", effort: "high", temperature: 1 }),
-  api("minimax-m3.1-flash-gw", "minimax-m3.1-flash",
-    { kind: "gateway", provider: "minimax", model: "minimax-m3.1-flash", effort: "high", temperature: 1 }),
+  api("deepseek-v4.1-flash-1214-gw", deepseekReviewModelId,
+    { kind: "gateway", provider: "deepseek", model: deepseekReviewModelId, effort: "high", temperature: 1 }),
+  api("kimi-k3.1-pro-gw", kimiReviewModelId,
+    { kind: "gateway", provider: "kimi", model: kimiReviewModelId, effort: "high", temperature: 1 }),
+  api("minimax-m3.1-flash-gw", minimaxReviewModelId,
+    { kind: "gateway", provider: "minimax", model: minimaxReviewModelId, effort: "high", temperature: 1 }),
   api("ember1-gw", "ember1",
-    { kind: "gateway", provider: "ember1", model: "ember-1", effort: "high", temperature: 1 }),
+    { kind: "gateway", provider: "ember1", model: emberReviewModelId, effort: "high", temperature: 1 }),
   api("qwen3.8-gw", "qwen3.8",
-    { kind: "gateway", provider: "qwen", model: "qwen3.8-2.4t-a95b", effort: "default" }),
+    { kind: "gateway", provider: "qwen", model: qwenReviewModelId, effort: "default" }),
   cli("conventions", "conventions", "claude-cap"),
   neon("neon-agy", "gemini-4-neon"),
   neon("hydrogen-agy", GEMINI_HELIUM_MODEL, { whenAlone: true }),
