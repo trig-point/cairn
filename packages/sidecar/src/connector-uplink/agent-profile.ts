@@ -12,37 +12,19 @@ export type AgentProfileAuthorizationStore = Pick<AgentProfileStore, "withApprov
 
 type SpawnProfileHead = AgentProfileIdentity | null | "unavailable" | "busy";
 export type ReadSpawnProfile = (signal?: AbortSignal) => Promise<SpawnProfileHead>;
-const timeoutDiagnostics = new WeakMap<AbortSignal, () => void>();
-
-export function reportSpawnProfileTimeout(signal: AbortSignal): void {
-  const report = timeoutDiagnostics.get(signal);
-  timeoutDiagnostics.delete(signal);
-  report?.();
-}
 
 export function createSpawnProfileReader(
   reader: ApprovedAgentProfileReader | null | undefined, diagnose: (error: unknown) => void,
 ): ReadSpawnProfile {
   let pending = 0;
   return async (sourceSignal) => {
-    if (sourceSignal !== undefined) timeoutDiagnostics.delete(sourceSignal);
-    const aborted = (): SpawnProfileHead => {
-      const reason: unknown = sourceSignal?.reason;
-      if (sourceSignal !== undefined && reason instanceof DOMException && reason.name === "TimeoutError") {
-        reportSpawnProfileTimeout(sourceSignal);
-      }
-      return "busy";
-    };
-    if (sourceSignal?.aborted === true) return aborted();
+    if (sourceSignal?.aborted === true) return "busy";
     if (reader === null) return null;
     if (reader === undefined) return "unavailable";
     if (pending >= MAX_ACTIVE_READS) {
-      await Promise.resolve();
-      if (sourceSignal?.aborted) return aborted();
       diagnose(new Error("Spawn profile reader is full."));
       return "busy";
     }
-    if (sourceSignal !== undefined) timeoutDiagnostics.set(sourceSignal, () => diagnose(new Error("Spawn profile read timed out.")));
     const done = new AbortController();
     pending++;
     const reading = reader.approved().then(({ head, revision }): SpawnProfileHead => {
@@ -57,7 +39,7 @@ export function createSpawnProfileReader(
       if (sourceSignal === undefined) return await reading;
       const result = await Promise.race([
         reading,
-        once(sourceSignal, "abort", { signal: done.signal }).then(aborted),
+        once(sourceSignal, "abort", { signal: done.signal }).then((): SpawnProfileHead => "busy"),
       ]);
       return sourceSignal.aborted ? "busy" : result;
     } finally { done.abort(); }

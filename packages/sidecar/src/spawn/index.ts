@@ -6,7 +6,6 @@ import { AGENT_SWITCH_REFUSALS, CAIRN_AGENT_ID_PATTERN, SIGN_IN_START_REFUSALS, 
 import { isDeepStrictEqual } from "node:util";
 import { Deadline } from "@cairn/herdr-client";
 import { waitUntilBeforeDeadline } from "../connector-uplink/fence-readiness.ts";
-import { reportSpawnProfileTimeout } from "../connector-uplink/agent-profile.ts";
 import { startRefusalDisplay, GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
 import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
@@ -162,6 +161,7 @@ export type SpawnRequester = Readonly<{
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
   /** Aborts when the requesting connection or relay ends, so a waiting start stops waiting at once. */
   signal?: AbortSignal | undefined;
+  profileCancelSignal?: AbortSignal | undefined;
   /** A new orchestrator gets that role's environment and tools, whatever its name. */
   orchestrator?: true;
   /** Told the new agent's Cairn ID before its start is sent, so a late or unseen start keeps its role. */
@@ -1322,7 +1322,7 @@ export class SpawnHandler {
     let spawnRequester = requester;
     if (requester.readApprovedProfile !== undefined) {
       const approved = await this.readApprovedProfile(requester, requester.readApprovedProfile);
-      if (typeof approved === "string") return this.profileFailure(message, new SpawnProfileFailure(approved));
+      if (typeof approved === "string") return this.profileFailure(message, new SpawnProfileFailure(approved), requester);
       spawnRequester = { ...requester, profile: approved === null ? null : { harness: message.kind, identity: approved } };
     }
     const preflight = prepared ?? await this.preflightSpawn(message, spawnRequester);
@@ -2171,7 +2171,7 @@ export class SpawnHandler {
     if (error instanceof ReservationRefused) {
       return this.preSendError(message, "spawn-failed", withDispatchDetail(error.message, "not dispatched"));
     }
-    if (error instanceof SpawnProfileFailure) return this.profileFailure(message, error);
+    if (error instanceof SpawnProfileFailure) return this.profileFailure(message, error, requester);
     if (error instanceof SpawnCapabilityAbsent) {
       return this.preSendError(
         message,
@@ -2187,7 +2187,10 @@ export class SpawnHandler {
     );
   }
 
-  private profileFailure(message: AgentSpawnMessage, error: SpawnProfileFailure): ErrorMessage {
+  private profileFailure(message: AgentSpawnMessage, error: SpawnProfileFailure, requester: SpawnRequester): ErrorMessage {
+    if (error.code === "profile-busy" && !(requester.profileCancelSignal?.aborted ?? this.senderGone(requester))) {
+      this.#onDiagnostic(`Start on ${message.nodeId} refused: profile read busy`);
+    }
     return this.errorMessage(message, "spawn-failed", error.code, error.dispatch, "profile");
   }
 
@@ -2195,7 +2198,6 @@ export class SpawnHandler {
     const stop = new AbortController();
     const signal = requester.signal === undefined ? stop.signal : AbortSignal.any([requester.signal, stop.signal]);
     const outcome = await waitUntilBeforeDeadline(read(signal), Deadline.after(canaryStartBudget(requester, this.#startTimeoutMs), this.#clock), this.#timer, signal);
-    if (outcome.kind === "timed-out" && requester.signal?.aborted !== true) reportSpawnProfileTimeout(signal);
     stop.abort();
     if (outcome.kind === "rejected") throw outcome.error;
     if (outcome.kind === "timed-out" || outcome.value === "busy") return "profile-busy";

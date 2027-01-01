@@ -307,15 +307,15 @@ void test("managed relay refuses a stale malformed or unavailable approval befor
   assert.deepEqual(await unavailable.relay("source", { ...frame, profile: { identity } }, source),
     { relay: 1, outcome: "refused", code: "profile-unverified", message: "(not dispatched)" });
   const diagnostics: string[] = [];
-  const read = createSpawnProfileReader({ approved: () => new Promise(() => undefined) }, error => diagnostics.push(String(error)));
-  const stalled = new SpawnRelay({ ...options, readSpawnProfile: read, timeoutSignal: () => expiry.signal });
+  const read = createSpawnProfileReader({ approved: () => new Promise(() => undefined) }, () => undefined);
+  const stalled = new SpawnRelay({ ...options, readSpawnProfile: read, timeoutSignal: () => expiry.signal, onDiagnostic: error => diagnostics.push(error.message) });
   const reply = stalled.relay("source", { ...frame, profile: { identity } }, source);
-  expiry.abort(new DOMException("The operation timed out", "TimeoutError"));
+  expiry.abort();
   assert.deepEqual(await reply, { relay: 1, outcome: "refused", code: "profile-busy", message: "(not dispatched)" });
-  assert.deepEqual(diagnostics, ["Error: Spawn profile read timed out."]);
+  assert.deepEqual(diagnostics, ["Start on target refused: profile read busy"]);
   const cancelledDiagnostics: string[] = [];
-  const cancelledRead = createSpawnProfileReader({ approved: () => new Promise(() => undefined) }, error => cancelledDiagnostics.push(String(error)));
-  const cancelledRelay = new SpawnRelay({ ...options, readSpawnProfile: cancelledRead });
+  const cancelledRead = createSpawnProfileReader({ approved: () => new Promise(() => undefined) }, () => undefined);
+  const cancelledRelay = new SpawnRelay({ ...options, readSpawnProfile: cancelledRead, onDiagnostic: error => cancelledDiagnostics.push(error.message) });
   const cancelled = new AbortController();
   const cancelledReply = cancelledRelay.relay("source", { ...frame, profile: { identity } }, cancelled.signal);
   cancelled.abort();

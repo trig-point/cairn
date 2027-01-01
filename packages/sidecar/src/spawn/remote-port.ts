@@ -19,7 +19,7 @@ import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contrac
 import { isProfileSpawnRefusal,
   type AgentStartActionResult, type UplinkActionName, type WorkspaceCreateActionPayload } from "@cairn/contract/fleet";
 import { agentKindForSnapshot, usableSessionId } from "../feed/index.ts";
-import { checkSpawnProfile, reportSpawnProfileTimeout, type ReadSpawnProfile } from "../connector-uplink/agent-profile.ts";
+import { checkSpawnProfile, type ReadSpawnProfile } from "../connector-uplink/agent-profile.ts";
 import type {
   FeedSubscription,
   RawAgentSnapshot,
@@ -1420,7 +1420,6 @@ async function requireSpawnProfile(requester: SpawnRequester, read: ReadSpawnPro
   const stop = new AbortController();
   const signal = requester.signal === undefined ? stop.signal : AbortSignal.any([requester.signal, stop.signal]);
   const outcome = await waitUntilBeforeDeadline(read(signal), deadline, timer, signal);
-  if (outcome.kind === "timed-out" && requester.signal?.aborted !== true) reportSpawnProfileTimeout(signal);
   stop.abort();
   if (outcome.kind === "rejected") throw outcome.error;
   if (outcome.kind === "timed-out") throw new SpawnProfileFailure("profile-busy");
