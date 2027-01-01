@@ -2036,7 +2036,8 @@ void test("decision start notices follow the starting crew and its tracked proje
   const registered = store.register({ projectRef, words: "Build the project", tier: "now", doneCheck: { kind: "merged-prs" } });
   assert.equal(registered.kind, "registered");
   if (registered.kind !== "registered") return;
-  assert.equal(store.setOrchestratorName(registered.itemId, "crew-one").kind, "saved");
+  const itemId = registered.itemId;
+  assert.equal(store.setOrchestratorName(itemId, "crew-one").kind, "saved");
   const at = new Date(0).toISOString();
   for (const [scope, snapshot] of [
     [{ role: "project" }, { name: "Project", url: new URL("/project", LINEAR_GRAPHQL_ENDPOINT).href }],
@@ -2078,7 +2079,7 @@ void test("decision start notices follow the starting crew and its tracked proje
     ] as const;
     function verifyScenario(scenario: typeof scenarios[number]) {
       const missing = scenario.subject === "web-missing" || scenario.subject === "gone";
-      assert.equal(store.setOrchestratorName(registered.itemId, scenario.subject === "web-unnamed" ? null : missing ? "missing-crew" : "crew-one").kind, "saved");
+      assert.equal(store.setOrchestratorName(itemId, scenario.subject === "web-unnamed" ? null : missing ? "missing-crew" : "crew-one").kind, "saved");
       source.emit(agentList([crew, lane, ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
       manager.emit(agentList("noReceiver" in scenario ? [] : [director]));
       const writes: { sessionId: string; text: string }[] = [], errors: unknown[] = [];
