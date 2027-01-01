@@ -213,7 +213,7 @@ void test("gateway transfer uses only stdin for private data and waits for cance
     });`);
     const environment = { HOME: root, USERPROFILE: root }, finished = Promise.withResolvers<void>();
     const dispatcher = gatewayStepParticipant(environment, "new", signal, async (request, signal, cleanup) => {
-      await runGatewayTransferChild({ cli, request, signal, environment, privateRoot: root, nodeId: "new", cleanup,
+      await runGatewayTransferChild({ cli, request, signal, environment, privateRoot: root, nodeId: "new", ...(cleanup === undefined ? {} : { cleanup }),
         receiverKey: () => assert.fail("Cleanup does not receive the image again.") }).then(() => finished.resolve(), finished.reject);
     }, undefined, () => true);
     await dispatcher.start({ action: "cancel", request: { ...request, step: "try-image", phase: "pre-open", receiverKey: undefined,
