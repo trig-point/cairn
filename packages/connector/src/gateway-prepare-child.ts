@@ -10,7 +10,7 @@ export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest,
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, GATEWAY_PREPARE_COMMAND], { stdio: ["ignore", "ignore", "pipe", "ipc"], windowsHide: true });
-    child.stderr.resume();
+    child.stderr?.resume();
     let reply: unknown;
     let failure: unknown;
     const send = (message: GatewayStepRequest | typeof GATEWAY_PREPARE_CANCEL) => {
