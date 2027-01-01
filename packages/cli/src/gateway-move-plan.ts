@@ -2,11 +2,11 @@ import type { GatewayMoveState } from "@cairn/contract/gateway-move-state";
 import { inspect } from "node:util";
 import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { CAIRN_CREATED_LABEL, GATEWAY_MOVE_LABEL } from "./model-gateway-record.ts";
-import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import type { DockerArgumentPrivacy, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { createContainerArguments } from "./model-gateway-install.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import type { GatewayMoveContainer } from "./gateway-move-source-types.ts";
-import { commandRedactor } from "./outside-command.ts";
+import { commandRedactor, OutsideCommandFailure } from "./outside-command.ts";
 
 /** Marks what this move makes: its value is the ID of the container being moved. */
 export const moveLabel = (containerId: string) => `${GATEWAY_MOVE_LABEL}=${containerId}`;
@@ -40,10 +40,10 @@ export async function gatewayMoveOwns(adapter: ModelGatewayDockerAdapter, kind: 
 /** Docker launch arguments are exposed only to the local create call. */
 class PrivateArguments {
   readonly #entries: readonly string[];
-  readonly privatePositions: readonly number[];
-  constructor(entries: readonly string[], privatePositions: readonly number[]) {
+  readonly privacy: DockerArgumentPrivacy;
+  constructor(entries: readonly string[], privacy: DockerArgumentPrivacy) {
     this.#entries = entries;
-    this.privatePositions = privatePositions;
+    this.privacy = privacy;
   }
   entries(): string[] { return [...this.#entries]; }
   toJSON(): string[] { return ["[private Docker arguments]"]; }
@@ -86,13 +86,23 @@ function createArguments(container: GatewayStagingSource["containers"][number], 
   }, false);
   const args = ["create", ...(verb === "run" ? rest.slice(1) : rest)].toSpliced(1, 0, "--label", moveLabel(container.id),
     ...(container.stopTimeout === undefined ? [] : ["--stop-timeout", String(container.stopTimeout)]));
-  const positions: number[] = [];
   const imageIndex = args.length - (container.command?.length ?? 0) - 1;
+  return new PrivateArguments(args, dockerArgumentPrivacy(args, imageIndex, container.plan.environment));
+}
+
+export function dockerArgumentPrivacy(args: readonly string[], imageIndex: number, defaults?: Readonly<Record<string, string>>): DockerArgumentPrivacy {
+  const positions: number[] = [], output: number[] = [];
+  const publicEnvironment = new Set(Object.entries(defaults ?? {}).map(([key, value]) => `${key}=${value}`));
   for (let index = 1; index + 1 < imageIndex; index++) {
-    if (["--env", "--entrypoint", "--publish", "--stop-timeout"].includes(args[index]!)) positions.push(index + 1);
+    const flag = args[index];
+    if (flag === "--entrypoint" || (flag === "--env" && !publicEnvironment.has(args[index + 1]!))) output.push(index + 1);
+    if (["--env", "--entrypoint", "--publish", "--stop-timeout"].includes(flag!)) positions.push(index + 1);
   }
-  for (let index = imageIndex + 1; index < args.length; index++) positions.push(index);
-  return new PrivateArguments(args, positions);
+  for (let index = imageIndex + 1; index < args.length; index++) {
+    positions.push(index);
+    output.push(index);
+  }
+  return { positions, output };
 }
 type StagedContainer = Readonly<{ name: string; sourceId: string; createdId?: string | undefined }>;
 async function requireUnpackedVolumes(adapter: ModelGatewayDockerAdapter, plans: readonly GatewayMovePlannedContainer[], unpacked: NonNullable<GatewayMoveState["unpacked"]>): Promise<void> {
@@ -123,15 +133,16 @@ export async function stageGatewayContainers(adapter: ModelGatewayDockerAdapter,
     signal?.throwIfAborted();
     const existing = saved.find(entry => entry.name === plan.name);
     const owner = owners[index]!;
-    const args = plan.createArguments.entries(), positions = plan.createArguments.privatePositions;
-    const redact = commandRedactor(args, positions);
-    const created = owner.kind === "ours" ? undefined : await adapter.run(args, "capture", signal, positions)
+    const args = plan.createArguments.entries(), privacy = plan.createArguments.privacy;
+    const redact = commandRedactor(args, privacy);
+    const created = owner.kind === "ours" ? undefined : await adapter.run(args, "capture", signal, privacy)
       .catch((cause: unknown) => { throw new Error(`Could not create container ${plan.name}.`, {
-        cause: positions.length === 0 ? cause : new Error(redact(cause instanceof Error ? cause.message : String(cause))),
+        cause: cause instanceof OutsideCommandFailure || privacy.output.length === 0 ? cause
+          : new Error(redact(cause instanceof Error ? cause.message : String(cause))),
       }); });
     signal?.throwIfAborted();
     if (created !== undefined && created.exitCode !== 0) {
-      throw new Error(`Could not create container ${plan.name}: ${redact(created.stderr?.trim() || `Docker exit code ${created.exitCode}`)}`);
+      throw new Error(`Could not create container ${plan.name}: ${redact(created.stderr ?? "").trim() || `Docker exit code ${created.exitCode}`}`);
     }
     if (owner.kind === "ours" && (!(owner.status === "created" || owner.status === "exited") || owner.restart !== "no")) {
       throw new Error(`Container ${plan.name} is not staged stopped with restart disabled.`);

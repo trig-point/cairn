@@ -20,7 +20,7 @@ import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH, CAIRN_CREATED_LABEL, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import { runDockerStream } from "./model-gateway-stream.ts";
-import type { FilterProof, ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
+import type { FilterProof, ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, DockerArgumentPrivacy, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardAnswer, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { CODEX_LB_CONTAINER_PORT, CODEX_LB_VOLUME, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
@@ -337,7 +337,7 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
       if (backend === undefined) throw new Error(unavailableReason);
       return runner(backend === "wsl" ? "wsl.exe" : "docker",
         backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, outputMode, signal, undefined,
-        backend === "wsl" ? privateArguments?.map(index => index + 2) : privateArguments);
+        backend === "wsl" ? shiftDockerPrivacy(privateArguments, 2) : privateArguments);
     },
     runWithInput: async (argumentsList, input, signal, output, mode) => {
       if (platform !== "win32" || argumentsList[0] === "--host") return inputRunner("docker", argumentsList, input, signal, output, mode);
@@ -383,6 +383,10 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
   };
 }
 
+function shiftDockerPrivacy(privacy: DockerArgumentPrivacy | undefined, offset: number): DockerArgumentPrivacy | undefined {
+  return privacy === undefined ? undefined : { positions: privacy.positions.map(index => index + offset), output: privacy.output.map(index => index + offset) };
+}
+
 /** Every call goes to the configured endpoint through the native CLI; nothing is selected or cached, so WSL is never tried. */
 function endpointDockerAdapter(endpoint: string, runner: DockerProgramRunner, inputRunner: typeof runDockerProgramWithInput,
   cleanupRunner: DockerProgramRunner): ModelGatewayDockerAdapter {
@@ -392,7 +396,7 @@ function endpointDockerAdapter(endpoint: string, runner: DockerProgramRunner, in
     commandPrefix: `docker --host ${endpoint}`,
     get unavailableReason() { return unavailableReason; },
     run: async (argumentsList, outputMode = "capture", signal, privateArguments) => {
-      const result = await runner("docker", [...host, ...argumentsList], outputMode, signal, undefined, privateArguments?.map(index => index + host.length));
+      const result = await runner("docker", [...host, ...argumentsList], outputMode, signal, undefined, shiftDockerPrivacy(privateArguments, host.length));
       if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format" && argumentsList[2] === "{{.ServerVersion}}") {
         unavailableReason = result.exitCode === 0 && result.stdout.trim().length > 0 ? undefined
           : `The gateway Docker endpoint ${endpoint} did not answer: ${dockerProbeFailure(result)}.`;
@@ -812,10 +816,10 @@ async function volumeRemovalStop(adapter: ModelGatewayDockerAdapter, name: strin
  * recorded before its pull and given the ID Docker reports after it, and only an image install found missing is ever pulled.
  */
 export function recordingDockerAdapter(adapter: ModelGatewayDockerAdapter, receipt: ReceiptSite): ModelGatewayDockerAdapter {
-  const run: ModelGatewayDockerAdapter["run"] = async (argumentsList, outputMode, signal) => {
+  const run: ModelGatewayDockerAdapter["run"] = async (argumentsList, outputMode, signal, privateArguments) => {
     const item = createdDockerObject(argumentsList);
     if (item !== undefined) await recordInstallWrite(receipt, item, "created");
-    const result = await adapter.run(argumentsList, outputMode, signal);
+    const result = await adapter.run(argumentsList, outputMode, signal, privateArguments);
     return item?.kind === "docker" && item.object === "image" ? recordImageId(adapter, receipt, item.name, result, signal) : result;
   };
   return Object.create(adapter, { run: { value: run, enumerable: true } }) as ModelGatewayDockerAdapter;
