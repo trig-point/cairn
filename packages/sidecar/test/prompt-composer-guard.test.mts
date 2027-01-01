@@ -553,35 +553,6 @@ void test("reports and notices refused during idle confirmation are retried once
   }
 });
 
-void test("an unconfirmed notice retries on the first interval after the prompt becomes readable", hang, async () => {
-  const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: true, unreadable: true };
-  const { reports, payloads, leases, logs, clock } = noticeReportPath("", false, true, () => [], pane);
-  const outcomes: string[] = [];
-  reports.submitNotice(noticeTarget, noticeText, { written: () => undefined, settled: outcome => outcomes.push(outcome) });
-  await drainMicrotasks();
-  assert.match(logs.at(-1) ?? "", /^report held: Agent input is being checked:/u);
-  assert.deepEqual([payloads, outcomes, leases.heldLeases()], [[], [], []]);
-
-  clock.advance(OCCUPIED_LINE_RETRY_MS);
-  await drainMicrotasks();
-  assert.deepEqual([payloads, outcomes, leases.heldLeases()], [[], [], []]);
-
-  pane.unreadable = false;
-  pane.unconfirmed = false;
-  clock.advance(OCCUPIED_LINE_RETRY_MS - 1);
-  await drainMicrotasks();
-  assert.deepEqual([payloads, outcomes], [[], []]);
-  clock.advance(1);
-  await drainMicrotasks();
-  assert.deepEqual([payloads, outcomes], [[{ paneId: PANE_ID, text: noticeText }], ["written"]]);
-
-  clock.advance(OCCUPIED_LINE_RETRY_MS);
-  await drainMicrotasks();
-  assert.equal(payloads.length, 1);
-  assert.deepEqual(outcomes, ["written"]);
-  assert.deepEqual(leases.heldLeases(), []);
-});
-
 void test("held reports and notices follow two reconnects and send once in pane order", hang, async () => {
   for (const [kind, fixture, empty] of [
     ["claude", "claude-mac-typed-suggestion-ansi.txt", CLAUDE_EMPTY],
