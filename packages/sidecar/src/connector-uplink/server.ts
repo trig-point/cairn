@@ -76,6 +76,7 @@ import {
   CONNECTOR_CLOSE_REVOKED_REASON,
   CONNECTOR_PROTOCOL_VERSION,
   CONNECTOR_PROTOCOL_VERSION_MIN,
+  supportsHarnessEnd,
   FLEET_REFUSAL_HEADER,
   SELF_REVOKE_DEADLINE_MS,
   SELF_REVOKE_RECEIPT_HEADER,
@@ -3044,12 +3045,15 @@ export function observeFrameForLeg(leg: Readonly<{ terminals?: true }>, frame: S
 }
 
 export function sendActionOnLeg(
-  leg: UplinkActionLeg & Readonly<{ socket: UplinkLegSocket; geminiKind?: true | undefined }>,
+  leg: UplinkActionLeg & Readonly<{ socket: UplinkLegSocket; geminiKind?: true | undefined; protocolVersion?: number }>,
   frame: ConnectorActionRequestFrame,
   beforeSend?: () => ActionSendRefusal | undefined,
 ): UplinkActionTransportResult {
   if (!leg.socket.isOpen()) {
     return { sent: false, reason: "socket-not-open" };
+  }
+  if (frame.action === "agent.harness.end" && (leg.protocolVersion === undefined || !supportsHarnessEnd(leg.protocolVersion))) {
+    return { sent: false, reason: "send-failed" };
   }
   try {
     const serialized = serializeFrame(actionForPeer(frame, leg.geminiKind === true));

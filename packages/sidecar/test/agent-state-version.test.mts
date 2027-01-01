@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { PROTOCOL_VERSION_MAX, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import WebSocket from "ws";
-import { rawFeedEventForPeer } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, rawFeedEventForPeer, type ConnectorActionRequestFrame } from "@cairn/contract/fleet";
 import { sendActionOnLeg, uplinkLegFromWebSocket } from "../src/connector-uplink/server.ts";
 import { QuestionAnswerHandler } from "../src/answer/index.ts";
 import { QUESTION_TRACKING_INTERVAL_MS } from "../src/feed/index.ts";
@@ -40,6 +40,21 @@ void test("agent kind follows the receiving peer on each outbound path", () => {
       snapshot.event === "agent.list" && snapshot.agents[0]?.agent], [geminiKind === true, browser, snapshotKind]);
     assert.deepEqual(seen, [{ paneId, ...capture, agentKind: killKind }, { paneId, processCapture: { ...capture, agentKind: killKind } }]);
   }
+});
+
+void test("harness end is sent only to a connector that understands it", () => {
+  const socket = Object.assign(new FrameSocket(), { OPEN: WebSocket.OPEN });
+  const leg = { socket: uplinkLegFromWebSocket(socket as unknown as WebSocket), nodeId: "node", credentialGeneration: 1 };
+  const request = {
+    type: "connector.action.request", requestId: "close", nodeId: leg.nodeId, budgetMs: 100, fence: 1, daemonGeneration: 1,
+    action: "agent.harness.end", payload: { step: "close", cairnAgentId: "ca4e860d-b5d9-4a8d-a9ca-a40768eeab82",
+      paneId: "pane", terminalId: "terminal", sessionId: "session", process: { pid: 10, startedAtMs: 100 } },
+  } satisfies ConnectorActionRequestFrame;
+  assert.equal(sendActionOnLeg(leg, request).sent, false);
+  assert.equal(sendActionOnLeg({ ...leg, protocolVersion: CONNECTOR_PROTOCOL_VERSION - 1 }, request).sent, false);
+  assert.deepEqual(socket.frames, []);
+  assert.equal(sendActionOnLeg({ ...leg, protocolVersion: CONNECTOR_PROTOCOL_VERSION }, request).sent, true);
+  assert.deepEqual(socket.frames, [request]);
 });
 
 class FrameSocket extends EventEmitter {

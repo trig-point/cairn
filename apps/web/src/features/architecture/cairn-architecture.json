@@ -425,7 +425,7 @@
       "name": "Role move programs",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The runner wakes every 60 seconds under launchd or Task Scheduler and holds a SQLite lock. CLI and web rollback use a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. A fixed-name participant job restarts services under install locks, saves its attempt result, and removes itself. Only a replacement connector with an admitted link confirms success. End and uninstall clear abandoned jobs. Role-move end removes Docker check helpers recorded in program-runs/gateway-check-helpers.json.",
+      "details": "launchd or Task Scheduler runs the program under a SQLite lock. Rollback uses a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. The host saves remote attempts and results in program-runs/gateway-step-attempts.json so interrupted steps resume. A fixed-name job restarts services under the install lock and saves its result. An admitted replacement connector confirms success. End and uninstall clear abandoned jobs. Move end removes Docker helpers listed in program-runs/gateway-check-helpers.json.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -994,7 +994,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Starts agents and workspaces, sends input and closes panes. Checks the pane, input and Gemini model before writes. Verifies resume before switching Claude, Gemini or Muse in place. Offers Muse switching on macOS with foreground process and conversation checks. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys, lane worktrees, waiting sends and cancels. A harness switch close can end a working turn after checking the pane, session and process. Process absence and a later complete list confirm the end.",
+      "details": "Starts agents and workspaces, sends input and closes panes. Checks pane identity, input and Gemini model before writes. Checks Codex and Gemini image answers before and after sending. Sends Muse image answers without confirmation. Verifies in-place resumption of Claude, Gemini and Muse, including the macOS Muse process and session. Handles Windows Gemini exit and Claude questions, corpus writes, transcripts, sessions, keys, worktrees and queued sends. Harness close checks the pane, session and process even mid-turn. It confirms process absence with a later complete list.",
       "parent": "connector",
       "pointers": [
         {
@@ -1363,7 +1363,7 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Local sign-in and local or web device confirmation",
+      "label": "Local sign-in and device checks, including workflow sends",
       "pointers": [
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
@@ -1384,6 +1384,10 @@
         {
           "path": "apps/web/src/features/person-check/ConfirmPerson.tsx",
           "symbol": "export async function confirmPerson("
+        },
+        {
+          "path": "apps/web/src/features/workflow-changes/requests.ts",
+          "symbol": "export async function pressSend("
         },
         {
           "path": "packages/sidecar/src/person-check-http.ts",
@@ -1920,7 +1924,7 @@
       "from": "sidecar-web-server",
       "to": "github",
       "kind": "http",
-      "label": "Creates apps, reads installations, sends a pressed change",
+      "label": "Creates apps, reads installations, sends confirmed changes",
       "pointers": [
         {
           "path": "packages/sidecar/src/github-app.ts",

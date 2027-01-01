@@ -146,6 +146,7 @@ export {
   CONNECTOR_PROTOCOL_VERSION_MIN,
   ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION,
   supportsExpectedRepository,
+  supportsHarnessEnd,
   EXPECTED_REPOSITORY_REFUSALS,
   GITHUB_WITHOUT_REPOSITORY_REFUSALS,
   type HelloBypass,
@@ -434,6 +435,7 @@ export { managedRouteSchema } from "./fleet/spawn-relay.ts";
 export {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
   PROMPT_DELIVERY_PASTE_WAIT_MS,
+  promptDeliveryDefault,
   resolvePromptDelivery,
   stripControlsForPaste,
   wrapBracketedPaste,

@@ -6,9 +6,10 @@ import {
   type WorkflowChangeList, type WorkflowChangePressResponse, type WorkflowChangeViewResponse,
 } from "@cairn/contract/workflow-change-view";
 import { isLiveOperator, type AccessAssertionVerifier } from "./access/index.ts";
+import { checkPersonRequest, personCheckCompleted } from "./person-check-http.ts";
 import { readSettingsJson, replySettings, savesFromPage } from "./settings-http.ts";
 import type { LookUpWorkflowChange } from "./workflow-change-view.ts";
-import { GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, type StoredWorkflowChange } from "@cairn/contract";
+import { GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, SEND_WORKFLOW_CHANGE, type StoredWorkflowChange } from "@cairn/contract";
 import type { WorkflowApprovalPage, WorkflowPresses } from "./workflow-press.ts";
 
 export type WorkflowChangeRoute = (request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined) => boolean;
@@ -18,7 +19,6 @@ type Options = Readonly<{
   origin: string | undefined;
   changes: Readonly<{
     listOpen(): readonly StoredWorkflowChange[];
-    read(id: string, version: number): StoredWorkflowChange | undefined;
     discard(id: string, version: number): boolean;
     shown(id: string, version: number): StoredWorkflowChange | undefined;
     listSent(): readonly StoredWorkflowChange[];
@@ -105,17 +105,23 @@ export function createWorkflowChangeRoute({ origin, changes, presses, lookUp, di
       : answer) satisfies WorkflowChangeViewResponse);
   }
 
-  async function press(request: IncomingMessage, response: ServerResponse, { email, live, local }: Operator): Promise<void> {
+  async function press(request: IncomingMessage, response: ServerResponse, { email, live, local }: Operator, verifier: AccessAssertionVerifier | undefined): Promise<void> {
     const asked = workflowChangePressRequestSchema.safeParse(await readSettingsJson(request));
     if (!asked.success) return replySettings(response, 400, { error: "Send the change's ID, version and digest" });
-    const change = changes.read(asked.data.id, asked.data.version);
-    if (change === undefined) return gone(response);
     if (presses === undefined || email === undefined) return replyPress(response, { outcome: "refused", reason: "Sending isn't set up." });
-    replyPress(response, await presses.begin(change, asked.data.digest, email, live, local));
+    let answer: WorkflowChangePressResponse | undefined;
+    const checked = await checkPersonRequest(request, verifier, SEND_WORKFLOW_CHANGE, asked.data, async confirmed => {
+      answer = await presses.begin(asked.data, email, () => live() && confirmed(), local);
+    }, origin === undefined ? [] : [origin]);
+    if (answer === undefined && !live()) return signIn(response);
+    if (!personCheckCompleted(checked) || answer === undefined) {
+      return replyPress(response, { outcome: "refused", reason: "message" in checked ? checked.message : "Confirm again to send." });
+    }
+    replyPress(response, answer);
   }
 
-  async function post(path: string, request: IncomingMessage, response: ServerResponse, operator: Operator): Promise<void> {
-    if (path === WORKFLOW_CHANGE_PRESS_API_PATH) return press(request, response, operator);
+  async function post(path: string, request: IncomingMessage, response: ServerResponse, operator: Operator, verifier: AccessAssertionVerifier | undefined): Promise<void> {
+    if (path === WORKFLOW_CHANGE_PRESS_API_PATH) return press(request, response, operator, verifier);
     if (path === WORKFLOW_CHANGE_HAND_BACK_API_PATH || path === WORKFLOW_CHANGE_REMOVED_API_PATH) return clear(path, request, response, operator);
     const asked = workflowChangeViewRequestSchema.safeParse(await readSettingsJson(request));
     if (!asked.success) return replySettings(response, 400, { error: "Send the change's ID and version" });
@@ -148,7 +154,7 @@ export function createWorkflowChangeRoute({ origin, changes, presses, lookUp, di
     if (!POSTS.has(path) || request.method !== "POST" || !await savesFromPage(request, origin === undefined ? [] : [origin], pageVerifier)) {
       return replySettings(response, 403, { error: "Workflow change request refused" });
     }
-    await post(path, request, response, operator);
+    await post(path, request, response, operator, verifier);
   }
 
   return (request, response, verifier) => {

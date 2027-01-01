@@ -193,8 +193,10 @@ export const ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION = 59;
 // Version 61 lets agent.start name the repository its folder must hold.
 const EXPECTED_REPOSITORY_PROTOCOL_VERSION = 61;
 // Version 63 adds the internal action to end a harness-switch source.
-export const CONNECTOR_PROTOCOL_VERSION = 63;
+const HARNESS_END_PROTOCOL_VERSION = 63;
+export const CONNECTOR_PROTOCOL_VERSION = HARNESS_END_PROTOCOL_VERSION;
 export function supportsExpectedRepository(version: number): boolean { return version >= EXPECTED_REPOSITORY_PROTOCOL_VERSION; }
+export function supportsHarnessEnd(version: number): boolean { return version >= HARNESS_END_PROTOCOL_VERSION; }
 export const CONNECTOR_PROTOCOL_VERSION_MIN = 58;
 /**
  * The build a process reports when it has no release record to read. Kept apart from a connector
@@ -1381,7 +1383,7 @@ export type PromptInputActionPayload = Readonly<{
    * input line. A `refused` reply means nothing was typed; `unknown` means it may have been.
    */
   requireFailedTurn?: Readonly<{ sessionId: string; turnId: string }>;
-  /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
+  /** Check Claude Code text submission and confirm image answers where the agent can prove submission. */
   verifySubmission?: true;
   /** Optional mid-turn delivery choice; absent keeps the historical plain-Enter send. */
   delivery?: PromptDeliveryWay;
