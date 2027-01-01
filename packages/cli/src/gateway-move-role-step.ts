@@ -8,10 +8,17 @@ import { applyGatewayRoleFiles, confirmGatewayRoleRollback, discardGatewayRolePl
 import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import { MoveProblem, withGatewayRecord } from "./model-gateway-update.ts";
 import type { GatewayRoleRestart } from "./gateway-role-restart.ts";
+import { stepReason } from "./gateway-restart-job.ts";
 
 type RoleStepContext = GatewayRoleRequest & Pick<Parameters<typeof withGatewayRecord>[0], "clock" | "progress"> & Readonly<{
   operations: ConfigWriteOperations;
 }>;
+
+export function gatewayRoleErrorKind(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === "string" && /^(?:E[A-Z0-9]+|ERR_[A-Z0-9_]+)$/u.test(code) ? code
+    : error instanceof Error ? error.constructor.name : typeof error;
+}
 
 async function refuseOpenCleanup(environment: NodeJS.ProcessEnv): Promise<never> {
   const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
@@ -19,6 +26,12 @@ async function refuseOpenCleanup(environment: NodeJS.ProcessEnv): Promise<never>
     throw new RoleRefusal("This machine still shows the move as open, so check cairn role-move status for the cairn role-move end command for its local journal.");
   }
   throw new RoleRefusal("This machine still shows the move as open. Connect it to the host, wait a minute, then run this again.");
+}
+
+async function restartCleanedGatewayRole(restart: (() => Promise<GatewayRoleRestart>) | undefined): Promise<void> {
+  if (restart === undefined) throw new RoleRefusal("Gateway role restart is unavailable.");
+  const result = await restart();
+  if (result.status === "refused") throw new RoleRefusal(`Gateway role services did not restart: ${stepReason(result.reason)}`);
 }
 
 /** Runs with the move-run and install locks held by the local end command. */
@@ -52,7 +65,7 @@ export async function cleanEndedGatewayRolePlan({ environment, platform, writes,
       throw error;
     }
     if (restored.status === "restart-pending") {
-      if (restart === undefined || (await restart()).status !== "running") throw new RoleRefusal("Gateway role services did not restart. Run cleanup again.");
+      await restartCleanedGatewayRole(restart);
       await confirmGatewayRoleRollback(environment, move, writes, scope);
     }
   }
@@ -102,10 +115,7 @@ export function gatewayMoveRoleStep({ environment: supplied, move, platform, ope
       if (error instanceof RoleRefusal || error instanceof MoveProblem || error instanceof MemberHandoffPending) {
         return { status: "refused", reason: error.message } as const;
       }
-      const code = (error as NodeJS.ErrnoException | null)?.code;
-      const kind = typeof code === "string" && /^(?:E[A-Z0-9]+|ERR_[A-Z0-9_]+)$/u.test(code) ? code
-        : error instanceof Error ? error.constructor.name : typeof error;
-      return { status: "refused", reason: `Could not change the gateway role files (${kind}).` } as const;
+      return { status: "refused", reason: `Could not change the gateway role files (${gatewayRoleErrorKind(error)}).` } as const;
     }
   }
 

@@ -377,6 +377,7 @@ Run `cairn role-move status` on the machine running the move to see its current 
 - The newer announcement blocks the returning machine when it starts or restarts and hears from the fleet. A machine can still start from its old record while offline. If the lost machine kept running during a network partition, stop its host or gateway service or block its access to the role's clients before reconnecting it. Keep a recovered machine away from those clients until it has taken the newer announcement or been reinstalled as a member.
 - If a pending request cannot finish and `status` offers `cairn role-move end --give-up <move-id>`, use that exact command to clear the unfinished move. Follow the cleanup instructions it prints before starting either side. If the move has no registered or loaded service, `cairn role-move end` can clear a pending request where the host record allows cleanup.
 - Run `cairn role-move end --cleanup-gateways` on each machine it names. If the machine still shows the move as open, reconnect it to the host and wait for the ended record. If it has its own unfinished journal, run `cairn role-move end` there first. To keep the current files and clear an ended move's saved plan, run `cairn role-move end --discard-gateway-role-plan`.
+- If cleanup says the saved plan cannot be read, deleting the plan file named in the error clears the plan and leaves the role files as they are.
 
 The sidecar log has a line such as:
 

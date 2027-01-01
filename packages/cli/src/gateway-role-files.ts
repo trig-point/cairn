@@ -277,7 +277,9 @@ async function readRoleBackup(path: string, move: GatewayRoleMove): Promise<Gate
 export async function readGatewayRolePlan(environment: NodeJS.ProcessEnv): Promise<GatewayRolePlan | undefined> {
   const path = gatewayRoleSavedPath(environment);
   const saved = await readHostFile(path, gatewayRolePlanSchema).catch((error: unknown) => {
-    if (error instanceof UnreadableHostFile) throw new RoleRefusal(`Could not read the gateway role plan at ${path}.`);
+    if (error instanceof UnreadableHostFile) {
+      throw new RoleRefusal(`Could not read the gateway role plan at ${path}. Deleting that file clears the plan and leaves the role files as they are.`);
+    }
     throw error;
   });
   need(saved === undefined || saved.savedPath === path, "The gateway role backup path is not local.");

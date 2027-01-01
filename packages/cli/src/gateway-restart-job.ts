@@ -12,7 +12,7 @@ type Options = Readonly<{
   environment: ConfigEnvironment; writes: ConfigWriteOperations | undefined; manager: ServiceManager; target: ServiceTarget; launchers: string;
 }>;
 
-function stepReason(error: unknown): string {
+export function stepReason(error: unknown): string {
   return ((error instanceof Error ? error.message || error.name : String(error)) || "Gateway restart failed.").slice(0, 1_000);
 }
 

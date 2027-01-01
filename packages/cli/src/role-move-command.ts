@@ -27,7 +27,7 @@ import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { removeGatewayCheckHelpers } from "./gateway-move-check-helpers.ts";
 import { hostWriteOperations } from "./install-host.ts";
 import type { GatewayRoleRestart } from "./gateway-role-restart.ts";
-import { cleanEndedGatewayRolePlan } from "./gateway-move-role-step.ts";
+import { cleanEndedGatewayRolePlan, gatewayRoleErrorKind } from "./gateway-move-role-step.ts";
 import { RoleRefusal } from "./gateway-role-files.ts";
 import { MemberHandoffPending } from "./member-handoff-guard.ts";
 import type { Output } from "./tracked-work-rollback.ts";
@@ -778,7 +778,7 @@ async function cleanupGatewayMove(context: Context, discard: boolean): Promise<n
         return 0;
       } catch (error) {
         warn(error instanceof RoleRefusal || error instanceof MemberHandoffPending ? error.message
-          : "Gateway role cleanup did not finish; run cleanup again.");
+          : `Gateway role cleanup did not finish (${gatewayRoleErrorKind(error)}). Run cleanup again.`);
         return 1;
       }
     });
