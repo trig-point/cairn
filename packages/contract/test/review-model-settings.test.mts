@@ -115,6 +115,13 @@ void test("gateway models have stable companies and new row IDs retain provider,
   }
 });
 
+void test("a Gemini reviewer added in Settings reads files from the checkout", () => {
+  const seat = reviewSeatIdentity("review", "gemini", "gemini-5-neon", "high");
+  assert.equal(seat.readsFolder, true);
+  assert.equal((contract.parseReviewSeatId(seat.id) as { readsFolder?: boolean })?.readsFolder, true);
+  assert.equal((contract.parseReviewSeatId("neon-agy") as { readsFolder?: boolean })?.readsFolder, false);
+});
+
 void test("review settings reads carry previous edits and preserve typed write refusals", () => {
   assert.equal(typeof defaultReviewModelSettings, "function");
   const defaults = defaultReviewModelSettings();
@@ -277,11 +284,4 @@ void test("historical reviewer IDs retain their names, companies and reading rol
     assert.ok(parsed, id);
     assert.deepEqual([parsed.name, parsed.company, parsed.kind === "conventions" ? false : parsed.readsFolder], [name, company, readsFolder], id);
   }
-});
-
-void test("a Gemini reviewer added in Settings reads files from the checkout", () => {
-  const seat = reviewSeatIdentity("review", "gemini", "gemini-5-neon", "high");
-  assert.equal(seat.readsFolder, true);
-  assert.equal((contract.parseReviewSeatId(seat.id) as { readsFolder?: boolean })?.readsFolder, true);
-  assert.equal((contract.parseReviewSeatId("neon-agy") as { readsFolder?: boolean })?.readsFolder, false);
 });
