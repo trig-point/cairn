@@ -158,7 +158,7 @@ void test("Codex speed survives the switch wire while old permission switches st
 
 void test("the old model selection and late model reason survive the host and connector wire", () => {
   const action = { step: "start", switchId: "switch-1", next: "from" };
-  const parsed = parseSidecarFrame(JSON.stringify({ type: "connector.action.request", requestId: "start-1", nodeId: "office-mac",
+  const parsed = parseSidecarFrame(JSON.stringify({ type: "connector.action.request", requestId: "start-1", nodeId: request.nodeId,
     fence: 1, daemonGeneration: 1, budgetMs: 1_000, action: "agent.switch", payload: action }));
   assert.deepEqual(parsed.type === "connector.action.request" && parsed.payload, action);
   const saved = { id: "switch-1", permissionMode: "default", state: "closed", reason: "other-model",
@@ -168,8 +168,8 @@ void test("the old model selection and late model reason survive the host and co
   const reply = parseConnectorFrame(JSON.stringify({ type: "connector.action.reply", requestId: "list-1", action: "agent.restarts",
     outcome: "ok", result }));
   assert.deepEqual(reply.type === "connector.action.reply" && reply.outcome === "ok" && reply.result, result);
-  assert.deepEqual(parseServerMessage({ type: "agent.restarts.result", requestId: "list-1", machines: [{ nodeId: "office-mac", ...result }] }),
-    { type: "agent.restarts.result", requestId: "list-1", machines: [{ nodeId: "office-mac", ...result }] });
+  assert.deepEqual(parseServerMessage({ type: "agent.restarts.result", requestId: "list-1", machines: [{ nodeId: request.nodeId, ...result }] }),
+    { type: "agent.restarts.result", requestId: "list-1", machines: [{ nodeId: request.nodeId, ...result }] });
   assert.throws(() => parseRawFeedEvent({ event: "agent.list", agents: [], open_switches: [{
     ...saved, launch: { to: saved.launch.to, next: "from" }, pane_id: "pane", terminal_id: "term", session_id: "session",
   }] }), /no previous model/u);

@@ -793,15 +793,7 @@ export class LaunchReadback {
         this.#options.onDiagnostic?.(`session ${target.sessionId} transcript unreadable; model stays unknown`, error);
       }
     }
-    const fromArgv = geminiLaunch(argv);
-    const flaggedModel = parseGeminiModelAndEffort(flagValues(argv, ["--model"]).at(-1)).model;
-    const explicit = flaggedModel === undefined ? undefined : geminiPair(fromArgv);
-    const answer = geminiPair(recorded);
-    const differs = explicit === undefined || answer === undefined || !sameGeminiPair(explicit, answer);
-    const sinceMs = differs ? confirmedBirth ?? await this.#geminiProcessStart(target.terminalId, pid, isCurrent) : undefined;
-    const older = sinceMs !== undefined && recorded.answerAtMs !== undefined && recorded.answerAtMs < sinceMs;
-    const switching = older && explicit !== undefined && !target.otherGeminiModel;
-    const current = older || (target.otherGeminiModel && recorded.answerAtMs === undefined) ? {} : recorded;
+    const { fromArgv, current, live, switching } = await this.#geminiAnswerForProcess(target, argv, recorded, pid, isCurrent, confirmedBirth);
     let model = current.model ?? fromArgv.model;
     let effort = current.effort ?? fromArgv.effort;
     const readSettingsLaunch = this.#options.readGeminiSettingsLaunch;
@@ -820,10 +812,24 @@ export class LaunchReadback {
     };
     // When a version token is available, keep rechecking cheaply so /model and /effort updates appear live.
     const settled = recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
-    const live = switching ? { ...answerValues(recorded), ...(recorded.effort === undefined ? { effortUnnamed: true as const } : {}) }
-      : liveOf(current).live;
     return { kind: "read", launch, settled, switching, ...(live === undefined ? {} : { live }),
       ...(recheck === undefined ? {} : { recheck }) };
+  }
+
+  async #geminiAnswerForProcess(target: ReadTarget, argv: readonly string[], recorded: GeminiAnswer, pid: number | undefined,
+    isCurrent: () => boolean, confirmedBirth?: number) {
+    const fromArgv = geminiLaunch(argv);
+    const flaggedModel = parseGeminiModelAndEffort(flagValues(argv, ["--model"]).at(-1)).model;
+    const explicit = flaggedModel === undefined ? undefined : geminiPair(fromArgv);
+    const answer = geminiPair(recorded);
+    const differs = explicit === undefined || answer === undefined || !sameGeminiPair(explicit, answer);
+    const sinceMs = differs ? confirmedBirth ?? await this.#geminiProcessStart(target.terminalId, pid, isCurrent) : undefined;
+    const older = sinceMs !== undefined && recorded.answerAtMs !== undefined && recorded.answerAtMs < sinceMs;
+    const switching = older && explicit !== undefined && !target.otherGeminiModel;
+    const current = older || (target.otherGeminiModel && recorded.answerAtMs === undefined) ? {} : recorded;
+    const live = switching ? { ...answerValues(recorded), ...(recorded.effort === undefined ? { effortUnnamed: true as const } : {}) }
+      : liveOf(current).live;
+    return { fromArgv, current, switching, live };
   }
 
   /** Whether a switch still waits for its first answer; drops the mark once it cannot. */

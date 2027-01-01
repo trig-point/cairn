@@ -22,6 +22,12 @@ function namedMode({ permissionMode, forRole, keptMode }: SavedSwitch): Pick<Loc
   return keptMode === undefined ? {} : { keptMode };
 }
 
+function modelResume(launch: SavedSwitch["launch"]): Pick<LocalResume, "launch" | "returningModel"> {
+  return launch === undefined ? {} : {
+    launch: chosenSwitchModel(launch), ...(launch.next === "from" ? { returningModel: true } : {}),
+  };
+}
+
 export type RestartLists = Readonly<{ generation: number; panes: readonly ListedPane[]; agents: readonly RawAgentSnapshot[] }>;
 
 export type SwitchStartOptions = Readonly<{
@@ -295,21 +301,25 @@ export class SwitchStarts {
       return;
     }
     if (!await this.recordsWantedMode(record, saved, progress, info, argv, birth)) return;
-    if (muse && !await this.sameForegroundMuse(saved, pane.paneId, birth)) {
+    if (!await this.prepareConfirmation(record, saved, listed, info, birth)) {
       progress.look = waited;
       return;
-    }
-    if (record.agentKind === "gemini" && saved.launch !== undefined) {
-      const stage = await this.sweep.switches.prepareGeminiSwitch?.(listed, info, birth, saved.id);
-      if (stage !== undefined) {
-        const current = await this.sweep.processInfo(pane.paneId);
-        if (agentProcessId(current) !== birth.pid || (await this.sweep.switches.readBirth(birth.pid))?.startedAtMs !== birth.startedAtMs) return;
-        stage();
-      }
     }
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
     await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
+  }
+
+  private async prepareConfirmation(record: AgentIdentityRecord, saved: SavedSwitch, listed: RawAgentSnapshot, info: unknown,
+    birth: ProcessIdentity): Promise<boolean> {
+    if (record.agentKind === "muse") return await this.sameForegroundMuse(saved, listed.pane_id, birth);
+    if (record.agentKind !== "gemini" || saved.launch === undefined) return true;
+    const stage = await this.sweep.switches.prepareGeminiSwitch?.(listed, info, birth, saved.id);
+    if (stage === undefined) return true;
+    const current = await this.sweep.processInfo(listed.pane_id);
+    if (agentProcessId(current) !== birth.pid || (await this.sweep.switches.readBirth(birth.pid))?.startedAtMs !== birth.startedAtMs) return false;
+    stage();
+    return true;
   }
 
   private async foregroundMuse(saved: SavedSwitch, info: unknown): Promise<number | undefined> {
@@ -445,7 +455,7 @@ export class SwitchStarts {
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
         ...(claude ? namedMode(saved) : {}),
-        ...(saved.launch === undefined ? {} : { launch: chosenSwitchModel(saved.launch), ...(saved.launch.next === "from" ? { returningModel: true as const } : {}) }),
+        ...modelResume(saved.launch),
         ...(saved.codexSpeed === undefined ? {} : { codexSpeed: saved.codexSpeed, ownLogin: true as const }),
         ...(saved.agentRole === undefined ? {} : { agentRole: saved.agentRole }),
         ...way,

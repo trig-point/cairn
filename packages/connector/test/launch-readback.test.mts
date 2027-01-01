@@ -1195,14 +1195,14 @@ void test("the first list after Gemini switch confirmation already shows the cha
     readProcessInfo: () => Promise.resolve(undefined),
     readGeminiSessionLaunch: () => Promise.resolve({ model: "gemini-before", answerAtMs: 10 }),
   });
-  const snapshot = lane({ agent: "agy", agent_switch: { id: "switch", permissionMode: "default", state: "starting",
-    launch: { to: { model: "gemini-after", effort: null } } } });
+  const running = lane({ agent: "agy" });
+  const snapshot = { ...running, agent_switch: { id: "switch", permissionMode: "default", state: "starting",
+    launch: { to: { model: "gemini-after", effort: null } } } } as const;
   const info = { shell_pid: 1, foreground_process_group_id: 200,
     foreground_processes: [{ pid: 200, argv: ["agy", "--model", "gemini-after"] }] };
   const stage = await readback.prepareGeminiSwitch(snapshot, info, { pid: 200, startedAtMs: 20 }, "switch");
   stage?.();
   readback.apply({ event: "agent.list", agents: [snapshot] });
-  const { agent_switch: _saved, ...running } = snapshot;
   const [row] = agentsOf(readback.apply({ event: "agent.list", agents: [running] }));
   assert.deepEqual(row?.live_launch, { model: "gemini-before", effortUnnamed: true, switching: true });
 });
