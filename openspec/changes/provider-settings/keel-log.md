@@ -181,4 +181,3 @@
 - 2027-01-01 | 10.29 | added | split | Connector routing and its Windows check follow 10.23.
 - 2027-01-01 | 10.30 | added | split | The source and destination retain separate engine IDs through a move.
 - 2027-01-01 | 10.13 | dependency | split | The move waits for engine IDs to stay with their own machines.
-- 2027-01-01 | 10.23 | changed | other | On Windows, Cairn finds the Docker that holds the model gateways.
