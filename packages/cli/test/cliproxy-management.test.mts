@@ -536,9 +536,11 @@ for (const [state, limit] of [["missing", undefined], ["zero", 0]] as const) {
 }
 
 void test("Gemini setup preserves a custom log limit", async () => {
-  const { refresh, calls, read } = logLimitGateway(8);
-  await refresh();
-  assert.deepEqual(calls, [read]);
+  for (const limit of [8, 20]) {
+    const { refresh, calls, read } = logLimitGateway(limit);
+    await refresh();
+    assert.deepEqual(calls, [read], `${limit} MB`);
+  }
 });
 
 void test("Gemini setup reads a new ETag after a log limit conflict", async () => {

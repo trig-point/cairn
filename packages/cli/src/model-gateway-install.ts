@@ -986,10 +986,14 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
       }
       readiness.throwIfAborted();
     }, true, signal);
-    await refreshGeminiModels(await openInstalledGeminiPool(adapter, record.modelGateway, signal, target.name), signal);
+    await refreshGeminiModels(await openInstalledGeminiPool(adapter, record.modelGateway, signal, target.name), signal, () => {
+      endLine();
+      inputs.print(`Gemini log limit could not be confirmed. Run again: ${inputs.rerunCommand}`);
+    });
     return undefined;
   } catch (error) {
     if (error instanceof ConfigPublicationError) throw error;
+    signal?.throwIfAborted();
     return cliproxyDiagnostic(error, cliproxyDiagnostic(lastRetry, "CLIProxyAPI setup incomplete."));
   }
 }

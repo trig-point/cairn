@@ -140,14 +140,21 @@ export function retryCliproxyReadiness(error: unknown): boolean {
 
 type GeminiPool = Awaited<ReturnType<typeof openInstalledGeminiPool>>;
 
-export async function refreshGeminiModels(pool: GeminiPool, signal?: AbortSignal): Promise<void> {
+export async function refreshGeminiModels(pool: GeminiPool, signal?: AbortSignal, onLogLimitFailure?: () => void): Promise<void> {
   try { await pool.refreshModels(signal); }
   catch (error) {
     if (!(error instanceof Error) || ![GEMINI_POOL_CHANGED, CLIPROXY_HELPER_FAILURE].includes(error.message)) throw error;
     await pool.refreshModels(signal);
   }
   await pool.applyModelNames(signal);
-  await pool.applyLogLimit(signal);
+  try {
+    await pool.applyLogLimit(signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (onLogLimitFailure === undefined) throw error;
+    onLogLimitFailure();
+  }
+  signal?.throwIfAborted();
 }
 
 export async function addGeminiLoginKey(pool: GeminiPool, key: string): Promise<string> {
