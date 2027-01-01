@@ -470,6 +470,14 @@ function updateNoticeCapabilities(options: BrowserSocketOptions, capabilities: r
   return options.browserSocket === true && capabilities.includes(UPDATE_NOTICE_CAPABILITY) ? [UPDATE_NOTICE_CAPABILITY] : [];
 }
 
+function commandCapabilities(options: BrowserSocketOptions): string[] {
+  if (options.automationExpiresAt !== undefined || !isLiveOperator(options)) return [];
+  return [
+    ...(options.sessionCommandsHosted === true ? [SESSION_COMMAND_CAPABILITY] : []),
+    ...(options.compactHosted === true ? [AGENT_COMPACT_CAPABILITY] : []),
+  ];
+}
+
 /** Runs the browser hello on an authenticated socket, then hands it to the router with the frames sent meanwhile. */
 export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketOptions): void {
   webSocket.on("error", () => undefined);
@@ -498,8 +506,7 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
         : [PROMPT_ATTACHMENTS_CAPABILITY];
       if (isLiveOperator(options)
         && hello.capabilities.includes(LEASE_RENEW_CAPABILITY)) supported.push(LEASE_RENEW_CAPABILITY);
-      if (options.sessionCommandsHosted === true && options.automationExpiresAt === undefined && isLiveOperator(options)) supported.push(SESSION_COMMAND_CAPABILITY);
-      if (options.compactHosted === true && options.automationExpiresAt === undefined && isLiveOperator(options)) supported.push(AGENT_COMPACT_CAPABILITY);
+      supported.push(...commandCapabilities(options));
       if (options.transportDropsHosted === true && canReportTransportDrop(options)
         && hello.capabilities.includes(TRANSPORT_DROP_CAPABILITY)) supported.push(TRANSPORT_DROP_CAPABILITY);
       if (options.railGroupsHosted === true && isLiveOperator(options)) supported.push(RAIL_GROUPS_CAPABILITY);

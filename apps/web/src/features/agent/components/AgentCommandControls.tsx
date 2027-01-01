@@ -41,6 +41,20 @@ function compactStatus(press: Press | undefined): string | undefined {
   }
 }
 
+function compactPresentation(press: Press | undefined, request: RequestState | undefined,
+  compact: CompactControl | undefined, startingConversation: boolean, busy: boolean) {
+  const compactPending = request?.kind === "pending";
+  const requestNotice = request?.kind === "refused" ? request.reason
+    : request?.kind === "unknown" ? "Compact request unconfirmed" : undefined;
+  const compactRunning = press?.step === "handoff" || press?.step === "compacting";
+  const unavailable = compact?.kind === "unavailable" ? compact.reason : undefined;
+  const compactOff = compact?.kind !== "available" || compactPending || startingConversation || (!compactRunning && busy);
+  const retry = press?.step === "ended" && press.reason !== undefined && ENDINGS[press.reason].retry
+    && (request?.kind !== "unknown" || request.previousEnding !== press.reason);
+  const notice = [compactStatus(press), requestNotice, unavailable].filter(Boolean).join(" · ");
+  return { compactPending, compactRunning, unavailable, compactOff, retry, notice };
+}
+
 /** The command buttons of the agent header. Key them by the agent's session, so nothing carries over. */
 export function AgentCommandControls({ actions, compact, press, disabled, asking, noticeTarget }: {
   /** Absent where the agent takes no session command; a run and its notice outlast that. */
@@ -54,16 +68,8 @@ export function AgentCommandControls({ actions, compact, press, disabled, asking
   const [state, setState] = useState<{ notice: string; running: boolean } | null>(null);
   const off = disabled || actions === undefined;
   const [request, setRequest] = useState<RequestState>();
-  const compactPending = request?.kind === "pending";
-  const requestNotice = request?.kind === "refused" ? request.reason
-    : request?.kind === "unknown" ? "Compact request unconfirmed" : undefined;
-  const compactRunning = press?.step === "handoff" || press?.step === "compacting";
-  const compactStatusText = compactStatus(press);
-  const unavailable = compact?.kind === "unavailable" ? compact.reason : undefined;
-  const compactOff = compact?.kind !== "available" || compactPending || state?.running === true
-    || (!compactRunning && (disabled || asking));
-  const retry = press?.step === "ended" && press.reason !== undefined && ENDINGS[press.reason].retry
-    && (request?.kind !== "unknown" || request.previousEnding !== press.reason);
+  const { compactPending, compactRunning, unavailable, compactOff, retry, notice } =
+    compactPresentation(press, request, compact, state?.running === true, disabled || asking);
   const [confirming, setConfirming] = useState(false);
   const latest = useRef({ actions, off });
   latest.current = { actions: actions ?? latest.current.actions, off };
@@ -121,9 +127,9 @@ export function AgentCommandControls({ actions, compact, press, disabled, asking
           <p className="m-0">This one stays in the resume list of its folder.</p>
         </AgentActionConfirmation>
       )}
-      {noticeTarget === null || (compactStatusText === undefined && requestNotice === undefined && unavailable === undefined) ? null : createPortal(
+      {noticeTarget === null || notice === "" ? null : createPortal(
         <span role="status" data-command-state="" data-outcome="">
-          {[compactStatusText, requestNotice, unavailable].filter(Boolean).join(" · ")}
+          {notice}
         </span>,
         noticeTarget,
       )}
