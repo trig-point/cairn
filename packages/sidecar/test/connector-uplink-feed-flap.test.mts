@@ -28,9 +28,8 @@ import {
 } from "./connector-uplink-test-deadline.mts";
 
 const CREDENTIAL: MachineCredential = { nodeId: "node-a", secret: "node-a-secret-value-here" };
-const FIRST_REDIAL_MS = DEFAULT_INSTALL_CONNECTOR_REDIAL_MS;
 const { heartbeatIntervalMilliseconds: FEED_POLL_MS, heartbeatSilenceMilliseconds: FEED_SILENCE_MS } = DEFAULT_INSTALL_FEED;
-const MACHINE_RECOVERY_MS = FIRST_REDIAL_MS + 2 * (FEED_SILENCE_MS - FEED_POLL_MS);
+const MACHINE_RECOVERY_MS = DEFAULT_INSTALL_CONNECTOR_REDIAL_MS + 2 * (FEED_SILENCE_MS - FEED_POLL_MS);
 
 const AGENT_LIST_EVENT = {
   event: "agent.list",
@@ -66,15 +65,14 @@ function withFeedOutages(run: (fixture: {
   browserStatuses: () => AttributedAgentFeedStatusMessage[];
   corpusStatuses: () => AttributedAgentFeedStatusMessage[];
 }) => void | Promise<void>): Promise<void> {
-  const observerNodeId = "corpus-observer";
-  const observer = scriptedFeedSource(observerNodeId);
+  const { source: observer } = scriptedFeedSource("corpus-observer");
   return withUplinkFixture(async (register) => {
     const wire = memoryUplink(secret => secret === CREDENTIAL.secret ? CREDENTIAL.nodeId : undefined);
     const server = await startUplink(register, {
       bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry([CREDENTIAL]),
       transportFactory: wire.transportFactory, canonicalCorpusNodeId: CREDENTIAL.nodeId,
     });
-    const consumer = new FeedConsumer([observer.source, server.feedSourceFor(CREDENTIAL.nodeId)], {
+    const consumer = new FeedConsumer([observer, server.feedSourceFor(CREDENTIAL.nodeId)], {
       heartbeatSilenceMs: FEED_SILENCE_MS,
       canonicalCorpusNodeId: CREDENTIAL.nodeId,
       corpusHostFor: (nodeId, browserDisplay) => server.corpusHostFor(nodeId, browserDisplay),
@@ -102,7 +100,7 @@ function withFeedOutages(run: (fixture: {
       consumer, server, redial,
       browserStatuses: () => statusesFor(CREDENTIAL.nodeId),
       offline: () => statusesFor(CREDENTIAL.nodeId).filter(({ message }) => message.unavailable === "offline"),
-      corpusStatuses: () => statusesFor(observerNodeId),
+      corpusStatuses: () => statusesFor(observer.nodeId),
     };
   }, async fixture => run(fixture));
 }
@@ -140,7 +138,7 @@ void test("a single control close takes the write route away without showing off
         && message.type === "agent.feed.status" && message.status === "feed-available" && message.rosterComplete === true));
       assert.partialDeepStrictEqual(await write(), { outcome: "refused", cause: "no-control-connection" });
       assert.equal(writes, 1);
-      context.mock.timers.tick(FIRST_REDIAL_MS);
+      context.mock.timers.tick(DEFAULT_INSTALL_CONNECTOR_REDIAL_MS);
       sendFreshRoster(redial());
       assert.notEqual(consumer.rosterGenerationFor(CREDENTIAL.nodeId), undefined);
       context.mock.timers.tick(MACHINE_RECOVERY_MS);
@@ -216,7 +214,7 @@ void test("one recovered canonical control close does not show host-unreachable"
       assert.equal(corpusWarnings().length, previousWarnings, "a recovered control close must not warn that the corpus host is unreachable");
       sendFeedStatus(replacement, "feed-unavailable", "daemon read failed");
       replacement.terminate();
-      context.mock.timers.tick(MACHINE_RECOVERY_MS - FIRST_REDIAL_MS + FEED_POLL_MS - 1);
+      context.mock.timers.tick(MACHINE_RECOVERY_MS - DEFAULT_INSTALL_CONNECTOR_REDIAL_MS + FEED_POLL_MS - 1);
       assert.equal(corpusWarnings().length, previousWarnings);
       context.mock.timers.tick(1);
       assert.equal(corpusWarnings().length, previousWarnings + 1);
