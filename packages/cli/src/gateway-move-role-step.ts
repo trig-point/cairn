@@ -2,22 +2,17 @@ import { withSystemHome } from "@cairn/contract/config";
 import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { isSameMove, readRecordEntries, resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { journalMatchesMove, readProgramRun, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
-import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { applyGatewayRoleFiles, confirmGatewayRoleRollback, forgetGatewayRoleChange, planGatewayRoleChange, RoleRefusal, undoGatewayRoleFiles,
   type GatewayRoleRequest } from "./gateway-role-files.ts";
-import type { GatewayRoleRestart } from "./gateway-role-restart.ts";
 import { MoveProblem, withGatewayRecord } from "./model-gateway-update.ts";
 
 type RoleStepContext = GatewayRoleRequest & Pick<Parameters<typeof withGatewayRecord>[0], "clock" | "progress"> & Readonly<{
-  operations?: ConfigWriteOperations;
-  /** Runs under the install lock and returns once the restored services are ready. */
-  restart: () => Promise<GatewayRoleRestart>;
+  operations: ConfigWriteOperations;
 }>;
 
 /** Local write-role-files actions, including restart confirmation on the way back. */
-export function gatewayMoveRoleStep({ environment: supplied, move, platform, operations, restart, ...context }: RoleStepContext) {
+export function gatewayMoveRoleStep({ environment: supplied, move, platform, operations: writes, ...context }: RoleStepContext) {
   const environment = withSystemHome(supplied);
-  const writes = operations ?? (platform === "win32" ? createWindowsConfigWriteOperations() : undefined);
   const current = async () => (await readRecordEntries(environment)).findLast(({ role }) => role === "gateways");
 
   async function requireMove(): Promise<HostRecordEntry> {
@@ -37,12 +32,23 @@ export function gatewayMoveRoleStep({ environment: supplied, move, platform, ope
     return reading.kind === "run" && journalMatchesMove(reading.run, entry) && reading.run.direction === "back";
   }
 
+  async function requireRollback() {
+    const entry = await requireMove();
+    if (entry.outcome !== "went-back" && (entry.outcome !== "open" || !await goingBack(entry))) {
+      throw new RoleRefusal("The gateway move is not going back.");
+    }
+    return entry;
+  }
+
   async function locked<Result>(work: () => Promise<Result>) {
     try {
       return await withGatewayRecord({ ...context, environment }, "cairn role-move gateways", work, "stop");
     } catch (error) {
-      return { status: "refused", reason: error instanceof RoleRefusal || error instanceof MoveProblem ? error.message
-        : "Could not change the gateway role files." } as const;
+      if (error instanceof RoleRefusal || error instanceof MoveProblem) return { status: "refused", reason: error.message } as const;
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      const kind = typeof code === "string" && /^(?:E[A-Z0-9]+|ERR_[A-Z0-9_]+)$/u.test(code) ? code
+        : error instanceof Error ? error.constructor.name : typeof error;
+      return { status: "refused", reason: `Could not change the gateway role files (${kind}).` } as const;
     }
   }
 
@@ -54,19 +60,15 @@ export function gatewayMoveRoleStep({ environment: supplied, move, platform, ope
       return planned.status === "refused" ? planned : await applyGatewayRoleFiles(planned.plan, platform, environment, writes);
     }),
     undo: () => locked(async () => {
-      const entry = await requireMove();
-      if (entry.outcome !== "went-back" && (entry.outcome !== "open" || !await goingBack(entry))) {
-        throw new RoleRefusal("The gateway move is not going back.");
-      }
-      const restored = await undoGatewayRoleFiles(environment, move, platform, writes);
-      if (restored.status === "nothing-saved") return restored;
-      if (restored.status === "restored") {
-        const result = await restart();
-        if (result.status !== "running") throw new RoleRefusal("The gateway role services did not restart.");
-        await confirmGatewayRoleRollback(environment, move, writes);
-      }
-      if ((await requireMove()).outcome === "went-back") await forgetGatewayRoleChange(environment, move, "went-back", writes);
-      return { status: "restored" } as const;
+      await requireRollback();
+      return undoGatewayRoleFiles(environment, move, platform, writes);
+    }),
+    // Called after the separate restart job reports done and releases its install lock.
+    confirmRestart: () => locked(async () => {
+      const { outcome } = await requireRollback();
+      const status = await confirmGatewayRoleRollback(environment, move, writes);
+      if (outcome === "went-back") await forgetGatewayRoleChange(environment, move, "went-back", writes);
+      return { status } as const;
     }),
     forget: () => locked(async () => {
       const { outcome } = await requireMove();

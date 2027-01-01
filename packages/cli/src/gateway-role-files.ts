@@ -7,7 +7,6 @@ import { gatewayRolePlanSchema, type GatewayRoleMove } from "@cairn/contract/gat
 import { readHostFile } from "@cairn/contract/host-record";
 import { GATEWAY_ROLE_SAVED_FILE } from "@cairn/contract/host-state-list";
 import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
-import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { fleetGatewayCaPath, fleetGatewayChangePath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, validatedGatewayCa } from "@cairn/sidecar/registry-install";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
 import { gatewayClientPorts, memberGatewayBlock } from "./fleet-model-gateway.ts";
@@ -364,7 +363,7 @@ function roleRecordPath(environment: NodeJS.ProcessEnv): string {
 
 /** Applies a local file plan while the caller holds the install lock. */
 export async function applyGatewayRoleFiles(plan: GatewayRolePlan, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv,
-  operations?: ConfigWriteOperations): Promise<Readonly<{ status: "written" }> | Refused> {
+  writes?: ConfigWriteOperations): Promise<Readonly<{ status: "written" }> | Refused> {
   try {
     const { savedPath, move } = plan;
     if (savedPath !== gatewayRoleSavedPath(environment)) throw new RoleRefusal("The gateway role backup path is not local.");
@@ -375,7 +374,6 @@ export async function applyGatewayRoleFiles(plan: GatewayRolePlan, platform: Nod
     const recordPath = roleRecordPath(environment);
     const accept = saved === undefined ? "before" : "either";
     for (const file of files) await roleFileChange(file, recordPath, "after", accept);
-    const writes = operations ?? (platform === "win32" ? createWindowsConfigWriteOperations() : undefined);
     if (saved === undefined) {
       const backup = gatewayRolePlanSchema.parse(plan);
       await writeConfigFileAtomically(savedPath, `${JSON.stringify(backup)}\n`, { replaceExisting: false }, writes);
@@ -395,9 +393,8 @@ export async function applyGatewayRoleFiles(plan: GatewayRolePlan, platform: Nod
 
 /** Restores the saved files under the caller's install lock, leaving the restart pending. */
 export async function undoGatewayRoleFiles(environment: NodeJS.ProcessEnv, move: GatewayRoleMove, platform: NodeJS.Platform,
-  operations?: ConfigWriteOperations): Promise<Readonly<{ status: "restored" | "restarted" | "nothing-saved" }>> {
+  writes?: ConfigWriteOperations): Promise<Readonly<{ status: "restart-pending" | "restarted" | "nothing-saved" }>> {
   const savedPath = gatewayRoleSavedPath(environment);
-  const writes = operations ?? (platform === "win32" ? createWindowsConfigWriteOperations() : undefined);
   const saved = await readRoleBackup(savedPath, move);
   if (saved === undefined) {
     await confirmExistingParent(savedPath, writes);
@@ -416,7 +413,7 @@ export async function undoGatewayRoleFiles(environment: NodeJS.ProcessEnv, move:
     }
     await saveRollback({ ...saved, rollback: "restart-pending" }, writes);
   }
-  return { status: "restored" };
+  return { status: "restart-pending" };
 }
 
 async function saveRollback(plan: GatewayRolePlan, operations: ConfigWriteOperations | undefined): Promise<void> {
@@ -425,11 +422,18 @@ async function saveRollback(plan: GatewayRolePlan, operations: ConfigWriteOperat
 }
 
 /** Records a confirmed restart under the caller's install lock. */
-export async function confirmGatewayRoleRollback(environment: NodeJS.ProcessEnv, move: GatewayRoleMove, operations?: ConfigWriteOperations): Promise<void> {
+export async function confirmGatewayRoleRollback(environment: NodeJS.ProcessEnv, move: GatewayRoleMove,
+  operations?: ConfigWriteOperations): Promise<"restarted" | "nothing-saved"> {
   const savedPath = gatewayRoleSavedPath(environment);
   const saved = await readRoleBackup(savedPath, move);
-  need(saved?.rollback === "restart-pending", "No gateway role restart is pending.");
-  await saveRollback({ ...saved, rollback: "restarted" }, operations);
+  if (saved === undefined) return "nothing-saved";
+  need(saved.rollback !== undefined, "No gateway role restart is pending.");
+  await confirmConfigFileSurvives(savedPath, operations);
+  await checkRoleFilePaths(withSystemHome(environment), saved.files);
+  const recordPath = roleRecordPath(environment);
+  for (const file of saved.files) await roleFileChange(file, recordPath, "before", "before");
+  if (saved.rollback === "restart-pending") await saveRollback({ ...saved, rollback: "restarted" }, operations);
+  return "restarted";
 }
 
 /** Drops the backup under the caller's install lock once the move or rollback has finished. */
