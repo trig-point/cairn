@@ -346,7 +346,12 @@ async function rowsSincePrompt(plane: PlaneConnection, target: Target, kind: Set
   let rows = newest.items;
   for (let pages = 1, last = newest; !last.reachedEnd && pages < PROMPT_SEARCH_PAGES;) {
     const older = await readPage(plane, session, kind, last.cursor, signal);
-    if (transientRead(older)) { await wait(signal); continue; }
+    if (transientRead(older)) {
+      if (older.type === "error" && (older.code === "feed-unavailable" || older.code === "machine-not-connected")) {
+        await waitForMachine(plane, target, signal, wait);
+      } else await wait(signal);
+      continue;
+    }
     evidence.push(older);
     if (older.type === "error") throw readRefusal(older);
     if (older.type !== "transcript.page") throw new Error(`Cannot read this agent's reply: reply read answered ${older.type}.`);

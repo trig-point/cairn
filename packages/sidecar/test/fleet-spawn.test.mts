@@ -1855,6 +1855,15 @@ void test("setup router allows occurrence.keys for its own target and refuses an
     assert.equal(table["lease.release"].kind, "handler");
     await table["lease.release"].handle({ type: "lease.release", requestId: "release-resumed", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION, epoch: grant.epoch }, setupA);
   });
+  await context.test("setup lease refuses a reconnected agent without an occurrence mapping", async () => {
+    assert.ok(feedLifecycle);
+    feedLifecycle.closed("connection lost again");
+    feedLifecycle.open(3);
+    pushFeed?.({ event: "agent.list", agents: [otherRow, { ...baseRow, agent_session: otherRow.agent_session }] });
+    assert.equal(table["lease.claim"].kind, "handler");
+    await table["lease.claim"].handle({ type: "lease.claim", requestId: "claim-unmapped", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION }, setupA);
+    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "claim-unmapped", code: "feed-unavailable" });
+  });
 });
 
 void test("a pane closes while another agent's lease is held, and not while its own agent's is", async () => {

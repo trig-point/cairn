@@ -743,6 +743,20 @@ for (const [name, rows] of [
   }));
 }
 
+void test("a disconnected older transcript page reports the machine and agent at the deadline", SOCKET_TEST, async () => {
+  const deadline = new AbortController();
+  await withPlane({ transcript: { items: [asked(), toolItem(TOOL_ANSWER), ...filler(45), reply()] }, requestReplies: message =>
+    message.type === "transcript.read" && message.cursor !== undefined
+      ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }] : undefined },
+  async ({ runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, { ...runtime, signal: deadline.signal,
+      pause: () => { deadline.abort(new Error("reply deadline")); return Promise.reject(deadline.signal.reason); } });
+    assert.equal(result.code, "machine-not-connected");
+    assert.match(result.reason ?? "", /not connected/u);
+    assert.ok(result.reason?.includes(result.name));
+  });
+});
+
 void test("a transcript without the check's own prompt fails as prompt-not-found", SOCKET_TEST, async () => withPlane({ transcript: { items: [toolItem(TOOL_ANSWER), reply()] } }, async ({ runtime }) => {
   const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
   assert.deepEqual([result.fault, result.code], ["uncertain", "prompt-not-found"], result.reason);
