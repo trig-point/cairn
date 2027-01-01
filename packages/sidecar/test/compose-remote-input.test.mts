@@ -548,7 +548,7 @@ void test("a prompt that requires an idle empty composer is sent only to a conne
     const submitted = remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "/mcp reconnect cairn-corpus", admission, undefined, undefined,
       { requireIdleEmpty: { claudeSessionId: "claude-session", onMark: (mark) => marks.push(mark) } });
     if (offered) await submitted;
-    else await assert.rejects(submitted, /update Cairn on that machine/u);
+    else await assert.rejects(submitted, /update Harborwall on that machine/u);
     assert.deepEqual(sent, offered ? [{ paneId: REMOTE_PANE_ID, text: "/mcp reconnect cairn-corpus", requireIdleEmpty: { claudeSessionId: "claude-session" } }] : []);
     assert.deepEqual(marks, offered ? [9] : []);
   }

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import type { LaneCopiesResultMessage } from "@cairn/contract";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
@@ -23,7 +24,7 @@ type MachineCopies = LaneCopiesResultMessage["machines"][number];
 async function askMachine(options: LaneCopiesReadOptions, nodeId: string): Promise<MachineCopies> {
   const silent = (reason: string): MachineCopies => ({ nodeId, state: "no-answer", reason });
   if (!options.isConnectedFor(nodeId)) return silent("not connected");
-  if (!options.capabilitiesFor(nodeId).includes("lane.copies")) return silent("its Cairn does not list copies");
+  if (!options.capabilitiesFor(nodeId).includes("lane.copies")) return silent(`its ${PRODUCT_NAME} does not list copies`);
   // The read holds no lease, so the caller carries no owner and never raises the fence.
   const caller: AuthorityCaller = { sessionKey: { nodeId, sessionId: "lane.copies" }, ownerId: "lane.copies", epoch: 0 };
   const outcome = options.authority.dispatch(nodeId, caller, "lane.copies", {},

@@ -446,7 +446,7 @@ void test("a webhook's secret is saved and checks deliveries before Linear is as
   assert.ok(row !== undefined && "secret" in row);
   assert.deepEqual([atSend, host.events], [[200], ["save webhooks", "SettingsWebhookCreate"]]);
   assert.deepEqual(host.requests.find(({ name }) => name === "SettingsWebhookCreate")!.variables, { input: {
-    id: row.webhookId, url: ADDRESS, allPublicTeams: true, resourceTypes: ["Issue", "IssueLabel", "Attachment", "Project"], secret: row.secret, label: "Cairn" } });
+    id: row.webhookId, url: ADDRESS, allPublicTeams: true, resourceTypes: ["Issue", "IssueLabel", "Attachment", "Project"], secret: row.secret, label: "Harborwall" } });
   assert.deepEqual([await host.send(setUp), await host.send(), host.events.length, host.leaks()], [[200, "Already set up"], [200, "on"], 2, []]);
   host.hooks.get(row.webhookId)!.enabled = false;
   assert.deepEqual([await host.send(setUp), await host.send()], [[200, "Already set up"], [200, "paused"]]);

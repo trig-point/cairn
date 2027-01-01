@@ -1,6 +1,6 @@
 import { constants as osConstants } from "node:os";
 import { connectCauseRetryable, describeConnectCause } from "@cairn/contract/connect-retry";
-import { MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH } from "@cairn/contract/host-move";
+import { GATEWAY_TRANSFER_FAILED, gatewayTransferErrorClassSchema, MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH } from "@cairn/contract/host-move";
 import WebSocket, { createWebSocketStream } from "ws";
 import { loadLanePlaneEndpoint, type PlaneEndpoint } from "./plane-client.ts";
 import { transportDebugEnabled } from "./transport-debug.ts";
@@ -19,6 +19,24 @@ export type MovePipeEnd = Readonly<{
 export class MovePipeRefused extends Error {}
 export class MovePipeCut extends Error {
   constructor(message = "The pipe was cut.", options?: ErrorOptions) { super(message, options); }
+}
+
+export function gatewayTransferRefusal(error: unknown): { refused: string; errorClass?: string } {
+  if (error instanceof MovePipeCut) return { refused: "The move connection was cut. Reconnect both machines and retry." };
+  if (error instanceof MovePipeRefused) return { refused: "The host refused the move connection. Check that the move is still open." };
+  const cause = error instanceof Error ? error.cause : undefined;
+  const code = (value: unknown) => value instanceof Error && "code" in value ? value.code : undefined;
+  switch (code(error) ?? code(cause)) {
+    case "GATEWAY_BUSY": return { refused: "Another command holds the gateway install lock. Wait for it to finish." };
+    case "GATEWAY_DOCKER": return { refused: "Docker does not answer on this machine." };
+    case "ENOSPC": return { refused: "There is not enough space for the gateway transfer. Free space and retry." };
+    case "GATEWAY_HOLD": return { refused: "The saved source stop is missing or a gateway has run again. Confirm the stop before retrying." };
+    case "GATEWAY_LEFTOVER": return { refused: "A gateway helper may remain. Retry the step or go back to clean up." };
+    case "MOVE_RECEIVER": return { refused: "The current move receiver is unavailable. Request a new receiving key." };
+    case "MOVE_DAMAGED": return { refused: "The gateway transfer data is damaged or incomplete. Retry the step." };
+    default: return { refused: GATEWAY_TRANSFER_FAILED,
+      errorClass: gatewayTransferErrorClassSchema.safeParse(error instanceof Error ? error.constructor.name : undefined).data ?? "UnknownError" };
+  }
 }
 
 /** The address and credential of this machine's own connector. On the host that is its own uplink, without the tunnel. */

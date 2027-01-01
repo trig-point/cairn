@@ -1,4 +1,4 @@
-import { agentKindAcceptsEffort, unpaidModel, type AgentEffortLevel } from "@cairn/contract";
+import { agentKindAcceptsEffort, isCodexSpeed, unpaidModel, type AgentEffortLevel } from "@cairn/contract";
 import type { SessionSettings } from "./agent-identities.ts";
 import { museLaunchFold, resolveMuseHome, sessionFilePath } from "./muse-session-launch.ts";
 import { realpath } from "node:fs/promises";
@@ -137,26 +137,35 @@ async function codexSettings(server: CodexAppServerClient, codexHome: string,
   target: SessionSettingsTarget): Promise<SessionSettings> {
   const path = await codexRolloutPath(server, codexHome, target.sessionId, target.signal);
   if (path === undefined) return {};
-  const { model, ...found } = await codexRolloutSettings(path, codexHome, target);
+  const { model, ...found } = await codexRolloutSettings(path, codexHome, { ...target, readSpeed: true });
   return model === undefined ? found : { ...found, model: unpaidModel(model) };
 }
 
 /** What the session's file last says it ran on; a paid model keeps its prefix here. */
 export async function codexRolloutSettings(path: string, codexHome: string,
-  { sessionId, sinceMs, signal }: Pick<SessionSettingsTarget, "sessionId" | "sinceMs" | "signal">): Promise<SessionSettings> {
-  let found: SessionSettings = {};
+  { sessionId, sinceMs, signal, onFound, readSpeed }: Pick<SessionSettingsTarget, "sessionId" | "sinceMs" | "signal" | "onFound">
+    & Readonly<{ readSpeed?: true }>): Promise<SessionSettings> {
+  let found: SessionSettings | undefined;
+  let speed: Pick<SessionSettings, "codexSpeed"> | undefined = readSpeed === true ? undefined : {};
   await scanCodexRollout(path, codexHome, sessionId, signal, record => {
     if (record === undefined || olderThan(record, sinceMs)) return false;
     const payload = object(record.payload);
+    const committed = record.type === "event_msg" && payload?.type === "thread_settings_applied";
     const settings = record.type === "turn_context" ? payload
-      : record.type === "event_msg" && payload?.type === "thread_settings_applied" ? object(payload.thread_settings) : undefined;
+      : committed ? object(payload.thread_settings) : undefined;
+    if (committed && speed === undefined) speed = settings?.model_provider_id === "openai"
+      && typeof record.timestamp === "string" && Number.isFinite(Date.parse(record.timestamp)) && isCodexSpeed(settings.service_tier)
+      ? { codexSpeed: settings.service_tier } : {};
     if (settings === undefined) return false;
     const effort = record.type === "turn_context" ? settings.effort : settings.reasoning_effort;
-    found = { ...(typeof settings.model === "string" ? { model: settings.model } : {}),
+    found ??= { ...(typeof settings.model === "string" ? { model: settings.model } : {}),
       ...(typeof effort === "string" && agentKindAcceptsEffort("codex", effort) ? { effort: effort as AgentEffortLevel } : {}) };
-    return true;
+    const values = { ...found, ...speed };
+    const model = values.model;
+    onFound?.(model === undefined ? values : { ...values, model: unpaidModel(model) });
+    return speed !== undefined;
   });
-  return found;
+  return { ...found, ...speed };
 }
 
 export async function scanCodexRollout(path: string, codexHome: string, sessionId: string, signal: AbortSignal | undefined,

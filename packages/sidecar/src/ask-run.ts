@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
@@ -308,7 +309,7 @@ export function createCommandRuns<Run extends CommandRun>(options: CommandRunOpt
         if (db === undefined) return;
         try { kind.openOutputs(); } catch (error: unknown) { report(error); }
         for (const found of kind.unfinishedRuns(db)) {
-          if (found.state === "opening") givingUp.set(found.terminalId, "Cairn restarted");
+          if (found.state === "opening") givingUp.set(found.terminalId, `${PRODUCT_NAME} restarted`);
           later(found.terminalId, WATCH_MS);
         }
       } catch (error: unknown) {

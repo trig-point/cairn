@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -65,7 +66,7 @@ function refuseUnknownForm(path: string): void {
   } catch (error) {
     throw new Error("The host's saved messages cannot be read.", { cause: error });
   }
-  if (form !== FORM && !(form === 0 && tables === 0)) throw new Error("The host's saved messages are in a form this version of Cairn does not know.");
+  if (form !== FORM && !(form === 0 && tables === 0)) throw new Error(`The host's saved messages are in a form this version of ${PRODUCT_NAME} does not know.`);
 }
 
 function row(found: Record<string, unknown>): SavedAgentMessage {

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { agentKindAcceptsEffort, GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS, GEMINI_MODEL_EFFORT_SUFFIX, geminiEffortsInModelName } from "./agent-effort.ts";
 import { SUPPORTED_AGENT_KINDS } from "./agent-kinds.ts";
 import { deepseekReviewModelId, emberReviewModelId, glmReviewModelId, kimiReviewModelId, minimaxReviewModelId,
-  museEmberReviewSeatId, museReviewSeatId, qwenReviewModelId, type ReviewCompany, type ReviewPool } from "./review-panel.ts";
+  museEmberReviewSeatId, museReviewSeatId, qwenReviewModelId, REVIEW_COMPANY_NAMES, type ReviewCompany, type ReviewPool } from "./review-panel.ts";
 
 export const REVIEW_MODEL_SETTINGS_PATH = "/api/reviews/model-settings";
 export const REVIEW_MODEL_SETTINGS_FILE_NAME = "review-model-settings.json";
@@ -25,6 +25,11 @@ export function modelName(model: string): string {
 
 export const plainName = (model: string) => modelName(model.trim().replace(/^.*\//u, "").replace(/-(?:fast|priority|flex)$/iu, ""));
 export const companyOf = (model: string) => COMPANY_NAMES.find(([pattern]) => pattern.test(plainName(model)))?.[1];
+
+export function reviewGatewayRoute(company: string): "model-gateway" | "yo" {
+  if (!Object.hasOwn(REVIEW_COMPANY_NAMES, company)) throw new RangeError("Unknown review company");
+  return company === "xai" ? "model-gateway" : "yo";
+}
 
 const providerSchema = z.enum([...SUPPORTED_AGENT_KINDS, "gateway"]);
 export type ReviewModelProvider = z.infer<typeof providerSchema>;
@@ -102,13 +107,26 @@ function resolveSeatIdentity(family: ReviewListFamily, provider: ReviewModelProv
   const pool = pin?.pool ?? providerPools[provider];
   return {
     id, callerName: pin?.callerName ?? id, company, pool, isMuse: provider === "muse",
-    readsFolder: provider === "gateway" || (provider === "gemini" && pool === "dollars"),
+    readsFolder: provider === "gateway" || (provider === "gemini" && (pin === undefined || pool === "dollars")),
     whenAlone: roster.some(seat => matchesModel(seat) && seat.whenAlone),
     temperature: provider === "gateway" && company !== undefined && warmCompanies.has(company) ? 1 : undefined,
   };
 }
 
-export function reviewSeatIdentity(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string) {
+export const grok5ReviewerName = "grok-5";
+const grok5SeatId = (family: ReviewListFamily) => `${family}.${grok5ReviewerName}.v1`;
+const grok5Identity = (family: ReviewListFamily) => ({
+  kind: "reviewer", id: grok5SeatId(family), family, provider: "gateway", model: null, effort: null,
+  name: grok5ReviewerName, callerName: grok5ReviewerName, company: "xai", readsFolder: true, whenAlone: false,
+  pool: providerPools.gateway, scoreKey: grok5SeatId("review"), label: "Grok 5", optionalWithoutVerdict: true,
+}) as const;
+
+export function reviewSeatIdentity(family: ReviewListFamily, reviewer: typeof grok5ReviewerName): ReturnType<typeof grok5Identity>;
+export function reviewSeatIdentity(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string):
+  NonNullable<ReturnType<typeof resolveSeatIdentity>>;
+export function reviewSeatIdentity(family: ReviewListFamily, provider: ReviewModelProvider | typeof grok5ReviewerName, model?: string, effort?: string) {
+  if (provider === grok5ReviewerName) return grok5Identity(family);
+  if (model === undefined || effort === undefined) throw new RangeError("A review model and effort are required");
   const identity = resolveSeatIdentity(family, provider, model, effort);
   if (identity === undefined) throw new RangeError("Review model and effort must fit a 64-character seat ID");
   return identity;
@@ -184,7 +202,8 @@ const legacyReviewers: readonly LegacyGroup[] = [
 export type ParsedReviewSeat = Readonly<{
   kind: "reviewer"; family: ReviewListFamily; provider: ReviewModelProvider; model: string; effort: string;
   company: ReviewCompany | undefined; name: string; readsFolder: boolean; whenAlone: boolean; pool: ReviewPool | null;
-}> | Readonly<{ kind: "legacy"; provider: ReviewModelProvider | null; model: null; effort: null; company: ReviewCompany;
+  optionalWithoutVerdict?: never; scoreKey?: never; label?: never;
+}> | ReturnType<typeof grok5Identity> | Readonly<{ kind: "legacy"; provider: ReviewModelProvider | null; model: null; effort: null; company: ReviewCompany;
   name: string; readsFolder: boolean; whenAlone: boolean }> | Readonly<{ kind: "name"; provider: null; company: undefined; name: string; readsFolder: false; whenAlone: false }>
   | Readonly<{ kind: "conventions"; provider: "claude"; company: "anthropic"; name: "conventions" }>;
 
@@ -200,6 +219,10 @@ function legacyReviewSeat(id: string): Extract<ParsedReviewSeat, { kind: "legacy
 
 export function parseReviewSeatId(id: string, family?: ReviewListFamily): ParsedReviewSeat | undefined {
   if (id === "conventions") return family === "approach" ? undefined : { kind: "conventions", provider: "claude", company: "anthropic", name: "conventions" };
+  for (const candidate of ["review", "approach"] as const) {
+    if ((family === undefined || family === candidate) && id === grok5SeatId(candidate)) return reviewSeatIdentity(candidate, grok5ReviewerName);
+  }
+  if (family !== "approach" && id === grok5ReviewerName) return reviewerName(id);
   const legacy = family === "approach" ? undefined : legacyReviewSeat(id);
   const reviewPin = family !== "approach" && reviewSeats.some((seat) => seat.id === id);
   if (legacy !== undefined && (legacy.kind !== "name" || !reviewPin)) return legacy;
@@ -241,7 +264,7 @@ function parseDerivedSeat(id: string, family?: ReviewListFamily): ParsedReviewSe
   if (!modelPattern.test(model) || !seatIdPattern.test(id) || derivedSeatId(rawFamily, rawProvider, model, effort) !== id) return undefined;
   const known = storedModel(rawProvider, model);
   return { kind: "reviewer", family: rawFamily, provider: rawProvider, model, effort, company: reviewerCompany(rawProvider, model),
-    name: known?.[2] ?? derivedReviewerName(rawProvider, model), readsFolder: rawProvider === "gateway",
+    name: known?.[2] ?? derivedReviewerName(rawProvider, model), readsFolder: rawProvider === "gateway" || rawProvider === "gemini",
     whenAlone: rawFamily === "review" && known?.[3] === true, pool: providerPools[rawProvider] };
 }
 
@@ -359,9 +382,12 @@ export const reviewModelSettingsAnswerSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("saved-copy"), copy: z.union([fresh.omit({ notOffered: true }), unset]) }),
   z.strictObject({ status: z.literal("unreadable"), error: z.string(), revision: revision.nullable().optional(), readAt: z.iso.datetime().optional() }),
 ]);
+export const isRetiredPaidGeminiReview = ({ provider, model, effort }: Pick<ReviewModelRow, "provider" | "model" | "effort">): boolean =>
+  provider === "gemini" && model === retiredPaidGemini && effort === retiredPaidGeminiEffort;
+
 const writableSettings = reviewModelSettingsSchema.superRefine((settings, context) => {
   for (const list of ["full", "cheap", "fast"] as const) settings[list].forEach((entry, index) => {
-    if (entry.on && entry.provider === "gemini" && entry.model === retiredPaidGemini && entry.effort === retiredPaidGeminiEffort)
+    if (entry.on && isRetiredPaidGeminiReview(entry))
       context.addIssue({ code: "custom", path: [list, index], message: "This paid Gemini reviewer is retired" });
   });
 });

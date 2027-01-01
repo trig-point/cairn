@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { LiftedStops, StartStopsSwitch } from "@cairn/contract/lifted-stops";
 
@@ -108,7 +109,7 @@ export function StartStopsSectionView(props: StartStopsSectionViewProps): React.
       <details className="text-step--1 text-ink-2">
         <summary className="cursor-pointer pointer-coarse:min-h-[44px]">What it covers</summary>
         <div className="grid gap-1 pt-2">
-          <p className="m-0">New agents, and resumed ones that Cairn puts into a new pane</p>
+          <p className="m-0">New agents, and resumed ones that {PRODUCT_NAME} puts into a new pane</p>
           <p className="m-0">
             Not <code>cairn lane resume</code> on the machine, and not agents that come back after a Herdr restart
           </p>
