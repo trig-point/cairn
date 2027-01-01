@@ -116,8 +116,14 @@ async function exchange(request: DirectorInboxRequestMessage, io: DirectorIo, si
       throw new DirectorError("refused", "Update the host to use the director inbox", "host-too-old");
     }
     // Last before the send, because the pane can change hands while the connection opens.
-    const refused = await (io.checkPane ?? createPaneCheck(io.environment))(request.paneId);
-    signal.throwIfAborted();
+    let refused: Awaited<ReturnType<PaneCheck>>;
+    do {
+      const checkPane = io.checkPane ?? createPaneCheck(io.environment, {
+        limit: () => AbortSignal.any([signal, AbortSignal.timeout(PANE_CHECK_MILLISECONDS)]),
+      });
+      refused = await checkPane(request.paneId);
+      signal.throwIfAborted();
+    } while (refused?.refusal === "pane-unchecked" && refused.cause === "parents-timed-out");
     if (refused !== undefined) {
       if ("cause" in refused) io.warn(`cairn director: pane not checked: ${refused.cause}`);
       throw new DirectorError("invalid", CALLER_PANE_REFUSALS[refused.refusal], refused.refusal);

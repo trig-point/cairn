@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { agentInboxRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage, type DirectorInboxResultMessage } from "@cairn/contract";
-import type { PaneCheck } from "@cairn/host-service/plane-client";
+import { createPaneCheck, type PaneCheck } from "@cairn/host-service/plane-client";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
@@ -25,10 +25,11 @@ const timestamp = "2026-12-17T14:00:00.000Z";
 const status = { ticket: body.ticket, whatChanged: "CLI verified", timestamp };
 
 /** A Herdr whose every pane has this process as its shell, so a command it starts is in its pane. */
-async function herdr(context: TestContext, root: string, reportedPane?: string) {
+async function herdr(context: TestContext, root: string, reportedPane?: string, onAnswer?: () => void) {
   const path = process.platform === "win32" ? `//./pipe/cairn-director-${randomUUID()}` : join(root, "herdr.sock");
   const server = createServer(socket => socket.setEncoding("utf8").on("error", () => undefined).once("data", (frame: string) => {
     const { id, method, params } = JSON.parse(frame) as { id: string; method: string; params: { pane_id?: string } };
+    if (method !== "ping" && onAnswer !== undefined) socket.once("close", onAnswer);
     socket.end(`${JSON.stringify({ id, result: method === "ping" ? { type: "pong", protocol: 22 }
       : { type: "pane_process_info", process_info: { pane_id: reportedPane ?? params.pane_id, shell_pid: process.pid } } })}\n`);
   }));
@@ -37,7 +38,7 @@ async function herdr(context: TestContext, root: string, reportedPane?: string) 
   return `unix:///${encodeURIComponent(path.slice(1))}`;
 }
 
-async function member(context: TestContext, paneId: string, url?: string, reportedPane?: string) {
+async function member(context: TestContext, paneId: string, url?: string, reportedPane?: string, onAnswer?: () => void) {
   const root = await mkdtemp(join(tmpdir(), "cairn-director-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { ...windowsChildVariables(process.env), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), HERDR_PANE_ID: paneId };
@@ -46,7 +47,7 @@ async function member(context: TestContext, paneId: string, url?: string, report
   if (url !== undefined) {
     const nodeId = paneId;
     const config = buildInstallConfig({ role: "member", nodeId, environment, uplinkUrl: url });
-    config.daemon.stateFeedUrl = await herdr(context, root, reportedPane);
+    config.daemon.stateFeedUrl = await herdr(context, root, reportedPane, onAnswer);
     const configPath = resolveConfigFilePath(environment);
     const credentialPath = config.connector!.uplink.credentialPath;
     await mkdir(dirname(configPath), { recursive: true });
@@ -226,6 +227,80 @@ void test("a session that is not proved to be in its pane is refused by name, an
     assert.deepEqual(named, [environment.HERDR_PANE_ID]);
   }
   assert.deepEqual(host.received.map(message => message.type).filter(type => type !== "hello"), []);
+});
+
+void test("a timed-out parent lookup is retried before posting", { timeout }, async context => {
+  const party = { kind: "session", node: "member-orch", value: "session" } as const;
+  const host = await plane(context, ({ requestId, operation }) => {
+    if (operation.action !== "post") return [];
+    const entry = { id: operation.id, body: operation.body, sender: party, director: party, postedAt: timestamp, acknowledgedAt: null, askId: null };
+    return [{ type: "director.inbox.result", requestId, result: { kind: "entry", entry } }];
+  });
+  const firstLimit = new AbortController();
+  let release!: (answer: { pids: Set<number> }) => void;
+  const lateParents = new Promise<{ pids: Set<number> }>(resolve => { release = resolve; });
+  let answers = 0;
+  const { environment } = await member(context, "member-orch", host.endpoint.url, undefined, () => {
+    answers += 1;
+    if (answers === 1) { firstLimit.abort(); release({ pids: new Set([process.pid]) }); }
+  });
+  const path = await jsonFile(environment, body);
+  let checks = 0;
+  let reads = 0;
+  const result = await checkedCall(paneId => {
+    checks += 1;
+    const first = checks === 1;
+    return createPaneCheck(environment, {
+      limit: () => first ? firstLimit.signal : new AbortController().signal,
+      read: () => { reads += 1; return first ? lateParents : Promise.resolve({ pids: new Set([process.pid]) }); },
+    })(paneId);
+  }, environment, "post", "--kind", "decision", "--body-file", path);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(checks, 2);
+  assert.equal(reads, 2);
+  assert.equal(answers, 2);
+  assert.equal(host.received.filter(message => message.type === "director.inbox.request").length, 1);
+});
+
+void test("the director deadline stops retries without sending a post", { timeout }, async context => {
+  const host = await plane(context, () => []);
+  const { environment } = await member(context, "member-orch", host.endpoint.url);
+  const path = await jsonFile(environment, body);
+  let checks = 0;
+  let stdout = "";
+  let stderr = "";
+  const deadlineMilliseconds = 8_000;
+  const controller = new AbortController();
+  let elapsed = 0;
+  let deadline = 0;
+  const advanceClock = (milliseconds: number) => {
+    elapsed += milliseconds;
+    if (elapsed >= deadline) controller.abort();
+  };
+  const code = await runDirectorCommand(["post", "--kind", "decision", "--body-file", path], {
+    environment,
+    deadline: milliseconds => {
+      assert.equal(milliseconds, deadlineMilliseconds);
+      deadline = milliseconds;
+      return controller.signal;
+    },
+    checkPane: () => {
+      checks += 1;
+      if (checks === 2) {
+        advanceClock(deadlineMilliseconds - 1);
+        assert.equal(controller.signal.aborted, false);
+        advanceClock(1);
+      }
+      return Promise.resolve({ refusal: "pane-unchecked", cause: "parents-timed-out" });
+    },
+    print: line => { stdout += line; return Promise.resolve(); },
+    warn: line => { stderr += `${line}\n`; },
+  });
+  assert.equal(code, 4);
+  assert.equal(checks, 2);
+  assert.match(stderr, /cairn director: Timed out waiting for the host/u);
+  assert.partialDeepStrictEqual(JSON.parse(stdout), { ok: false, code: "host-unreachable", message: "Timed out waiting for the host" });
+  assert.equal(host.received.filter(message => message.type === "director.inbox.request").length, 0);
 });
 
 void test("missing config and a closed host have different exit codes", { timeout }, async context => {
