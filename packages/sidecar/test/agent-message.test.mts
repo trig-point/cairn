@@ -145,6 +145,7 @@ function fleetListFixture(context: TestContext) {
   const options = { ...fleet, machines: () => ["node-a", "node-b", "node-c"], director: () => ({ ref: designation, label: "director" }),
     feed: { ...fleet.feed, getFeedStatuses: () => world.staleStatuses ? [] as never : statuses(), readFeedStatuses: statuses,
       listedAgents: (node: string) => world.incomplete.has(node) || world.unproven.has(node) ? undefined : [],
+      unlistedAgentState: () => undefined,
       getUnlistedAgents: () => [...world.unlisted].map(nodeId => ({ nodeId, paneId: "pane-unlisted", agentId: "unlisted" })) as never },
     identities: { resolvePaneIdentity: (node: string, pane: string) => {
       const agent = world.agents.find(item => item.node === node && `pane-${item.name}` === pane && !world.away.has(node));

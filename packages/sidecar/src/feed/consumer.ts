@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   fleetParentRefFromWire,
   fleetParentRefKey,
+  fleetParentRefToWire,
   herdrAgentKindFor,
   herdrSessionSourceFor,
   parseServerMessage,
@@ -138,6 +139,7 @@ export type FeedDiagnostic =
   | Readonly<{ kind: "waiting-from-herdr"; nodeId: string; agentId: string; agentKind: SupportedAgentKind }>
   | Readonly<{ kind: "lane-reservation-observation-failed"; nodeId: string; error: unknown }>
   | Readonly<{ kind: "lane-close-record-failed"; nodeId: string; agentId: string; paneId: string; error: unknown }>
+  | Readonly<{ kind: "unlisted-state-mapping-failed"; nodeId: string; agentId: string; paneId: string; error: unknown }>
   | Readonly<{
       kind: "agent-gone-without-session" | "agent-gone-dropped-unannounced";
       nodeId: string;
@@ -386,7 +388,7 @@ type MachineState = {
 };
 
 export type ListedAgent = Pick<InternalAgentRecord, "snapshot" | "message" | "screenMessage" | "mappedFromList" | "mappedWithSessionStatus">;
-type UnlistedAgent = FleetGroupableAgent & Readonly<{ herdrName: string | undefined; linksUnreadable: boolean; paneId: string; stateMessage: AgentStateMessage | undefined }>;
+type UnlistedAgent = FleetGroupableAgent & Readonly<{ herdrName: string | undefined; linksUnreadable: boolean; paneId: string }>;
 
 export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly options: FeedConsumerOptions;
@@ -995,14 +997,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     for (const [nodeId, machine] of this.machines) {
       if (!machine.available || !machine.rosterComplete) continue;
       const context = this.mappingContextFor(machine);
-      for (const { snapshot, message, away, absenceObserved, sessionId, occurrenceId } of machine.agents.values()) {
+      for (const { snapshot, message, away, absenceObserved, sessionId } of machine.agents.values()) {
         if (message !== undefined || away === true || absenceObserved) continue;
         const parentRef = parentRefForSnapshot(snapshot, context);
         const linksUnreadable = snapshot.parent_links_unavailable === true || snapshot.dispatch_roster_unavailable === true;
         const herdrName = snapshot.name?.trim() ? snapshot.name : snapshot.restored_name?.trim() ? snapshot.restored_name : undefined;
         agents.push({
           nodeId, paneId: snapshot.pane_id, agentId: snapshot.terminal_id, name: displayNameForSnapshot(snapshot), herdrName,
-          stateMessage: mapRawAgentSnapshot(snapshot, occurrenceId, undefined, undefined, undefined, context, true),
           agentKind: agentKindForSnapshot(snapshot), sessionId, cairnAgentId: snapshot.cairn_agent_id,
           cairnAgentIdStatus: snapshot.cairn_agent_id_status, linksUnreadable,
           ...roleField(snapshot, sessionId ?? null, context),
@@ -1011,6 +1012,31 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
     }
     return agents;
+  }
+
+  public unlistedAgentState(agent: UnlistedAgent): AgentStateMessage | undefined {
+    const machine = this.machines.get(agent.nodeId);
+    const record = machine?.agents.get(agent.agentId);
+    if (machine === undefined || record === undefined) return undefined;
+    try {
+      return mapRawAgentSnapshot(record.snapshot, record.occurrenceId, undefined, undefined, undefined, this.mappingContextFor(machine), true);
+    } catch (error: unknown) {
+      this.reportDiagnostic({ kind: "unlisted-state-mapping-failed", nodeId: agent.nodeId, agentId: agent.agentId, paneId: agent.paneId, error });
+      try {
+        return mapRawAgentSnapshot({ ...record.snapshot, cairn_agent_id: null, cairn_agent_id_status: "unproven" },
+          record.occurrenceId, undefined, undefined, undefined, this.mappingContextFor(machine), true);
+      } catch (fallbackError: unknown) {
+        this.reportDiagnostic({ kind: "unlisted-state-mapping-failed", nodeId: agent.nodeId, agentId: agent.agentId, paneId: agent.paneId, error: fallbackError });
+      }
+      if (!record.snapshot.agent?.trim()) return undefined;
+      const kind = agentKindForSnapshot(record.snapshot);
+      return { type: "agent.state", agentId: agent.agentId, name: agent.name, paneId: agent.paneId, sessionId: agent.sessionId ?? null,
+        ...(agent.herdrName === undefined ? {} : { agentName: agent.herdrName }),
+        ...(kind === undefined ? {} : { agentKind: kind }), parentAgentId: null,
+        ...(agent.linksUnreadable ? { parentLinksUnavailable: true } : agent.parentRef === undefined ? {} : { parentRef: fleetParentRefToWire(agent.parentRef) }),
+        cairnAgentIdStatus: "unproven", cairnAgentId: null, occurrenceId: record.occurrenceId, questionId: null,
+        state: "unknown", unknownReason: "not-observed" };
+    }
   }
 
   /** A machine's agents as last listed, each with the state the page shows for it; undefined unless the list is whole. */

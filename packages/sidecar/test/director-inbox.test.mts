@@ -53,7 +53,8 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   const directory = await mkdtemp(join(tmpdir(), "director-inbox-"));
   const hostFeed = new ScriptedFeedSource(host);
   const memberFeed = new ScriptedFeedSource(member);
-  const feed = new FeedConsumer([hostFeed, memberFeed], { heartbeatSilenceMs: timeout });
+  const feedDiagnostics: unknown[] = [];
+  const feed = new FeedConsumer([hostFeed, memberFeed], { heartbeatSilenceMs: timeout, onDiagnostic: event => { feedDiagnostics.push(event); } });
   hostFeed.open();
   hostFeed.emit(agentList([rawAgent("orch"), rawAgent("director")]));
   memberFeed.open();
@@ -185,7 +186,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   };
   const endpoints = (operation: DirectorGatewayRequestMessage["operation"] | { op: "remove" }, node = member) =>
     laneRequest(node, { type: "director.gateway.request", operation });
-  return { feed, inbox, endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, hostFeed, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
+  return { feed, feedDiagnostics, inbox, endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, hostFeed, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
     hostInbox: () => inbox.hostInbox,
     onInboxChange: inbox.onChange,
     advance: (ms: number) => { at = new Date(at.getTime() + ms); },
@@ -280,6 +281,28 @@ void test("agent list includes an agent whose state is unknown", { timeout }, as
   assert.equal(agent.state, null);
   assert.equal(agent.ticket, "TEST-321");
   assert.equal(agent.model, "example-model");
+});
+
+void test("agent list keeps a row whose state cannot be converted", { timeout }, async context => {
+  const { laneRequest, hostFeed, feedDiagnostics } = await fixture(context);
+  hostFeed.emit(agentList([rawAgent("orch"), rawAgent("ordinary"), rawAgent("unproved", {
+    agent_status: "unknown", cairn_agent_id: "unproved-id", cairn_agent_id_status: "unproven",
+    lane_ticket: "TEST-456", live_launch: { model: "example-model" },
+  })]));
+  const reply = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(reply.type, "fleet-agents-result");
+  assert.equal(reply.result.kind, "fleet");
+  const ordinary = reply.result.agents.find(agent => agent.name === "agent-ordinary");
+  assert.equal(ordinary?.detail, "full");
+  assert.equal(ordinary.state, "working");
+  const unproved = reply.result.agents.find(agent => agent.name === "agent-unproved");
+  assert.equal(unproved?.detail, "full");
+  assert.equal(unproved.state, null);
+  assert.equal(unproved.role, "unknown");
+  assert.equal(unproved.ticket, "TEST-456");
+  assert.equal(unproved.model, "example-model");
+  assert.ok(feedDiagnostics.some(event => typeof event === "object" && event !== null
+    && "kind" in event && event.kind === "unlisted-state-mapping-failed" && "error" in event));
 });
 
 void test("host notice delivery honors receipts and director-first routing", { timeout }, async context => {

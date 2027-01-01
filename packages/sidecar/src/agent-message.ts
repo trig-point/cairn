@@ -152,7 +152,7 @@ function fleetAgentState(message: AgentStateMessage, role: AgentRole | "unknown"
 }
 
 export function fleetAgentsDisposition(options: Fleet & Readonly<{
-  feed: Fleet["feed"] & Pick<FeedConsumer, "readFeedStatuses" | "getUnlistedAgents" | "listedAgents">;
+  feed: Fleet["feed"] & Pick<FeedConsumer, "readFeedStatuses" | "getUnlistedAgents" | "unlistedAgentState" | "listedAgents">;
   identities: Pick<SenderIdentityStore, "resolvePaneIdentity" | "alternateRef">;
   inbox: Pick<ReturnType<typeof directorInboxDisposition>["hostInbox"], "unreadCount">;
   diagnostics: (error: unknown) => void;
@@ -162,12 +162,13 @@ export function fleetAgentsDisposition(options: Fleet & Readonly<{
       if (context.laneNodeId === undefined || !isCurrentLane(context)) return { kind: "error", detail: "Only an authenticated agent can list agents" };
       const published = options.feed.getRoster({ completedOnly: true });
       const unlisted = options.feed.getUnlistedAgents();
-      const roster = [...published, ...unlisted.flatMap(agent => agent.stateMessage === undefined ? [] : [{ nodeId: agent.nodeId, message: agent.stateMessage }])];
+      const unlistedStates = unlisted.map(agent => ({ agent, message: options.feed.unlistedAgentState(agent) }));
+      const roster = [...published, ...unlistedStates.flatMap(({ agent, message }) => message === undefined ? [] : [{ nodeId: agent.nodeId, message }])];
       const caller = options.identities.resolvePaneIdentity(context.laneNodeId, paneId, roster);
       const callerSession = roster.find(entry => entry.nodeId === context.laneNodeId && entry.message.paneId === paneId)?.message.sessionId;
       if (caller === undefined || (caller.ref.kind === "session" && callerSession != null && unlisted.some(agent => agent.nodeId === context.laneNodeId
         && agent.agentKind === undefined && agent.sessionId === callerSession))) return { kind: "error", detail: "Your pane does not hold exactly one known agent" };
-      const agents = readRows(options, roster, options.diagnostics, true, unlisted.filter(agent => agent.stateMessage === undefined),
+      const agents = readRows(options, roster, options.diagnostics, true, unlistedStates.filter(({ message }) => message === undefined).map(({ agent }) => agent),
         node => options.feed.listedAgents(node) !== undefined && options.feed.absenceProvenFor(node));
       const from = agents.findIndex(agent => { const ref = stableAgentRef(agent); return ref !== undefined && caller.matches(ref); });
       if (from < 0 || agents[from]!.hidden !== false || agents[from]!.roleUnread) return { kind: "error", detail: "Your role could not be read" };
