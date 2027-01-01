@@ -775,6 +775,8 @@ ones included, are lost: GitHub cannot give old lists again.
 
 A release that lets a tracked project choose its post-merge workflow moves the store to version 20, and an older release refuses it. Take the backup above before upgrading, and restore it to roll back. Tracked work changes made after the backup are lost.
 
+A release that adds hourly director work checks moves the store to version 21, and an older release refuses it; take the backup above before upgrading and restore it to roll back, losing tracked work changes made after the backup.
+
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with
 `Could not read tracked work` until you restore the backup taken before the upgrade.
