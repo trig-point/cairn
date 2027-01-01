@@ -42,6 +42,7 @@ const outcomeOf = async (copy: RecordCopy, { role, number }: MoveReference) => (
 /** One move with made-up steps; `log` holds what happened, in order. */
 async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines, options: Readonly<{ offline?: string; failing?: string; newIsLostAt?: string; role?: "host"; number?: number }> = {}) {
   const log: string[] = [];
+  const saves: string[] = [];
   const entry = { ...ENTRY, role: options.role ?? ENTRY.role, number: options.number ?? ENTRY.number };
   const state = { offline: options.offline, failing: options.failing, lostAfterAnswer: undefined as string | undefined, isOldRunning: true, installing: undefined as string | undefined, installsAfterOpen: undefined as string | undefined, isOldGivenUp: false, cutAt: undefined as string | undefined, cut: () => undefined as void, during: {} as Record<string, () => Promise<void>> };
   const cutHere = async (place: string) => { if (state.cutAt === place) { state.cut(); await new Promise<never>(() => undefined); } };
@@ -53,7 +54,9 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
     return { ...real, read: async () => { reach(); if (state.lostAfterAnswer === machine) state.offline = machine; return real.read(); },
       save: async (target, reference) => {
         reach();
-        await cutHere(`${machine}: ${String(target.find((one) => one.role === entry.role && one.number === entry.number)?.outcome)}`);
+        const write = `${machine}: ${String(target.find((one) => one.role === entry.role && one.number === entry.number)?.outcome)}`;
+        await cutHere(write);
+        saves.push(write);
         const before = await real.read();
         await saveRecordCopy(target, reference, home(machine));
         for (const { role, number, outcome } of await real.read()) {
@@ -61,6 +64,8 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
           log.push(`${machine}: ${outcome}${role !== entry.role ? ` (${role} ${String(number)})` : number === entry.number ? "" : ` (${String(number)})`}`);
         }
         if (machine === names.new) state.installing ??= state.installsAfterOpen;
+        await state.during[write]?.();
+        await cutHere(`after ${write}`);
       },
       installing,
       async withRestartLocks(start) {
@@ -71,7 +76,7 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
   };
   const step = (name: string): ProgramStep => {
     let isDone = false;
-    return { name, isDone: () => Promise.resolve(isDone), undo: async () => { await cutHere(`undo ${name}`); log.push(`undo ${name}`); if (options.newIsLostAt === name) state.offline = "new"; },
+    return { name, isDone: () => Promise.resolve(isDone), undo: async () => { await cutHere(`undo ${name}`); log.push(`undo ${name}`); if (options.newIsLostAt === name) state.offline = "new"; await state.during[`undo ${name}`]?.(); },
       run: async () => { await cutHere(name); log.push(name); if (name === "stop") state.isOldRunning = false; await state.during[name]?.(); if (state.failing === name) throw new Error(`${name} failed`); isDone = true; } };
   };
   const say = (line: string) => async () => { await cutHere(line); log.push(line); };
@@ -91,17 +96,18 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
     await cut;
     state.cutAt = undefined;
   };
-  return { log, state, parts, home, environment, waitsFor, ahead, cutAt, start: () => continueRoleMove(parts, { environment, clock: quietClock }) };
+  return { log, saves, state, parts, home, environment, waitsFor, ahead, cutAt, start: () => continueRoleMove(parts, { environment, clock: quietClock }) };
 }
 
 void test("a move writes open on host, old and new before anything stops, and started on the host before the new machine", async (context) => {
   const three = await move(await machines(context), { host: "host", old: "old", new: "new" });
   assert.equal(await three.start(), "completed");
-  assert.deepEqual(three.log, ["prepare", "host: open", "old: open", "new: open", "stop", "copy", "host: started", "new: started", "start-new",
+  assert.deepEqual(three.log, ["prepare", "host: open", "old: open", "new: open", "stop", "copy", "host: started", "new: started", "old: started", "start-new",
     "host: done", "new: done", "old: done", "forget plan"]);
   const own = await move(await machines(context), { host: "old", old: "old", new: "new" });
   assert.equal(await own.start(), "completed");
   assert.deepEqual(own.log, ["prepare", "old: open", "new: open", "stop", "copy", "old: started", "new: started", "start-new", "new: done", "old: done", "forget plan"]);
+  assert.deepEqual(own.saves.filter((save) => save.endsWith(": started")), ["old: started", "new: started"]);
 });
 
 void test("a local open write waits for the gateway command lock", async (context) => {
@@ -216,6 +222,58 @@ void test("a gateway move that fails writes went back on new, host and old befor
   assert.equal(await failed.start(), "went-back");
   assert.deepEqual(failed.log, ["prepare", "host: open", "old: open", "new: open", "stop", "copy", "undo copy", "undo stop",
     "new: went-back", "host: went-back", "old: went-back", "start old again", "undo prepare"]);
+  for (const [names, options, written] of [
+    [OF_HOST, {}, ["new: went-back", "old: went-back"]],
+    [OF_HOST, { role: "host" }, ["old: went-back", "new: went-back"]],
+    [THREE, { newIsLostAt: "copy" }, ["host: went-back", "old: went-back"]],
+  ] as const) {
+    const made = await move(await machines(context), names, { ...options, failing: "copy" });
+    assert.equal(await made.start(), "went-back");
+    assert.deepEqual(made.saves.filter((save) => save.endsWith(": went-back")), written);
+    assert.deepEqual(made.log.slice(-written.length - 2), [...written, "start old again", "undo prepare"]);
+    assert.equal(made.log.includes("start-new"), false);
+    if ("newIsLostAt" in options) {
+      assert.ok(made.log.some((line) => line.startsWith("Going on without new:")));
+      assert.equal(await outcomeOf(localRecordCopy(names.new, made.home(names.new)), ENTRY), "open");
+    }
+  }
+});
+
+void test("a rollback checks the old record before writing went back on the destination", async (context) => {
+  const made = await move(await machines(context), THREE, { failing: "copy" });
+  made.state.during["undo stop"] = () => put(made.home(THREE.old), [said("started", { machine: "third" })]);
+  assert.equal(await made.start(), "again");
+  assert.equal((await made.ahead())?.machine, THREE.old);
+  assert.equal(await outcomeOf(made.parts.copies.new, ENTRY), "open");
+  assert.equal(made.log.includes("start-new") || made.log.includes("start old again"), false);
+});
+
+void test("a gateway move reports an unreachable old machine at started and waits for a record that does not fit", async (context) => {
+  for (const condition of ["away", "misfit"] as const) {
+    const made = await move(await machines(context), THREE);
+    made.state.during["new: started"] = () => {
+      delete made.state.during["new: started"];
+      if (condition === "misfit") return put(made.home(THREE.old), [said("started", { machine: "third" })]);
+      made.state.offline = THREE.old;
+      return Promise.resolve();
+    };
+    assert.equal(await made.start(), "again", condition);
+    assert.equal(made.log.includes("start old again"), false, condition);
+    if (condition === "away") {
+      const report = made.log.findIndex((line) => line.startsWith("Going on without old:"));
+      assert.ok(report > made.log.indexOf("new: started") && report < made.log.indexOf("start-new"));
+      assert.equal((await made.waitsFor())?.step, "done");
+      assert.equal(await outcomeOf(localRecordCopy(THREE.old, made.home(THREE.old)), ENTRY), "open");
+      made.state.offline = undefined;
+    } else {
+      assert.equal(made.log.includes("start-new"), false);
+      assert.equal((await made.ahead())?.machine, THREE.old);
+      await put(made.home(THREE.old), [said("open")]);
+    }
+    assert.equal(await made.start(), "completed");
+    assert.equal(await outcomeOf(made.parts.copies.old, ENTRY), "done");
+    assert.equal(made.log.filter((line) => line === "start-new").length, 1);
+  }
 });
 
 void test("a machine that is away before open leaves nothing open and nothing stopped, and only a new machine that isn't the host may stay away", async (context) => {
@@ -256,10 +314,12 @@ void test("a program that was stopped goes on with the machine it hasn't told or
   const three = { host: "host", old: "old", new: "new" }, ofHost = { host: "old", old: "old", new: "new" };
   for (const { names = three, place, failing, last, rest, end = "completed" } of [
     { place: "old: open", last: "host: open", rest: ["old: open", "new: open", "stop"] },
-    { place: "new: started", last: "host: started", rest: ["new: started", "start-new", "host: done"] },
+    { place: "new: started", last: "host: started", rest: ["new: started", "old: started", "start-new"] },
+    { place: "after new: started", last: "new: started", rest: ["old: started", "start-new", "host: done"] },
     // In a move of the host the new machine is told of the end first, while the old host still says started.
     { names: ofHost, place: "old: done", last: "new: done", rest: ["old: done", "forget plan"] },
     { place: "old: went-back", failing: "copy", last: "host: went-back", rest: ["old: went-back", "start old again", "undo prepare"], end: "went-back" },
+    { place: "after new: went-back", failing: "copy", last: "new: went-back", rest: ["host: went-back", "old: went-back", "start old again"], end: "went-back" },
     // The record is closed by the program itself here, and the old side is still stopped.
     { place: "start old again", failing: "copy", last: "old: went-back", rest: ["start old again", "undo prepare"], end: "went-back" },
     { place: "forget plan", last: "old: done", rest: ["forget plan"] },
@@ -270,6 +330,8 @@ void test("a program that was stopped goes on with the machine it hasn't told or
     const length = log.length;
     assert.equal(await start(), end);
     assert.deepEqual(log.slice(length, length + 3), rest);
+    assert.equal(log.includes("start old again"), end === "went-back");
+    assert.equal(log.filter((line) => line === "start-new").length, end === "completed" ? 1 : 0);
   }
 });
 
@@ -359,7 +421,7 @@ void test("a record that doesn't fit the journal or the host's record stops the 
 });
 
 void test("a host whose disk was put back to the middle of a move neither copies nor goes back while the new machine is further or gives no answer", async (context) => {
-  for (const [reached, machine, outcome, failing] of [["start-new", "new", "started", undefined], ["forget plan", "old", "done", undefined], ["start-new", "new", "started", "copy"]] as const) {
+  for (const [reached, machine, outcome, failing] of [["after new: started", "new", "started", undefined], ["forget plan", "old", "done", undefined], ["after new: started", "new", "started", "copy"]] as const) {
     const home = await machines(context);
     const before = await move(home, { host: "host", old: "old", new: "new" });
     await before.cutAt("copy");
