@@ -93,6 +93,8 @@ class MutatingKillFeedView implements KillFeedView {
     return statuses;
   }
 
+  public feedGenerationFor(nodeId: string): number | undefined { return this.#inner.feedGenerationFor(nodeId); }
+
   public lookupKillTarget(nodeId: string, agentId: string): KillTargetValue {
     const record = this.#inner.lookupKillTarget(nodeId, agentId);
     this.#targetLookupCount += 1;
@@ -123,6 +125,7 @@ function trackKillMemberships(inner: KillFeedView): TrackedKillFeed {
   let cancelledCount = 0;
   const feed: KillFeedView = {
     getFeedStatuses: () => inner.getFeedStatuses(),
+    feedGenerationFor: nodeId => inner.feedGenerationFor(nodeId),
     lookupKillTarget: (nodeId, agentId) => inner.lookupKillTarget(nodeId, agentId),
     registerPendingKill: (...argumentsList) => {
       const [nodeId, target, memberId, handlers] = argumentsList;
@@ -188,6 +191,24 @@ void test("a feed lost at the kill write reports the unsent close", async () => 
   } finally { fixture.close(); }
 });
 
+void test("a feed reopened during kill capture reports the unsent close", async () => {
+  const { fixture, agentId, epoch } = withLiveAgent();
+  try {
+    fixture.port.push(context => {
+      fixture.source.close("connection lost");
+      fixture.source.open(2);
+      fixture.source.list([]);
+      return context.attemptWrite() ?? { kind: "accepted" };
+    });
+    let cause: string | undefined;
+    const response = await fixture.handler.handleClientMessage(killMessage(fixture, agentId, epoch), OWNER,
+      fixture.stalledSenderFor(OWNER), { connection: {}, send: () => undefined, onUnconfirmed: value => { cause = value; } });
+    assert.equal(errorOf(response).code, "target-not-found");
+    assert.equal(cause, FEED_LOST_BEFORE_KILL_WRITE);
+    assert.equal(fixture.port.writeCount, 0);
+  } finally { fixture.close(); }
+});
+
 void test("a feed lost before the second kill lookup reports the unsent close", async () => {
   const { fixture, agentId, epoch } = withLiveAgent();
   try {
@@ -199,6 +220,27 @@ void test("a feed lost before the second kill lookup reports the unsent close", 
       clock: fixture.clock.now, timer: fixture.clock.schedule });
     let cause: string | undefined;
     const response = await handler.handleClientMessage(killMessage(fixture, agentId, epoch), OWNER, fixture.stalledSenderFor(OWNER),
+      { connection: {}, send: () => undefined, onUnconfirmed: value => { cause = value; } });
+    assert.equal(errorOf(response).code, "target-not-found");
+    assert.equal(cause, FEED_LOST_BEFORE_KILL_WRITE);
+    assert.equal(fixture.port.writeCount, 0);
+  } finally { fixture.close(); }
+});
+
+void test("a feed reopened before the second kill lookup reports the unsent close", async () => {
+  const { fixture, agentId, epoch } = withLiveAgent();
+  try {
+    const message = killMessage(fixture, agentId, epoch);
+    const feed = new MutatingKillFeedView(fixture.consumer, { targetLookupCall: 2, targetMutation: () => {
+      fixture.source.close("connection lost");
+      fixture.source.open(2);
+      fixture.source.list([]);
+      return undefined;
+    } });
+    const handler = new SessionKillHandler({ feed, leases: fixture.leases, port: fixture.port, deadlineMs: KILL_DEADLINE_MS,
+      clock: fixture.clock.now, timer: fixture.clock.schedule });
+    let cause: string | undefined;
+    const response = await handler.handleClientMessage(message, OWNER, fixture.stalledSenderFor(OWNER),
       { connection: {}, send: () => undefined, onUnconfirmed: value => { cause = value; } });
     assert.equal(errorOf(response).code, "target-not-found");
     assert.equal(cause, FEED_LOST_BEFORE_KILL_WRITE);
@@ -387,12 +429,15 @@ void test("each second-read fence refuses a target that changed before the write
         clock: fixture.clock.now,
         timer: fixture.clock.schedule,
       });
+      let cause: string | undefined;
       const response = await handler.handleClientMessage(
         killMessage(fixture, agentId, epoch),
         OWNER,
         fixture.stalledSenderFor(OWNER),
+        { connection: {}, send: () => undefined, onUnconfirmed: value => { cause = value; } },
       );
       assert.equal(errorOf(response).code, "target-not-found", testCase.label);
+      assert.equal(cause, undefined, testCase.label);
       assert.equal(fixture.port.requests.length, 0, testCase.label);
       fixture.clock.advance(KILL_DEADLINE_MS * 2);
       assert.equal(fixture.stalled.length, 0, testCase.label);

@@ -1782,6 +1782,7 @@ void test("setup router allows occurrence.keys for its own target and refuses an
   } };
   let setupCurrent = true;
   let revokeDuringKill = false;
+  const paneReply = Promise.withResolvers<Extract<ServerMessage, { type: "pane.recent" }>>();
   const killStub = { close: () => undefined, ackSent: () => undefined, ackNotSent: () => undefined,
     handleClientMessage: (message: { requestId: string }, _owner: string, _stalled: unknown,
       reports: { onUnconfirmed?: (cause: string) => void }) => {
@@ -1792,6 +1793,7 @@ void test("setup router allows occurrence.keys for its own target and refuses an
   const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
     { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("setup gemini must not read managed profile")), inputHandler: inputStub as never,
       transcriptReader: { read: () => Promise.reject(new Error("offline read reached the reader")) },
+      paneRecentReader: { read: () => paneReply.promise },
       killHandler: killStub as never });
   context.after(() => { controller.close(); consumer.close(); });
   const repliesA: ServerMessage[] = [];
@@ -1860,6 +1862,9 @@ void test("setup router allows occurrence.keys for its own target and refuses an
   await context.test("setup lease follows the mapped occurrence after a feed reconnect", async () => {
     assert.ok(feedLifecycle);
     feedLifecycle.open(2);
+    assert.equal(table["lease.claim"].kind, "handler");
+    await table["lease.claim"].handle({ type: "lease.claim", requestId: "claim-before-roster", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION }, setupA);
+    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", code: "feed-unavailable", message: "Machine is not connected." });
     pushFeed?.({ event: "agent.list", agents: [otherRow, baseRow] });
     const resumed = consumer.occurrenceAfterReconnect(SPAWN_NODE_ID, spawned.occurrenceId);
     assert.ok(resumed);
@@ -1889,6 +1894,30 @@ void test("setup router allows occurrence.keys for its own target and refuses an
     }
     setupCurrent = true;
   });
+  await context.test("setup lease follows a second feed drop after a successful reconnect", async () => {
+    assert.ok(feedLifecycle);
+    feedLifecycle.closed("connection lost again");
+    feedLifecycle.open(3);
+    pushFeed?.({ event: "agent.list", agents: [otherRow, baseRow] });
+    assert.equal(table["lease.claim"].kind, "handler");
+    await table["lease.claim"].handle({ type: "lease.claim", requestId: "claim-second", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION }, setupA);
+    const grant = repliesA.at(-1);
+    assert.equal(grant?.type, "lease.granted");
+    assert.equal(table["lease.release"].kind, "handler");
+    await table["lease.release"].handle({ type: "lease.release", requestId: "release-second", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION, epoch: grant.epoch }, setupA);
+  });
+  await context.test("setup terminal read reports a feed lost during the read", async () => {
+    assert.equal(table["pane.recent.read"].kind, "handler");
+    const reading = table["pane.recent.read"].handle({ type: "pane.recent.read", requestId: "pane-offline",
+      nodeId: SPAWN_NODE_ID, paneId: spawned.paneId }, setupA);
+    assert.ok(feedLifecycle);
+    feedLifecycle.closed("connection lost");
+    paneReply.resolve({ type: "pane.recent", requestId: "pane-offline", nodeId: SPAWN_NODE_ID, paneId: spawned.paneId, text: "output", truncated: false });
+    await reading;
+    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "pane-offline", code: "feed-unavailable" });
+    feedLifecycle.open(3);
+    pushFeed?.({ event: "agent.list", agents: [otherRow, baseRow] });
+  });
   await context.test("setup lease refuses a reconnected agent without an occurrence mapping", async () => {
     assert.ok(feedLifecycle);
     feedLifecycle.closed("connection lost again");
@@ -1897,9 +1926,68 @@ void test("setup router allows occurrence.keys for its own target and refuses an
     assert.equal(table["lease.claim"].kind, "handler");
     await table["lease.claim"].handle({ type: "lease.claim", requestId: "claim-unmapped", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION }, setupA);
     assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "claim-unmapped", code: "not-found",
-      message: "The check's agent was not found after the reconnect." });
+      message: "The check's agent could not be identified after the reconnect." });
   });
 });
+
+for (const scenario of ["session arrives", "second drop", "different session", "no original session", "different pane"] as const) {
+  void test(`setup reconnect identifies its target: ${scenario}`, async context => {
+    const harness = spawnHarness();
+    const setupName = "setup-check-3123456789abcdef0123";
+    let pushFeed: ((event: { event: "agent.list"; agents: RawAgentSnapshot[] }) => void) | undefined;
+    let feedLifecycle: FeedSourceLifecycle | undefined;
+    const consumer = new FeedConsumer([{ nodeId: SPAWN_NODE_ID,
+      subscribe: (listener, lifecycle) => { feedLifecycle = lifecycle; lifecycle.open(1); pushFeed = listener; return () => { pushFeed = undefined; }; },
+    }], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+    const time = steppedTimers();
+    const port = new RemoteSpawnPort({ authority: harness.authority, records: consumer,
+      capabilitiesFor: () => [...harness.capabilities], offeredCapabilitiesFor: () => [...harness.offered],
+      protocolFor: () => CONNECTOR_PROTOCOL_VERSION, feedGenerationFor: () => 1,
+      clock: time.clock, timer: time.timer, callDeadlineMs: 5_000, createdEntryLifetimeMs: 5_000 });
+    const sessionless = harness.observation({ agent: "agy", name: setupName, interactive_ready: true }).record;
+    const session = { agent: "agy", source: "herdr:antigravity_cli", kind: "id" as const, value: READY_SESSION };
+    const identified = { ...sessionless, agent_session: session };
+    harness.dispatcher.onDispatch = action => { if (action === "agent.start") pushFeed?.({ event: "agent.list", agents: [sessionless] }); };
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port,
+      directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+    const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError, { spawnHandler: handler });
+    context.after(() => { controller.close(); consumer.close(); });
+    const replies: ServerMessage[] = [];
+    const setup: RouterHandlerContext = { ownerId: "setup-host", inputOrigin: "automation", setupHostCurrent: () => true,
+      nodeIdDefault: SPAWN_NODE_ID, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => replies.push(reply),
+      sendWithCompletion: () => Promise.reject(new Error("unexpected")), terminate: assert.fail };
+    controller.openConnection(setup);
+    const table = controller.createDispositionTable();
+    assert.equal(table["agent.spawn"].kind, "handler");
+    await table["agent.spawn"].handle({ type: "agent.spawn", requestId: "setup", nodeId: SPAWN_NODE_ID, name: setupName,
+      kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true }, setup);
+    const spawned = replies.at(-1);
+    assert.equal(spawned?.type, "agent.spawned");
+    if (scenario !== "no original session") pushFeed?.({ event: "agent.list", agents: [identified] });
+    assert.ok(feedLifecycle);
+    feedLifecycle.closed("connection lost");
+    feedLifecycle.open(2);
+    const row = scenario === "different session" ? { ...identified, agent_session: { ...session, value: "another-session" } }
+      : scenario === "different pane" ? { ...identified, pane_id: "other-pane" } : sessionless;
+    pushFeed?.({ event: "agent.list", agents: [row] });
+    assert.equal(table["lease.claim"].kind, "handler");
+    const key = scenario === "no original session" ? { occurrenceId: spawned.occurrenceId } : { sessionId: READY_SESSION };
+    await table["lease.claim"].handle({ type: "lease.claim", requestId: "first", nodeId: SPAWN_NODE_ID, ...key }, setup);
+    const pending = scenario === "session arrives" || scenario === "second drop";
+    assert.partialDeepStrictEqual(replies.at(-1), pending
+      ? { type: "error", code: "feed-unavailable", message: "The check's agent could not be identified after the reconnect." }
+      : { type: "error", code: "not-found", message: scenario === "different pane" ? "The check's agent was not found after the reconnect." : "The check's agent could not be identified after the reconnect." });
+    if (!pending) return;
+    if (scenario === "second drop") { feedLifecycle.closed("connection lost again"); feedLifecycle.open(3); }
+    pushFeed?.({ event: "agent.list", agents: [identified] });
+    await table["lease.claim"].handle({ type: "lease.claim", requestId: "resolved", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION }, setup);
+    assert.partialDeepStrictEqual(replies.at(-1), { type: "lease.granted", requestId: "resolved" });
+    const grant = replies.at(-1);
+    assert.equal(grant?.type, "lease.granted");
+    assert.equal(table["lease.release"].kind, "handler");
+    await table["lease.release"].handle({ type: "lease.release", requestId: "release", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION, epoch: grant.epoch }, setup);
+  });
+}
 
 void test("a sessionless setup agent missing after reconnect gets a final refusal", async context => {
   const harness = spawnHarness();

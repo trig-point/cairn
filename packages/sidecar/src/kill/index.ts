@@ -93,6 +93,7 @@ export interface KillDaemonPort {
 /** The consumer surface a kill needs; FeedConsumer satisfies it. */
 export interface KillFeedView {
   getFeedStatuses(): readonly AttributedAgentFeedStatusMessage[];
+  feedGenerationFor(nodeId: string): number | undefined;
   lookupKillTarget(nodeId: string, agentId: string): KillTargetRecord | undefined;
   registerPendingKill(
     nodeId: string,
@@ -650,7 +651,7 @@ export class SessionKillHandler {
       || secondRead.sessionId !== admission.recordSessionId
     ) {
       wait.abandon();
-      if (!this.#feedAvailable(admission.nodeId)) onUnconfirmed?.(FEED_LOST_BEFORE_KILL_WRITE);
+      if (!this.#feedAvailable(admission.nodeId) || this.#feed.feedGenerationFor(admission.nodeId) !== target.record.generation) onUnconfirmed?.(FEED_LOST_BEFORE_KILL_WRITE);
       return createError(
         admission.requestId,
         "target-not-found",
@@ -676,7 +677,8 @@ export class SessionKillHandler {
         admission: { admit: () => {
           denied = undefined;
           const verdict = this.#revalidate(target);
-          if (verdict.kind === "no-lease" && !this.#feedAvailable(admission.nodeId)) feedLostAtWrite = true;
+          if (verdict.kind !== "ok" && (!this.#feedAvailable(admission.nodeId)
+            || this.#feed.feedGenerationFor(admission.nodeId) !== target.record.generation)) feedLostAtWrite = true;
           if (verdict.kind !== "ok") return verdict;
           denied = target.refusal?.();
           return denied === undefined ? verdict : { kind: "no-lease" };

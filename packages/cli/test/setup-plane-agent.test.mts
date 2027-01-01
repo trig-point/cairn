@@ -89,6 +89,98 @@ void test("a reply read waits through a machine disconnect and resumes the check
   });
 });
 
+void test("a terminal read waits through a machine disconnect and resumes the check", SOCKET_TEST, async () => {
+  let markerSent = false;
+  let refused = false;
+  await withPlane({ onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true; },
+    requestReplies: message => {
+      if (message.type !== "pane.recent.read" || !markerSent || refused) return undefined;
+      refused = true;
+      return [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }];
+    } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, pause: () => Promise.resolve() });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(plane.received.filter(message => message.type === "pane.recent.read" && message.requestId === "setup-check-read").length, 2);
+  });
+});
+
+void test("a terminal read deadline names the disconnected machine and agent", SOCKET_TEST, async () => {
+  const deadline = new AbortController();
+  let markerSent = false;
+  let reads = 0;
+  await withPlane({ onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true; },
+    requestReplies: message => {
+      if (message.type !== "pane.recent.read" || !markerSent) return undefined;
+      reads += 1;
+      if (reads === 1) return [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }];
+      deadline.abort(new Error("terminal deadline"));
+      return [];
+    } }, async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: deadline.signal, pause: () => Promise.resolve() });
+    assert.equal(result.ok, false);
+    assert.match(result.reason ?? "", /not connected/u);
+    assert.ok(result.reason?.includes(result.name), result.reason);
+  });
+});
+
+void test("a reconnected agent that exits before its reply fails the check", SOCKET_TEST, async () => {
+  let markerSent = false;
+  let departed = false;
+  let plane!: FakePlane;
+  await withPlane({ onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true; },
+    requestReplies: message => {
+      if (message.type !== "transcript.read" || !markerSent || departed) return undefined;
+      departed = true;
+      plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable", reason: "connection lost" });
+      plane.broadcast({ ...GONE, type: "agent.state", occurrenceId: "occurrence-resumed", name: planeAgentCheckName(NONCE),
+        parentAgentId: null, questionId: null, state: "waiting" });
+      plane.broadcast({ ...GONE, occurrenceId: "occurrence-resumed" });
+      return undefined;
+    } }, async world => {
+    plane = world.plane;
+    const result = await checkPlaneAgent(INPUT, {}, world.runtime);
+    assert.equal(result.ok, false);
+    assert.match(result.reason ?? "", /Agent exited before replying/u);
+  });
+});
+
+void test("cleanup reports an unidentified agent at the reconnect deadline", SOCKET_TEST, async () => {
+  for (const expiry of ["wait", "response"] as const) {
+    const deadline = new AbortController();
+    let claims = 0;
+    await withPlane({ initialBriefError: true, requestReplies: message => {
+      if (message.type !== "lease.claim" || !message.requestId.startsWith("check-lease")) return undefined;
+      claims += 1;
+      if (expiry === "response" && claims === 2) { deadline.abort(new Error("cleanup deadline")); return []; }
+      return [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "The check's agent could not be identified after the reconnect." }];
+    } }, async ({ runtime }) => {
+      const result = await checkPlaneAgent(INPUT, {}, { ...runtime, cleanupSignal: () => deadline.signal,
+        pause: () => { if (expiry === "response") return Promise.resolve(); const error = new Error("cleanup deadline"); deadline.abort(error); return Promise.reject(error); } });
+      assert.equal(result.cleanup, "unconfirmed");
+      assert.match(`${result.reason} ${result.cleanupReason}`, /could not be identified after the reconnect/u, expiry);
+      assert.doesNotMatch(`${result.reason} ${result.cleanupReason}`, /not connected/u, expiry);
+      assert.ok(`${result.reason} ${result.cleanupReason}`.includes(result.name));
+    });
+  }
+});
+
+void test("a reply deadline reports the host's unidentified agent message", SOCKET_TEST, async () => {
+  const deadline = new AbortController();
+  let markerSent = false;
+  await withPlane({ onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true; },
+    requestReplies: message => message.type === "transcript.read" && markerSent
+      ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "The check's agent could not be identified after the reconnect." }] : undefined },
+  async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: deadline.signal,
+      pause: () => { const error = new Error("reply deadline"); deadline.abort(error); return Promise.reject(error); } });
+    assert.equal(result.ok, false);
+    assert.match(result.reason ?? "", /reply: The check's agent could not be identified after the reconnect\./u);
+    assert.doesNotMatch(result.reason ?? "", /not connected/u);
+    assert.ok(result.reason?.includes(result.name), result.reason);
+  });
+});
+
 
 void test("Codex waits for its exact brief reply and a fresh waiting reading before one marker", SOCKET_TEST, async () => {
   const items = [reply({ kind: "you", text: "READY" }), reply({ text: "READY extra" }),
@@ -209,6 +301,23 @@ void test("cleanup waits for the machine to reconnect before claiming its agent"
     assert.equal(claims, 2);
     assert.equal(waits, 1);
     assert.equal(kills(plane).length, 1);
+  });
+});
+
+void test("a reconnect wait reports its step and elapsed time", SOCKET_TEST, async () => {
+  let claims = 0;
+  let now = 0;
+  const updates: string[] = [];
+  await withPlane({ initialBriefError: true, requestReplies: message => {
+    if (message.type !== "lease.claim" || !message.requestId.startsWith("check-lease")) return undefined;
+    claims += 1;
+    return claims <= 3 ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }] : undefined;
+  } }, async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, progressClock: () => now,
+      waitProgress: (step: string, seconds: number) => { updates.push(`${step} (${seconds}s)`); },
+      pause: () => { now += 1_000; return Promise.resolve(); } });
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.deepEqual(updates, [`Waiting for ${INPUT.machine} during cleanup (0s)`, `Waiting for ${INPUT.machine} during cleanup (2s)`]);
   });
 });
 
@@ -375,13 +484,16 @@ void test("cleanup stops when the reconnected agent cannot be identified", SOCKE
 for (const refused of ["lease.claim", "agent.kill"] as const) {
   void test(`a refused ${refused} keeps its code and redacts its message`, SOCKET_TEST, async () => {
     await withPlane({ requestReplies: message => message.type === refused && (refused !== "lease.claim" || message.requestId.startsWith("check-lease"))
-      ? [{ type: "error", requestId: message.requestId, code: "not-found", message: "Target unavailable token=fixture-secret" }] : undefined },
+      ? [{ type: "error", requestId: message.requestId, code: "transcript-refused", daemonCode: "fixture-daemon-code", fieldPath: "paneId",
+        transcriptRefusal: "reader-unavailable", message: "Target unavailable token=fixture-secret" }] : undefined },
     async ({ runtime }) => {
       const result = await checkPlaneAgent(INPUT, {}, runtime);
       assert.equal(result.ok, false);
-      assert.equal(result.code, "not-found");
+      assert.equal(result.code, "transcript-refused");
       assert.match(`${result.reason} ${result.cleanupReason}`, /Target unavailable/u);
       assert.doesNotMatch(JSON.stringify(result), /fixture-secret/u);
+      const refusal = result.evidence.find(message => message.type === "error" && message.code === "transcript-refused");
+      assert.partialDeepStrictEqual(refusal, { daemonCode: "fixture-daemon-code", fieldPath: "paneId", transcriptRefusal: "reader-unavailable" });
     });
   });
 }
