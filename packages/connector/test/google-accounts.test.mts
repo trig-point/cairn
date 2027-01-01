@@ -58,6 +58,10 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
     failWrite: false, asks: [] as Parameters<CliproxyManagement>[0][],
     google: (): { status: number; body: string } | Promise<{ status: number; body: string }> => quota(), stopped: false, openError: undefined as Error | undefined, keyUsage: 200, now: 0, asked: null as string | null, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
   };
+  const modelsReply = (requestPath: string) => {
+    const modelIds = world.models[new URLSearchParams(requestPath.split("?")[1]).get("name") ?? ""];
+    return modelIds === undefined ? { status: 500, body: "{}" } : { status: 200, body: JSON.stringify({ models: modelIds.map((id) => ({ id })) }) };
+  };
   let links = 0;
   const answer = async (request: Parameters<CliproxyManagement>[0]) => {
     const path = request.path.split("?")[0]!;
@@ -74,10 +78,7 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
       await world.onCredentials?.();
       return ok({ files: world.files });
     }
-    if (path === "/credentials/models" && request.method === "GET") {
-      const modelIds = world.models[new URLSearchParams(request.path.split("?")[1]).get("name") ?? ""];
-      return modelIds === undefined ? ok({}, 500) : ok({ models: modelIds.map((id) => ({ id })) });
-    }
+    if (path === "/credentials/models" && request.method === "GET") return modelsReply(request.path);
     if (path === "/observability/usage/api-keys") return ok({}, world.keyUsage);
     if (path === "/config/api-keys/gemini") {
       const entries = world.keys.map((key) => ({ name: `cairn-${machineSecretHash(key)}`, priority: 0, "proxy-url": "direct", "request-retry": 0, models: [{ name: "gemini-helium" }], keys: [{ "api-key": key }] }));
