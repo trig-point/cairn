@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { configSchema } from "@cairn/contract/config";
-import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { nodeConfigWriteOperations, readConfigFileSnapshot } from "@cairn/contract/config-writer";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { recordFirstHost, recordLostMove, recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
@@ -165,7 +165,9 @@ void test("gateway cleanup names foreign files and discard preserves every role 
     await nodeConfigWriteOperations.commitReplacing(...args);
   } };
   const command = (flag: string) => runRoleMoveCommand(["end", flag], { ...request,
-    manager: fixture.launchctl.manager, writeOperations, warn: line => warnings.push(line), print: line => lines.push(line), emitTelemetry: () => Promise.resolve(),
+    manager: fixture.launchctl.manager, writeOperations, warn: line => warnings.push(line),
+    print: line => { if (line.includes("may need a restart")) assert.ok(existsSync(plan.savedPath)); lines.push(line); },
+    emitTelemetry: () => Promise.resolve(),
   });
   const step = gatewayMoveRoleStep({ ...request, operations: nodeConfigWriteOperations });
   assert.equal((await step.apply()).status, "written");
@@ -203,10 +205,10 @@ void test("gateway cleanup names foreign files and discard preserves every role 
     assert.equal(await command(option), 1);
     assert.equal(warnings.at(-1), `Could not read the gateway role plan at ${plan.savedPath}. Deleting that file clears the plan and leaves the role files as they are.`);
   }
-  await writeFile(plan.savedPath, saved);
+  await writeFile(plan.savedPath, JSON.stringify({ ...JSON.parse(saved), rollback: undefined }));
   assert.equal(await command("--discard-gateway-role-plan"), 0);
   assert.ok(plan.files.every(file => lines.some(line => line.includes(file.path))));
-  assert.ok(lines.includes("The gateway role services still need a restart."));
+  assert.ok(lines.includes("The gateway role services may need a restart."));
   assert.deepEqual(await bytes(plan), changed);
   assert.equal(existsSync(plan.savedPath), false);
 }));
@@ -228,7 +230,6 @@ void test("gateway cleanup restarts a plan restored before give-up", skip, () =>
   const command = (...args: string[]) => runRoleMoveCommand(args, {
     environment, platform: "darwin", manager, checkDocker: ABSENT_DOCKER,
     restartGateways: async () => {
-      assert.equal((await manager.inspect(target)).status, "absent");
       restarts += 1;
       return restartGatewayRoleServices(fixture.context);
     },
@@ -245,9 +246,12 @@ void test("gateway cleanup restarts a plan restored before give-up", skip, () =>
     request: { number: entry.number, recordAt: entry.at, old: request.move.from, destination: request.move.to,
       step: "restart", phase: "went-back", attempt: 1, runStartedAt: entry.at },
   };
-  await writeFile(restartPath, JSON.stringify({ version: 1, result: { status: "running" }, attempt }));
-  assert.equal((await manager.register(roleMoveServiceSpec({ target, nodeProgram: process.execPath, cliPath: join(fixture.root, "cli.js"),
-    homeDirectory: fixture.root, restartPayload: Buffer.from(JSON.stringify(attempt)).toString("base64url") }))).outcome, "registered");
+  const queue = async () => {
+    await writeFile(restartPath, JSON.stringify({ version: 1, result: { status: "running" }, attempt }));
+    assert.equal((await manager.register(roleMoveServiceSpec({ target, nodeProgram: process.execPath, cliPath: join(fixture.root, "cli.js"),
+      homeDirectory: fixture.root, restartPayload: Buffer.from(JSON.stringify(attempt)).toString("base64url") }))).outcome, "registered");
+  };
+  await queue();
   removalFailureLabels.add(GATEWAY_RESTART_SERVICE_NAME);
   assert.equal(await command("end", "--cleanup-gateways"), 1);
   assert.match(warnings.at(-1)!, /remove the gateway restart job/u);
@@ -259,10 +263,15 @@ void test("gateway cleanup restarts a plan restored before give-up", skip, () =>
   assert.match(warnings.at(-1)!, /changed after the check/u);
   assert.ok(warnings.at(-1)!.includes(config));
   assert.equal(await readFile(plan.savedPath, "utf8"), saved);
+  assert.equal((await manager.inspect(target)).status, "present");
   assert.equal(restarts, 0);
   await writeFile(config, restored);
+  assert.equal((await manager.remove(target)).outcome, "removed");
+  attempt.request.number += 1;
+  await queue();
   assert.equal(await command("end", "--cleanup-gateways"), 0, warnings.join("\n"));
-  assert.deepEqual(await readGatewayRestartFile(environment), { version: 1, endedThrough: entry.number });
+  assert.equal((await manager.inspect(target)).status, "present");
+  assert.deepEqual(await readGatewayRestartFile(environment), { version: 1, result: { status: "running" }, attempt });
   assert.equal(restarts, 1);
   assert.deepEqual(await bytes(plan), before);
   assert.equal(existsSync(plan.savedPath), false);
@@ -315,9 +324,33 @@ void test("gateway cleanup keeps a completed plan after the destination is lost"
   const command = (flag: string) => runRoleMoveCommand(["end", flag], { ...request, manager: fixture.launchctl.manager,
     print: () => undefined, warn: line => warnings.push(line), emitTelemetry: () => Promise.resolve() });
   assert.equal(await command("--cleanup-gateways"), 1);
-  assert.match(warnings.at(-1)!, /--discard-gateway-role-plan/u);
+  assert.match(warnings.at(-1)!, new RegExp(`no longer shows the gateway role on ${NODE}.*--discard-gateway-role-plan`, "u"));
   assert.ok(existsSync(plan.savedPath));
   assert.equal(await command("--discard-gateway-role-plan"), 0);
+}));
+
+void test("cleanup archives the old gateway's done plan with a stale record", skip, () => clientMember(async fixture => {
+  await arrive(fixture, ownCodex(true));
+  const { entry, request } = await openRoleMove(back(fixture));
+  const { environment } = request;
+  const plan = await planned(request);
+  assert.equal((await applyGatewayRoleFiles(plan, "darwin", environment)).status, "written");
+  await recordMoveOutcome(entry, "started", environment);
+  await recordMoveOutcome(entry, "done", environment);
+  const saved = await readFile(plan.savedPath, "utf8");
+  const archive = `${plan.savedPath}.${entry.number}`;
+  const lines: string[] = [];
+  const cleanup = () => runRoleMoveCommand(["end", "--cleanup-gateways"], { ...request, manager: fixture.launchctl.manager,
+    print: line => lines.push(line), warn: line => lines.push(line), emitTelemetry: () => Promise.resolve() });
+  await writeFile(archive, "existing archive");
+  assert.equal(await cleanup(), 1);
+  assert.equal(await readFile(archive, "utf8"), "existing archive");
+  await rm(archive);
+  assert.equal(await cleanup(), 0);
+  assert.ok(lines.some(line => line.includes(archive)));
+  assert.equal(await readFile(archive, "utf8"), saved);
+  assert.equal(await cleanup(), 0);
+  assert.equal(lines.at(-1), "No saved gateway role plan.");
 }));
 
 void test("the local role step resumes after saving the plan and between files", skip, () => clientMember(async (fixture) => {
@@ -872,6 +905,16 @@ void test("an undo whose last removal fails says so and can be run again", skip,
   const plan = await planned(toNewGateway(fixture));
   const before = await bytes(plan);
   await applyGatewayRoleFiles(plan, "darwin", fixture.context.environment);
+  const removed = plan.files.find(file => file.before === null)!;
+  let reads = 0;
+  await assert.rejects(undoGatewayRoleFiles(environment, plan.move, "darwin", { ...nodeConfigWriteOperations,
+    readSnapshot: async (path, decode) => {
+      if (path === removed.path && ++reads === 3) await writeFile(path, "foreign bytes before unlink");
+      return readConfigFileSnapshot(path, decode);
+    },
+  }), /changed after the check/u);
+  assert.equal(await readFile(removed.path, "utf8"), "foreign bytes before unlink");
+  await writeFile(removed.path, removed.after!);
   await undoGatewayRoleFiles(environment, plan.move, "darwin");
   await confirmGatewayRoleRollback(environment, plan.move);
   await chmod(dirname(plan.savedPath), 0o500);

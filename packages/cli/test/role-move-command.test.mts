@@ -598,7 +598,11 @@ void test("end explains how to update the old gateway machine after a lost desti
     await recordFirstHost("host", environment);
     const opened = await recordOpenMove(MOVE, environment);
     if (flag === "--new-lost") await recordMoveOutcome(MOVE, "started", environment);
-    if (flag === "--give-up") await recordMoveOutcome(MOVE, "went-back", environment);
+    if (flag === "--give-up") {
+      await recordMoveOutcome(MOVE, "went-back", environment);
+      const newer = await recordOpenMove({ ...MOVE, number: 8, machine: "later" }, environment);
+      await recordMoveOutcome(newer, "went-back", environment);
+    }
     await writeFile(journal, "{");
     await programSeen(60);
     assert.equal(await command("end", flag, flag === "--give-up" ? "gateways-7" : `gateways-7@${opened.at}`), 0);

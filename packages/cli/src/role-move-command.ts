@@ -835,7 +835,7 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
       if (!lost && own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
       const cleared = await clearEndedMove(context, lost ? undefined : run, damaged);
       const ended = cleared || serviceRemoval.removed || restartRemoved || recovery !== undefined;
-      const cleanup = recovery?.recorded ?? (giveUp === undefined ? undefined : own ?? entries.findLast(entry => entry.role === "gateways"));
+      const cleanup = recovery?.recorded ?? (giveUp === undefined ? undefined : own ?? entries.findLast(entry => roleMoveId(entry) === giveUp));
       if (cleanup?.role === "gateways") {
         const host = moveRecordHolder(cleanup, entries) ?? "the host";
         const machines = [...new Set([host, cleanup.previousMachine, cleanup.machine].filter(machine => machine !== null))];
