@@ -2120,6 +2120,27 @@ void test("Windows setup settles Docker before checking gateway containers", asy
     record: { ...emptyRecord(), modelGateway: gateway }, kinds: ["codex"] }), { state: "done-and-ours" });
 });
 
+void test("Windows setup bounds Docker settling and retries when every probe hangs", async () => {
+  const clock = new SteppedAdmissionClock();
+  const gateway = gatewayDockerRecord("/fixture", RECORDED_GATEWAY);
+  const calls: number[] = [];
+  const adapter = createModelGatewayDockerAdapter("win32", () => {
+    calls.push(clock.now());
+    return new Promise(() => {});
+  }, undefined, undefined, undefined, undefined, () => Promise.resolve({ gateway }), clock);
+  const checking = inspectGatewayContainers({ adapter, clock, signal: new AbortController().signal, stateDirectory: "/fixture",
+    record: { ...emptyRecord(), modelGateway: gateway }, kinds: ["codex"] });
+  const turn = () => new Promise<undefined>(resolve => setImmediate(() => resolve(undefined)));
+  for (const elapsed of [0, 15_000, 30_000, 45_000]) {
+    await turn();
+    assert.equal(calls.at(-1), elapsed);
+    clock.step(elapsed === 45_000 ? 5_000 : 15_000);
+  }
+  assert.equal((await Promise.race([checking, turn()]))?.state, "unknown");
+  assert.deepEqual(calls, [0, 15_000, 30_000, 45_000]);
+  assert.equal(clock.now(), 50_000);
+});
+
 void test("Windows Docker discovery aborts when the record read is cancelled", async () => {
   const caller = new AbortController();
   const stopped = new Error("record read cancelled");

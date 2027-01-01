@@ -275,6 +275,8 @@ const SYSTEM_HEALTH_POLLING: ModelGatewayHealthPolling = {
   wait: (milliseconds) => new Promise<void>((resolveWait) => setTimeout(resolveWait, milliseconds)),
 };
 
+const DOCKER_SETTLE_MILLISECONDS = 3 * WSL_HOLDER_START_MILLISECONDS;
+
 type GatewayDockerBackend = "native" | "wsl";
 type ContainerSearch = Readonly<{ kind: "found"; backend: GatewayDockerBackend }>
   | Readonly<{ kind: "not-found"; native: "absent" | "unavailable"; wsl: "absent" | "unavailable" }>;
@@ -314,32 +316,38 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
   let selection: Promise<DockerCommandResult | undefined> | undefined;
   let unavailableReason: string | undefined;
   let failedServerProbes: ModelGatewayDockerAdapter["failedServerProbes"];
-  // The first call's limit ends the check too, or a hung Docker would hold that call's lock.
-  let checkSignal: AbortSignal | undefined;
-  const chooseBackend = createDockerBackendSelector((program, argumentsList) => runner(program, argumentsList, "capture", checkSignal));
-  const discover = (signal?: AbortSignal): Promise<DockerCommandResult | undefined> => selection ??= (async () => {
-    const gateway = readGateway === undefined ? undefined : (await readGateway()).gateway;
-    const ids = new Set(gateway?.resources.flatMap(entry => entry.kind === "container" && entry.containerId !== undefined ? [entry.containerId] : []));
-    const located = ids.size > 0 ? await findGatewayDocker(runner, ids, clock, signal) : undefined;
-    signal?.throwIfAborted();
-    if (located?.kind === "found") {
-      backend = located.backend;
-      unavailableReason = failedServerProbes = undefined;
-      return undefined;
-    }
-    const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
-    checkSignal = signal === undefined ? ceiling : AbortSignal.any([signal, ceiling]);
-    const chosen = await chooseBackend();
-    backend = chosen.backend;
-    if (backend !== undefined) unavailableReason = failedServerProbes = undefined;
-    else if (chosen.wsl !== undefined) {
-      failedServerProbes = { native: chosen.native, wsl: chosen.wsl };
-      unavailableReason = wslDockerPermissionHint(`${chosen.wsl.stderr ?? ""}\n${chosen.wsl.stdout}`)
-        ?? `Docker is missing or unreachable. Native Docker: ${dockerProbeFailure(chosen.native)}. WSL Docker: ${dockerProbeFailure(chosen.wsl)}.`;
-    }
-    return chosen.result;
-  })().then(result => { if (backend === undefined && checkSignal?.aborted) selection = undefined; return result; },
-    (error: unknown) => { selection = undefined; throw error; });
+  const discover = (signal?: AbortSignal): Promise<DockerCommandResult | undefined> => {
+    if (selection !== undefined) return selection;
+    const pending = (async () => {
+      const gateway = readGateway === undefined ? undefined : (await readGateway()).gateway;
+      const ids = new Set(gateway?.resources.flatMap(entry => entry.kind === "container" && entry.containerId !== undefined ? [entry.containerId] : []));
+      const located = ids.size > 0 ? await findGatewayDocker(runner, ids, clock, signal) : undefined;
+      signal?.throwIfAborted();
+      if (located?.kind === "found") {
+        backend = located.backend;
+        unavailableReason = failedServerProbes = undefined;
+        return undefined;
+      }
+      const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
+      const checkSignal = signal === undefined ? ceiling : AbortSignal.any([signal, ceiling]);
+      const chosen = await createDockerBackendSelector((program, args) => runner(program, args, "capture", checkSignal))();
+      if (selection !== pending) return chosen.result;
+      if (chosen.backend === undefined && checkSignal.aborted) selection = undefined;
+      backend = chosen.backend;
+      if (backend !== undefined) unavailableReason = failedServerProbes = undefined;
+      else if (chosen.wsl !== undefined) {
+        failedServerProbes = { native: chosen.native, wsl: chosen.wsl };
+        unavailableReason = wslDockerPermissionHint(`${chosen.wsl.stderr ?? ""}\n${chosen.wsl.stdout}`)
+          ?? `Docker is missing or unreachable. Native Docker: ${dockerProbeFailure(chosen.native)}. WSL Docker: ${dockerProbeFailure(chosen.wsl)}.`;
+      }
+      return chosen.result;
+    })().catch((error: unknown) => {
+      if (selection === pending) selection = undefined;
+      throw error;
+    });
+    selection = pending;
+    return pending;
+  };
   const select = async (signal?: AbortSignal): Promise<DockerCommandResult | undefined> => {
     signal?.throwIfAborted();
     const pending = selection;
@@ -351,7 +359,15 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
   return {
     settleDocker: async signal => {
       if (platform !== "win32") return;
-      await select(signal).catch((cause: unknown) => ({ cause }));
+      let pending: typeof selection;
+      await withinGatewayReadiness(clock, clock.now() + DOCKER_SETTLE_MILLISECONDS, limit => {
+        const result = select(limit);
+        pending = selection;
+        return result;
+      }, false, signal).catch((cause: unknown) => {
+        if (backend === undefined && selection === pending) selection = undefined;
+        return { cause };
+      });
       signal?.throwIfAborted();
     },
     get commandPrefix() { return backend === "wsl" ? "wsl.exe --exec docker" : "docker"; },
@@ -544,14 +560,13 @@ export async function installModelGateway(inputs: Readonly<{
 }
 
 // The host announces Gemini in its config before this install runs, so stopping short of its container must be stated.
-async function reportGeminiNotRunning(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "balancers" | "planOverride" | "sidecarPort" | "stateDirectory" | "rerunCommand" | "print" | "clock" | "signal">): Promise<void> {
+async function reportGeminiNotRunning(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "balancers" | "planOverride" | "sidecarPort" | "stateDirectory" | "rerunCommand" | "print" | "clock">): Promise<void> {
   const balancers = inputs.balancers ?? inputs.record.modelGateway?.balancers;
   const plan = balancers?.includes("gemini") ? buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort) : undefined;
   // Settings and debug refusals promise no Docker call.
   if (plan === undefined || !await cliproxyDebugSafe()) return;
   const clock = inputs.clock ?? admissionClock;
-  await inputs.adapter.settleDocker?.(inputs.signal);
-  const live = await withinGatewayReadiness(clock, clock.now() + 5_000, signal => inspectContainer(inputs.adapter, plan.cliproxy, signal), false, inputs.signal);
+  const live = await withinGatewayReadiness(clock, clock.now() + 5_000, (signal) => inspectContainer(inputs.adapter, plan.cliproxy, signal));
   if (!("reason" in live) && (!live.exists || !live.running)) inputs.print(`Gemini is configured but not running. Finish it with: ${inputs.rerunCommand}`);
 }
 
