@@ -32,7 +32,7 @@ const open = (state: "open" | "closed" | "merged" = "open", { title = "t", headB
   ({ outcome: "read", readAt: new Date(readAt).toISOString(), pullRequest: { title, headBranch, state, checks: { state: "none" }, reviewDecision: "none" } });
 
 /** Tickets CAI-1 (pull requests 1 and 2) and CAI-2 (pull request 3), all links read now. */
-function host(context: TestContext, { legacy = false, onError = assert.ifError as (error: unknown) => void } = {}) {
+function host(context: TestContext, { legacy = false, onError = assert.ifError } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "pull-request-agents-"));
   const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"), { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform });
   assert.ok(opened.kind === "opened");
