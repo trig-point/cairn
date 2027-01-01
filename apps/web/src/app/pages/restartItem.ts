@@ -16,12 +16,14 @@ function rowCanRestart(row: AgentRow): boolean {
     && supportsRestart(row);
 }
 
-function unavailableReason(row: AgentRow): string | undefined {
+function unavailableReason(row: AgentRow, machineFeed: MachineFeed | undefined): string | undefined {
   if (row.agentKind === "codex") return "Codex can't be switched here yet";
-  if (row.isParentStub === true || row.occurrenceId === undefined) return "No live data from this machine";
+  if (row.isParentStub === true) {
+    if (machineFeed?.feed !== "live") return "No live data from this machine";
+    return row.isOrphanedParent === true ? "This agent is gone" : "Not available for this agent";
+  }
   if (!supportsRestart(row)) return "Not available for this agent";
-  if (row.feed !== "live") return "No live data from this machine";
-  if (row.sessionId === null) return "No conversation yet";
+  if (row.occurrenceId === undefined || row.feed !== "live") return "No live data from this machine";
   return undefined;
 }
 
@@ -32,13 +34,15 @@ export function restartItem(
   choose: (bypass: boolean) => void,
 ): RailRowMenuItem {
   const toBypass = (row.livePermissionMode ?? row.permissionMode) !== "bypass";
-  const blockedBy = unavailableReason(row) ?? (restart.busy || isOpenSwitch(row.agentSwitch)
+  const blockedBy = unavailableReason(row, machineFeed) ?? (restart.busy || isOpenSwitch(row.agentSwitch)
       ? "Restarting"
       : toBypass && machineFeed?.bypass !== "allowed"
         ? "Bypass not allowed on this machine"
-        : row.agentKind === "muse" && (machineFeed?.museSwitch !== true || row.livePermissionMode === undefined)
-          ? "Muse permissions unavailable"
-          : undefined);
+        : row.sessionId === null
+          ? "No conversation yet"
+          : row.agentKind === "muse" && (machineFeed?.museSwitch !== true || row.livePermissionMode === undefined)
+            ? "Muse permissions unavailable"
+            : undefined);
   return {
     label: toBypass ? RESTART_MENU_LABELS.bypass : RESTART_MENU_LABELS.default,
     onSelect: () => choose(toBypass),
