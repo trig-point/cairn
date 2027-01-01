@@ -3376,6 +3376,9 @@
     "packages/sidecar/src/credential-vault.ts#writeOwnerOnlyFile": {
       "reason": "writeOwnerOnlyFile starts PowerShell inside and hands callers data only"
     },
+    "packages/sidecar/src/reset-news.ts#ResetNews": {
+      "reason": "ResetNews starts PowerShell inside and hands callers data only"
+    },
     "packages/sidecar/src/sent-images.ts#SentImageStore": {
       "reason": "SentImageStore starts PowerShell inside and hands callers data only"
     },
@@ -4302,6 +4305,10 @@
     "packages/sidecar/src/private-secret.ts": {
       "count": 2,
       "reason": "inspectNativeFile in readPrivateSecret (2)"
+    },
+    "packages/sidecar/src/reset-news.ts": {
+      "count": 1,
+      "reason": "readPrivateSecret in readPostsKey"
     },
     "packages/sidecar/src/sent-images.ts": {
       "count": 1,
