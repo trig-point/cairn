@@ -306,6 +306,22 @@
       "arguments": "launch",
       "reason": "runCorpusRestoreCommand: a parameter reaches putCorpusInPlace"
     },
+    "packages/cli/src/gateway-move-prepare.ts#serveGatewayPrepare": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "serveGatewayPrepare: a parameter reaches transfer"
+    },
+    "packages/cli/src/gateway-move-transfer-step.ts#transferGatewayMachine": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "transferGatewayMachine: a parameter reaches a PowerShell launch"
+    },
     "packages/cli/src/gateway-move-unpack.ts#unpackGateway": {
       "value": [
         ""
@@ -3488,8 +3504,8 @@
       "reason": "a PowerShell string in resolvedPowerShell; a PowerShell string in startLauncher (2); a PowerShell string in startRunJobScript (3); runJobScriptInvocation in startRunJobScript (4); runJobScriptInvocation in startScript; runJobScriptInvocation in windowsSupervisorPorts (2); runLauncherInvocation in startLauncher (5); startLauncher in startLauncher; startPowerShellScript in kill (2); startPowerShellScript in startLauncher (3); startPowerShellScript in startRunJobScript (5); systemPowerShell in resolvedPowerShell; systemPowerShell in startLauncher; systemPowerShell in startRunJobScript"
     },
     "packages/cli/src/bin.ts": {
-      "count": 1,
-      "reason": "runCliEntry in module scope"
+      "count": 2,
+      "reason": "runCliEntry in module scope; serveGatewayPrepare in module scope"
     },
     "packages/cli/src/bot-round-sweep/command.ts": {
       "count": 3,
@@ -3550,6 +3566,14 @@
     "packages/cli/src/gateway-move-check-helpers.ts": {
       "count": 1,
       "reason": "createWindowsConfigWriteOperations in writes"
+    },
+    "packages/cli/src/gateway-move-prepare.ts": {
+      "count": 2,
+      "reason": "transfer in serveGatewayPrepare; transferGatewayMachine in transfer"
+    },
+    "packages/cli/src/gateway-move-transfer-step.ts": {
+      "count": 2,
+      "reason": "createWindowsConfigWriteOperations in transferGatewayMachine; unpackGateway in transferGatewayMachine"
     },
     "packages/cli/src/gateway-move-unpack.ts": {
       "count": 3,
