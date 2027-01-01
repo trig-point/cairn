@@ -133,7 +133,7 @@ On Jan 1, 2027 the operator chose hourly SocialData search for @thsottiaux (“O
 
 The host reads the configured private key before claiming the hourly search. It reads up to five bounded pages with a two-hour overlap and a 48-hour limit, and stores the checkpoint and status together. Task 12.29 also stores accepted posts with that reading. A partial failure leaves the checkpoint in place. The key stays in the request header. Both free trackers and account checks continue independently.
 
-Usage and the existing director answer show optional SocialData status. Task 12.29 adds neutral notices for reset words in the author’s own text. A notice joins a free tracker report with the same post number and product. Existing account-drop matches take precedence.
+Usage and the existing director answer show optional SocialData status. Task 12.29 adds neutral notices for reset words in the author’s own text. A notice joins an announced or landed tracker report with the same post number and product. Banked resets keep their own claim notice. Existing account-drop matches take precedence.
 
 ## Open decisions
 

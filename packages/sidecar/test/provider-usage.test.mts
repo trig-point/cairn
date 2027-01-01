@@ -979,7 +979,7 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const requests: URL[] = [];
   const errors: string[] = [];
   const notices = new Map<string, string>();
-  const deliveries: string[] = [];
+  const deliveries: { id: string; update: boolean | "landed" | undefined }[] = [];
   const reads = new Set<InstanceType<typeof ResetNews>>();
   const openNews = (...settings: [unknown?, string?]) => {
     const news = new ResetNews({
@@ -1014,8 +1014,8 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
           source_url: `https://x.com/thsottiaux/status/${state.landed}`,
         } } } }));
       },
-      post: (id, text) => {
-        deliveries.push(id);
+      post: (id, text, update) => {
+        deliveries.push({ id, update });
         if (state.allow) notices.set(id, text);
         return state.allow;
       },
@@ -1119,7 +1119,7 @@ void test("SocialData omits absent settings and rechecks a refused key with an o
 
 void test("SocialData saves partial reads and retries delivery across restart", async context => {
   const { state, notices, requests, openNews } = await resetPostsFixture(context);
-  const id = idAt(state.now - 1_000);
+  const id = idAt(state.now);
   state.allow = false;
   state.posts = () => requests.length === 1 ? postPage([postRow(id)], "more") : new Response(null, { status: 500 });
   const first = openNews();
@@ -1204,9 +1204,51 @@ void test("SocialData mentions the right product and leaves account drop notices
   }
 });
 
+void test("SocialData quotes cannot close the notice quotation", async context => {
+  const { state, notices, openNews } = await resetPostsFixture(context);
+  state.posts = () => postPage([postRow(idAt(state.now), 'Reset: "straight" “curly” „low‟')]);
+  await openNews().poll();
+  assert.equal([...notices.values()][0]?.split("\n")[1], "“Reset: 'straight' 'curly' 'low'”");
+});
+
+void test("SocialData keeps the first reading as the notice cutoff after restart", async context => {
+  const { state, notices, requests, openNews } = await resetPostsFixture(context);
+  const old = idAt(state.now - 1);
+  const first = openNews();
+  state.posts = () => postPage([postRow(old)]);
+  await first.poll();
+  assert.equal(first.read()?.posts, "read");
+  assert.deepEqual([...notices], []);
+  first.close();
+  state.now += postsHour;
+  const recent = idAt(state.now - 10_000);
+  state.posts = () => postPage([postRow(old), postRow(recent)]);
+  await openNews().poll();
+  assert.equal(requests[1]?.searchParams.get("query"), requests[0]?.searchParams.get("query"));
+  assert.deepEqual([...notices.keys()], [`codex:posted:post:${recent}`]);
+});
+
+void test("SocialData falls back to a mention when the tracker withdraws its report", async context => {
+  const { state, notices, openNews } = await resetPostsFixture(context);
+  const id = idAt(state.now);
+  state.allow = false;
+  state.watch = id;
+  state.posts = () => postPage([postRow(id)]);
+  const news = openNews();
+  await news.poll();
+  assert.deepEqual([...notices], []);
+  state.now += postsHour;
+  state.watch = null;
+  state.allow = true;
+  state.posts = () => postPage([]);
+  await news.poll();
+  assert.equal(notices.size, 1);
+  assert.ok([...notices.values()][0]?.startsWith("@thsottiaux mentioned a reset."));
+});
+
 void test("SocialData joins stored SI numeric aliases and lets landed text update a mention", async context => {
   for (const firstSource of ["si", "posts"] as const) {
-    const { state, notices, openNews } = await resetPostsFixture(context);
+    const { state, notices, deliveries, openNews } = await resetPostsFixture(context);
     const id = idAt(state.now);
     const first = openNews();
     if (firstSource === "si") state.watch = id;
@@ -1222,6 +1264,7 @@ void test("SocialData joins stored SI numeric aliases and lets landed text updat
     await second.poll();
     assert.deepEqual([...notices.keys()], [incident]);
     assert.match(notices.get(incident)!, firstSource === "si" ? /reset announced/u : /reset reported/u);
+    assert.deepEqual(deliveries.map(({ update }) => update), firstSource === "si" ? [false] : [false, "landed"]);
   }
 });
 
