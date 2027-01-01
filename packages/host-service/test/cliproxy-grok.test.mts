@@ -30,7 +30,7 @@ function balancer() {
     if (request.path.startsWith("/credentials/download?")) return ok(file);
     if (request.path === "/credentials/fields" && request.method === "PATCH") {
       assert.equal(forced, true);
-      assert.ok(Array.isArray(endpoints) && endpoints.length === 1);
+      assert.equal((endpoints as unknown[]).length, 1);
       patches += 1;
       const { name, ...fields } = request.body;
       assert.equal(name, row.name);
