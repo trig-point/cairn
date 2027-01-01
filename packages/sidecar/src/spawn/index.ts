@@ -2884,7 +2884,7 @@ export class SpawnHandler {
 
 function waitingStartRefusal(result: ErrorMessage): WaitingStartAnswer {
   const reason = result.daemonCode;
-  if (reason === AGENT_SWITCH_REFUSALS.hooksReview) return { kind: "hooks-review", reason };
+  if (reason === AGENT_SWITCH_REFUSALS.codexHooksReview) return { kind: "hooks-review", reason };
   if (reason === AGENT_SWITCH_REFUSALS.trust || reason === AGENT_SWITCH_REFUSALS.codexTrust || reason === AGENT_SWITCH_REFUSALS.museTrust) {
     return { kind: "trust", reason };
   }

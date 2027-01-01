@@ -124,7 +124,6 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   github: "GitHub worktree unavailable",
   trust: "Claude workspace trust unconfirmed",
   codexTrust: "Codex workspace trust unconfirmed",
-  hooksReview: "Codex hooks need review",
   codexHooksUnread: "Codex hook trust unread",
   codexHooksReview: "Codex hooks need review",
   codexLaunchUnreadable: "Could not recognize Codex in this pane",

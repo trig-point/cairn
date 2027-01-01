@@ -720,7 +720,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       const refusal = code === "launch-precondition-failed" ? waitingLaunchRefusal(cause) : undefined;
       if (refusal !== undefined) return this.rememberWaitingRefusal(entry.launch, refusal);
       const reason = cause === AGENT_SWITCH_REFUSALS.trust || cause === AGENT_SWITCH_REFUSALS.codexTrust
-        || cause === AGENT_SWITCH_REFUSALS.museTrust || cause === AGENT_SWITCH_REFUSALS.hooksReview ? cause : code;
+        || cause === AGENT_SWITCH_REFUSALS.museTrust || cause === AGENT_SWITCH_REFUSALS.codexHooksReview ? cause : code;
       if (reason !== undefined && (reason !== code || SIGN_IN_START_REFUSALS.some(signIn => signIn === code))) {
         return new SpawnAdapterFailure(reason, { code: reason, agentPresent: false, dispatch: NOT_DISPATCHED });
       }

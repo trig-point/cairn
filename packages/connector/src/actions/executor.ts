@@ -8566,11 +8566,11 @@ export class ActionExecutor {
     const target = this.platform === "win32" ? await this.paneReadingTarget(probe)
       : entry.request.action === "agent.start" ? await this.resolvePaneExecutable(entry, entry.request.payload.paneId, "codex") : undefined;
     const check = this.identities?.codexHookTrust;
-    if (target?.context === undefined || check === undefined) throw switchRefusal("hooksReview");
+    if (target?.context === undefined || check === undefined) throw switchRefusal("codexHooksReview");
     const decision = await check({ ...target.context, executable: target.executable }, args, entry.abort.signal,
       entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
     if (decision.reviewNotNeeded !== true || decision.flags.includes(CODEX_HOOK_TRUST_BYPASS_FLAG)
-      || this.shimStripsQuotes(probe?.reading.path, decision.flags, args)) throw switchRefusal("hooksReview");
+      || this.shimStripsQuotes(probe?.reading.path, decision.flags, args)) throw switchRefusal("codexHooksReview");
     return [...args, ...decision.flags];
   }
 
