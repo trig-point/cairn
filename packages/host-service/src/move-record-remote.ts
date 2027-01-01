@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isLoopbackBind, MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
 import { ConfigResolutionError, loadConfig, type ConfigEnvironment } from "@cairn/contract/config";
-import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
+import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { decodeSocketText } from "@cairn/contract/fleet";
 import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes,
@@ -12,7 +12,6 @@ import { followRecord, hostRecordEntrySchema, MOVE_END_REASON_MAX_LENGTH, readRe
 import { journalMatchesMove, MOVE_PROGRAM_REPORT_PARAMETER, saveProgramRun, type MoveProgramReport, type ProgramRun } from "@cairn/contract/program-run";
 import { MachineNotReached, type RecordCopy } from "./move-record.ts";
 import { transportDebugEnabled } from "./transport-debug.ts";
-import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 
 const LOOK_FOR_ANSWER_MILLISECONDS = 1_000;
 
@@ -108,7 +107,9 @@ async function askMachine(asked: Omit<MoveQuestion, "question">, environment: Co
 
 type GatewayStep = Omit<GatewayStepRequest, "attempt">;
 type GatewayStepOperation = { action: "dispatch" | "cancel"; request: GatewayStep };
-type GatewayStepOptions = Readonly<{ clock?: RetryClock; signal?: AbortSignal; report?: (line: string) => void; retryAfter?: number }>;
+type GatewayStepOptions = Readonly<{
+  clock?: RetryClock; signal?: AbortSignal; report?: (line: string) => void; retryAfter?: number; operations?: ConfigWriteOperations;
+}>;
 type FinishedGatewayStep = NonNullable<HostGatewayStep["finished"]>;
 
 const askingGatewayStep = new Set<string>();
@@ -132,7 +133,7 @@ export async function askGatewayStep(machine: string, call: GatewayStepOperation
 }
 
 async function followGatewayStep(machine: string, { action, request }: GatewayStepOperation,
-  environment: ConfigEnvironment, { clock = systemRetryClock, signal = new AbortController().signal, report, retryAfter }: GatewayStepOptions, label: string) {
+  environment: ConfigEnvironment, { clock = systemRetryClock, signal = new AbortController().signal, report, retryAfter, operations }: GatewayStepOptions, label: string) {
   signal.throwIfAborted();
   const first = gatewayStepRequestSchema.parse({ ...request, attempt: 1 });
   if (first.receiverKey === undefined) delete first.receiverKey;
@@ -150,10 +151,9 @@ async function followGatewayStep(machine: string, { action, request }: GatewaySt
   const current: HostGatewayStep = next
     ? { machine, action, request: { ...first, attempt: 1 + Math.max(0, ...participant.map(step => step.request.attempt)) } }
     : previous.finished === undefined ? { ...previous, action } : previous;
-  const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
-  const persist = (step: HostGatewayStep) => saveHostGatewaySteps([...steps.filter(savedStep => savedStep !== previous), step], environment, writes);
+  const persist = (step: HostGatewayStep) => saveHostGatewaySteps([...steps.filter(savedStep => savedStep !== previous), step], environment, operations);
   if (!isDeepStrictEqual(current, previous)) await persist(current);
-  else await confirmConfigFileSurvives(hostGatewayStepsPath(environment), writes);
+  else await confirmConfigFileSurvives(hostGatewayStepsPath(environment), operations);
   const finished = current.finished ?? await waitForGatewayStep(machine, { action, request: current.request }, environment, clock, signal,
     () => report?.(`${label}.`));
   if (current.finished === undefined) await persist({ ...current, finished });
