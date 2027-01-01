@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, UNRECORDED_LAUNCH_VALUE, checkAgentMessageText, fleetParentRefFromWire, fleetParentRefKey, fleetParentRefToWire, resolveFleetParentRef, resolveRelativeAgentSender,
   liveFaultSchema, stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type AgentStateMessage, type FleetAgentsResultMessage, type PromptSender } from "@cairn/contract";
@@ -287,9 +288,9 @@ function uncertainPermission(agents: readonly Row[], from: number, to: number, o
   };
   // A lane's own role changes the answer only toward an orchestrator or an agent that may be under it.
   return orchestrator
-    ? doubt(down, to, `Cairn can't tell whether ${target} is in your chain`, `${target} isn't in your chain, and Cairn can't tell whether it is an orchestrator`)
+    ? doubt(down, to, `${PRODUCT_NAME} can't tell whether ${target} is in your chain`, `${target} isn't in your chain, and ${PRODUCT_NAME} can't tell whether it is an orchestrator`)
     : up.end === "unknown" || down.end === "unknown" || agents[to]!.roleUnread === true || isOrchestrator(agents, to)
-      ? doubt(up, from, `Cairn can't tell whether ${target} is above you`, `${target} isn't above you, and Cairn can't tell whether you are an orchestrator`)
+      ? doubt(up, from, `${PRODUCT_NAME} can't tell whether ${target} is above you`, `${target} isn't above you, and ${PRODUCT_NAME} can't tell whether you are an orchestrator`)
       : undefined;
 }
 
@@ -657,7 +658,7 @@ function postToDirector(send: Send, director: DirectorDesignation, to: number): 
 async function toParent(send: Send): Promise<Answer> {
   const { options, agents, from } = send;
   const { nameless, linksUnreadable, parentRef: ref } = agents[from]!;
-  if (nameless !== undefined) return refused(`Cairn can't name your parent: ${nameless}`);
+  if (nameless !== undefined) return refused(`${PRODUCT_NAME} can't name your parent: ${nameless}`);
   if (linksUnreadable) return refused(UNREADABLE);
   if (ref === undefined) return refused("you have no parent");
   const wire = fleetParentRefToWire(ref);

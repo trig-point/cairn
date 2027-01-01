@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 
 import { type AgentCompactRequestMessage, type AgentCompactResultMessage, type AgentStateMessage,
@@ -122,7 +123,7 @@ export class CompactPresses {
     const { entry, terminalId, occurrenceId } = found;
     if (entry.message.agentKind !== "claude") return "Not supported";
     if (!this.#options.isConnected(target.nodeId)) return "Machine not connected";
-    if (!this.#options.capabilitiesFor(target.nodeId).includes("agent.compact.proof")) return "Update Cairn on that machine";
+    if (!this.#options.capabilitiesFor(target.nodeId).includes("agent.compact.proof")) return `Update ${PRODUCT_NAME} on that machine`;
     const refusal = busyReason(entry.message);
     if (refusal !== undefined) return refusal;
     const run: Run = { pressId, ...target, terminalId, sender, abort: new AbortController(), sent: false,

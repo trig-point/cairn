@@ -259,7 +259,7 @@ void test("a Cairn command with a subcommand and flags shows its own help and as
     const reply = await make({ model, cachePath, diagnostics: () => undefined })
       .define(request("cairn lane start reviewer --machine build", "run it"));
     assert.deepEqual([reply.definition, reply.learnMoreUrl, reply.learnMoreLabel],
-      [CAIRN_COMMANDS.get("lane start")?.[0], `${GUIDE}${CAIRN_COMMANDS.get("lane start")?.[1]}`, "Open in the Cairn guide"]);
+      [CAIRN_COMMANDS.get("lane start")?.[0], `${GUIDE}${CAIRN_COMMANDS.get("lane start")?.[1]}`, "Open in the Harborwall guide"]);
     assert.equal(model.requests.length, 0);
   });
 });
@@ -268,13 +268,13 @@ void test("a command Cairn lacks reads as not a Cairn command, and a group or a 
   await withCacheFolder(async (cachePath) => {
     const glossary = make({ model: answering({ definition: "A guess." }), cachePath, diagnostics: () => undefined });
     const definitionOf = async (term: string) => (await glossary.define(request(term, ""))).definition;
-    assert.equal(await definitionOf("cairn lane fly"), "Not a Cairn command.");
-    assert.equal(await definitionOf("cairn teleport"), "Not a Cairn command.");
+    assert.equal(await definitionOf("cairn lane fly"), "Not a Harborwall command.");
+    assert.equal(await definitionOf("cairn teleport"), "Not a Harborwall command.");
     assert.equal(await definitionOf("cairn lane"), CAIRN_COMMAND_GROUPS.get("lane")?.[0]);
     assert.equal(await definitionOf("cairn guide ask"), CAIRN_COMMANDS.get("guide")?.[0]);
     assert.equal(await definitionOf("cairn"), CAIRN_ITSELF[0]);
     for (const term of ["cairn <command>", "cairn --help"]) assert.equal(await definitionOf(term), CAIRN_ITSELF[0], term);
-    for (const term of ["cairn setup chekc", "cairn lane not-back dismis"]) assert.equal(await definitionOf(term), "Not a Cairn command.", term);
+    for (const term of ["cairn setup chekc", "cairn lane not-back dismis"]) assert.equal(await definitionOf(term), "Not a Harborwall command.", term);
     assert.equal(await definitionOf("cairn lane ACTION"), CAIRN_COMMAND_GROUPS.get("lane")?.[0]);
     assert.equal(await definitionOf("cairn profile --host restore"), CAIRN_COMMANDS.get("profile --host restore")?.[0]);
     for (const term of ["cairn lane ...", "cairn lane start|stop", "cairn lane *"]) assert.equal(await definitionOf(term), CAIRN_COMMAND_GROUPS.get("lane")?.[0], term);

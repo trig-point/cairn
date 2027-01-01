@@ -261,7 +261,7 @@ import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
 import { AgentTicketHandler } from "./ticket/index.ts";
 import { AgentRestartHandler, type RestartHandlerOptions } from "./restart/index.ts";
-import { RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
+import { PRODUCT_NAME, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
 import { CorpusWriteHandler } from "./corpus-write/index.ts";
 import { CorpusReadRouter } from "./corpus-read/index.ts";
@@ -1203,7 +1203,7 @@ async function deleteOldTextLock(path: string | undefined, diagnostics: (message
 function savedStart(store: DurableRevocationStore, statePath: string, diagnostics: (message: string) => void): string | undefined {
   if (store.startId === undefined) {
     const { holderPath } = installLockDiagnosticPaths(resolveFleetStateLockPaths(statePath).runLockPath);
-    diagnostics(`This start could not be saved in ${holderPath}; no move can start until Cairn restarts`);
+    diagnostics(`This start could not be saved in ${holderPath}; no move can start until ${PRODUCT_NAME} restarts`);
   }
   return store.startId;
 }

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { posix, win32 } from "node:path";
 import {
   CANCEL_CALL_DEADLINE_MILLISECONDS,
@@ -226,7 +227,7 @@ export class RemoteInputPort implements DaemonInputPort {
     const requireImageSubmission = attachments !== undefined && options?.requireImageSubmission === true;
     // An older connector would drop the field and type over whatever the box holds.
     if (idleEmpty !== undefined && !this.#capabilitiesFor(nodeId)?.includes("agent.command.proof")) {
-      throw new PromptAttachmentRefusal("Prompt not typed: update Cairn on that machine", "operator-session-required");
+      throw new PromptAttachmentRefusal(`Prompt not typed: update ${PRODUCT_NAME} on that machine`, "operator-session-required");
     }
     if (attachments !== undefined && !this.#promptAttachmentsFor(nodeId)) {
       throw new PromptAttachmentRefusal(NO_ATTACHMENT_SUPPORT_TEXT, "validation-failed");

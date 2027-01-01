@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 import type { Deadline, MonotonicClock } from "@cairn/herdr-client";
 import { monotonicNowMs } from "@cairn/herdr-client";
@@ -47,7 +48,7 @@ function lacksTerminalSupport(leg: UplinkActionLeg, action: UplinkActionName, pa
 function withUpdateNotice<Settlement extends object>(settled: Promise<Settlement>, leg: UplinkActionLeg,
   action: UplinkActionName, payload: UplinkActionPayload<UplinkActionName>): Promise<Settlement> {
   if (!lacksTerminalSupport(leg, action, payload)) return settled;
-  const message = action === "terminal.run" ? CANNOT_RUN_COMMANDS : `Update Cairn on ${leg.nodeId}`;
+  const message = action === "terminal.run" ? CANNOT_RUN_COMMANDS : `Update ${PRODUCT_NAME} on ${leg.nodeId}`;
   return settled.then((settlement) => ({ ...settlement, message }));
 }
 
