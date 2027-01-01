@@ -171,12 +171,12 @@ void test("earlier tasks show ticket keys first and link known addresses", () =>
   const worst = selected(webV1WorstCasePage);
   const task = { ...worst.keel!.tasks[0]!, task: "1.1", ticket: { where: "here" as const, identifier: "TEST-2" } };
   const renamed = { ...detail, keel: { ...worst.keel!, tasks: [task] }, taskMapping: [{ task: "1.1", issueRef: earlier.issueRef }],
-    members: [{ ...blocked, earlierTasks: [{ task: "1.1", ticket: "TEST-OLD" }] }, earlier] };
+    members: [{ ...blocked, earlierTasks: [{ task: "1.1", ticket: "TEST-8" }] }, earlier] };
   const renamedMarkup = renderToStaticMarkup(createElement(sections.BlockedBy, { detail: renamed, onOpenTask: () => undefined }));
   const blocker = { ...tracker.members![1]!.blockedBy[0]!, identifier: "TEST-2", issueRef: earlier.issueRef, url: earlier.url, title: earlier.title };
   const duplicate = { ...renamed, members: [{ ...renamed.members[0]!, blockedBy: [blocker] }, earlier] };
   const duplicateText = text(sections.BlockedBy, { detail: duplicate });
-  assert.deepEqual([renamedMarkup.includes(`href="${earlier.url}"`), renamedMarkup.includes("TEST-OLD"), duplicateText.includes("TEST-OLD"),
+  assert.deepEqual([renamedMarkup.includes(`href="${earlier.url}"`), renamedMarkup.includes("TEST-8"), duplicateText.includes("TEST-8"),
     duplicateText.split("TEST-2").length - 1], [true, false, false, 1]);
   assert.match(renamedMarkup, /<a [^>]*><code>TEST-2<\/code><\/a>.*?Task <button[^>]*><code>1\.1<\/code><\/button>/u);
 });
@@ -186,7 +186,7 @@ void test("waiting tasks name and link open prerequisites by ticket key", () => 
   const base = worst.keel!.tasks[0]!;
   const origin = new URL(worst.members![0]!.url).origin;
   const member = { ...worst.members![0]!, identifier: "TEST-4", url: `${origin}/issue/TEST-4`, blockedBy: [], earlierTasks: undefined };
-  const collision = { ...member, identifier: "TEST-2", url: `${origin}/issue/TEST-OTHER`, issueRef: { ...member.issueRef, connectionId: "another-linear" } };
+  const collision = { ...member, identifier: "TEST-2", url: `${origin}/other/issue/TEST-2`, issueRef: { ...member.issueRef, connectionId: "another-linear" } };
   const tasks = [
     { ...base, task: "1.1", state: "ready" as const, dependsOn: [], ticket: { where: "external" as const, identifier: "TEST-2", url: `${origin}/issue/TEST-2` } },
     { ...base, task: "1.2", state: "ready" as const, dependsOn: [], ticket: { where: "external" as const, identifier: "TEST-3" } },
