@@ -48,7 +48,8 @@ export async function moveMergedTickets(context: MoveContext): Promise<boolean> 
     } else {
       for (const link of openLinksFor(store, issueRef)) {
         const status = store.readObservation(link.prRef, { role: "pr-status" });
-        if ((named !== undefined || ("confirmed" in status && status.confirmed?.snapshot?.state === "merged"))
+        const known = "confirmed" in status ? status.confirmed?.snapshot : null;
+        if ((named !== undefined || (known?.state === "merged" && known.mergedAt !== undefined && Date.parse(known.mergedAt) > Date.parse(firstSeen)))
           && store.ticketMoveState({ issue: issueRef, trigger: "merge", pullRequest: link.prRef })?.kind !== "settled") candidates.push({ ...member, ...link });
       }
     }
