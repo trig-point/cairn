@@ -633,12 +633,12 @@ export const directorInboxResultSchema = zod.object({
   }).strict()]),
 }).strip();
 export const fleetAgentsRequestSchema = zod.object({
-  "type": zod.literal("fleet-agents.request"),
+  "type": zod.literal("fleet-agents-request"),
   "requestId": zod.string().min(1),
   "paneId": zod.string().min(1),
 }).strict();
 export const fleetAgentsResultSchema = zod.object({
-  "type": zod.literal("fleet-agents.result"),
+  "type": zod.literal("fleet-agents-result"),
   "requestId": zod.string().min(1),
   "result": zod.discriminatedUnion("kind", [zod.object({
     "kind": zod.literal("fleet"),
@@ -5451,8 +5451,8 @@ export const wireMessageSchemas = {
   "repository.rename.result": repositoryRenameResultSchema,
   "director.inbox.request": directorInboxRequestSchema,
   "director.inbox.result": directorInboxResultSchema,
-  "fleet-agents.request": fleetAgentsRequestSchema,
-  "fleet-agents.result": fleetAgentsResultSchema,
+  "fleet-agents-request": fleetAgentsRequestSchema,
+  "fleet-agents-result": fleetAgentsResultSchema,
   "agent.inbox.request": agentInboxRequestSchema,
   "agent.inbox.result": agentInboxResultSchema,
   "workflow-change.request": workflowChangeRequestSchema,

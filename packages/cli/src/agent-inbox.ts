@@ -111,7 +111,7 @@ async function printReply(io: Io, reply: ErrorMessage | AgentInboxResultMessage 
       : fail(io, reply.code, reply.message, 5, list);
   }
   if (operation.action === "list") {
-    if (reply.type !== "fleet-agents.result") return fail(io, "invalid-reply", "Unexpected result from the host", 5, true);
+    if (reply.type !== "fleet-agents-result") return fail(io, "invalid-reply", "Unexpected result from the host", 5, true);
     if (reply.result.kind === "error") return fail(io, "refused", reply.result.detail, 5, true);
     await io.print(`${json ? JSON.stringify(reply.result) : formatFleet(reply.result)}\n`);
     return 0;
@@ -141,8 +141,8 @@ async function exchange(io: Io, paneId: string, operation: Request, json: boolea
     }
     const requestId = randomUUID();
     const from = plane.history().length;
-    plane.send(list ? { type: "fleet-agents.request", requestId, paneId } : { type: "agent.inbox.request", requestId, paneId, operation });
-    const reply = await plane.waitFor(message => (message.type === "error" || message.type === "agent.inbox.result" || message.type === "fleet-agents.result")
+    plane.send(list ? { type: "fleet-agents-request", requestId, paneId } : { type: "agent.inbox.request", requestId, paneId, operation });
+    const reply = await plane.waitFor(message => (message.type === "error" || message.type === "agent.inbox.result" || message.type === "fleet-agents-result")
       && message.requestId === requestId ? message : undefined, signal, from).catch((error: unknown) => {
       if (operation.action !== "ack") throw error;
       fail(io, "unconfirmed", `The host did not confirm the acknowledgement. Safe to retry${transportDetail(error, signal)}.`, 4);

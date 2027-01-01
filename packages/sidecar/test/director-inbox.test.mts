@@ -88,7 +88,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
       { kind: "handler", handle: (message, caller) => inbox.handle(message, caller) },
       { kind: "handler", handle: (message, caller) => inbox.agentInbox.handle(message, caller) },
     ),
-    "fleet-agents.request": fleetAgentsDisposition({ feed, director: asks.readDirectorDesignation,
+    "fleet-agents-request": fleetAgentsDisposition({ feed, director: asks.readDirectorDesignation,
       savedRole: ref => roles.roleForRef(ref, { explicitOnly: true }), machines: () => [host, member],
       hidden: () => false, identities: roles, inbox: inbox.hostInbox, diagnostics: error => { failures.push(error); } }),
     "operator.ask.request": asks,
@@ -198,12 +198,12 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
 
 void test("agent list crosses the authenticated lane socket", { timeout }, async context => {
   const { laneRequest } = await fixture(context);
-  const reply = await laneRequest(member, { type: "fleet-agents.request", paneId: "pane-director" });
-  assert.equal(reply.type, "fleet-agents.result");
+  const reply = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(reply.type, "fleet-agents-result");
   assert.equal(reply.result.kind, "fleet");
   assert.ok(reply.result.agents.some(agent => agent.detail === "full" && agent.name === "agent-director" && agent.role === "director" && agent.model === null), JSON.stringify(reply.result));
-  const refused = await laneRequest(member, { type: "fleet-agents.request", paneId: "pane-missing" });
-  assert.equal(refused.type, "fleet-agents.result");
+  const refused = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-missing" });
+  assert.equal(refused.type, "fleet-agents-result");
   assert.equal(refused.result.kind, "error");
 });
 

@@ -1800,14 +1800,14 @@ export const wireMessageTable = {
       },
     },
   },
-  "fleet-agents.request": {
+  "fleet-agents-request": {
     direction: "client-to-server", unknownKeys: "strict",
-    fields: { type: { kind: "literal", value: "fleet-agents.request" }, requestId: requestIdField, paneId: requiredIdentifier },
+    fields: { type: { kind: "literal", value: "fleet-agents-request" }, requestId: requestIdField, paneId: requiredIdentifier },
   },
-  "fleet-agents.result": {
+  "fleet-agents-result": {
     direction: "server-to-client",
     fields: {
-      type: { kind: "literal", value: "fleet-agents.result" }, requestId: requestIdField,
+      type: { kind: "literal", value: "fleet-agents-result" }, requestId: requestIdField,
       result: { kind: "union", discriminator: "kind", variants: {
         fleet: {
           agents: { kind: "array", items: { kind: "union", discriminator: "detail", variants: {

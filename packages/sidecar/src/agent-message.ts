@@ -152,7 +152,7 @@ export function fleetAgentsDisposition(options: Fleet & Readonly<{
   identities: Pick<SenderIdentityStore, "resolvePaneIdentity" | "alternateRef">;
   inbox: Pick<ReturnType<typeof directorInboxDisposition>["hostInbox"], "unreadCount">;
   diagnostics: (error: unknown) => void;
-}>): RouterDispositionTable["fleet-agents.request"] {
+}>): RouterDispositionTable["fleet-agents-request"] {
   return { kind: "handler", handle({ requestId, paneId }, context) {
     const answer = (): FleetAgentsResultMessage["result"] => {
       if (context.laneNodeId === undefined || !isCurrentLane(context)) return { kind: "error", detail: "Only an authenticated agent can list agents" };
@@ -214,7 +214,7 @@ export function fleetAgentsDisposition(options: Fleet & Readonly<{
     };
     let result: FleetAgentsResultMessage["result"];
     try { result = answer(); } catch (error) { options.diagnostics(error); result = { kind: "error", detail: "The host could not read the agent list" }; }
-    context.send({ type: "fleet-agents.result", requestId, result });
+    context.send({ type: "fleet-agents-result", requestId, result });
   } };
 }
 
