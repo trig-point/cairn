@@ -3,7 +3,7 @@ import { test } from "node:test";
 import fc from "fast-check";
 import {
   decodeProviderUsageUpdate, decodeUsageSnapshot, encodeProviderUsageUpdate, encodeUsageSnapshot,
-  MAX_PROVIDER_USAGE_BYTES, MAX_USAGE_REPLY_BYTES, MAX_USAGE_SNAPSHOT_BYTES, parseProviderUsageUpdate, parseUsageSnapshot,
+  MAX_PROVIDER_USAGE_BYTES, MAX_USAGE_REPLY_BYTES, MAX_USAGE_SNAPSHOT_BYTES, parseProviderUsageUpdate, parseUsageSnapshot, RESET_NEWS_SOURCES, usageSummary,
 } from "../src/index.ts";
 import { decodeProviderUsageFrame, encodeProviderUsageFrame, isProviderUsageFrame, MAX_GEMINI_USAGE_ROWS, parseProviderUsageEnvelope,
   MAX_PROVIDER_USAGE_FRAME_BYTES, PROVIDER_USAGE_FRAME } from "../src/fleet.ts";
@@ -18,6 +18,21 @@ const unconfigured = { status: "unconfigured" };
 const otherProvider = { ...unavailable, reason: "reader-disabled", lastObservedAt: observedAt };
 const snapshot = { version: 2, evaluatedAt: observedAt, nextFreshnessInMs: 180_000,
   providers: { claude: fresh, codex: otherProvider } };
+
+void test("usage summary attributes SocialData only when posts status is present", () => {
+  const resetNews = { si: "read", when: "unread", announced: ["codex"] };
+  const summarize = (news: object) => usageSummary(parseUsageSnapshot({ ...snapshot, resetNews: news })!, Date.parse(observedAt), "UTC");
+  const sourceLine = ({ name, url }: { name: string; url: string }) => `Data from ${name}: ${url}`;
+  const expected = ["Codex reset announced", "WhenAIReset not read", sourceLine(RESET_NEWS_SOURCES.si), sourceLine(RESET_NEWS_SOURCES.when)];
+  assert.equal(summarize(resetNews).split("\n").at(-2), expected.join(" · "));
+  const posts = RESET_NEWS_SOURCES.posts;
+  for (const status of ["read", "incomplete", "unread", "unpaid", "refused"]) {
+    const notice = status === "read" ? [] : [`SocialData ${status}`];
+    assert.equal(summarize({ ...resetNews, posts: status }).split("\n").at(-2),
+      [...expected.slice(0, 2), ...notice, ...expected.slice(2), sourceLine(posts)].join(" · "));
+  }
+  assert.equal(parseUsageSnapshot({ ...snapshot, resetNews: { ...resetNews, posts: "unknown" } }), undefined);
+});
 
 void test("known-empty usage survives both wire round trips", () => {
   assert.deepEqual(decodeProviderUsageUpdate(encodeProviderUsageUpdate(update)), update);

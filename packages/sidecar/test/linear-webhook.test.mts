@@ -13,6 +13,7 @@ import type { TrackedItem } from "@cairn/contract/tracked-work";
 import { linearEventHints, linearWebhookRoute, type TrackedProject, type WebhookSigner } from "../src/linear-webhook.ts";
 import { startWebhookListener, WEBHOOK_BODY_BYTES } from "../src/webhook-listener.ts";
 import { WEBHOOK_PROBE_HEADER } from "../src/linear-webhook-registry.ts";
+import { readPrivateSecret } from "../src/private-secret.ts";
 import { startWebhooks, webhookGate } from "../src/webhooks.ts";
 import { WebhookStore } from "../src/webhook-store.ts";
 import { linearWebhooksVault } from "../src/credential-vault.ts";
@@ -227,6 +228,11 @@ void test("a Linear event routes to the tracked projects it touches on its own c
     assert.deepEqual(hints.map((hint) => [hint.projectRef.externalId, hint.forcedIssueIds]), row.hints, row.name);
     assert.ok(hints.every((hint) => hint.projectRef.connectionId === "linear-work"), row.name);
   }
+});
+
+void test("a missing private secret keeps the read error for the caller", async () => {
+  const result = await readPrivateSecret(join(directory, "missing.secret"));
+  assert.equal(typeof result === "object" && (result.cause as NodeJS.ErrnoException | undefined)?.code, "ENOENT");
 });
 
 void test("one startup gate turns webhooks on only for a valid block on a free port with a private secret file", async (context) => {
