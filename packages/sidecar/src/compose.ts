@@ -2629,7 +2629,7 @@ async function composeStartedSidecar(
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox, inbox.agentInbox),
-      "fleet.agents.request": fleetAgentsDisposition({ ...messageFleet, identities: senderIdentity, inbox: inbox.hostInbox, diagnostics }),
+      "fleet-agents.request": fleetAgentsDisposition({ ...messageFleet, identities: senderIdentity, inbox: inbox.hostInbox, diagnostics }),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),

@@ -86,7 +86,7 @@ function laneState(state: AgentStateMessage["state"], sessionId: string | null):
 /** The case's own replies for this message type, else the shared script's. */
 function repliesFor(message: ClientMessage, protocols: string | undefined, options: FakePlaneOptions): readonly ServerMessage[] | undefined {
   if (message.type === "agent.inbox.request") return options.agentInboxReplies?.(message);
-  if (message.type === "fleet.agents.request") return options.fleetAgentsReplies?.(message);
+  if (message.type === "fleet-agents.request") return options.fleetAgentsReplies?.(message);
   if (message.type === "director.inbox.request") return options.directorReplies?.(message, protocols);
   if (message.type === "workflow-change.request") return options.workflowReplies?.(message);
   if (message.type === "design-decision.request") return options.decisionReplies?.(message);

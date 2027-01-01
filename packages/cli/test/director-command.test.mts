@@ -281,7 +281,7 @@ void test("agent list prints the host's answer", { timeout }, async context => {
   const result = { kind: "fleet", agents: [{ detail: "full", machine: "node-a", name: "worker", role: "lane", parent: { kind: "none" },
     state: "idle", stateSeconds: null, ticket: null, unread: 1, model: null, provider: null }], disconnected: [], unknownMachines: [], unplaced: 0 } as const;
   const host = await startFakePlane({ statuses: [], path: "/lane", fleetAgentsReplies: request => [
-    { type: "fleet.agents.result", requestId: request.requestId, result: { ...result, agents: [...result.agents], disconnected: [], unknownMachines: [] } },
+    { type: "fleet-agents.result", requestId: request.requestId, result: { ...result, agents: [...result.agents], disconnected: [], unknownMachines: [] } },
   ] });
   context.after(host.close);
   const { environment } = await member(context, "w1:p7", host.endpoint.url);
@@ -291,7 +291,7 @@ void test("agent list prints the host's answer", { timeout }, async context => {
   const human = await runBin(context, environment, ["agent", "list"]);
   assert.equal(human.code, 0, human.stderr);
   assert.match(human.stdout, /node-a \| worker \| lane.*unread: 1/u);
-  assert.equal(host.received.filter(frame => frame.type === "fleet.agents.request").length, 2);
+  assert.equal(host.received.filter(frame => frame.type === "fleet-agents.request").length, 2);
 });
 
 void test("agent inbox reads pages and acknowledges IDs through the caller pane", { timeout }, async context => {

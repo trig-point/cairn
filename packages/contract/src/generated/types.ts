@@ -441,13 +441,13 @@ export type DirectorInboxResultMessage = {
 };
 
 export type FleetAgentsRequestMessage = {
-  type: "fleet.agents.request";
+  type: "fleet-agents.request";
   requestId: string;
   paneId: string;
 };
 
 export type FleetAgentsResultMessage = {
-  type: "fleet.agents.result";
+  type: "fleet-agents.result";
   requestId: string;
   result: ({
     kind: "fleet";

@@ -150,7 +150,7 @@ void test("fleet agent visibility follows the caller and reports unknown facts",
     const handler = fleetAgentsDisposition(options);
     if (handler.kind !== "handler") throw new Error("missing handler");
     let result: FleetAgentsResultMessage["result"] | undefined;
-    void handler.handle({ type: "fleet.agents.request", requestId: "request", paneId: pane }, {
+    void handler.handle({ type: "fleet-agents.request", requestId: "request", paneId: pane }, {
       laneNodeId: world.agents.find(agent => agent.name === name)!.node, laneAskOwner: "credential",
       revoked: new AbortController().signal, laneCredentialCurrent: () => true,
       send: (reply: FleetAgentsResultMessage) => { result = reply.result; },

@@ -1920,13 +1920,13 @@ void test("canceling director_agent_stop after sending closes the connection wit
 
 void test("fleet agents tool returns the host's answer", async context => {
 	const result = {kind: "fleet", agents: [], disconnected: ["node-a"], unknownMachines: [], unplaced: 1};
-	const sidecar = await host(context, frame => frame.type === "fleet.agents.request"
-		? {type: "fleet.agents.result", requestId: frame.requestId, result} : undefined);
+	const sidecar = await host(context, frame => frame.type === "fleet-agents.request"
+		? {type: "fleet-agents.result", requestId: frame.requestId, result} : undefined);
 	const {call} = await machine(context, sidecar.port);
 	const answer = await call({name: "fleet_agents_read", arguments: {}});
 	assert.equal(answer.isError, false, answer.text);
 	assert.deepEqual(JSON.parse(answer.text), result);
-	assert.equal(sidecar.connections[0].frames.filter(frame => frame.type === "fleet.agents.request").length, 1);
+	assert.equal(sidecar.connections[0].frames.filter(frame => frame.type === "fleet-agents.request").length, 1);
 });
 
 void test("agent inbox tools use the caller pane over /lane and return page and per-ID results", async context => {
