@@ -83,9 +83,8 @@ async function readValues({ containers, connector, claudeCaPath }: PackGatewayIn
   const claude = containers.some((container) => container.kind === "claude");
   const claudeCa = claude ? await readFile(claudeCaPath, "utf8").catch((error: NodeJS.ErrnoException) => { throw new PackProblem("TeamClaude's exported certificate is missing.", { cause: error.code }); }) : undefined;
   const port = connector?.modelGateway?.mode === "gateway" ? connector.modelGateway.codex?.port : undefined;
-  const image = connector?.codexGatewayImage;
   return { codexReader: port !== undefined && connector?.providerUsage?.codex?.port === port,
-    ...claudeCa === undefined ? {} : { claudeCa }, ...image === undefined ? {} : { codexGatewayImage: image } };
+    ...claudeCa === undefined ? {} : { claudeCa } };
 }
 
 /**
@@ -107,8 +106,8 @@ export async function packGateway(inputs: PackGatewayInputs): Promise<Readable> 
     if (problem !== undefined) throw new PackProblem(problem);
   }
   const codex = containers.find((container) => container.kind === "codex");
-  const launch = inputs.includeLaunch === true ? containers.map(({ id, transfer, ports, environment, command, entrypoint, stopTimeout }) => {
-    if (!("pull" in transfer)) throw new PackProblem("Packing requires an approved gateway image pin.");
+  const launch = inputs.includeLaunch === true ? containers.map(({ id, plan, transfer, ports, environment, command, entrypoint, stopTimeout }) => {
+    if (!("pull" in transfer)) throw new PackProblem(`${plan.name} runs a custom image. Packing requires an approved gateway image pin.`);
     return { id, pin: transfer.pull, ports: [...ports], environment: environment.entries().map(([key, value]): [string, string] => [key, value]),
       ...(command === undefined ? {} : { command: [...command] }), ...(entrypoint === undefined ? {} : { entrypoint }),
       ...(stopTimeout === undefined ? {} : { stopTimeout }) };

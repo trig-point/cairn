@@ -172,7 +172,7 @@ void test("sealed settings unpack and stage under one lock after a late helper a
   const settings = { ...container("codex"), plan, transfer: { pull: pin }, ports: plan.ports,
     environment: new PrivateEnvironment(new Map([["OWNER_KEY", secret]])), command: [secret], stopTimeout: 25 };
   from.volumes.set(plan.volume, { content: "codex payload", label: "" });
-  const connector = { codexGatewayImage: settings.imageId } as PackGatewayInputs["connector"];
+  const connector = { codexGatewayImage: `sha256:${OLD_ID.claude}` } as PackGatewayInputs["connector"];
   const archive = (volume = plan.volume, image = pin) => bytes(pack({ includeLaunch: true, connector,
     containers: [{ ...settings, transfer: { pull: image }, plan: { ...plan, volume } }],
     held: [{ ...held[1]!, volume }] }));
@@ -232,7 +232,17 @@ void test("sealed settings unpack and stage under one lock after a late helper a
     await assert.rejects(unpack(await archive()), /settings changed since unpacking. Go back/u);
   });
   const result = await unpack(packed);
-  assert.deepEqual(result, { codexReader: false, codexGatewayImage: settings.imageId });
+  await context.test("a pinned Codex drops a stale configured image", () => {
+    assert.deepEqual(result, { codexReader: false });
+  });
+  const imagePack = (transfer: GatewayMoveContainer["transfer"], configured?: PackGatewayInputs["connector"]) =>
+    pack({ includeLaunch: true, connector: configured, containers: [{ ...settings, transfer }], held: [{ ...held[1]!, volume: plan.volume }] });
+  await context.test("a pinned Codex without an image override can pack", async () => {
+    assert.ok((await bytes(imagePack({ pull: pin }))).includes(pin));
+  });
+  await context.test("packing names the custom Codex container it refuses", async () => {
+    await assert.rejects(imagePack({ stream: true }, connector), /codex-lb runs a custom image/u);
+  });
   assert.equal(created, true);
   assert.equal(to.helpers.has(helper), false);
   assert.equal((await readGatewayMoveState(site))?.unpacked?.volumes[0]?.helper, helper);
