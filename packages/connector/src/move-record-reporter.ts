@@ -1,3 +1,4 @@
+import { GatewayPrepareRefusal } from "./gateway-prepare-child.ts";
 import { isDeepStrictEqual } from "node:util";
 import { MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
 import type { ConfigEnvironment } from "@cairn/contract/config";
@@ -92,9 +93,14 @@ async function confirmGatewayRestart(environment: ConfigEnvironment, replaced: b
   return { status: controlConnected() ? "done" : "running" };
 }
 
-export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined, connector: string | undefined, controlConnected: () => boolean, reconcile?: ReconcileRestart, clock = systemRetryClock) {
-  type Job = { request: GatewayStepRequest; result: GatewayStepResult; facts?: GatewayPrepareFacts; stop: AbortController };
+export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined, connector: string | undefined, controlConnected: () => boolean, reconcile?: ReconcileRestart, clock = systemRetryClock, log?: (message: string) => void) {
+  type Job = { request: GatewayStepRequest; result: GatewayStepResult; facts?: GatewayPrepareFacts; error?: unknown; stop: AbortController };
   let job: Job | undefined;
+  function answerError(request: GatewayStepRequest | undefined, error: unknown): string {
+    if (request === undefined || !isGatewayPrepare(request.step) || error instanceof GatewayPrepareRefusal) return reason(error);
+    log?.(reason(error));
+    return "The gateway prepare failed. Check the connector log on that machine.";
+  }
   async function permitted(request: GatewayStepRequest): Promise<boolean> {
     return !lifetime.aborted && permitsGatewayStep(request, nodeId, await readRecordEntries(environment));
   }
@@ -154,13 +160,16 @@ export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: s
           return { question, entries: [...entries], stepResult: { status: "failed", reason: "Gateway move steps are unavailable here." } };
         }
         const admitted = permitsGatewayStep(stepCall.request, nodeId, entries);
-        const stepResult = await restartAnswer(stepCall, admitted, remainingMilliseconds) ?? localAnswer(stepCall, admitted);
+        let stepResult = await restartAnswer(stepCall, admitted, remainingMilliseconds) ?? localAnswer(stepCall, admitted);
         const facts = stepCall.action !== "cancel" && stepResult.status === "done" && job !== undefined
           && isDeepStrictEqual(job.request, stepCall.request) ? job.facts : undefined;
+        if (stepResult.status === "failed" && job && "error" in job && isDeepStrictEqual(job.request, stepCall.request)) {
+          stepResult = { status: "failed", reason: answerError(stepCall.request, job.error) };
+        }
         return { question, entries: [...entries], stepResult,
           ...(facts === undefined ? {} : { prepareFacts: { attempt: stepCall.request.attempt, facts } }) };
       } catch (error) {
-        return { question, failed: reason(error) };
+        return { question, failed: answerError(stepCall?.request, error) };
       }
     },
     async start({ action, request }: GatewayStepCall): Promise<void> {
@@ -174,10 +183,7 @@ export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: s
       const current: Job = { request, stop: new AbortController(), result: { status: "running" } };
       job = current;
       const signal = AbortSignal.any([lifetime, current.stop.signal, AbortSignal.timeout(GATEWAY_STEP_LIMIT_MILLISECONDS)]);
-      const settle = (result: GatewayStepResult) => {
-        current.result = signal.aborted && !(isGatewayPrepare(request.step) && result.status === "failed")
-          ? { status: "failed", reason: "The gateway step was stopped." } : result;
-      };
+      const stopped = { status: "failed", reason: "The gateway step was stopped." } as const;
       void Promise.resolve().then(() => {
         signal.throwIfAborted();
         return run(request, signal);
@@ -186,10 +192,18 @@ export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: s
           if (result === "detached") { if (job === current) job = undefined; }
           else {
             if (result !== undefined && !signal.aborted) current.facts = result;
-            settle({ status: "done" });
+            current.result = signal.aborted ? stopped : { status: "done" };
           }
         },
-        (error: unknown) => settle({ status: "failed", reason: reason(error) }),
+        (error: unknown) => {
+          if (isGatewayPrepare(request.step) && (!signal.aborted || error instanceof GatewayPrepareRefusal)) {
+            current.error = error;
+            current.result = { status: "failed", reason: "The gateway prepare failed." };
+          } else if (isGatewayPrepare(request.step)) {
+            log?.(reason(error));
+            current.result = stopped;
+          } else current.result = signal.aborted ? stopped : { status: "failed", reason: reason(error) };
+        },
       );
     },
   };
@@ -204,7 +218,7 @@ export function followMoveRecords(options: {
   const url = new URL(MOVE_RECORD_PATH, uplinkUrl).href;
   const protocols = machineSubprotocols(credential.secret);
   const reporter = createMoveRecordReporter(environment);
-  const steps = gatewayStepParticipant(environment, credential.nodeId, signal, options.runGatewayStep, options.restartConnector, controlConnected, options.reconcileRestart, clock);
+  const steps = gatewayStepParticipant(environment, credential.nodeId, signal, options.runGatewayStep, options.restartConnector, controlConnected, options.reconcileRestart, clock, log);
   const isParticipant = async () => {
     const move = await readRunningMove(environment);
     return move?.machine === credential.nodeId || move?.previousMachine === credential.nodeId;

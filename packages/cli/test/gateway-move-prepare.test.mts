@@ -629,6 +629,7 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
       const checked = await checkNewMachine({ environment, source: source(2455), adapter, platform: "linux",
         portProblem: () => Promise.resolve(undefined) });
       assert.match(checked.refusals[0]!.message, /checking gateway move is running/u);
+      assert.match(gatewayProbeRefusal(checked.refusals).refused, /holds the gateway install lock/u);
     } finally { held.lock.release(); }
   }
 });

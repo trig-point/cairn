@@ -3,16 +3,14 @@ import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry
 import { GATEWAY_PREPARE_CANCEL, GATEWAY_PREPARE_COMMAND } from "@cairn/contract/protocol";
 import { gatewayPrepareReplySchema, type GatewayPrepareFacts, type GatewayStepRequest } from "@cairn/contract/host-move";
 
-// Docker cleanup can still inspect and retry removals at the five-minute tool ceiling after a stopped probe.
 export const GATEWAY_PREPARE_CANCEL_LIMIT_MILLISECONDS = 65 * 60_000;
-
+export class GatewayPrepareRefusal extends Error {}
 export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest, signal: AbortSignal, clock: RetryClock = systemRetryClock): Promise<GatewayPrepareFacts> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, GATEWAY_PREPARE_COMMAND], { stdio: ["ignore", "ignore", "pipe", "ipc"], windowsHide: true });
     child.stderr?.resume();
-    let reply: unknown;
-    let failure: unknown;
+    let reply: unknown, failure: unknown;
     const send = (message: GatewayStepRequest | typeof GATEWAY_PREPARE_CANCEL) => {
       if (child.connected) child.send(message, error => {
         if (error === null) return;
@@ -48,15 +46,15 @@ export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest,
       signal.removeEventListener("abort", stop);
       watchdog.abort();
       if (forced) {
-        reject(new Error("Gateway prepare did not stop in time. A check helper may remain. Retry the check or run cairn role-move end.", { cause: failure }));
+        reject(new GatewayPrepareRefusal("Gateway prepare did not stop in time. A check helper may remain. Retry the check or run cairn role-move end.", { cause: failure }));
         return;
       }
       const parsed = gatewayPrepareReplySchema.safeParse(reply);
-      if (code !== 0 || failure !== undefined || !parsed.success) {
+      if (parsed.success && "refused" in parsed.data) reject(new GatewayPrepareRefusal(parsed.data.refused));
+      else if (signal.aborted) reject(new GatewayPrepareRefusal("The gateway prepare was stopped."));
+      else if (code !== 0 || failure !== undefined || !parsed.success) {
         reject(new Error("The gateway prepare process did not finish.", { cause: failure }));
-      } else if ("refused" in parsed.data) reject(new Error(parsed.data.refused));
-      else if (signal.aborted) reject(new Error("The gateway prepare was stopped."));
-      else if (parsed.data.step !== request.step) reject(new Error("The prepare reply names a different step."));
+      } else if (!("step" in parsed.data) || parsed.data.step !== request.step) reject(new Error("The prepare reply names a different step."));
       else resolve(parsed.data);
     });
   });

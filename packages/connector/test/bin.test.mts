@@ -137,6 +137,12 @@ void test("prepare cancellation waits for CLI cleanup and sends no facts in argu
   lateStop.abort();
   await awaitWithDeadline(stopped, "late prepare cancel finished");
 
+  await writeFile(cli, 'process.once("message", () => process.disconnect());');
+  const earlyStop = new AbortController();
+  const early = assert.rejects(runGatewayPrepareChild(cli, request, earlyStop.signal), /prepare was stopped/u);
+  earlyStop.abort();
+  await awaitWithDeadline(early, "prepare stopped before a reply");
+
   const hung = new AbortController();
   const deadline = Promise.withResolvers<void>();
   const scheduled = Promise.withResolvers<number>();

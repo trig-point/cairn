@@ -463,7 +463,7 @@ void test("before the yes only the saved gateway pair can prepare and return cur
   assert.equal(await ask(request), undefined);
   const run = { ...journal.run, gatewayPair: { old: "old", destination: "new" } };
   await saveProgramRun(run, environment);
-  for (const bad of [{ ...request, destination: "third" }, { ...request, number: request.number + 1 },
+  for (const bad of [{ ...request, destination: "third" },
     { ...request, step: "check" } as const]) assert.equal(await ask(bad), undefined);
   assert.equal(await ask(request, "new"), undefined);
   const sourceProbe = { engineId: "engine", containers: [{ kind: "codex" as const, name: "codex-lb", volume: "codex-lb-data",

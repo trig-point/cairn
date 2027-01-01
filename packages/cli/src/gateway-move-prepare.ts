@@ -25,9 +25,7 @@ export async function prepareGatewayMachine(request: GatewayStepRequest, environ
     return { refused: error.message };
   }
 }
-
 class PrepareInputFailure extends Error {}
-
 async function readPrepareInput<Result>(label: string, read: () => Result | Promise<Result>): Promise<Result> {
   try { return await read(); }
   catch (error) { throw new PrepareInputFailure(`Could not check ${label} during gateway prepare.`, { cause: error }); }
@@ -73,6 +71,9 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
 }
 
 const probeReasons = new Map([
+  ["check-busy", "Another command holds the gateway install lock. Wait for it to finish."],
+  ["docker-unreachable", "Docker does not answer on the destination."],
+  ["probe-failed", "Docker could not publish the destination port."],
   ["drive-unread", "Free space on the destination drive could not be read."],
   ["drive-full", "Free space on the destination drive before retrying."],
   ["engine-disk", "Free space in destination Docker before retrying."],
@@ -126,7 +127,6 @@ export function gatewayRoleRefusal(reason: string) {
   return { refused: safeRoleRefusals.has(reason) ? reason
     : "The source role check refused. Check the local install record and finish gateway setup before retrying." };
 }
-
 export function sourcePrepareFacts(source: GatewayMoveSource) {
   return publicFacts({ step: "prepare-source", engineId: source.engineId, engineFreeBytes: source.engineFreeBytes,
     containers: source.containers.map(({ plan, kind, id, architecture, imageId, transfer, imageBytes, volumeBytes, createdByCairn, ports }) => ({
@@ -134,7 +134,6 @@ export function sourcePrepareFacts(source: GatewayMoveSource) {
       ...("stream" in transfer ? { customImageId: imageId } : { digest: transfer.pull }),
     })) });
 }
-
 function publicFacts(value: unknown) {
   const parsed = gatewayPrepareFactsSchema.safeParse(value);
   return parsed.success ? parsed.data : { refused: `Invalid gateway prepare fact: ${parsed.error.issues[0]?.path.join(".") || "result"}.` };

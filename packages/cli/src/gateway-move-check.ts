@@ -202,7 +202,7 @@ async function probePort({ adapter, signal, clock = moveClock }: CheckNewMachine
     if (started.exitCode !== 0) {
       refusals.push(/port is already allocated|address already in use|ports are not available/iu.test(started.stderr ?? "")
         ? refusal("port-taken", `Port ${port} is not free in the new machine's Docker.`, { gateway, ports: [port] })
-        : refusal("probe-failed", `Docker could not publish port ${port} on the new machine.`));
+        : refusal("probe-failed", `Docker could not publish port ${port} on the new machine.`, { gateway, ports: [port] }));
     } else if (!await answersOnLoopback(port, nonce, clock, clock.now() + PROBE_CEILING_MILLISECONDS, () => signal?.throwIfAborted())) {
       refusals.push(refusal("port-unreachable", `The new machine cannot reach a port its Docker publishes on 127.0.0.1:${port}.`, { gateway, ports: [port] }));
     }

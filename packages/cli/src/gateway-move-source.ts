@@ -137,10 +137,10 @@ async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, 
   const pin = findGatewayPin(kind, reference);
   const named = kind === "codex" && inputs.codexGatewayImage === container.Image;
   if (!named && (pin === undefined || !(image.RepoDigests ?? []).includes(pin.repoDigest))) {
-    return refusal("image-unknown", `${name} runs an image that Cairn does not know.`);
+    return refusal("image-unknown", `${name} runs an image that Cairn does not know.`, { gateway: kind, container: name });
   }
   if (kind === "gemini" && await resolveInstalledGemini(gateway, adapter, signal ?? new AbortController().signal, name) === undefined) {
-    return refusal("gemini-identity", `${name} is not the Gemini container Cairn installed.`);
+    return refusal("gemini-identity", `${name} is not the Gemini container Cairn installed.`, { gateway: kind, container: name });
   }
   const cannot = settingsThatStay(container, image, kind, plan, logDriver);
   const volume = await dockerText(adapter, ["volume", "inspect", "--format", "{{.Driver}} {{len .Options}}", plan.volume], `read volume ${plan.volume}`, signal);
