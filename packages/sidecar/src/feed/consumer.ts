@@ -297,7 +297,7 @@ type PaneDeliveryState = {
   awaitingRead: boolean;
 };
 
-type IdleRead = { kind: "confirming"; outcome: ScreenReadOutcome } | { kind: "rejected" };
+type IdleRead = { kind: "confirming"; outcome: ScreenReadOutcome } | { kind: "unconfirmed" } | { kind: "rejected" };
 
 const NOT_OBSERVED: ScreenReadOutcome = { kind: "not-observed" };
 const READ_FAILED: ScreenReadOutcome = { kind: "read-failed" };
@@ -323,11 +323,31 @@ function recordPromptOutcome(state: PaneQuestionState, outcome: ScreenReadOutcom
       state.idleRead = { kind: "confirming", outcome };
       return;
     }
-    if (state.idleRead?.kind === "confirming") state.idleRead = { kind: "rejected" };
+    if (isIdleUnconfirmed(state.idleRead)) state.idleRead = { kind: "rejected" };
   } else {
     state.idleRead = undefined;
   }
   state.readOutcome = outcome === "unclear" ? PROMPT_UNRECOGNIZED : outcome;
+}
+
+function isResting(status: DaemonAgentStatus): boolean {
+  return status === "idle" || status === "done";
+}
+
+function expireIdleDisplay(state: PaneQuestionState): void {
+  if (state.idleRead?.kind === "confirming") {
+    state.readOutcome = state.idleRead.outcome;
+    state.idleRead = { kind: "unconfirmed" };
+  }
+}
+
+function isIdleUnconfirmed(read: IdleRead | undefined): boolean {
+  return read?.kind === "confirming" || read?.kind === "unconfirmed";
+}
+
+function updateQuestionStatus(state: PaneQuestionState, status: DaemonAgentStatus): void {
+  state.status = status;
+  if (!isResting(status)) expireIdleDisplay(state);
 }
 
 /** What a completing read must still match before it may touch the tracker. */
@@ -1973,7 +1993,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       state,
       message,
       screenMessage,
-      unconfirmedIdle: idleRead?.kind === "confirming",
+      unconfirmedIdle: isIdleUnconfirmed(idleRead),
       mappedWithSessionStatus: mappingContext.readsClaudeSessionStatus === true,
       mappedFromList,
       paneId: snapshot.pane_id,
@@ -2119,7 +2139,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     ) {
       state.statusSequence += 1;
     }
-    state.status = snapshot.agent_status;
+    updateQuestionStatus(state, snapshot.agent_status);
     state.cycle = machine.generation;
     state.stateChangeSeq = snapshot.state_change_seq;
     // A read-mode change or first session changes what the same screen means, so discard the prior run.
@@ -2253,7 +2273,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     this.cancelQuestionTimer(state);
     state.waiting = true;
     state.readMode = readMode;
-    state.readOutcome = reconnectIdle && state.status !== "blocked" ? EMPTY_PROMPT : NOT_READ;
+    state.readOutcome = reconnectIdle && isResting(state.status) ? EMPTY_PROMPT : NOT_READ;
     state.idleRead = state.readOutcome === EMPTY_PROMPT ? { kind: "confirming", outcome: NOT_READ } : undefined;
     state.mode = "discovery";
     state.scheduleIndex = 0;
@@ -2270,6 +2290,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     this.issueQuestionRead(machine, state);
     const nextOffsetMs = QUESTION_DISCOVERY_SCHEDULE_MS[state.scheduleIndex];
     if (nextOffsetMs === undefined) {
+      if (state.idleRead?.kind === "confirming" && state.idleRead.outcome === NOT_READ) {
+        expireIdleDisplay(state);
+        this.refreshQuestionFrame(machine, state);
+      }
       return;
     }
     this.armQuestionDiscoveryTimer(machine, state, nextOffsetMs - currentOffsetMs);
@@ -2538,13 +2562,14 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       : record.browserMasked === true ? workingWhileDelivering(record.message) : record.message;
     const shownAfter = this.shownForBrowser(machine, state.paneId, record.snapshot, message, this.deliverySuppressesUnknown(machine, state.paneId));
     const browserChanged = shownBefore !== undefined && !sameAgentState(shownBefore, shownAfter);
+    const unconfirmedIdle = isIdleUnconfirmed(state.idleRead);
     if (!publishesState && !browserChanged && sameAgentState(record.screenMessage ?? record.message, screenMessage ?? message)
-      && (screenMessage === undefined) === (record.screenMessage === undefined)) return;
+      && (screenMessage === undefined) === (record.screenMessage === undefined) && unconfirmedIdle === record.unconfirmedIdle) return;
     machine.agents.set(state.agentId, {
       ...record,
       message,
       screenMessage,
-      unconfirmedIdle: state.idleRead?.kind === "confirming",
+      unconfirmedIdle,
       announced: true,
       publishedSeat: publishesState ? frameSeat(machine, message) : record.publishedSeat,
       browserMasked: shownAfter !== message,
@@ -3048,7 +3073,7 @@ function listedTargets(machine: MachineState): readonly RosterTarget[] {
 function takeReconnectIdle(machine: MachineState, agentId: string, snapshot: RawAgentSnapshot, sessionId: string | undefined): InternalAgentRecord | undefined {
   const reconnect = machine.reconnectIdle.get(agentId);
   machine.reconnectIdle.delete(agentId);
-  return reconnect !== undefined && sessionId === reconnect.sessionId && snapshot.pane_id === reconnect.paneId
+  return reconnect !== undefined && sameReconnectSession(sessionId, reconnect.sessionId) && snapshot.pane_id === reconnect.paneId
     && samePaneAgent(reconnect.snapshot, snapshot) && snapshot.agent_session?.source === reconnect.snapshot.agent_session?.source
     && snapshot.agent_session?.agent === reconnect.snapshot.agent_session?.agent ? reconnect : undefined;
 }
@@ -3106,9 +3131,13 @@ function carriedOccurrences(machine: MachineState): ReadonlyMap<string, string> 
   const byTerminal = new Map(listedTargets(machine).map((target) => [target.terminalId, target]));
   return new Map(machine.lastCompletedRoster.flatMap(({ terminalId, occurrenceId, sessionId }) => {
     const current = byTerminal.get(terminalId);
-    return current === undefined || sessionId === undefined || current.sessionId !== sessionId
+    return current === undefined || !sameReconnectSession(sessionId, current.sessionId)
       ? [] : [[occurrenceId, current.occurrenceId]] as const;
   }));
+}
+
+function sameReconnectSession(previous: string | undefined, current: string | undefined): boolean {
+  return previous !== undefined && previous === current;
 }
 
 function inventoryRows(
