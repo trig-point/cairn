@@ -974,7 +974,7 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const key = "fake-credential-for-reset-tests";
   const repair = () => { writeFileSync(keyPath, key, { mode: 0o600 }); chmodSync(keyPath, 0o600); };
   repair();
-  const state = { now: start, posts: () => postPage([]), allow: true, used: 70,
+  const state = { now: start, posts: () => postPage([]), allow: true, used: 70, secondUsed: undefined as number | undefined, refreshHours: 8, interrupt: false,
     watch: null as string | null, scheduledFor: undefined as string | undefined, landed: null as string | null, siLanded: null as string | null,
     siReadable: true, landedAt: undefined as number | undefined, keys: 0, keyDelay: 0, codex: true, gemini: true };
   const requests: URL[] = [];
@@ -991,7 +991,11 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
         return Promise.resolve(existsSync(file) ? key : { refused: `missing ${file}`, cause: { code: "ENOENT", value: key } });
       } }),
       accounts: () => ({ presence: { codex: state.codex, gemini: state.gemini, claude: true }, codexWeeks: [], samples: {
-        codex: [{ id: "account", used: state.used, measuredAt: state.now, refreshAt: state.now + 8 * postsHour }],
+        codex: [
+          { id: "account", used: state.used, measuredAt: state.now, refreshAt: state.now + state.refreshHours * postsHour },
+          ...(state.secondUsed === undefined ? [] : [{ id: "second", used: state.secondUsed, measuredAt: state.now,
+            refreshAt: state.now + state.refreshHours * postsHour }]),
+        ],
       } }),
       fetch: (url, init) => {
         if (url.hostname === "api.socialdata.tools") {
@@ -1022,6 +1026,7 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
       post: (id, text, update) => {
         deliveries.push({ id, update });
         if (state.allow) notices.set(id, text);
+        if (state.interrupt) throw new Error("Interrupted post");
         return state.allow;
       },
       onError: error => errors.push(String(error)),
@@ -1386,6 +1391,97 @@ void test("an undelivered matching post appears only in the account drop notice"
       assert.doesNotMatch(notice ?? "", /landed|no site reports it/u);
     }
   }
+});
+
+void test("a later account line does not raise a previously sent announcement again", async context => {
+  const { state, notices, deliveries, openNews } = await resetPostsFixture(context);
+  state.secondUsed = 60;
+  const postId = idAt(state.now + postsHour);
+  state.posts = () => postPage([postRow(postId)]);
+  const news = openNews();
+  await news.poll();
+  state.now += postsHour;
+  state.watch = postId;
+  state.scheduledFor = new Date(state.now + 2 * postsHour).toISOString();
+  await news.poll();
+  assert.equal(deliveries.at(-1)?.update, "announced");
+  state.now += postsHour;
+  state.used = 0;
+  await news.poll();
+  assert.equal(deliveries.at(-1)?.update, "drop");
+  assert.match([...notices.values()][0] ?? "", /^Codex looks like a reset\./u);
+  news.close();
+  state.now += postsHour;
+  state.secondUsed = 0;
+  await openNews().poll();
+  assert.equal(deliveries.at(-1)?.update, true);
+  assert.equal(notices.size, 1);
+  assert.match([...notices.values()][0] ?? "", /Account 2: 60% to 0%/u);
+});
+
+void test("an expired reset incident cannot swallow a new measured drop", async context => {
+  const { state, notices, openNews } = await resetPostsFixture(context);
+  state.refreshHours = 72;
+  const postId = idAt(state.now);
+  state.posts = () => postPage([postRow(postId)]);
+  const news = openNews();
+  await news.poll();
+  assert.equal(notices.size, 1);
+
+  state.now += 49 * postsHour;
+  state.posts = () => postPage([]);
+  state.used = 0;
+  await news.poll();
+  state.now += postsHour;
+  await news.poll();
+  assert.equal(notices.size, 2);
+  assert.ok([...notices.values()].some(text => /no site reports it[.]/u.test(text) && /Account 1: 70% to 0%/u.test(text)));
+});
+
+void test("a confirmed drop keeps its tracker source when an announcement gains a date", async context => {
+  const { state, notices, deliveries, openNews, inspect } = await resetPostsFixture(context);
+  const news = openNews();
+  await news.poll();
+  state.now += postsHour;
+  state.watch = idAt(state.now);
+  state.used = 0;
+  await news.poll();
+  const confirmation = [...notices].find(([, text]) => text.includes("Account 1:"));
+  assert.ok(confirmation);
+  const [key, text] = confirmation;
+  assert.match(text, /Data from SI Resets/u);
+  // Restore the announcement alias on a stored confirmation so the dated report updates that incident.
+  inspect(`UPDATE reset_incidents SET state = json_set(state, '$.aliases', json_array('codex:announced:${state.watch}'))
+    WHERE key = '${key}' RETURNING key`);
+  inspect(`DELETE FROM reset_incidents WHERE key = 'codex:announced:${state.watch}' RETURNING key`);
+  const count = deliveries.filter(delivery => delivery.id === key).length;
+  state.now += postsHour;
+  state.scheduledFor = new Date(state.now + postsHour).toISOString();
+  await news.poll();
+  assert.equal(notices.get(key), text);
+  assert.equal(deliveries.filter(delivery => delivery.id === key).length, count);
+});
+
+void test("a drop after an interrupted mention uses the pending inbox key", async context => {
+  const { state, notices, errors, openNews } = await resetPostsFixture(context);
+  const postId = idAt(state.now);
+  state.posts = () => postPage([postRow(postId)]);
+  state.interrupt = true;
+  const first = openNews();
+  await first.poll();
+  assert.deepEqual(errors, ["Error: Interrupted post"]);
+  assert.equal(notices.size, 1);
+  const [key] = notices.keys();
+  first.close();
+  state.interrupt = false;
+  state.used = 0;
+  state.now += postsHour;
+  const restarted = openNews();
+  await restarted.poll();
+  state.now += postsHour;
+  await restarted.poll();
+  assert.deepEqual([...notices.keys()], [key]);
+  assert.match(notices.get(key!) ?? "", /Account 1: 70% to 0%/u);
 });
 
 void test("SocialData does not take a landed report from its account drop", async context => {

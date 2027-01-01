@@ -274,7 +274,7 @@ const schema = `
 type Database = ReturnType<typeof openWalStore>;
 type Drop = { id: string; before: number; after: number; since: number; measured: number };
 type Report = { event: Event; sources: SourceId[] };
-type Delivery = { text: string; confirmation: boolean; kind?: Event["kind"]; scheduled?: true; unlisted?: true };
+type Delivery = { text: string; confirmation: boolean; kind?: Event["kind"]; scheduled?: true; unlisted?: true; reportKey?: string };
 const reportStrength = { posted: 1, announced: 2, landed: 3, banked: 0 };
 type Incident = {
   key: string;
@@ -284,6 +284,7 @@ type Incident = {
   reports: Report[];
   aliases: string[];
   delivered?: Delivery;
+  strongestSent?: Event["kind"];
   pending?: Delivery;
 };
 
@@ -295,6 +296,7 @@ function samePost(incident: Incident, event: Event): boolean {
 }
 
 const reportKey = (event: Event) => `${event.provider}:${event.kind}:${event.key}`;
+const dropWindowOpen = (incident: Incident, now: number) => now < incident.received + DROP_EXPIRY;
 const measurementSkewMs = 30_000;
 
 function hasSameReset(incident: Incident, { event, sources }: Report): boolean {
@@ -618,8 +620,9 @@ export class ResetNews {
     const kind = delivery.kind;
     const firstDrop = delivery.confirmation && previous?.confirmation === false;
     if (!firstDrop && kind !== undefined && priorKind !== undefined && reportStrength[kind] < reportStrength[priorKind]) return;
-    const rises = (kind === "announced" || kind === "landed") && (priorKind === "posted" || priorKind === "announced")
-      && reportStrength[kind] > reportStrength[priorKind];
+    const strongest = incident.strongestSent ?? priorKind;
+    const stronger = kind !== undefined && (strongest === undefined || reportStrength[kind] > reportStrength[strongest]);
+    const rises = stronger && (kind === "announced" || kind === "landed") && (strongest === "posted" || strongest === "announced");
     incident.pending = delivery;
     this.saveIncident(database, incident);
     let posted: boolean;
@@ -629,7 +632,11 @@ export class ResetNews {
       this.options.onError(error);
       return;
     }
-    if (posted) incident.delivered = delivery;
+    if (posted) {
+      incident.delivered = delivery;
+      const strongestSent = stronger ? kind : strongest;
+      if (strongestSent !== undefined) incident.strongestSent = strongestSent;
+    }
     delete incident.pending;
     this.saveIncident(database, incident);
   }
@@ -685,13 +692,13 @@ export class ResetNews {
   }
 
   private admitDrop(database: Database, incidents: Incident[], provider: ComparedProvider, drop: Drop, now: number): void {
-    const matchingReport = incidents.find(incident => incident.reports.some(({ event }) =>
+    const matchingReport = incidents.find(incident => dropWindowOpen(incident, now) && incident.reports.some(({ event }) =>
       event.kind === "landed" && this.matchesDrop(event, drop.since, drop.measured, now)));
-    const matchingDrop = incidents.find(incident => incident.drops.length > 0 && incident.drops.every(previous =>
+    const matchingDrop = incidents.find(incident => dropWindowOpen(incident, now) && incident.drops.length > 0 && incident.drops.every(previous =>
       previous.id !== drop.id && previous.since <= drop.measured && drop.since <= previous.measured
       && Math.abs(previous.measured - drop.measured) <= DROP_GROUP_WINDOW));
-    const sentMention = incidents.find(incident => incident.drops.length === 0 && incident.delivered !== undefined
-      && incident.reports.some(({ event }) => event.kind === "posted" && this.matchesDrop(event, drop.since, drop.measured, now)));
+    const sentMention = incidents.find(incident => dropWindowOpen(incident, now) && incident.drops.length === 0
+      && (incident.delivered ?? incident.pending) !== undefined && incident.reports.some(({ event }) => event.kind === "posted" && this.matchesDrop(event, drop.since, drop.measured, now)));
     const incident = matchingDrop ?? matchingReport ?? sentMention;
     if (matchingDrop !== undefined && matchingReport !== undefined && matchingDrop !== matchingReport
       && matchingReport.drops.length === 0 && matchingReport.delivered === undefined && matchingReport.pending === undefined) {
@@ -712,7 +719,7 @@ export class ResetNews {
   private attachPendingMentions(database: Database, incidents: Incident[], now: number): void {
     for (const mention of incidents.filter(incident => incident.drops.length === 0 && incident.delivered === undefined
       && incident.pending === undefined && incident.reports.some(({ event }) => event.kind === "posted"))) {
-      const match = incidents.find(drop => drop.delivered?.confirmation !== true && now < drop.received + DROP_EXPIRY
+      const match = incidents.find(drop => drop.delivered?.confirmation !== true && dropWindowOpen(drop, now)
         && drop.drops.some(sample => mention.reports.some(({ event }) => event.kind === "posted"
           && this.matchesDrop(event, sample.since, sample.measured, now))));
       if (match === undefined) continue;
@@ -741,7 +748,7 @@ export class ResetNews {
   }
 
   private deliverIncident(database: Database, incident: Incident, results: Reading[], codexWeeks: string[], now: number, comparable: boolean): void {
-    if (incident.drops.length > 0 && now >= incident.received + DROP_EXPIRY) {
+    if (incident.drops.length > 0 && !dropWindowOpen(incident, now)) {
       this.expireDropDelivery(database, incident);
       return;
     }
@@ -754,9 +761,14 @@ export class ResetNews {
       this.deliverReport(database, incident, results, codexWeeks, now, comparable);
       return;
     }
-    const report = incident.delivered?.unlisted ? undefined : incident.reports.find(({ event }) => event.kind === "landed")
+    const previous = incident.delivered;
+    const previousReport = previous?.confirmation ? incident.reports.find(({ event }) =>
+      reportKey(event) === previous.reportKey) : undefined;
+    const matching = previous?.unlisted ? undefined : incident.reports.find(({ event }) => event.kind === "landed")
       ?? incident.reports.find(({ event }) => event.kind !== "posted" && incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now)))
       ?? incident.reports.find(({ event }) => event.kind === "posted" && incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now)));
+    const report = previousReport !== undefined && (matching === undefined
+      || reportStrength[previousReport.event.kind] > reportStrength[matching.event.kind]) ? previousReport : matching;
     const provider = incident.provider as ComparedProvider;
     if (report === undefined && incident.delivered === undefined && !this.canReportUnlisted(provider, incident.received, now)) return;
     const link = report?.event.link ?? incident.reports.find(({ event }) => event.kind !== "posted" && event.link)?.event.link;
@@ -769,7 +781,7 @@ export class ResetNews {
     const lines = [...incident.drops].sort((left, right) => left.id.localeCompare(right.id)).map((drop, index) =>
       `Account ${index + 1}: ${Math.round(drop.before)}% to ${Math.round(drop.after)}%`);
     this.postOnce(database, incident, { text: `${heading}\n${boundedWeeklyUsage(lines)}`, confirmation: true,
-      ...(report === undefined ? { unlisted: true } : { kind: report.event.kind }) });
+      ...(report === undefined ? { unlisted: true } : { kind: report.event.kind, reportKey: reportKey(report.event) }) });
   }
 
   private expireDropDelivery(database: Database, incident: Incident): void {
