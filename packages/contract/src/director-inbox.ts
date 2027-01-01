@@ -6,6 +6,7 @@ export type { DirectorReport, DirectorStatus } from "./director-report.ts";
 
 export const DIRECTOR_INBOX_MAX_UNREAD_ENTRIES = 20;
 export const DIRECTOR_INBOX_MAX_UNREAD_BYTES = 8 * 1024;
+export const FLEET_AGENTS_MAX_BYTES = 256 * 1024;
 export const DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS = 200;
 export const DIRECTOR_MESSAGE_MAX_BYTES = 6_000;
 export const DIRECTOR_RESET_NOTICE_SENDER = "reset-news";

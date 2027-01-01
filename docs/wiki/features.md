@@ -48,6 +48,9 @@ shows the departure page.
 
 ## Typing to an agent
 
+On a supported Codex agent's page, **Fast mode** shows its current speed. Changing it restarts
+that agent in the same conversation. The machine's default stays as it is.
+
 The message box under the chat sends a prompt to the agent. Terminal view has no box: you type
 straight into the terminal, and **Stop** stands at the top.
 
@@ -57,15 +60,18 @@ page shows `Not sent:` with the message's text, and the message comes back once 
 Several refused messages come back one at a time, the first sent first. A message that may have arrived
 does not come back, and neither does a slash command or an answer to a question.
 
-Claude Code and Gemini can have text standing in the input line, for example a message you stopped within a few
-seconds. Your next message would be typed behind it, so Cairn types nothing and says `Input line has
-text`, with the rows as they stand. Press **Clear line** to remove exactly those rows, then send; in Terminal view it stands under the terminal. A
-slash command held back this way returns to the box too. On the Operator asks page the same notice
-names the agent, and **Retry delivery** sends the saved answer once the line is clear.
+When you send an ordinary text message to an idle Claude Code, Codex or Gemini agent, Cairn checks its
+input line if the machine supports Clear line. If Cairn finds text there, it types nothing and says
+`Input line has text`. It shows the rows if they fit. For Claude Code and Gemini, press **Clear line**
+if the button appears. For Codex, or when the button is unavailable, clear the line in Terminal view.
+Then send the message again. A slash command held back this way returns to the box too. On the Operator
+asks page, the same notice names the agent. Once the line is clear, use **Retry delivery** to try the
+saved answer again.
 
-Cairn lets the message go when it cannot read the screen in time, when the machine does not offer
-Clear line yet, and for agents other than Claude Code and Gemini.
-A starting agent's page shows the rows without **Clear line**.
+For an ordinary text message to an idle agent, Cairn lets the message go if it cannot read the screen in
+time or the machine does not support Clear line. When you choose how to deliver a message to a working
+agent, Cairn checks the line even if the machine does not support Clear line. If it cannot read the
+screen, it holds the message back.
 
 The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
 the oldest message go first.
@@ -90,16 +96,17 @@ the oldest message go first.
   comes back and the composer says `Photo not added` until you edit it.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
-- A Claude Code agent's page has a **Compact** button on a machine that takes session commands.
-  It sends `/compact`, which frees context and keeps the same conversation. It is off while the
-  agent works, while a question or approval is open, and whenever the message box cannot send.
-  The page says `Compacted` once the conversation shows the new compaction.
+- On a Claude Code agent's page, press **Compact** to update the handoff before compacting.
+  The page shows **Updating handoff**, then **Compacting**. Press **Cancel Compact** before
+  the command is sent. If Compact ends before sending the command, the page explains why and
+  offers **Compact anyway**. Compact needs an idle agent, an empty input line, and no open question.
 - Beside it, **New conversation** asks first, then sends `/clear`. The chat shows a
   `Session changed` line once the agent reports the new conversation. After a reload only the new
   conversation is shown. The old one stays in the folder's resume list, and unsent text stays in
-  the message box. It is off whenever **Compact** is.
-- A Claude Code or Codex agent's page has a **Model** list on such a machine. A pick switches that
-  agent for this session only, and it is off whenever **Compact** is. An agent on a paid key has none.
+  the message box. **New conversation** is off while **Cancel Compact** is shown.
+- A Claude Code or Codex agent's page has a **Model** list on a machine that takes session
+  commands. A pick switches the model for this session only. It is off while the agent works or has an open question.
+  An agent on a paid key has none.
   Until the next answer the page shows the model and effort as `changing`: a switch can move both.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
@@ -187,12 +194,12 @@ so in **Set role**, with the time, and you change it there.
   and the director cannot add it again until you tick it.
 - `cairn director crew remove <name>` takes off only a crew the director added.
 
-### The director closes a crew agent
+### The director closes an agent
 
-`director_agent_stop` closes a lane or orchestrator in the named director's crews. It reports
+`director_agent_stop` closes an agent under the named director, started by it, or in its crews. It reports
 whether the agent left the roster and which processes, if any, survived. The tool checks its own
 pane locally. The host authenticates the machine and checks the supplied pane against the named
-director and the target's crew. On a shared MCP server, use the command it shows from the director's
+director and the target's relationship to it. On a shared MCP server, use the command it shows from the director's
 own pane. [Stopping an agent and ending its lease](session-lease.md)
 
 ### The director keeps an agent's terminal at one size

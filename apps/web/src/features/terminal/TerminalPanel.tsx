@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { useMemo, useState } from "react";
 
 import { useOptionalAuth } from "../../app/auth.ts";
@@ -51,10 +52,10 @@ function machineBlocker(feed: MachineFeed | undefined, machine: string): string 
     if (sides === undefined || sides.connector.protocolVersion === sides.plane.protocolVersion) {
       return `${machine} ${machineUnavailablePredicate(feed, feed.unavailable)}`;
     }
-    return `Update Cairn on ${sides.connector.protocolVersion < sides.plane.protocolVersion ? machine : "the host"}`;
+    return `Update ${PRODUCT_NAME} on ${sides.connector.protocolVersion < sides.plane.protocolVersion ? machine : "the host"}`;
   }
   if (feed?.feed !== "live") return `${machine} is offline`;
-  return needsTerminalUpdate(feed) ? `Update Cairn on ${machine}` : undefined;
+  return needsTerminalUpdate(feed) ? `Update ${PRODUCT_NAME} on ${machine}` : undefined;
 }
 
 /** Why the terminal cannot be attached now, or undefined when it can. */

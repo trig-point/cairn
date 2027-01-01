@@ -118,8 +118,8 @@ in the word's colour in place of the word, and no permission. The word is about 
 alone: `working` while a turn or a background task of its own runs, `idle` when at rest, and otherwise the word a lane would show, such as `question` or `blocked`. When a long word would cut the name, the permission leaves
 first, then the word becomes its dot.
 
-The second line is about its lanes, open or closed, each counted once by the word its own row shows:
-`4 lanes: 2 live · 1 idle · 1 in PR`. A lane that is `waiting on run` counts as `live`. `question`,
+The second line counts its lanes, open or closed: `4 lanes: 2 live · 1 idle · 1 in PR · 1 waiting for batch`.
+The `waiting for batch` count is included in `in PR`. A lane that is `waiting on run` counts as `live`. `question`,
 `blocked`, `stale` and the unknown states (`input unknown`, `checking the screen`) never leave the line. When the line is too long, `4 lanes:` goes first, then words from the end. If what must
 stay still doesn't fit, the line continues in a second row. Only a name ever ends in `...`; a lane's
 time that has no room is left out whole. A director's line counts every lane below it, and on a closed

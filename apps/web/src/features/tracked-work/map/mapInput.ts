@@ -34,6 +34,7 @@ export function mapInputOf(detail: ProjectDetail, freeLanes?: FreeLanes): MapInp
         wave: task.wave,
         ...(splitting && task.part !== undefined ? { part: task.part } : {}),
         state: task.state,
+        releasesDependents: task.releasesDependents,
         ...(task.warning === undefined ? {} : { warning: task.warning }),
         ...(task.waitsFor === undefined ? {} : { waitsFor: task.waitsFor }),
         ...(task.notRead === undefined ? {} : { notRead: task.notRead }),

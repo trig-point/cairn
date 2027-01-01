@@ -74,7 +74,7 @@ import {
 } from "../surfaceState.js";
 import { lineageLabel, machineLabel } from "../identityText.js";
 import { markedRole } from "../../../shared/fleet/roleMarks.ts";
-import { agentWord, isReadyWithoutSession, StatusWordBadge, unsaidText } from "../../fleet/index.ts";
+import { agentWord, isOpenSwitch, isReadyWithoutSession, restartCosts, showsCodexSpeed, StatusWordBadge, switchReading, unsaidText } from "../../fleet/index.ts";
 import { launchLineForRow, launchTitleForRow } from "../../../shared/fleet/launchText.js";
 import { stopsWithInterrupt } from "../../../shared/fleet/inputReading.ts";
 import {
@@ -95,7 +95,8 @@ import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentCommandControls } from "./AgentCommandControls.tsx";
 import { AgentModelControl } from "./AgentModelControl.tsx";
-import { agentIsIdle, type CommandActions } from "../commandRun.ts";
+import { restartSubjectOf, useAgentRestart } from "../../restart/index.ts";
+import { agentIsIdle, type CommandActions, type CompactControl } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { InputLineNotice } from "./InputLineNotice.tsx";
@@ -506,6 +507,7 @@ interface AgentSurfaceBaseProps {
   onSendEffortKey?: SendEffortKey | undefined;
   /** Absent where the agent takes no session command. */
   onCommand?: CommandActions | undefined;
+  compact?: CompactControl | undefined;
   /** Absent for a kind with no verified model switch. */
   modelSwitch?: Readonly<{ send: CommandActions["send"]; models: readonly string[] }> | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
@@ -1648,6 +1650,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     onStop,
     onSendEffortKey,
     onCommand,
+    compact,
     modelSwitch,
     onBack,
     backCount,
@@ -1803,6 +1806,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
               <HeaderCommands
                 agent={agent}
                 actions={onCommand}
+                compact={compact}
                 modelSwitch={modelSwitch}
                 asking={question !== null}
                 // The message box's own reading: sending takes control, so nobody need hold the agent first.
@@ -1906,9 +1910,10 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, noticeTarget, stop }: {
+export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, asking, noticeTarget, stop }: {
   agent: AgentSurfaceProps["agent"];
   actions: CommandActions | undefined;
+  compact?: CompactControl | undefined;
   modelSwitch?: AgentSurfaceProps["modelSwitch"];
   canSend: boolean;
   asking: boolean;
@@ -1929,17 +1934,41 @@ export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, n
       )}
       <AgentModelControl key={`model ${session}`} offer={modelSwitch}
         disabled={!canSend || !idle || asking || agent.questionId !== null} noticeTarget={noticeTarget} />
+      {showsCodexSpeed(agent) ? (
+          <CodexSpeedControl agent={agent} disabled={!canSend || !idle || asking || agent.questionId !== null} />
+        ) : null}
       {agent.agentKind !== "claude" ? null : (
         <AgentCommandControls
           key={session}
           actions={actions}
+          compact={compact}
+          press={agent.compactPress}
           disabled={!canSend || !idle}
-          idle={idle}
           asking={asking || agent.questionId !== null}
           noticeTarget={noticeTarget}
         />
       )}
     </>
+  );
+}
+
+function CodexSpeedControl({ agent, disabled }: { agent: AgentRow; disabled: boolean }): React.JSX.Element {
+  const restart = useAgentRestart(restartSubjectOf(agent));
+  const fast = agent.codexSpeed === "priority";
+  const open = isOpenSwitch(agent.agentSwitch);
+  const speedKnown = agent.codexSpeed !== undefined && agent.away !== true && agent.sessionId !== null;
+  const saved = agent.agentSwitch?.codexSpeed === undefined ? undefined : switchReading(agent.agentSwitch, { running: agent.away !== true });
+  const notice = saved?.line ?? (restart.record?.codexSpeed === undefined ? null : restart.notice);
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <Button aria-pressed={speedKnown ? fast : undefined} disabled={disabled || restart.busy || open || !speedKnown}
+        onClick={() => restart.submitSpeed(fast ? "default" : "priority")} type="button" variant="outline">
+        {speedKnown ? `Fast mode ${fast ? "on" : "off"}` : "Fast mode"}
+      </Button>
+      <span className="text-xs text-muted-foreground">Restarts in this conversation</span>
+      {restartCosts(agent).map(cost => <span className="text-xs text-muted-foreground" key={cost}>{cost}</span>)}
+      {notice === null ? null : <span role="status">{notice}</span>}
+    </div>
   );
 }
 

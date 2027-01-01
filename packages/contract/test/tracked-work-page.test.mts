@@ -753,7 +753,7 @@ void test("the reasons why a wait cannot be told hold exactly these words", () =
     "machine-list-not-current": "a machine's lane list is not up to date",
     "last-lane-machine-not-reporting": "its last lane's machine is not reporting",
     "lane-ticket-not-read": "a lane's ticket was not read",
-    "host-just-started": "Cairn just started",
+    "host-just-started": "Harborwall just started",
     "pull-requests-not-read": "pull requests not read yet",
     "pull-requests-refused": "pull request read limit reached",
     "pull-requests-failed": "pull request read failed",

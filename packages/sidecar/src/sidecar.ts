@@ -28,6 +28,7 @@ import {
   JOIN_ANSWER_CAPABILITY,
   JOIN_ANSWER_ROLE_CAPABILITY,
   GEMINI_KIND_CAPABILITY,
+  AGENT_COMPACT_CAPABILITY,
   RAIL_GROUPS_CAPABILITY,
   TRACKED_WORK_SLICES_CAPABILITY,
   LEASE_RENEW_CAPABILITY,
@@ -143,6 +144,7 @@ export type StartSidecarOptions = Readonly<{
   releaseRoot?: string;
   railGroupsHosted?: boolean;
   sessionCommandsHosted?: boolean;
+  compactHosted?: boolean;
   transportDropsHosted?: boolean;
   agentProfile?: AgentProfileRoutes;
   hostMove?: HostMoveRoute | undefined;
@@ -285,6 +287,7 @@ export async function startSidecar(
       operatorEmailMissing: operatorEmailMissing && accessEmail !== undefined && automationExpiresAt === undefined && setupHostCurrent === undefined,
       railGroupsHosted: options.railGroupsHosted === true,
       sessionCommandsHosted: options.sessionCommandsHosted === true,
+      compactHosted: options.compactHosted === true,
       transportDropsHosted: options.transportDropsHosted === true,
       browserSocket: localSignIn !== undefined || (accessConfigured && (accessEmail !== undefined || request.headers["sec-fetch-mode"] === "websocket")),
       inputOrigin: setupHostCurrent === undefined && operatorAccess !== undefined ? "operator" : "automation",
@@ -441,6 +444,7 @@ export type BrowserSocketOptions = Readonly<{
   browserSocket?: boolean;
   railGroupsHosted?: boolean;
   sessionCommandsHosted?: boolean;
+  compactHosted?: boolean;
   transportDropsHosted?: boolean;
   setupHostCurrent?: () => boolean;
   /** An owner this connection already proved, which overrides any resume token. */
@@ -464,6 +468,14 @@ function localSignInListCapabilities(options: BrowserSocketOptions, offered: rea
 
 function updateNoticeCapabilities(options: BrowserSocketOptions, capabilities: readonly string[]): readonly (typeof UPDATE_NOTICE_CAPABILITY)[] {
   return options.browserSocket === true && capabilities.includes(UPDATE_NOTICE_CAPABILITY) ? [UPDATE_NOTICE_CAPABILITY] : [];
+}
+
+function commandCapabilities(options: BrowserSocketOptions): string[] {
+  if (options.automationExpiresAt !== undefined || !isLiveOperator(options)) return [];
+  return [
+    ...(options.sessionCommandsHosted === true ? [SESSION_COMMAND_CAPABILITY] : []),
+    ...(options.compactHosted === true ? [AGENT_COMPACT_CAPABILITY] : []),
+  ];
 }
 
 /** Runs the browser hello on an authenticated socket, then hands it to the router with the frames sent meanwhile. */
@@ -494,7 +506,7 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
         : [PROMPT_ATTACHMENTS_CAPABILITY];
       if (isLiveOperator(options)
         && hello.capabilities.includes(LEASE_RENEW_CAPABILITY)) supported.push(LEASE_RENEW_CAPABILITY);
-      if (options.sessionCommandsHosted === true && options.automationExpiresAt === undefined && isLiveOperator(options)) supported.push(SESSION_COMMAND_CAPABILITY);
+      supported.push(...commandCapabilities(options));
       if (options.transportDropsHosted === true && canReportTransportDrop(options)
         && hello.capabilities.includes(TRANSPORT_DROP_CAPABILITY)) supported.push(TRANSPORT_DROP_CAPABILITY);
       if (options.railGroupsHosted === true && isLiveOperator(options)) supported.push(RAIL_GROUPS_CAPABILITY);

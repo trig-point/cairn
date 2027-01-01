@@ -14,6 +14,14 @@ void test("nothing-running names a Cairn task, service and process and passes th
   assert.deepEqual(await windowsRunning(listing([{ path: "\\", name: "cairn-connector" }, { path: "\\", name: "unrelated" }], [{ pid: 4, ppid: 0, command: "System" }, cairnTool, cleaner], ["Spooler", "CairnRelay"]), "D:\\Profiles\\replica\\AppData\\Local", [9]),
     ["Cairn task still registered: \\cairn-connector", "Cairn Windows service still present: CairnRelay", `Cairn process still running: 40 ${cairnTool.command}`, `Cairn process still running: 41 ${cleaner.command}`]);
   assert.deepEqual(await windowsRunning(listing([{ path: "\\", name: "unrelated" }], [{ pid: 9, ppid: 4, command: "node.exe stand-in" }, { ...cairnTool, ppid: 9 }]), "D:\\Profiles\\replica\\AppData\\Local\\", [9]), []);
+  for (const [path, name, counts] of [
+    ["\\", "cairn-connector", true], ["\\", "cairn-guest-runner-2", true], ["\\", "cairn-guest", true],
+    ["\\other\\", "cairn-guest-runner", true], ["\\", "cairn-guest-runner", false], ["\\", "CAIRN-GUEST-RUNNER", false],
+  ] as const) {
+    const tasks = [{ path, name }], expected = counts ? [`${path}${name}`] : [];
+    assert.deepEqual([scheduledTaskInventory(JSON.stringify(tasks)), await windowsRunning(listing(tasks, [{ pid: 4, ppid: 0, command: "System" }]), "C:\\Local")],
+      [expected, expected.map(task => `Cairn task still registered: ${task}`)]);
+  }
   for (const output of ["", "null", "{}", '{"tasks":[{"name":"cairn"}],"services":[],"processes":[{"pid":1,"ppid":0,"command":"x"}]}', '{"tasks":[],"services":[],"processes":[]}']) await assert.rejects(() => windowsRunning(output, "C:\\Local"));
   const mac = (services: string, processes: string) => (program: string) => Promise.resolve(program.endsWith("launchctl") ? `PID\tStatus\tLabel\n-\t0\tcom.apple.example\n${services}` : processes);
   assert.deepEqual(await macRunning("/srv/replica", mac("-\t0\tcairn.herdr\n", "  1 0 /sbin/launchd\n  7 1 /srv/replica/.local/share/cairn/tools/herdr-0.9.1/herdr server\n")),

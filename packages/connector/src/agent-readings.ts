@@ -63,6 +63,7 @@ export function createPaneReaders(options: Readonly<{
   claudeProcesses: Readonly<{ processStartedAt: (sessionId: string) => Promise<number | undefined> }> | undefined;
   /** Undefined finds a Codex session's file by its ID. */
   codexServer: CodexAppServerClient | undefined;
+  codexOffersFast?: (model: string) => boolean;
   readProcessStartedAt?: LaunchReadbackOptions["readProcessStartedAt"];
   readProcessInfo: (paneId: string) => Promise<unknown>;
   onDiagnostic: (message: string, error?: unknown) => void;
@@ -76,7 +77,7 @@ export function createPaneReaders(options: Readonly<{
   const gateway = gatewayRouteDirectories(options.stateRoot);
   const operatorFile = options.agentRoutes?.claude?.settingsFile;
   const codex = new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path,
-    options.openMask);
+    options.openMask, options.codexOffersFast);
   const readMuseMode = museSessionLaunchReader({ museHome, limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS), seeks: "mode" });
   return {
     paidPanes: new PaidPaneReader({ conversations: paidConversationsPath(options.stateRoot),

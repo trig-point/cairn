@@ -5,7 +5,7 @@ import {
   AGENT_SWITCH_REFUSALS as WORDS, HARNESS_END_REFUSALS as END_WORDS, type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ManagedRoute, type ModelPair, type RawAgentSnapshot, type HarnessEndPayload, type HarnessEndResult,
   type SwitchLaunch,
 } from "@cairn/contract/fleet";
-import { agentKindAcceptsEffort, herdrAgentKindFor, type AgentPermissionMode } from "@cairn/contract";
+import { agentKindAcceptsEffort, herdrAgentKindFor, type AgentPermissionMode, type CodexSpeed } from "@cairn/contract";
 
 import {
   shownSwitch, type AgentIdentityRecord, type AgentIdentityStoreRead, type CancelSwitchOutcome, type ProcessIdentity,
@@ -48,6 +48,10 @@ export type AgentSwitchDependencies = Readonly<{
   readMode(sessionId: string, processStartedAt?: number): Promise<string | undefined>;
   /** The mode the newest record of a Codex session says; undefined where none is read. */
   readCodexMode(sessionId: string): Promise<string | undefined>;
+  codexSpeed?: Readonly<{
+    read(sessionId: string, startedAtMs: number): Promise<CodexSpeed | undefined>;
+    refusal(paneId: string, status: unknown): Promise<keyof typeof WORDS | undefined>;
+  }>;
   muse?: Readonly<{ mode(sessionId: string): Promise<AgentPermissionMode> }>;
   /** The route this machine recorded for a Gemini conversation; undefined is agy's own sign-in. Throws where unread. */
   geminiRoute(paneId: string, sessionId: string): ManagedRoute | undefined;
@@ -93,8 +97,8 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
   const hadRecord = stored.records.some((record) => sameConversation(record, candidate.tuple.value));
   const outcome = await saveSwitch(candidate, { hadRecord, assertWanted });
   if (outcome.kind === "saved") {
-    const { launch, permissionMode } = outcome.switch;
-    deps.log?.(`switch ${outcome.switch.id}: saved, to ${launch === undefined ? permissionMode : launch.to.model}`);
+    const { launch, permissionMode, codexSpeed } = outcome.switch;
+    deps.log?.(`switch ${outcome.switch.id}: saved, to ${codexSpeed ?? launch?.to.model ?? permissionMode}`);
     return { switch: shownSwitch(outcome.switch) };
   }
   if (outcome.kind === "another-open") throw refuse("busy", WORDS.open);
@@ -232,7 +236,7 @@ function sameConversation(record: AgentIdentityRecord, sessionId: string): boole
 
 async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step: "save" }>, deps: AgentSwitchDependencies,
   records: readonly AgentIdentityRecord[]): Promise<AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>> {
-  const { switchId, paneId, terminalId, sessionId, expectedRoute, paidKey, launch: wanted } = payload;
+  const { switchId, paneId, terminalId, sessionId, expectedRoute, paidKey } = payload;
   const { refuse } = deps;
   const agents = await deps.listAgents();
   const agent = agents.find((row) => row.terminal_id === terminalId && row.pane_id === paneId);
@@ -248,8 +252,7 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   const known = records.find((record) => sameConversation(record, sessionId));
   const { cwd, agentFolder } = markFolders(kind, agent, known?.attached);
   if (!cwd) throw refuse("launch-precondition-failed", WORDS.folder);
-  const launch = wanted === undefined ? undefined
-    : await modelAim(deps, wanted.to, { kind, paneId, status: agent.agent_status, sessionId, info, startedAtMs: process.startedAtMs });
+  const aim = await switchAim(payload, deps, records, { kind, paneId, status: agent.agent_status, sessionId, info, startedAtMs: process.startedAtMs });
   const { permissionMode, mode, keptMode } = await switchModes(deps, payload,
     { kind, info, startedAtMs: process.startedAtMs, cwd: agentFolder ?? cwd, recorded: known?.launchSettings?.permissionMode }, muse);
   const route = kind === "gemini" ? geminiSavedRoute(deps, paneId, sessionId) : claudeRoute(kind, expectedRoute);
@@ -265,7 +268,7 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
     ...(mode === "bypass" ? { permissionMode: "bypass" as const } : {}),
     switch: { id: switchId, permissionMode, state: "waiting", sessionId, process,
       ...(mode === undefined ? { detail: "Previous mode unread" } : {}),
-      ...(launch === undefined ? {} : { launch }),
+      ...aim,
       home: { paneId, terminalId, cwd, ...(agentFolder === undefined ? {} : { agentFolder }) },
       deadlineAtMs: deps.nowMs() + SWITCH_STOP_DEADLINE_MS,
       ...(route === undefined ? {} : { expectedRoute: route }),
@@ -274,6 +277,24 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
       ...(payload.forRole === true ? { forRole: true as const } : {}),
       ...(keptMode === undefined ? {} : { keptMode }) },
   };
+}
+
+async function switchAim(payload: Extract<AgentSwitchActionPayload, { step: "save" }>, deps: AgentSwitchDependencies,
+  records: readonly AgentIdentityRecord[], agent: Parameters<typeof modelAim>[2]): Promise<Pick<SavedSwitch, "codexSpeed" | "launch">> {
+  const { codexSpeed, launch, paidKey } = payload;
+  if (launch !== undefined) return { launch: await modelAim(deps, launch.to, agent) };
+  if (codexSpeed === undefined) return {};
+  const { sessionId, paneId, startedAtMs, kind, status } = agent;
+  const { refuse, codexSpeed: reading } = deps;
+  if (kind !== "codex" || reading === undefined || paidKey !== undefined) throw refuse("unsupported-action", WORDS.unsupported);
+  if (records.some(({ switch: saved }) => saved !== undefined && switchOpen(saved)
+    && (saved.sessionId === sessionId || saved.home.paneId === paneId))) throw refuse("busy", WORDS.open);
+  const speed = await reading.read(sessionId, startedAtMs);
+  if (speed === undefined) throw refuse("launch-precondition-failed", WORDS.speedUnread);
+  if (speed === codexSpeed) throw refuse("busy", WORDS.sameSpeed);
+  const reason = await reading.refusal(paneId, status);
+  if (reason !== undefined) throw refuse("busy", WORDS[reason]);
+  return { codexSpeed };
 }
 
 async function switchProcess(deps: AgentSwitchDependencies, kind: SwitchKind, info: unknown): Promise<ProcessIdentity> {
@@ -290,9 +311,9 @@ function claudeRoute(kind: SwitchKind, route: ManagedRoute | undefined): Managed
   return kind === "claude" ? route : undefined;
 }
 
-function requireRestartableCodex({ forRole, sessionId, launch }: Extract<AgentSwitchActionPayload, { step: "save" }>,
+function requireRestartableCodex({ forRole, sessionId, launch, codexSpeed }: Extract<AgentSwitchActionPayload, { step: "save" }>,
   { refuse }: AgentSwitchDependencies, records: readonly AgentIdentityRecord[]): void {
-  if (forRole !== true || launch !== undefined) throw refuse("unsupported-action", WORDS.unsupported);
+  if ((forRole !== true && codexSpeed === undefined) || launch !== undefined) throw refuse("unsupported-action", WORDS.unsupported);
   // Its start would be refused, which is too late once the agent has ended.
   if (records.some((record) => sameConversation(record, sessionId) && record.codexProfileDigest !== undefined)) {
     throw refuse("launch-precondition-failed", WORDS.codexProfile);
@@ -313,7 +334,7 @@ async function switchModes(deps: AgentSwitchDependencies, payload: Extract<Agent
   muse: AgentSwitchDependencies["muse"]) {
   const { kind, info, startedAtMs, cwd, recorded } = agent;
   // A model switch and a restart for the role both keep the running mode, which only this machine reads.
-  const running = payload.forRole === true || payload.launch !== undefined
+  const running = payload.forRole === true || payload.launch !== undefined || payload.codexSpeed !== undefined
     ? await runningMode(deps, kind, payload.sessionId, info, startedAtMs, cwd) : undefined;
   const permissionMode = running?.permissionMode ?? payload.permissionMode;
   if (permissionMode === undefined) throw deps.refuse("launch-precondition-failed", WORDS.modeUnread);
@@ -605,6 +626,7 @@ async function withdrawHarnessEnd(step: "release" | "cancel", marker: SavedHarne
   deps: HarnessEndDependencies, update: HarnessEndUpdate): Promise<HarnessEndResult> {
   const result = { kind: step === "release" ? "released" : "cancelled" } as const;
   if (saved === undefined) return result;
+  // Herdr can run a close after the client gives up, so expiry or restart cannot clear a pending hold.
   if (marker === undefined || marker.phase === "pending") return harnessWait(saved);
   if ((step === "release") !== (marker.phase === "ended")) return harnessWait(marker);
   if (marker.phase === "settled" && await switchProcessState(marker.target.process, deps).catch((error: unknown) => {
@@ -647,10 +669,15 @@ async function sendHarnessClose(owner: AgentIdentityRecord, target: SavedHarness
       return await reservation !== undefined;
     }, () => { written = true; });
   } catch (error: unknown) {
-    const pending = await reservation;
+    const pending = await reservation?.catch((failure: unknown) => {
+      deps.onError("Harness close reservation failed", failure);
+      return undefined;
+    });
     const refusal = written ? deps.refusedClose(error) : undefined;
     if (!written || refusal !== undefined) {
-      await update(pending ?? prepared, null);
+      await update(pending ?? prepared, null).catch((failure: unknown) => {
+        deps.onError("Harness close hold could not be cleared", failure);
+      });
       throw refusal ?? error;
     }
     deps.onError("Harness close unconfirmed", error);

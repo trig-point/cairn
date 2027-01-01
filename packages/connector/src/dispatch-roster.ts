@@ -1,7 +1,7 @@
 import { readFileSync, statSync, watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import { roleForAgentName } from "@cairn/contract";
-import { CAIRN_AGENT_ID_PATTERN, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
+import { CAIRN_AGENT_ID_PATTERN, isWaitingStartName, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
 
 export { roleForAgentName };
 
@@ -189,6 +189,7 @@ function mergeSnapshot(
   if (snapshot.name === undefined || snapshot.name === null || snapshot.name.trim().length === 0) {
     return withRosterName(snapshot, entries);
   }
+  if (isWaitingStartName(snapshot.name)) return snapshot;
   const role = snapshot.role ?? roleForAgentName(snapshot.name);
   if (snapshot.parent_agent_id !== undefined && snapshot.parent_agent_id !== null) {
     return { ...snapshot, role };

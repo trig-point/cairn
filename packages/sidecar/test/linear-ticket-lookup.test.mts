@@ -149,6 +149,17 @@ void test("identical requests share one read, and the answer is kept until its t
   assert.equal((await ask())?.value, "read 2");
 });
 
+void test("a successful lookup supplies its project and connection when settled", async () => {
+  const project = { id: "project-id", slugId: "sample-project", link: {} };
+  const lookUp = createTicketLookUp({ reads: new KeptReads<TicketRead>(60_000), shutdown: running(), diagnostics: assert.fail,
+    choose: () => ({ scope: SCOPE, reader: { readTicket: () => Promise.resolve({ ...found, project }) } }) });
+  const seen: unknown[] = [];
+  const settle = await lookUp("TEST-1");
+  assert.deepEqual(seen, []);
+  assert.equal(settle((value, connection) => seen.push([value, connection])).outcome, "read");
+  assert.deepEqual(seen, [[project, SCOPE.holder]]);
+});
+
 void test("a failed read is not kept, and a ticket in another workspace never takes a kept answer", async () => {
   const reads = new KeptReads<TicketRead>(60_000);
   const lookUpWith = (workspace: string, replies: TicketRead[]) => createTicketLookUp({

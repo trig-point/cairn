@@ -11,6 +11,7 @@ import {
   rewriteIdentityHints,
   recordSessionRotations,
   resolveAgentIdentitiesPath,
+  without,
   type AgentIdentityRecord,
   type SessionRotation,
 } from "../src/agent-identities.ts";
@@ -21,7 +22,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, type CommandRunner } from "../src/process-table.ts";
-import { readWindowsProcessStartedAtMs } from "../src/windows-process-end.ts";
+import { endWindowsProcesses, readWindowsProcessStartedAtMs } from "../src/windows-process-end.ts";
 import { parseWindowsProcessTable, windowsStartTime } from "../src/process-table-rows.ts";
 import {
   agentList as list, agentSnapshot as snapshot, bypassRecord, bypassStore, defaultRecord, paneProcessInfo,
@@ -69,18 +70,33 @@ void test("Windows reads one process's start time by its pid in the shared Power
   const scripts: string[] = [];
   const stdin = new PassThrough();
   const stdout = new PassThrough();
+  const endDispatched = Promise.withResolvers<void>();
+  let expire: (() => void) | undefined;
   stdin.on("data", (chunk: Buffer) => {
     const { script, id } = JSON.parse(chunk.toString()) as { script: string; id: number };
+    if (script.includes("cairn-operation: end-pane-processes")) {
+      endDispatched.resolve();
+      return;
+    }
     scripts.push(script);
     const answer = { status: "done", rows: [{ pid: 4242, ...answers[scripts.length - 1] }] };
     stdout.write(`cairn-task-result:${JSON.stringify({ id, exitCode: 0, stdout: `cairn-task-result:${JSON.stringify(answer)}\n`, stderr: "" })}\n`);
   });
   const transport = new EventEmitter();
-  const started = await withSharedPowerShell(async () => [
-    await readWindowsProcessStartedAtMs(4242, 1_000),
-    await readWindowsProcessStartedAtMs(4242, 1_000),
-  ], { platform: "win32", startProcess: () =>
-    Object.assign(transport, { stdin, stdout, stderr: new PassThrough(), kill: () => transport.emit("exit") }) });
+  const started = await withSharedPowerShell(async () => {
+    const readings = [await readWindowsProcessStartedAtMs(4242, 1_000), await readWindowsProcessStartedAtMs(4242, 1_000)];
+    const ending = assert.rejects(endWindowsProcesses([LAUNCH_PROCESS], { drain: true }), /helper ran past the .* ceiling/u);
+    await endDispatched.promise;
+    try {
+      assert.ok(expire);
+      expire();
+      const pending = new Promise(resolve => setImmediate(resolve, "draining"));
+      assert.equal(await Promise.race([ending.then(() => "settled"), pending]), "draining");
+    } finally { transport.emit("exit"); }
+    await ending;
+    return readings;
+  }, { platform: "win32", ceiling: (_ms, fire) => { expire = fire; return () => { expire = undefined; }; }, startProcess: () =>
+    Object.assign(transport, { stdin, stdout, stderr: new PassThrough(), kill: () => true }) });
   assert.deepEqual(started, [LAUNCH_PROCESS.startedAtMs, undefined], "a process that has gone has no start time");
   assert.ok(scripts.every((script) => script.includes("GetProcessById") && !script.includes("Win32_Process")));
 });
@@ -256,6 +272,58 @@ void test("the reader keeps launch evidence when the same terminal also has a ha
   assert.ok(stamped.event.event === "agent.list");
   assert.equal(stamped.event.agents[0]?.permission_mode, undefined);
   assert.deepEqual(reading, { process: { pid: 5151, startedAtMs: 2_000 }, listedSession: SESSION });
+  const markerOnly = bypassStore([without(record, "launchTerminalId")]);
+  const held = new AgentProcessReader({
+    readProcessInfo: () => Promise.resolve({ foreground_processes: [{ pid: 4242, argv: ["muse-bin-fixture"] }] }),
+    readStartedAtMs: () => Promise.resolve(LAUNCH_PROCESS.startedAtMs),
+  });
+  held.observe(event, markerOnly, "default");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(held.readingFor("term-1"), undefined, "Muse reads are disabled");
+  held.observe(event, markerOnly, "default", true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const proof = held.readingFor("term-1");
+  assert.deepEqual(proof?.process, LAUNCH_PROCESS);
+  assert.ok(proof?.readAtMs !== undefined && proof.readAtMs > 1);
+});
+
+void test("an unreadable Windows Muse hold keeps launch evidence without a generic read", async context => {
+  let now = 0;
+  context.mock.method(performance, "now", () => now);
+  const row = { ...snapshot("term-1", "w1:p1", SESSION), agent: "muse",
+    agent_session: { agent: "muse", source: "herdr:muse", kind: "id", value: SESSION } } as const;
+  const record = bypassRecord({ agentKind: "muse" });
+  let readTable = true;
+  let throwRead = false;
+  let calls = 0;
+  const reader = new AgentProcessReader({
+    readProcessInfo: () => {
+      calls += 1;
+      if (throwRead) return Promise.reject(new Error("pane unavailable"));
+      return Promise.resolve({ shell_pid: 1, foreground_process_group_id: 2, foreground_processes: [{ pid: 2, argv: ["pwsh.exe"] }] });
+    },
+    readStartedAtMs: () => Promise.resolve(LAUNCH_PROCESS.startedAtMs),
+    readWindowsMuseTable: () => Promise.resolve(readTable ? [
+      { kind: "valid", pid: 1, parentPid: 0, startedAtMs: LAUNCH_PROCESS.startedAtMs - 1, basename: "pwsh.exe", state: undefined },
+      { kind: "valid", pid: LAUNCH_PROCESS.pid, parentPid: 1, startedAtMs: LAUNCH_PROCESS.startedAtMs,
+        basename: "muse-bin-fixture.exe", commandLine: "muse-bin-fixture.exe --yolo", state: undefined },
+    ] : []),
+  });
+  reader.observe(list(row), bypassStore([record]), "default", true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const launch = reader.readingFor("term-1");
+  assert.deepEqual(launch, { process: LAUNCH_PROCESS, listedSession: SESSION, bypassLaunch: true });
+  const held = bypassStore([{ ...record, harnessEnd: { id: "switch-fixture", phase: "pending", markedAtMs: 1, children: null,
+    target: { paneId: row.pane_id, terminalId: row.terminal_id, sessionId: SESSION, process: LAUNCH_PROCESS } } }]);
+  readTable = false;
+  for (const fails of [false, true]) {
+    throwRead = fails;
+    now += 2_000;
+    reader.observe(list(row), held, "default", true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(reader.readingFor("term-1"), launch);
+  }
+  assert.equal(calls, 3);
 });
 
 void test("a failed or shell-led read, or a process with no start time, leaves no reading", async () => {

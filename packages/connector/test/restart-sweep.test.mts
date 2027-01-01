@@ -127,6 +127,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     mode: undefined as ((startedAt: number) => Promise<string | undefined>) | undefined,
     settings: "none" as "named" | "warns" | "none" | "unread",
     codexMode: "default" as string | undefined,
+    codexSpeed: undefined as ((sinceMs: number) => import("@cairn/contract").CodexSpeed | undefined) | undefined,
     museMode: undefined as ((sinceMs: number) => Promise<string | undefined>) | undefined,
   };
   const cache = new AgentIdentityCache(path, () => undefined);
@@ -180,6 +181,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
       // As a new Claude: nothing recorded before its first prompt, and no settings file asks for bypass.
       readMode: (_sessionId, startedAt) => state.mode?.(startedAt) ?? Promise.resolve(undefined),
       readCodexMode: () => Promise.resolve(state.codexMode),
+      readCodexSpeed: (_sessionId, sinceMs) => Promise.resolve(state.codexSpeed?.(sinceMs)),
       readMuseMode: (_sessionId, sinceMs) => state.museMode?.(sinceMs) ?? Promise.resolve(undefined),
       settingsBypass: () => Promise.resolve(state.settings),
     },
@@ -2638,9 +2640,10 @@ const codexInPane = { shell_pid: 10, foreground_process_group_id: 20,
 const codexLine = `codex resume ${sessionOf(1)}`;
 
 /** A Codex switch whose start has gone out; `running` puts its process where the sweep looks. */
-async function codexStarted(context: TestContext, mode: "bypass" | "default" = "default") {
+async function codexStarted(context: TestContext, mode: "bypass" | "default" = "default", speed?: "priority") {
   const lines: string[] = [];
-  const made = await switchRig(context, goneSwitch({ permissionMode: mode, forRole: true, agentRole: "orchestrator" }),
+  const made = await switchRig(context, goneSwitch({ permissionMode: mode, agentRole: "orchestrator",
+    ...(speed === undefined ? { forRole: true } : { codexSpeed: speed }) }),
     { commandLines: () => Promise.resolve(lines) }, [savedCodex()]);
   await made.list([shellPane()]);
   const running = () => {
@@ -2669,6 +2672,20 @@ void test("a Codex that came back in another mode closes its switch", async (con
   made.running();
   await made.listed();
   assert.deepEqual(await made.standing(), ["closed", "other-mode", undefined]);
+});
+
+void test("a Codex speed switch waits for the replacement's tier and closes on a different tier", async (context) => {
+  for (const speed of ["priority", "default"] as const) {
+    const made = await codexStarted(context, "default", "priority");
+    assert.equal(made.state.started[0]?.codexSpeed, "priority");
+    made.running();
+    await made.listed();
+    assert.equal((await made.stored()).switch?.state, "starting");
+    made.state.codexSpeed = sinceMs => { assert.equal(sinceMs, 500); return speed; };
+    await made.listed();
+    if (speed === "priority") assert.equal((await made.stored()).switch, undefined);
+    else assert.deepEqual(await made.standing(), ["closed", "start-refused", "Codex started at another speed"]);
+  }
 });
 
 void test("a Codex start that fails and leaves the shell in front is never done, and ends stopped", async (context) => {
@@ -2896,6 +2913,20 @@ void test("restore rechecks a harness hold under the attempt write", async conte
   let install: () => Promise<void> = () => assert.fail("store unavailable");
   const made = await rig(context, [source], { processInfo: async () => { await install(); return SHELL; } });
   install = async () => { await updateHarnessEnd(made.path, source.cairnAgentId, () => held); };
+  await made.list([pane(1)]);
+  assert.equal(await made.tried(1), undefined);
+  assert.deepEqual(made.state.started, []);
+});
+
+void test("a hold arriving after the attempt write clears the unsent attempt", async context => {
+  const source = record(1);
+  const made: Awaited<ReturnType<typeof rig>> = await rig(context, [source], { read: async () => {
+    const store = await readAgentIdentities(made.path);
+    const current = store.kind === "ok" ? store.records[0] : undefined;
+    if (current?.attached?.tried === undefined || current.harnessEnd !== undefined) return store;
+    await updateHarnessEnd(made.path, source.cairnAgentId, () => heldHarnessEnd(source));
+    return await readAgentIdentities(made.path);
+  } });
   await made.list([pane(1)]);
   assert.equal(await made.tried(1), undefined);
   assert.deepEqual(made.state.started, []);

@@ -28,11 +28,11 @@ export function spawnProfileRefusal(profile: SpawnProfile): "profile-missing" | 
 }
 
 const identifier = schema.string().min(1).max(1024);
-const STARTUP_REASON_CODES = ["folder-trust", "custom-api-key", "hooks-review", "claude-onboarding", "claude-theme-selection", "claude-login", "claude-welcome", "agent-command-not-found", "shell-prompt", "codex-sign-in", "startup-unrecognized", "pane-read-unavailable"] as const;
+const STARTUP_REASON_CODES = ["claude-auto-default", "folder-trust", "custom-api-key", "hooks-review", "claude-onboarding", "claude-theme-selection", "claude-login", "claude-welcome", "agent-command-not-found", "shell-prompt", "codex-sign-in", "startup-unrecognized", "pane-read-unavailable"] as const;
 const DELIVERY_REASON_CODES = ["brief-in-composer", "start-not-observed"] as const;
 export type SpawnStartupReason = typeof STARTUP_REASON_CODES[number];
 /** Startup screens only a person can answer. A new pane shows a shell prompt before the agent draws, so shell-prompt is not one. */
-export const SPAWN_PERSON_GATE_REASONS = ["hooks-review", "folder-trust", "custom-api-key", "codex-sign-in", "claude-login", "claude-theme-selection", "claude-onboarding", "claude-welcome"] as const satisfies readonly SpawnStartupReason[];
+export const SPAWN_PERSON_GATE_REASONS = ["claude-auto-default", "hooks-review", "folder-trust", "custom-api-key", "codex-sign-in", "claude-login", "claude-theme-selection", "claude-onboarding", "claude-welcome"] as const satisfies readonly SpawnStartupReason[];
 const payloadSchema = agentSpawnSchema.omit({ type: true, requestId: true, parentNodeId: true, parentAgentId: true, setupCheck: true, paidKey: true }).extend({
   startOnly: schema.never().optional(),
   kind: schema.enum(["claude", "codex"]),

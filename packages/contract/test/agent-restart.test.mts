@@ -138,3 +138,20 @@ void test("the feed preserves the Muse permission switch offer", () => {
   const offer = { type: "agent.feed.status", nodeId: "office-mac", status: "feed-available", museSwitch: true };
   assert.deepEqual(parseServerMessage(offer), offer);
 });
+
+void test("Codex speed survives the switch wire while old permission switches still read", () => {
+  const save = { step: "save", switchId: "switch-1", paneId: "w1:p1", terminalId: "term-1", sessionId: "session-1" };
+  const action = (aim: object) => parseSidecarFrame(JSON.stringify({ type: "connector.action.request", requestId: "save-1",
+    nodeId: "office-mac", fence: 1, daemonGeneration: 1, budgetMs: 1_000, action: "agent.switch", payload: { ...save, ...aim } }));
+  for (const aim of [{ codexSpeed: "priority" }, { codexSpeed: "default" }, { permissionMode: "bypass" }]) {
+    const sent = action(aim);
+    assert.deepEqual(sent.type === "connector.action.request" && sent.payload, { ...save, ...aim });
+  }
+  for (const aim of [{ codexSpeed: "fast" }, { codexSpeed: null }, { codexSpeed: "priority", permissionMode: "default" }]) {
+    assert.throws(() => action(aim));
+  }
+  const shown = { id: "switch-1", permissionMode: "default", state: "stopped", codexSpeed: "priority" };
+  const list = parseRawFeedEvent({ event: "agent.list", agents: [],
+    open_switches: [{ ...shown, pane_id: "w1:p1", terminal_id: "term-1", session_id: "session-1" }] });
+  assert.equal(list.event === "agent.list" && list.open_switches?.[0]?.codexSpeed, "priority");
+});

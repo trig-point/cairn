@@ -7,9 +7,10 @@ import { keyFingerprintSchema, type HostRecordEntry } from "@cairn/contract/host
 import { Aes256Gcm, CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core";
 
 const suite = new CipherSuite({ kem: new DhkemX25519HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() });
-export const moveTransferError = (message: string, cause: unknown) => new Error(message,
-  { cause: cause instanceof Error ? cause.name : undefined });
-export const damagedMove = (cause?: unknown) => moveTransferError("The move data is damaged or out of order.", cause);
+export const moveTransferError = (message: string, cause: unknown) => Object.assign(new Error(message,
+  { cause: cause instanceof Error ? cause.name : undefined }), cause instanceof Error && "code" in cause
+  && typeof cause.code === "string" && ["ENOSPC", "GATEWAY_HOLD", "GATEWAY_LEFTOVER", "MOVE_DAMAGED"].includes(cause.code) ? { code: cause.code } : {});
+export const damagedMove = (cause?: unknown) => Object.assign(moveTransferError("The move data is damaged or out of order.", cause), { code: "MOVE_DAMAGED" });
 export const moveFingerprint = (publicKey: Buffer): string => createHash("sha256").update(publicKey).digest("hex");
 
 export type MoveSealRecord = Pick<HostRecordEntry, "role" | "number" | "outcome" | "receiverKey"> | PreOpenImageTransfer;

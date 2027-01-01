@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { useEffect, useState } from "react";
 
 import { readResolvedTheme } from "../resolvedTheme.ts";
@@ -101,7 +102,7 @@ export function TokenProof(): React.JSX.Element {
     <main className="token-proof" data-theme={themeMode}>
       <header className="token-proof__header">
         <div>
-          <p className="eyebrow">Cairn visual layer</p>
+          <p className="eyebrow">{PRODUCT_NAME} visual layer</p>
           <h1>Settled shell token proof</h1>
           <p className="token-proof__intro">
             Every semantic color, type, spacing, and radius token rendered in the
@@ -173,7 +174,7 @@ export function TokenProof(): React.JSX.Element {
                   className="token-proof__type-sample"
                   style={{ fontSize: `var(${typeToken.variable})` }}
                 >
-                  Aa 123 Cairn
+                  Aa 123 {PRODUCT_NAME}
                 </span>
                 <div className="token-proof__type-meta">
                   <span>{typeToken.name}</span>

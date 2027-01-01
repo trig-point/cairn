@@ -38,6 +38,7 @@ import type {
   AgentParentSetMessage,
   AgentTicketSetMessage,
   AgentModelRestartMessage,
+  AgentSpeedRestartMessage,
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
@@ -121,16 +122,12 @@ import type {
   CorpusStatusMessage,
   CorpusPublicationMessage,
 } from "@cairn/contract";
-import type { SessionKillHandler } from "../kill/index.ts";
+import { FEED_LOST_BEFORE_KILL_WRITE, type SessionKillHandler } from "../kill/index.ts";
 import { agentStopPermission, type OrchestratorStop } from "../kill/agent-permission.ts";
 import type { GlossaryDefiner } from "../glossary/index.ts";
 import type { SpawnHandler, SpawnRequester, StartSource } from "../spawn/index.ts";
 import { type ReadSpawnProfile } from "../connector-uplink/agent-profile.ts";
-import type {
-  RouterDispositionTable,
-  RouterDiagnostics,
-  RouterHandlerContext,
-} from "./router.ts";
+import { isAutomationConnection, usesBrowserDisplay, type RouterDispositionTable, type RouterDiagnostics, type RouterHandlerContext } from "./router.ts";
 
 export type PaneAttachRuntimeOptions = Readonly<{
   maxQueueBytes: number;
@@ -251,6 +248,8 @@ export class FeedLeaseRouterController {
   private readonly feedConsumer: FeedConsumer;
   private readonly leases: LeaseRegistry;
   private readonly setupTargets = new WeakMap<RouterHandlerContext, AgentSpawnedMessage | null>();
+  private readonly setupFeedLost = new WeakSet<RouterHandlerContext>();
+  private readonly setupTargetMissing = new WeakMap<RouterHandlerContext, string>();
   private readonly contexts = new Map<string, Set<RouterHandlerContext>>();
   private readonly resumableBrowserViews = new Set<string>();
   private readonly feedSubscriptions = new Map<RouterHandlerContext, Map<string, FeedSubscription>>();
@@ -375,9 +374,30 @@ export class FeedLeaseRouterController {
       if (message.type !== "agent.feed.status") {
         this.occurrenceLeaseLifecycle.observe({ nodeId: observation.nodeId, message });
       }
+      for (const contexts of this.contexts.values()) for (const context of contexts) {
+        const target = this.setupTargets.get(context);
+        if (target == null || target.nodeId !== observation.nodeId) continue;
+        if (message.type === "agent.feed.status" && message.status === "feed-unavailable") this.setupFeedLost.add(context);
+        if (message.type === "agent.state" && message.occurrenceId === target.occurrenceId
+          && message.agentId === target.agentId && message.paneId === target.paneId && message.sessionId !== null) {
+          this.setupTargets.set(context, { ...target, sessionId: message.sessionId });
+        }
+      }
     });
     this.removeRosterCompleteListener = feedConsumer.onRosterComplete((nodeId) => {
       this.occurrenceLeaseLifecycle.reconcileRoster(nodeId);
+      for (const contexts of this.contexts.values()) for (const context of contexts) {
+        const target = this.setupTargets.get(context);
+        if (target == null || target.nodeId !== nodeId || !this.setupFeedLost.has(context)) continue;
+        const entry = feedConsumer.rosterTargets(nodeId)?.find(row => row.terminalId === target.agentId
+          && feedConsumer.locateOccurrence(nodeId, row.occurrenceId)?.paneId === target.paneId);
+        if (entry === undefined) this.setupTargetMissing.set(context, "The check's agent was not found after the reconnect.");
+        else if (target.sessionId === null || (entry.sessionId !== undefined && entry.sessionId !== target.sessionId)) {
+          this.setupTargetMissing.set(context, "The check's agent could not be identified after the reconnect.");
+        } else if (entry.sessionId === undefined) continue;
+        else this.setupTargets.set(context, { ...target, occurrenceId: entry.occurrenceId });
+        this.setupFeedLost.delete(context);
+      }
     });
   }
 
@@ -406,6 +426,7 @@ export class FeedLeaseRouterController {
       "terminal.list.subscribe": { kind: "unsupported" },
       "terminal.recent.read": { kind: "unsupported" },
       "agent.roles.request": { kind: "unsupported" },
+      "fleet-agents-request": { kind: "unsupported" },
       "operator.ask.request": { kind: "unsupported" },
       "operator.ask.run": { kind: "unsupported" },
       "operator.ask.output": { kind: "unsupported" },
@@ -606,6 +627,7 @@ export class FeedLeaseRouterController {
       "agent.ticket.set": this.ticketDisposition(),
       "agent.restart": this.restartDisposition(),
       "agent.model.restart": this.restartDisposition(),
+      "agent.speed.restart": this.restartDisposition(),
       "agent.question.answer": this.answerHandler === undefined
         ? { kind: "unsupported" }
         : {
@@ -655,7 +677,7 @@ export class FeedLeaseRouterController {
       this.contexts.set(context.ownerId, ownerContexts);
     }
     ownerContexts.add(context);
-    if (context.browserSocket === true && !isAutomationConnection(context) && context.setupHostCurrent === undefined) {
+    if (usesBrowserDisplay(context)) {
       this.resumableBrowserViews.add(context.ownerId);
     }
     this.corpusReadControllers.set(context, new Map());
@@ -741,9 +763,13 @@ export class FeedLeaseRouterController {
 
   private matchesSetupTarget(context: RouterHandlerContext, route: SetupRoute): boolean {
     const target = this.setupTargets.get(context);
-    if (context.setupHostCurrent?.() !== true || target == null || target.nodeId !== route.nodeId || route.takeover === true) return false;
+    if (context.setupHostCurrent?.() !== true || target == null || this.setupTargetMissing.has(context) || this.setupFeedLost.has(context)
+      || target.nodeId !== route.nodeId || route.takeover === true) return false;
     const observed = this.feedConsumer.locateOccurrence(target.nodeId, target.occurrenceId);
     if (observed?.paneId !== target.paneId || observed.agentId !== target.agentId) return false;
+    if (observed.sessionId !== null && observed.sessionId !== target.sessionId) {
+      this.setupTargets.set(context, { ...target, sessionId: observed.sessionId });
+    }
     if (route.sessionId !== undefined) {
       if (observed.sessionId === null) {
         if (route.sessionId !== occurrenceLeaseKey(target.nodeId, target.occurrenceId).sessionId) return false;
@@ -753,6 +779,34 @@ export class FeedLeaseRouterController {
     return (route.occurrenceId === undefined || route.occurrenceId === target.occurrenceId)
       && (route.paneId === undefined || route.paneId === target.paneId)
       && (route.agentId === undefined || route.agentId === target.agentId);
+  }
+
+  private requireSetupRoute(requestId: string, context: RouterHandlerContext, route: SetupRoute): boolean {
+    const target = this.setupTargets.get(context);
+    const sameTarget = context.setupHostCurrent?.() === true && target != null && target.nodeId === route.nodeId
+      && route.takeover !== true && (route.occurrenceId === undefined || route.occurrenceId === target.occurrenceId)
+      && (route.paneId === undefined || route.paneId === target.paneId)
+      && (route.agentId === undefined || route.agentId === target.agentId)
+      && (route.sessionId === undefined || route.sessionId === target.sessionId
+        || (target.sessionId === null && route.sessionId === occurrenceLeaseKey(target.nodeId, target.occurrenceId).sessionId));
+    const status = this.feedConsumer.getFeedStatuses().find((entry) => entry.nodeId === route.nodeId)?.message.status;
+    if (sameTarget && this.setupTargetMissing.has(context) && this.isLiveConnection(context)) {
+      context.send({ type: "error", requestId, code: "not-found", message: this.setupTargetMissing.get(context)! });
+      return false;
+    }
+    if (sameTarget && (status === "feed-unavailable" || this.setupFeedLost.has(context)) && this.isLiveConnection(context)) {
+      const message = status === "feed-available" && this.feedConsumer.rosterGenerationFor(route.nodeId) !== undefined
+        ? "The check's agent could not be identified after the reconnect." : "Machine is not connected.";
+      context.send({ type: "error", requestId, code: "feed-unavailable", message });
+      return false;
+    }
+    return this.requireCurrent(requestId, context, this.mayUseLease(context, route));
+  }
+
+  private requireLeaseRoute(requestId: string, context: RouterHandlerContext, route: SetupRoute): boolean {
+    return context.setupHostCurrent === undefined
+      ? this.requireCurrent(requestId, context, this.mayUseLease(context, route))
+      : this.requireSetupRoute(requestId, context, route);
   }
 
   private mayUseLease(context: RouterHandlerContext, route: SetupRoute): boolean {
@@ -813,7 +867,7 @@ export class FeedLeaseRouterController {
     const subscription = this.feedConsumer.subscribe(({ message, nodeId }) => {
       if (view === undefined) context.send({ ...message, nodeId });
       else view.deliver(nodeId, message);
-    }, { browserDisplay: !isAutomationConnection(context) && context.setupHostCurrent === undefined });
+    }, { browserDisplay: usesBrowserDisplay(context) });
     subscriptions.set(message.requestId, () => {
       view?.close();
       subscription();
@@ -1101,7 +1155,7 @@ export class FeedLeaseRouterController {
   }
 
   private leaseRequestAllowed(message: LeaseClaimMessage | LeaseRenewMessage | LeaseReleaseMessage, context: RouterHandlerContext): boolean {
-    if (!this.requireCurrent(message.requestId, context, this.mayUseLease(context, message))) return false;
+    if (!this.requireLeaseRoute(message.requestId, context, message)) return false;
     const scopedConnection = context.setupHostCurrent !== undefined || isAutomationConnection(context);
     if (!scopedConnection && context.peerCapabilities.includes(LEASE_RENEW_CAPABILITY)) return true;
     if (message.type !== "lease.renew" && scopedConnection) return true;
@@ -1586,13 +1640,15 @@ export class FeedLeaseRouterController {
     message: PaneRecentReadMessage,
     context: RouterHandlerContext,
   ): Promise<void> {
-    const current = () => context.setupHostCurrent === undefined || this.matchesSetupTarget(context, message);
-    if (!this.requireCurrent(message.requestId, context, current())) return;
+    if (!(context.setupHostCurrent === undefined
+      ? this.requireCurrent(message.requestId, context, true)
+      : this.requireSetupRoute(message.requestId, context, message))) return;
     if (!this.isLiveConnection(context) || this.paneRecentReader === undefined) {
       return;
     }
     const response = await this.paneRecentReader.read(message);
-    if (this.requireCurrent(message.requestId, context, current())) context.send(response);
+    if (context.setupHostCurrent === undefined ? this.requireCurrent(message.requestId, context, true)
+      : this.requireSetupRoute(message.requestId, context, message)) context.send(response);
   }
 
   // A list of past conversations reads session stores and needs no lease.
@@ -1627,13 +1683,15 @@ export class FeedLeaseRouterController {
   // Not awaited: the chat polls every second, and a slow machine must not hold this connection's
   // input behind a read. The reader records the too-soon floor before its first await.
   private readTranscript(message: TranscriptReadMessage, context: RouterHandlerContext): void {
-    const current = () => context.setupHostCurrent === undefined || this.matchesSetupTarget(context, message);
-    if (!this.requireCurrent(message.requestId, context, current())) return;
+    const current = () => context.setupHostCurrent === undefined
+      ? this.requireCurrent(message.requestId, context, true)
+      : this.requireSetupRoute(message.requestId, context, message);
+    if (!current()) return;
     if (!this.isLiveConnection(context) || this.transcriptReader === undefined) {
       return;
     }
     void this.transcriptReader.read(message, context).then((response) => {
-      if (this.requireCurrent(message.requestId, context, current())) context.send(response);
+      if (current()) context.send(response);
     }).catch(this.diagnostics);
   }
 
@@ -1836,7 +1894,7 @@ export class FeedLeaseRouterController {
   }
 
   /** One handler for a switch of the permission mode and of the model. */
-  private restartDisposition(): RouterDispositionTable["agent.restart"] & RouterDispositionTable["agent.model.restart"] {
+  private restartDisposition(): RouterDispositionTable["agent.restart"] & RouterDispositionTable["agent.model.restart"] & RouterDispositionTable["agent.speed.restart"] {
     return this.restartHandler === undefined
       ? { kind: "unsupported" }
       : { kind: "handler", handle: (message, context) => this.restartAgent(message, context) };
@@ -1846,7 +1904,7 @@ export class FeedLeaseRouterController {
    * The switch runs to its end even if the page that asked closes; only the reply is dropped. It is
    * not awaited: a wrap-up takes minutes, and the connection's queue must keep renewing its lease.
    */
-  private restartAgent(message: AgentRestartMessage | AgentModelRestartMessage, context: RouterHandlerContext): void {
+  private restartAgent(message: AgentRestartMessage | AgentModelRestartMessage | AgentSpeedRestartMessage, context: RouterHandlerContext): void {
     const current = () => isLiveOperator(context);
     if (!this.requireCurrent(message.requestId, context, current())) return;
     if (!this.isLiveConnection(context) || this.restartHandler === undefined) {
@@ -2022,7 +2080,7 @@ export class FeedLeaseRouterController {
     context: RouterHandlerContext,
   ): Promise<void> {
     const current = () => this.mayUseLease(context, message);
-    if (!this.requireCurrent(message.requestId, context, current())) return;
+    if (!this.requireLeaseRoute(message.requestId, context, message)) return;
     if (!this.isLiveConnection(context) || this.killHandler === undefined) {
       return;
     }
@@ -2083,12 +2141,18 @@ export class FeedLeaseRouterController {
       return;
     }
     try {
-      context.send(response);
+      context.send(this.setupKillResponse(context, response, unconfirmedCause));
     } catch (error: unknown) {
       killHandler.ackNotSent(context, context.ownerId, response);
       throw error;
     }
     killHandler.ackSent(context, context.ownerId, response);
+  }
+
+  private setupKillResponse(context: RouterHandlerContext, response: ServerMessage, cause: string | undefined): ServerMessage {
+    return response.type === "error" && (response.code === "target-not-found" || response.code === "no-lease")
+      && cause === FEED_LOST_BEFORE_KILL_WRITE && context.setupHostCurrent?.() === true
+      ? { ...response, daemonCode: FEED_LOST_BEFORE_KILL_WRITE } : response;
   }
 
   private killCallerName(nodeId: string | undefined, paneId: string): string | null {
@@ -2370,10 +2434,6 @@ function legacySpawnReservation(message: AgentSpawnMessage, context: RouterHandl
 
 function legacyLeaseNotification(requestId: string | undefined): { requestId?: string } {
   return requestId === "lane-start-lease" || requestId === "lane-start-release" ? { requestId: "lease-notification" } : {};
-}
-
-function isAutomationConnection(context: RouterHandlerContext): boolean {
-  return context.laneNodeId !== undefined || context.automationExpiresAt !== undefined;
 }
 
 const orchestratorRequest = (role: ReturnType<typeof operatorStartRole> | undefined): Pick<SpawnRequester, "orchestrator" | "onCairnAgentId" | "onStarted"> =>

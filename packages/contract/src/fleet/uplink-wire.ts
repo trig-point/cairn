@@ -3,6 +3,7 @@ import { APP_AGENT_ACTIONS, appAgentCorpus, appAgentEvent, appAgentResult, parse
 import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
 import { z } from "zod";
 import { APP_SURFACE_SCHEMAS } from "../app-surface.ts";
+import { PRODUCT_NAME } from "../config-values.ts";
 import { MODEL_SWITCH_NOTICES, type ModelSwitchNotice } from "../agent-model-switch.ts";
 import {
   PROMPT_DELIVERY_WAYS,
@@ -10,7 +11,7 @@ import {
 } from "./prompt-delivery.ts";
 import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { CANCEL_OUTCOMES, type CancelOutcome } from "../message-table.ts";
-import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
+import { AGENT_SWITCH_REFUSALS, isWaitingHarness, isWaitingStartName } from "../agent-switch.ts";
 import { AGENT_EFFORT_LEVELS } from "../agent-effort.ts";
 import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
@@ -54,7 +55,7 @@ import {
 import { parseConnectorAgentSpawn, parseConnectorAgentSpawnReply, parseSpawnProfile, PROFILE_SPAWN_REFUSALS, managedRouteSchema, managedRoutesSchema, type ManagedRoute, type ManagedRoutes,
   type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame, type SpawnProfile } from "./spawn-relay.ts";
 import type { AgentParentLink } from "./parent-ref.ts";
-import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS,
+import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, CODEX_SPEEDS,
   type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ModelPair, type SwitchLaunch } from "../agent-switch.ts";
 import type { MachineSlashCommands } from "../slash-commands.ts";
 import type { CorpusHelperReading } from "../corpus-helper.ts";
@@ -192,8 +193,10 @@ export const ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION = 59;
 // Version 60 added a review seat relay, since removed.
 // Version 61 lets agent.start name the repository its folder must hold.
 const EXPECTED_REPOSITORY_PROTOCOL_VERSION = 61;
-// Version 63 adds the internal action to end a harness-switch source.
-const HARNESS_END_PROTOCOL_VERSION = 63;
+// Version 62 adds a managed start that reads workspace trust without accepting it.
+const WAITING_START_PROTOCOL_VERSION = 62;
+// Harness end is advertised and routed from protocol 63 onward.
+const HARNESS_END_PROTOCOL_VERSION = WAITING_START_PROTOCOL_VERSION + 1;
 export const CONNECTOR_PROTOCOL_VERSION = HARNESS_END_PROTOCOL_VERSION;
 export function supportsExpectedRepository(version: number): boolean { return version >= EXPECTED_REPOSITORY_PROTOCOL_VERSION; }
 export function supportsHarnessEnd(version: number): boolean { return version >= HARNESS_END_PROTOCOL_VERSION; }
@@ -696,11 +699,29 @@ export const LANE_COPY_REFUSALS = Object.freeze({
   removed: "Its copy was removed after the merge.",
 } as const);
 
+// Connectors keep sending the original wire sentences while the host shows the current name.
+const START_REFUSAL_DISPLAY_PAIRS = [
+  [AGENT_SWITCH_REFUSALS.modeUnread, `${PRODUCT_NAME} can't read this agent's permission mode`],
+  [GITHUB_WITHOUT_REPOSITORY_REFUSALS.settingUnreadable, `Could not read connector.githubForAgentsWithoutRepository from the ${PRODUCT_NAME} config.`],
+  [GEMINI_GATEWAY_REFUSALS["agy-settings-unwritten"], `${PRODUCT_NAME} could not write agy's gateway settings.`],
+  [GEMINI_GATEWAY_REFUSALS["agy-option-unsupported"], `Update ${PRODUCT_NAME} to use this agy version.`],
+  ["Resume it in Cairn Web", `Resume it in ${PRODUCT_NAME} Web`],
+  ["Launch it in Cairn Web", `Launch it in ${PRODUCT_NAME} Web`],
+  ["Paid conversation: resume it in Cairn Web", `Paid conversation: resume it in ${PRODUCT_NAME} Web`],
+  ["Cairn could not open the paid key's port.", `${PRODUCT_NAME} could not open the paid key's port.`],
+] as const;
+export const START_REFUSAL_DISPLAY: ReadonlyMap<string, string> = new Map(START_REFUSAL_DISPLAY_PAIRS);
+
+export function startRefusalDisplay(cause: string): string {
+  return START_REFUSAL_DISPLAY.get(cause) ?? cause;
+}
+
 const START_REFUSAL_CAUSES = Object.freeze([
-  ...Object.values(HARNESS_END_REFUSALS),
+  ...START_REFUSAL_DISPLAY_PAIRS.map(([, display]) => display),
   ...Object.values(LANE_COPY_REFUSALS),
   "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
   "This conversation does not run on that paid key.",
+  ...Object.values(HARNESS_END_REFUSALS),
   "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
   "A paid key runs only on this machine's Claude gateway route.",
   "A paid Codex key needs this machine's Gemini gateway route.",
@@ -852,6 +873,7 @@ export type WorkspaceCreateActionPayload = Readonly<{
 
 export type AgentStartActionPayload = Readonly<{
   paneId: string;
+  waitingStart?: Readonly<{ terminalId: string }>;
   profileHandoff?: Readonly<{ marker: string; receipt: string }>;
   expectedRoute?: ManagedRoute;
   /** `owner/name` the working directory's checkout must hold. */
@@ -3469,7 +3491,9 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const expectedRoute = payload.expectedRoute === undefined ? undefined : managedRouteSchema.parse(payload.expectedRoute);
   if (expectedRoute !== undefined && attempt === undefined) throw new UplinkWireError("Expected route requires a managed attempt");
   const kind = requiredString(payload, "kind");
+  const name = requiredString(payload, "name");
   return {
+    ...parseWaitingStart(payload, name, kind),
     ...(handoff === undefined ? {} : { profileHandoff: { marker: requiredString(handoff, "marker"), receipt: requiredStartAttemptId(handoff, "receipt") } }),
     ...(attempt === undefined ? {} : { attempt: {
       id: requiredStartAttemptId(attempt, "id"), terminalId: requiredString(attempt, "terminalId"),
@@ -3477,7 +3501,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(expectedRoute === undefined ? {} : { expectedRoute }),
     ...(payload.expectedRepository === undefined ? {} : { expectedRepository: requiredRepositoryKey(payload) }),
     paneId: requiredString(payload, "paneId"),
-    name: requiredString(payload, "name"),
+    name,
     kind,
     args: requiredStringArray(payload, "args"),
     ...(payload.workingDirectory === undefined
@@ -3499,6 +3523,18 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
     ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),
   };
+}
+
+function parseWaitingStart(payload: Record<string, unknown>, name: string, kind: string): Pick<AgentStartActionPayload, "waitingStart"> {
+  if (payload.waitingStart === undefined) return {};
+  const waiting = asRecord(payload.waitingStart, "Waiting start");
+  if (!isWaitingHarness(kind) || !isWaitingStartName(name) || payload.cairnAgentId === undefined || payload.workingDirectory === undefined
+    || payload.expectedRepository === undefined
+    || payload.resumeSessionId !== undefined || payload.profileHandoff !== undefined || payload.attempt !== undefined
+    || payload.parentName !== undefined || payload.parentNode !== undefined || payload.agentRole != null
+    || payload.parentAgentId != null || payload.paidKey !== undefined || payload.ticket !== undefined
+    || requiredStringArray(payload, "args").length !== 0) throw new UplinkWireError("Invalid waiting start");
+  return { waitingStart: { terminalId: requiredString(waiting, "terminalId") } };
 }
 
 function parseResume(payload: Readonly<Record<string, unknown>>): Pick<AgentStartActionPayload, "resumeSessionId" | "resumeRoles"> {
@@ -3898,9 +3934,11 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
 }
 
 function parseSwitchAim(payload: Record<string, unknown>, context: string) {
-  if ((payload.permissionMode === undefined) === (payload.launch === undefined)) {
-    throw new UplinkWireError(`${context} takes a permission mode or a model`);
+  const targets = [payload.permissionMode, payload.launch, payload.codexSpeed].filter(target => target !== undefined);
+  if (targets.length !== 1 || (payload.codexSpeed !== undefined && payload.forRole !== undefined)) {
+    throw new UplinkWireError(`${context} needs one switch target`);
   }
+  if (payload.codexSpeed !== undefined) return { codexSpeed: oneOf(payload, "codexSpeed", CODEX_SPEEDS, context) };
   if (payload.launch === undefined) return { permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context) };
   return { launch: { to: parseModelPair(asRecord(payload.launch, context).to) } };
 }
@@ -3927,6 +3965,7 @@ export function parseAgentSwitch(value: unknown): AgentSwitch {
     ...(record.reason === undefined ? {} : { reason: oneOf(record, "reason", AGENT_SWITCH_REASONS, context) }),
     ...(record.detail === undefined ? {} : { detail: requiredString(record, "detail") }),
     ...(record.launch === undefined ? {} : { launch: parseSwitchLaunch(record.launch) }),
+    ...(record.codexSpeed === undefined ? {} : { codexSpeed: oneOf(record, "codexSpeed", CODEX_SPEEDS, context) }),
     ...(record.forRole === true ? { forRole: true as const } : {}),
   };
 }

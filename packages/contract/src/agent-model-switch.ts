@@ -1,4 +1,4 @@
-import type { SupportedAgentKind } from "./agent-kinds.ts";
+import { CLAUDE_MODEL_ALIASES, type SupportedAgentKind } from "./agent-kinds.ts";
 
 /** How each kind takes another model for one session; a kind that is absent has no verified way. */
 export const MODEL_SWITCH_WAYS: Readonly<Partial<Record<SupportedAgentKind, "menu" | "restart">>> = {
@@ -21,7 +21,7 @@ export function modelSwitchTarget(text: string): string | undefined {
 /** A row of an agent's own model menu: its name, and the version its description must start with. */
 export type ModelMenuName = Readonly<{ name: string; version?: string }>;
 
-const CLAUDE_MENU_NAMES: ReadonlyMap<string, string> = new Map([["opus", "Opus"], ["fable", "Fable"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]]);
+const CLAUDE_MENU_NAMES: ReadonlyMap<string, string> = new Map(CLAUDE_MODEL_ALIASES.map(alias => [alias, alias.charAt(0).toUpperCase() + alias.slice(1)]));
 
 /** Longer than a key or a prompt takes, and shorter than the page waits for the answer. */
 export const MODEL_SWITCH_DEADLINE_MILLISECONDS = 20_000;

@@ -356,9 +356,13 @@ export const prStatusFields = zod.object({
   draft: zod.boolean(),
   checks: zod.enum(["pending", "failed", "passed", "none", "unknown"]),
 }).strict();
+const QUEUE_STEPS = ["waiting", "testing", "blocked", "failed", "outside", "merged"] as const;
+export type QueueStep = (typeof QUEUE_STEPS)[number];
+export const WAITING_FOR_BATCH_WORD = "waiting for batch";
 const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
   headOid: commitId,
+  queueStep: zod.enum(QUEUE_STEPS).optional(),
   baseBranch: zod.string().min(1).optional(),
   /** Why `checks` was decided without the commit's workflow runs. */
   checksUnread: label(200).optional(),
@@ -406,16 +410,18 @@ const storedReviewRoundSchema = reviewRoundSchema.extend({
 });
 /** The word an approach check's seat ends with. */
 export const APPROACH_WORDS = ["APPROVE", "APPROVE WITH REQUIREMENTS", "REVISE", "REJECT"] as const;
+export const approachNoWordSchema = zod.enum(["unavailable", "no-verdict", "time-limit", "not-run", "left-out-for-author"]);
 /** A ticket's last approach check. `approved` counts the asked seats that approved, with requirements or without. */
 const approachCheckSchema = zod.object({
   runId: zod.string().min(1),
   result: zod.enum(["approved", "approved-with-requirements", "not-approved"]),
   approved: nonNegative,
-  asked: sequence,
+  asked: nonNegative,
   at: timestamp,
   modelSettings: reviewSettingsUsedSchema.optional(),
   reviewers: zod.array(zod.object({ seatId: zod.string().min(1), askedModel: zod.string().min(1).optional(),
     askedEffort: zod.string().min(1).optional(), observedModel: zod.string().min(1).optional() }).strict()).optional(),
+  missing: zod.array(zod.strictObject({ seatId: zod.string().min(1), noWord: approachNoWordSchema })).optional(),
   /** The seats that approved with requirements; absent when none did, and on reads stored before counts were kept. */
   requirements: zod.array(zod.object({ seatId: zod.string().min(1), count: zod.union([sequence, zod.enum(["not-numbered", "not-recorded"])]) }).strict()).optional(),
 }).strict();

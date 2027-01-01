@@ -1,7 +1,8 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { paidCodexModelAnswer, PAID_MODELS_UNREAD } from "../paid-codex-model.ts";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
-import { GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
+import { startRefusalDisplay, GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause, isWaitingStartName, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
 import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 import { DESIGN_START_WAIT_MS, type ReadDecisionStart } from "../design-decision-start.ts";
@@ -759,7 +760,7 @@ function cairnAgentIdentity(
 
 function routeReasonText(kind: string, reason: string): string {
   const sentences = kind === "gemini" ? GEMINI_GATEWAY_REFUSALS : kind === "muse" ? MUSE_GATEWAY_REFUSALS : undefined;
-  return sentences !== undefined && Object.hasOwn(sentences, reason) ? sentences[reason as keyof typeof sentences] : reason;
+  return sentences !== undefined && Object.hasOwn(sentences, reason) ? startRefusalDisplay(sentences[reason as keyof typeof sentences]) : reason;
 }
 
 function routeFact(route: StartedAgent["route"]): Pick<StartedAgent, "route"> {
@@ -1924,7 +1925,7 @@ export class SpawnHandler {
       };
     }
     // A refused name must not leave an unused shell pane on the target machine.
-    if (!isValidAgentName(message.name)) {
+    if (!isValidAgentName(message.name) || isWaitingStartName(message.name)) {
       return {
         kind: "error",
         response: this.preSendError(message, "validation-failed", "Agent name is invalid.", "name"),
@@ -1999,9 +2000,9 @@ export class SpawnHandler {
     if (permissionMode !== "bypass") return undefined;
     const bypass = this.#bypassFor?.(message.nodeId);
     if (bypass === "not-allowed") return `Bypass is not allowed on ${message.nodeId}.`;
-    if (bypass !== "allowed") return `Update Cairn on ${message.nodeId} to use bypass.`;
+    if (bypass !== "allowed") return `Update ${PRODUCT_NAME} on ${message.nodeId} to use bypass.`;
     if (this.lacksMuseRead(message)) {
-      return `Muse can't run in bypass on ${message.nodeId} yet: Cairn can't show its Bypass mark there.`;
+      return `Muse can't run in bypass on ${message.nodeId} yet: ${PRODUCT_NAME} can't show its Bypass mark there.`;
     }
     return undefined;
   }
@@ -2082,7 +2083,7 @@ export class SpawnHandler {
       return undefined;
     }
     if (this.#resumeFor?.(message.nodeId) !== true) {
-      return `Update Cairn on ${message.nodeId} to resume.`;
+      return `Update ${PRODUCT_NAME} on ${message.nodeId} to resume.`;
     }
     const open = this.#openSessionFor?.(message.nodeId, sessionId);
     return open === undefined ? undefined : `Already open in ${open.name}.`;

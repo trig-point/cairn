@@ -22,7 +22,7 @@ void test("a holder's Kill goes straight to the kill", () => {
 
 void test("the refusal words table covers exactly the codes a kill can be refused with", () => {
   const expected: Readonly<Record<string, string>> = {
-    "target-has-no-session": "Cairn could not match this kill to the agent; reload and try again",
+    "target-has-no-session": "Harborwall could not match this kill to the agent; reload and try again",
     "target-not-found": "the agent is no longer there",
     "already-owned": "the request was refused",
     "no-lease": "the request was refused",

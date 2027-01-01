@@ -71,7 +71,7 @@ void test("a save past its limit and a folder that cannot be made private keep n
   const reports: string[] = [];
   const refused = start({ onDiagnostic: message => reports.push(message), privateDirectory: { platform: "win32", secure: () => Promise.reject(new Error("foreign owner")) } });
   await refused.open();
-  assert.match(reports[0] ?? "", /^sent images are not kept until Cairn restarts/u);
+  assert.match(reports[0] ?? "", /^sent images are not kept until Harborwall restarts/u);
   assert.deepEqual(await send(refused, SECOND), ["not-kept"]);
   assert.deepEqual(await files(), []);
 });

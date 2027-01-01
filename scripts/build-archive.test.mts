@@ -62,6 +62,13 @@ void test("the archive check requires each host update program file", () => {
   }
 });
 
+void test("the archive includes the host update launcher and pointer reader", () => {
+  for (const file of ["scripts/host-deploy/host-deploy-start.mts", "scripts/host-deploy/host-deploy-pointer.mts"]) {
+    assert.ok(REQUIRED_FILES.includes(file));
+    assert.deepEqual(missingFiles(listing(REQUIRED_FILES.filter((entry) => entry !== file)), ROOT), [file]);
+  }
+});
+
 void test("the archive check passes a full listing and names each required file it lacks", () => {
   assert.deepEqual(missingFiles(listing(REQUIRED_FILES), ROOT), []);
   for (const absent of [".nvmrc", "packages/cli/dist/bin.js", "packages/critic-harness/dist/credential-owner.mjs",

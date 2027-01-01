@@ -30,7 +30,7 @@ export type AgentProcessReaderOptions = Readonly<{
 /**
  * Reads the agent process on each launch terminal: one read per list, at most one in flight per
  * terminal. The next list uses the reading, so a /clear (same process) tells from a replacement
- * (another process) for the Bypass mark and for session rotation. A failed read leaves no reading.
+ * (another process) for the Bypass mark and for session rotation.
  */
 export class AgentProcessReader {
   readonly #options: AgentProcessReaderOptions;
@@ -50,11 +50,11 @@ export class AgentProcessReader {
       ))
       : []);
     const ends = new Set(store.kind === "ok" ? store.records.flatMap(record =>
-      record.herdrSession === herdrSession && record.harnessEnd !== undefined ? [record.harnessEnd.target.terminalId] : []) : []);
+      (museRead || record.agentKind !== "muse") && record.herdrSession === herdrSession && record.harnessEnd !== undefined ? [record.harnessEnd.target.terminalId] : []) : []);
     const listed = new Set<string>();
     const read = this.#observePass(refresh, ends, terminals);
     for (const agent of event.agents) {
-      if (!terminals.has(agent.terminal_id) && !ends.has(agent.terminal_id)) {
+      if (agent.agent !== "codex" && !terminals.has(agent.terminal_id) && !ends.has(agent.terminal_id)) {
         continue;
       }
       listed.add(agent.terminal_id);
@@ -117,20 +117,28 @@ export class AgentProcessReader {
         .then(process => process === undefined ? undefined : { process });
     const readHeld = async (markedAt: number) => {
       const reading = await read;
-      return reading === undefined ? (launched ? await readLaunch() : undefined) : { ...reading, readAtMs: markedAt };
+      return reading === undefined ? (launched && museTable === undefined ? await readLaunch() : undefined) : { ...reading, readAtMs: markedAt };
+    };
+    const unread = () => {
+      if (ended && launched && previous !== undefined && previous.listedSession === listedSession) {
+        const { process, bypassLaunch } = previous;
+        readings.set(terminalId, { process, listedSession, ...(bypassLaunch === undefined ? {} : { bypassLaunch }) });
+      } else readings.delete(terminalId);
     };
     void (readAtMs === undefined ? read : readHeld(readAtMs)).then(
       (reading) => {
-        if (reading === undefined || (check !== undefined && museChecks.get(terminalId) !== check)) {
-          readings.delete(terminalId);
+        if (check !== undefined && museChecks.get(terminalId) !== check) return;
+        if (reading === undefined) {
+          unread();
         } else {
           readings.set(terminalId, { ...reading, listedSession });
         }
       },
       (error: unknown) => {
-        readings.delete(terminalId);
+        if (check !== undefined && museChecks.get(terminalId) !== check) return;
+        unread();
         if (museTable !== undefined) {
-          if (feed !== this.#feed || museChecks.get(terminalId) !== check || diagnosedMuseTerminals.has(terminalId)) return;
+          if (feed !== this.#feed || diagnosedMuseTerminals.has(terminalId)) return;
           diagnosedMuseTerminals.add(terminalId);
         }
         this.#options.onDiagnostic?.(`pane.process_info ${agent.pane_id} failed; the launch process could not be verified`, error);

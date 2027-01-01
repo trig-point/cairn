@@ -356,8 +356,9 @@ process.stdin.on('end', () => {
   } catch { process.stderr.write('Guest carry failed\n'); process.exitCode = 1; }
 });`;
 
+export const MAC_CODEX_AUTH_FILE = "codex-auth.json";
 const macCarryFiles = (config: MacCarryConfig) => [
-  { name: "codex-auth.json", path: join(config.home, ".codex/auth.json") },
+  { name: MAC_CODEX_AUTH_FILE, path: join(config.home, ".codex/auth.json") },
 ];
 
 function macCarriedOut(name: string, response: string): Buffer {

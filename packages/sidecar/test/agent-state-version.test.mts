@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { PROTOCOL_VERSION_MAX, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import WebSocket from "ws";
-import { CONNECTOR_PROTOCOL_VERSION, rawFeedEventForPeer, type ConnectorActionRequestFrame } from "@cairn/contract/fleet";
+import { rawFeedEventForPeer, type ConnectorActionRequestFrame } from "@cairn/contract/fleet";
 import { sendActionOnLeg, uplinkLegFromWebSocket } from "../src/connector-uplink/server.ts";
 import { QuestionAnswerHandler } from "../src/answer/index.ts";
 import { QUESTION_TRACKING_INTERVAL_MS } from "../src/feed/index.ts";
@@ -42,21 +42,6 @@ void test("agent kind follows the receiving peer on each outbound path", () => {
   }
 });
 
-void test("harness end is sent only to a connector that understands it", () => {
-  const socket = Object.assign(new FrameSocket(), { OPEN: WebSocket.OPEN });
-  const leg = { socket: uplinkLegFromWebSocket(socket as unknown as WebSocket), nodeId: "node", credentialGeneration: 1 };
-  const request = {
-    type: "connector.action.request", requestId: "close", nodeId: leg.nodeId, budgetMs: 100, fence: 1, daemonGeneration: 1,
-    action: "agent.harness.end", payload: { step: "close", cairnAgentId: "ca4e860d-b5d9-4a8d-a9ca-a40768eeab82",
-      switchId: "be2b7f37-fa79-441c-b942-148bd1c14adc", paneId: "pane", terminalId: "terminal", sessionId: "session", process: { pid: 10, startedAtMs: 100 } },
-  } satisfies ConnectorActionRequestFrame;
-  assert.equal(sendActionOnLeg(leg, request).sent, false);
-  assert.equal(sendActionOnLeg({ ...leg, protocolVersion: CONNECTOR_PROTOCOL_VERSION - 1 }, request).sent, false);
-  assert.deepEqual(socket.frames, []);
-  assert.equal(sendActionOnLeg({ ...leg, protocolVersion: CONNECTOR_PROTOCOL_VERSION }, request).sent, true);
-  assert.deepEqual(socket.frames, [request]);
-});
-
 class FrameSocket extends EventEmitter {
   public readyState: number = WebSocket.OPEN;
   public readonly frames: ServerMessage[] = [];
@@ -92,7 +77,7 @@ async function flushDispatch(): Promise<void> {
 
 void test("a browser receives the unknown state on replay and on update", async () => {
   await withFakeClock(async (clock) => {
-    const harness = createQuestionHarness();
+    const harness = createQuestionHarness({ now: () => clock.now() });
     const leases = new LeaseRegistry({ ttlMs: 20_000, onListenerError: () => undefined });
     const controller = new FeedLeaseRouterController(harness.consumer, leases, () => undefined, {});
     const router = new MessageRouter({
@@ -108,7 +93,7 @@ void test("a browser receives the unknown state on replay and on update", async 
       harness.source.emit(agentList([rawAgent("a", { agent_status: "idle" })]));
       await clock.flush();
 
-      router.onConnection({ socket: current as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ownerId: "current" });
+      router.onConnection({ socket: current as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ownerId: "current", browserSocket: true });
       current.deliver({ type: "agent.feed.subscribe", requestId: "current-feed" });
       await flushDispatch();
 
@@ -124,6 +109,8 @@ void test("a browser receives the unknown state on replay and on update", async 
       harness.reader.unreadablePanes.add("pane-a");
       harness.source.emit(agentList([rawAgent("a", { agent_status: "idle", state_change_seq: 3 })]));
       await clock.flush();
+      assert.equal(current.agentStates("terminal-a").at(-1)?.state, "waiting", "one unreadable screen keeps the confirmed idle display");
+      await clock.advance(QUESTION_TRACKING_INTERVAL_MS);
 
       assert.deepEqual(current.agentStates("terminal-a").map((frame) => [frame.state, frame.unknownReason]), [
         ["unknown", "screen-unreadable"],

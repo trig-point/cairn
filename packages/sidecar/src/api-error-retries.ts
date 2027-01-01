@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { AgentStateMessage } from "@cairn/contract";
@@ -87,7 +88,7 @@ export type ApiErrorRetriesOptions = Readonly<{
   /** `sidecar.continueAfterApiError`; off means nothing is read, saved or sent. */
   enabled: boolean;
   path: string;
-  feed: Pick<FeedConsumer, "getRoster" | "locateOccurrence" | "onRosterComplete" | "closePending" | "absenceProvenFor" | "subscribe" | "restateApiErrorRetry">;
+  feed: Pick<FeedConsumer, "getRoster" | "locateOccurrence" | "onRosterComplete" | "closePending" | "absenceProvenFor" | "subscribe" | "restateApiErrorRetry" | "inputUnconfirmedForAgent">;
   isConnected: (nodeId: string) => boolean;
   holdsOperatorView: (ownerId: string) => boolean;
   authority: Readonly<{ holderOf: (nodeId: string, sessionId: string) => Readonly<{ ownerId: string }> | undefined }>;
@@ -97,7 +98,7 @@ export type ApiErrorRetriesOptions = Readonly<{
   log: (line: string) => void;
   now?: () => number;
   notices?: Readonly<{
-    parentOf: (row: Row) => { kind: "none" } | { kind: "wait" } | { kind: "found"; target: NoticeTarget };
+    parentOf: (row: Row) => { kind: "none" } | { kind: "wait" } | { kind: "found"; target: NoticeTarget; unknownCrew?: boolean };
     reports: Pick<ReportPrompts, "submitNotice">;
     inbox?: Readonly<{ accepts: (target: NoticeTarget) => boolean; withdraw: (id: string) => boolean }> | undefined;
     asks: Pick<ReturnType<typeof operatorAskDisposition>, "postPressAsk" | "openAskIds" | "withdrawCommandAsk">;
@@ -139,6 +140,8 @@ export function observeQuestionAnswers(port: DaemonAnswerPort, onAnswer: ApiErro
 }
 
 type Row = AgentStateMessage & Readonly<{ nodeId: string }>;
+const unknownCrewText = (parent: ReturnType<NonNullable<ApiErrorRetriesOptions["notices"]>["parentOf"]>) =>
+  parent.kind === "found" && parent.unknownCrew === true ? " No crew could be determined." : "";
 type LastTurn = NonNullable<AgentStateMessage["lastTurn"]>;
 type Failed = LastTurn & Readonly<{ error: NonNullable<LastTurn["error"]> }>;
 type StopReason = "person-ended" | "not-curable" | "too-old" | "tries-used";
@@ -329,9 +332,9 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     const current = new Date(now());
     const when = (at: number) => easternStamp(new Date(at), current);
     const next = nextTryAt(stop, turn);
-    const reason = !turn.error.curable ? "Cairn can't fix this one: a retry cannot cure it."
-      : Number.isFinite(next) ? `Cairn tried ${stop.tries} times; the next try is at ${when(next)}.`
-        : `Cairn tried ${stop.tries} times and used all its tries.`;
+    const reason = !turn.error.curable ? `${PRODUCT_NAME} can't fix this one: a retry cannot cure it.`
+      : Number.isFinite(next) ? `${PRODUCT_NAME} tried ${stop.tries} times; the next try is at ${when(next)}.`
+        : `${PRODUCT_NAME} tried ${stop.tries} times and used all its tries.`;
     return `Automated notice: ${row.role ?? "agent"} ${labelOf(row)} stopped on an API error (${stop.code}) at ${when(stop.firstAt)}. ${reason}`;
   }
 
@@ -346,7 +349,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     }
     const parent = typeof stop.told === "object" ? { kind: "none" as const } : ports.parentOf(row);
     if (parent.kind === "wait" || (parent.kind === "found" && !receiverReady(parent.target))) return;
-    const text = noticeText(row, stop, turn);
+    const text = noticeText(row, stop, turn) + unknownCrewText(parent);
     if (parent.kind === "none") {
       if (typeof stop.told === "object" && stop.told.posted) return;
       const askId = typeof stop.told === "object" ? stop.told.askId : roleFaultAskId(["api-error", key, randomUUID()]);
@@ -408,6 +411,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
 
   const presentForInput = (row: Row): boolean =>
     options.isConnected(row.nodeId) && row.state !== "question" && row.away !== true && row.agentSwitch === undefined
+      && !options.feed.inputUnconfirmedForAgent(row.nodeId, row.agentId)
       && !options.feed.closePending(row.nodeId, row.occurrenceId);
 
   /** Idle, here to stay, and reachable: nothing is typed at an agent that is away, switching or closing. */
