@@ -49,13 +49,6 @@ async function run(args: readonly string[], environment: NodeJS.ProcessEnv = {},
 }
 const inPane = (name: string) => ({ HERDR_PANE_ID: `${name}-pane` });
 
-void test("the command reference excludes lanes that the ticket command refuses", async () => {
-  const result = await run(["build-1", "ABC-123"], { CAIRN_AGENT_KIND: "lane" });
-  assert.equal(result.code, 1);
-  assert.match(result.warned.join("\n"), /lanes do not change tickets/u);
-  assert.deepEqual(CAIRN_COMMANDS.get("lane set-ticket")?.[2], ["operator", "director", "orchestrator"]);
-});
-
 void test("a ticket change is refused before connecting for bad usage, a lane as caller, a missing checker and an unapproved ticket", async () => {
   for (const args of [[], ["build-1"], ["build-1", "cai-2"], ["bad name", "CAI-2"], ["build-1", "CAI-2", "CAI-3"], ["build-1", "CAI-2", "--machine", ""]]) {
     const usage = await run(args);
@@ -71,6 +64,7 @@ void test("a ticket change is refused before connecting for bad usage, a lane as
   await installChecker();
   const lane = await run(["build-1", "CAI-2"], { CAIRN_AGENT_KIND: "lane" });
   assert.deepEqual([lane.code, lane.connects, lane.check, lane.warned], [1, 0, "not asked", ["cairn: set-ticket refused: lanes do not change tickets"]]);
+  assert.deepEqual(CAIRN_COMMANDS.get("lane set-ticket")?.[2], ["operator", "director", "orchestrator"]);
   const unapproved = await run(["build-1", "CAI-9"]);
   assert.deepEqual([unapproved.code, unapproved.connects, unapproved.warned], [1, 0, ["cairn: lane check: CAI-9 is not approved for a lane"]]);
 });

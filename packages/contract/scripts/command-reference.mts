@@ -20,7 +20,7 @@ export function renderCommandReference(commands: ReadonlyMap<string, CommandRefe
       internal.push(`- \`cairn ${name}\`: ${description}`);
     } else {
       const access = [users.map(user => userText[user]).join(", "), details?.text].filter(Boolean).join(". ");
-      table.push(`| \`cairn ${name}\` | ${description} | ${access} | ${machine === "host" ? "host only" : "any"} |`);
+      table.push(`| \`cairn ${name}\` | ${description} | ${access} | ${machine === "host" ? "host only" : machine} |`);
     }
   }
   return ["<!-- Generated from packages/contract/src/command-help.ts with pnpm --filter @cairn/contract generate. -->",

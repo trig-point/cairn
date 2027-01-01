@@ -43,13 +43,6 @@ async function run(args: readonly string[], script: Script = {}, environment: No
 const kills = (fake: Fake) => fake.sent.filter((message): message is KillMessage => message.type === "agent.kill");
 const inPane = (name: string) => ({ HERDR_PANE_ID: `${name}-pane` });
 
-void test("the command reference excludes lanes that the stop command refuses", async () => {
-  const result = await run(["build-1"], {}, { CAIRN_AGENT_KIND: "lane" });
-  assert.equal(result.code, 1);
-  assert.match(result.warned.join("\n"), /lanes do not stop lanes/u);
-  assert.deepEqual(CAIRN_COMMANDS.get("lane stop")?.[2], ["operator", "director", "orchestrator"]);
-});
-
 void test("usage errors exit 2 before connecting, and the help lists every exit code", async () => {
   for (const args of [[], ["build-1", "extra"], ["bad name"], ["build-1", "--machine", ""], ["build-1", "--force"]]) {
     const result = await run(args);
@@ -135,6 +128,7 @@ void test("only the lane's parent, the director or the operator may stop it", as
   }
   const lane = await run(["build-1"], {}, { CAIRN_AGENT_KIND: "lane" });
   assert.deepEqual([lane.code, lane.connects, lane.warned], [1, 0, ["cairn: stop refused: lanes do not stop lanes"]]);
+  assert.deepEqual(CAIRN_COMMANDS.get("lane stop")?.[2], ["operator", "director", "orchestrator"]);
   const blind = await run(["build-1"], { feeds: [feed(THERE, "feed-available")] }, inPane("crew-orch"));
   assert.deepEqual([blind.code, blind.warned, kills(blind.fake)], [1, ["cairn: this machine's feed is unavailable; retry"], []]);
 });

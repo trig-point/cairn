@@ -22,6 +22,50 @@ void test("the command reference check accepts the generated page and rejects a 
   withoutCommand.delete("lane start");
   assert.equal(checkCommandReference(generated, generated), true);
   assert.equal(checkCommandReference(renderCommandReference(withoutCommand), generated), false);
+  const restrictions = [
+    ["lane resume", "Muse sessions can resume only on macOS."],
+    ["lane pull-request", "A lane names only itself and needs a ticket unless it opened the pull request. An orchestrator names itself or its own lanes. A director names any agent."],
+    ["lane stop", "An orchestrator stops its lanes. The named director stops agents in its crews and is required to stop an orchestrator. No agent can stop itself or a director."],
+    ["agent send", "A lane writes up its chain. An orchestrator writes to its agents and other orchestrators. The named director writes to any other agent."],
+    ["director post", "The agent needs a saved role and, if assigned to a crew, must share the director's crew."],
+    ["director status", "Saving needs a saved role and, if assigned to a crew, the director's crew. Only the named director reads statuses."],
+    ...["director read", "director ack", "director escalate", "director crew remove"]
+      .map(name => [name, "Only the named director can use this command."]),
+    ...["director role set", "director role clear"].map(name => [name, "Only the named director can use this command. The director cannot change its own role or one set by you."]),
+    ["director crew add", "Only the named director can use this command. It adds an orchestrator it started with a listed repository. An assigned crew must match the director's."],
+    ...["agent inbox read", "agent inbox ack"].map(name => [name, "An agent can use only its own inbox."]),
+    ["workflow-change send", "The caller must be in a registered agent pane."],
+    ...["workflow-change list", "workflow-change withdraw"].map(name => [name, "The caller must be in a registered agent pane and can use only its own changes."]),
+    ...["decision add", "decision build", "decision pivot"].map(name => [name, "The caller must be in a registered agent pane."]),
+    ["profile --member resume-claude", "A session with a pinned profile requires macOS."],
+    ["revoke", "Only the host can revoke another machine."],
+    ["machine rename", "--node works only on the host."],
+  ];
+  assert.deepEqual(restrictions.map(([name]) => [name, CAIRN_COMMANDS.get(name!)?.[4]]),
+    restrictions.map(([name, text]) => [name, { kind: "restriction", text }]));
+
+  const machines = [
+    ["host", ["tracked-work backup", "tracked-work clear-merge-observations", "host-state save", "host-state restore", "knowledge reads", "open"]],
+    ["Windows host", ["host-state check-restore"]],
+    ["Apple silicon Mac", ["mcp prepare", "mcp reset", "mcp install", "mcp restart-corpus"]],
+    ["macOS", ["sign-herdr", "bot-round-sweep install", "profile --member stage-claude", "profile --member launch-claude", "profile --codex install", "profile --codex check"]],
+    ["macOS or Windows", ["backup init"]],
+    ["macOS or Linux", ["review-panel calibrate"]],
+    ["any", ["profile --member resume-claude"]],
+    ["gateway machine", ["model-gateway open", "model-gateway close", "model-gateway endpoint add"]],
+    ["machine with the gateway record", ["model-gateway stop"]],
+    ["machine that runs the move", ["role-move status", "role-move go-back", "role-move end-wait", "role-move end", "role-move start"]],
+    ["machine named in the backup job", ["backup run"]],
+    ["machine with the waiting review", ["review-panel store"]],
+  ] as const;
+  assert.deepEqual(machines.flatMap(([, names]) => names.map(name => [name, CAIRN_COMMANDS.get(name)?.[3]])),
+    machines.flatMap(([machine, names]) => names.map(name => [name, machine])));
+  for (const [machine, names] of machines) {
+    for (const name of names) {
+      const row = generated.split("\n").find(line => line.startsWith(`| \`cairn ${name}\` |`));
+      assert.ok(row?.endsWith(`| ${machine === "host" ? "host only" : machine} |`), name);
+    }
+  }
 });
 
 void test("the committed command reference matches the generated page", () => {
