@@ -2009,32 +2009,43 @@ function readRollbackStartup(path: string): RollbackStartup {
 /** Herdr and its panes as rollback finds them. Within one boot, a change since installation stops rollback. */
 async function herdrBaseline({ paths, receipt, left, rollbackRecovery }: Run, checked: Checked, io: DeployIo): Promise<HerdrBaseline> {
   const installed = receipt.herdrAfter as HerdrRead | undefined;
-  let waitUntil: number | undefined;
-  const remaining = (ceiling: number) => Math.min(left(ceiling), waitUntil === undefined ? Infinity : waitUntil - liveNow(io));
-  for (;;) {
-    const entry = await readSnapshot(checked.readHerdr, remaining);
-    receipt.herdrRollbackEntry = entry;
-    const problem = "error" in entry ? `Herdr rollback baseline: ${entry.error}`
-      : entry.panes === undefined ? "Herdr rollback panes are unreadable" : undefined;
-    if (waitUntil === undefined && (problem !== undefined ||
-        (installed !== undefined && !("error" in installed) && !("error" in entry) && !sameHerdr(installed, entry)))) {
-      const reason = problem ?? "Herdr changed again before rollback";
-      if (rollbackRecovery === undefined) throw new Error(reason);
-      const savedBoot = readBootIdentity(rollbackRecovery.bootId);
-      if (savedBoot === undefined) throw new Error(`${reason}: saved Windows boot identity is unavailable`);
-      const boot = await readRecoveryFacts(paths, io, left(FACTS_READ_MS)).catch((error: unknown) => {
-        throw new Error(`${reason}: current Windows boot identity is unreadable: ${message(error)}`, { cause: error });
-      });
-      const currentBoot = readBootIdentity(boot.bootIdentity);
-      if (currentBoot === undefined) throw new Error(`${reason}: current Windows boot identity is unavailable`);
-      if (currentBoot === savedBoot) throw new Error(reason);
-      waitUntil = liveNow(io) + left(HERDR_RESUME_CHECK_MS);
-    }
-    if (!("error" in entry) && entry.panes !== undefined) return { pid: entry.pid, createdAt: entry.createdAt, panes: entry.panes };
-    const pause = remaining(SERVED_RETRY_MS);
-    if (pause > 0) await io.pause(pause);
-    if (remaining(HERDR_RESUME_CHECK_MS) <= 0) throw new Error(`Herdr did not become readable after Windows restarted: ${problem}`);
+  let entry = await readSnapshot(checked.readHerdr, left);
+  receipt.herdrRollbackEntry = entry;
+  const problem = rollbackHerdrReadProblem(entry);
+  const changed = installed !== undefined && !("error" in installed) && !("error" in entry) && !sameHerdr(installed, entry);
+  if (problem !== undefined || changed) {
+    const reason = problem ?? "Herdr changed again before rollback";
+    if (rollbackRecovery === undefined) throw new Error(reason);
+    const savedBoot = readBootIdentity(rollbackRecovery.bootId);
+    if (savedBoot === undefined) throw new Error(`${reason}: saved Windows boot identity is unavailable`);
+    const boot = await readRecoveryFacts(paths, io, left(FACTS_READ_MS)).catch((error: unknown) => {
+      throw new Error(`${reason}: current Windows boot identity is unreadable: ${message(error)}`, { cause: error });
+    });
+    const currentBoot = readBootIdentity(boot.bootIdentity);
+    if (currentBoot === undefined) throw new Error(`${reason}: current Windows boot identity is unavailable`);
+    if (currentBoot === savedBoot) throw new Error(reason);
+    if (problem !== undefined) entry = await waitForRollbackHerdr({ receipt, left }, checked, io, entry);
   }
+  if ("error" in entry || entry.panes === undefined) throw new Error(rollbackHerdrReadProblem(entry));
+  return { pid: entry.pid, createdAt: entry.createdAt, panes: entry.panes };
+}
+
+function rollbackHerdrReadProblem(entry: HerdrRead): string | undefined {
+  if ("error" in entry) return `Herdr rollback baseline: ${entry.error}`;
+  return entry.panes === undefined ? "Herdr rollback panes are unreadable" : undefined;
+}
+
+async function waitForRollbackHerdr({ receipt, left }: Pick<Run, "receipt" | "left">, checked: Checked, io: DeployIo, entry: HerdrRead): Promise<HerdrRead> {
+  const until = liveNow(io) + left(HERDR_RESUME_CHECK_MS);
+  const remaining = (ceiling: number) => Math.min(left(ceiling), until - liveNow(io));
+  while (remaining(SERVED_RETRY_MS) > 0) {
+    await io.pause(remaining(SERVED_RETRY_MS));
+    if (remaining(HERDR_RESUME_CHECK_MS) <= 0) break;
+    entry = await readSnapshot(checked.readHerdr, remaining);
+    receipt.herdrRollbackEntry = entry;
+    if (rollbackHerdrReadProblem(entry) === undefined) return entry;
+  }
+  throw new Error(`Herdr did not become readable after Windows restarted: ${rollbackHerdrReadProblem(entry)}`);
 }
 
 /** Starts what the restore registered, and Herdr again only when its own task went back. */
