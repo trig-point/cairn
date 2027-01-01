@@ -2003,6 +2003,8 @@ function engineFixture() {
     const target = program === "wsl.exe" ? "wsl" : "native";
     const docker = target === "wsl" ? wsl : native;
     const command = target === "wsl" ? args.slice(2) : args;
+    if (target === "wsl" && !answers.wsl) return { exitCode: 1, stdout: "" };
+    if (command.at(-1) === "{{.ID}}|{{.ServerVersion}}") return { exitCode: 0, stdout: `${answers[target]}|${target}` };
     if (command[0] === "info" && command.at(-1) === "{{.ID}}") return { exitCode: 0, stdout: answers[target] };
     if (command[0] === "info" && command.at(-1) === "{{.ServerVersion}}") return { exitCode: 0, stdout: target };
     if (command[0] === "container" && command.at(-1) === "{{.ID}}") {
@@ -2020,10 +2022,23 @@ function engineFixture() {
   return { native, wsl, runner, answers, gateway };
 }
 
-function engineInstall(adapter: ModelGatewayDockerAdapter, directory: string, record: InstallRecord, persist: () => Promise<void>) {
+function engineInstall(adapter: ModelGatewayDockerAdapter, directory: string, record: InstallRecord, persist: () => Promise<void>, signal?: AbortSignal) {
   return installModelGatewayProduction({ adapter, stateDirectory: directory, platform: "win32", record, persist,
-    balancers: ["codex"], askForSignIn: false, rerunCommand: "retry", print: () => undefined, clock: new SteppedAdmissionClock() });
+    balancers: ["codex"], askForSignIn: false, dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }),
+    ...(signal === undefined ? {} : { signal }), rerunCommand: "retry", print: () => undefined, clock: new SteppedAdmissionClock() });
 }
+
+void test("setup's Docker adapter reads the saved Windows engine", async () => withTemporaryDirectory(async directory => {
+  const fixture = engineFixture();
+  const environment = { HOME: directory, USERPROFILE: directory, XDG_STATE_HOME: directory, LOCALAPPDATA: directory };
+  const { recordPath } = resolveHostInstallPaths(environment, "");
+  await mkdir(dirname(recordPath), { recursive: true });
+  await writeInstallRecord(recordPath, { ...emptyRecord(), modelGateway: { ...fixture.gateway(directory), engineId: fixture.answers.wsl } });
+  const signal = new AbortController().signal;
+  const docker = createLoggedDockerAdapter({ platform: "win32", architecture: "x64", environment, signal },
+    { run: fixture.runner, withInput: () => assert.fail("unexpected input") });
+  assert.equal((await docker.run(["info", "--format", "{{.ServerVersion}}"], "capture", signal)).stdout, "wsl");
+}));
 
 void test("Windows gateway Docker prefers the saved ID over a native container match and keeps the choice", async () => {
   const fixture = engineFixture();
@@ -2064,7 +2079,10 @@ for (const [label, id, exit] of [["an unrecorded ID with matching labels and vol
     fixture.answers.wsl = id;
     fixture.answers.wslListExit = exit;
     if (exit === 0 && id !== "") fixture.wsl.containers.clear();
-    if (id === "") fixture.answers.native = "";
+    if (id === "") {
+      fixture.answers.native = "";
+      fixture.native.containers.set("codex-lb", codexContainer());
+    }
     const adapter = createModelGatewayDockerAdapter("win32", fixture.runner);
     const stopped = new Error("stop after the ordinary resource save");
     await assert.rejects(engineInstall(adapter, directory, record, () => {
@@ -2078,84 +2096,98 @@ for (const [label, id, exit] of [["an unrecorded ID with matching labels and vol
   }));
 }
 
-for (const engineId of [undefined, "previous-engine"]) {
-  void test(engineId === undefined ? "gateway install learns from a matching Cairn container only after looking for recorded IDs"
-    : "gateway adoption cannot replace a saved engine ID", async () => withTemporaryDirectory(async directory => {
-    const fixture = engineFixture();
-    fixture.wsl.containers.clear();
-    const gateway = fixture.gateway(directory);
-    const record = { ...emptyRecord(), modelGateway: { ...gateway, ...(engineId === undefined ? {} : { engineId }),
-      resources: [{ ...gateway.resources[0]!, name: "unused-container" }] } };
-    const stopped = new Error("stop after adoption save");
-    await assert.rejects(engineInstall(createModelGatewayDockerAdapter("win32", fixture.runner), directory, record, () => {
-      assert.equal(record.modelGateway.engineId, engineId ?? fixture.answers.native);
-      assert.ok(record.modelGateway.resources.some(entry => entry.name === "codex-lb" && entry.created));
-      return Promise.reject(stopped);
-    }), stopped);
-  }));
-}
+void test("gateway adoption and an empty resource record teach no engine ID", async () => withTemporaryDirectory(async directory => {
+  const fixture = engineFixture();
+  const gateway = { ...fixture.gateway(directory), resources: [], unfinished: ["codex"] as const };
+  const record: InstallRecord = { ...emptyRecord(), modelGateway: gateway };
+  const adapter = createModelGatewayDockerAdapter("win32", fixture.runner);
+  assert.equal(await engineInstall(adapter, directory, record, () => { assert.equal(record.modelGateway?.engineId, undefined); return Promise.resolve(); }), undefined);
+  assert.ok(record.modelGateway?.resources.some(entry => entry.name === "codex-lb" && entry.created));
+  const next = createModelGatewayDockerAdapter("win32", fixture.runner);
+  assert.equal(await engineInstall(next, directory, record, () => Promise.resolve()), undefined);
+  assert.equal(record.modelGateway?.engineId, fixture.answers.native);
+}));
 
-void test("gateway install reads back the first engine save and stops before Docker writes if it fails", async () =>
+for (const cancel of [false, true]) void test(`a created gateway records its native engine with the container even if cancelled: ${cancel}`, async () =>
   withTemporaryDirectory(async directory => {
     const fixture = engineFixture();
-    const record = emptyRecord();
     fixture.native.containers.clear();
-    fixture.native.missingImages.add(CODEX_LB_IMAGE);
-    const adapter = createModelGatewayDockerAdapter("win32", fixture.runner);
+    fixture.answers.wsl = "";
+    const record: InstallRecord = { ...emptyRecord(), modelGateway: { ...fixture.gateway(directory), engineId: "previous-wsl", resources: [], unfinished: ["codex"] } };
     const path = join(directory, "install-record.json");
-    const stopped = new Error("first save failed after publication");
-    await assert.rejects(engineInstall(adapter, directory, record, async () => {
+    const abort = new AbortController();
+    const stopped = new Error("cancel after recording the container");
+    const install = engineInstall(createModelGatewayDockerAdapter("win32", fixture.runner), directory, record, async () => {
       await writeInstallRecord(path, record);
-      const problems: string[] = [];
-      const saved = await readInstallRecord(path, problems);
-      assert.deepEqual(problems, []);
-      assert.deepEqual(saved.modelGateway, { engineId: fixture.answers.native, resources: [],
-        publicCaPath: teamClaudeCaPath(directory), balancers: ["codex"], unfinished: ["codex"] });
-      throw stopped;
-    }), stopped);
-    assert.equal(record.modelGateway, undefined);
-    assert.equal([...fixture.native.calls, ...fixture.wsl.calls].some(({ argumentsList }) =>
-      !["ls", "inspect"].includes(argumentsList[1] ?? "")), false);
+      if (record.modelGateway?.resources.some(entry => entry.kind === "container")) {
+        assert.equal((await readInstallRecord(path, [])).modelGateway?.engineId, fixture.answers.native);
+        if (cancel) { abort.abort(stopped); throw stopped; }
+      } else assert.equal(record.modelGateway?.engineId, "previous-wsl");
+    }, abort.signal);
+    if (cancel) await assert.rejects(install, stopped);
+    else assert.equal(await install, undefined);
+    assert.equal((await readInstallRecord(path, [])).modelGateway?.engineId, fixture.answers.native);
   }));
 
-void test("fresh gateway engine save keeps the adopted running container without marking it unfinished", async () =>
-  withTemporaryDirectory(async directory => {
-    const fixture = engineFixture();
-    const record = emptyRecord();
-    const adapter = createModelGatewayDockerAdapter("win32", fixture.runner);
-    const stopped = new Error("stop after first save");
-    await assert.rejects(engineInstall(adapter, directory, record, () => {
-      assert.equal(record.modelGateway?.engineId, fixture.answers.native);
-      assert.deepEqual(record.modelGateway?.balancers, ["codex"]);
-      assert.equal(record.modelGateway?.unfinished, undefined);
-      assert.equal(record.modelGateway?.resources[0]?.name, "codex-lb");
-      return Promise.reject(stopped);
-    }), stopped);
-  }));
+for (const [hung, claim, target] of [["wsl.exe", "native container", "native"], ["wsl.exe", "missing container", "native"],
+  ["docker", "saved WSL", "wsl"]] as const) void test(`gateway Docker finds ${target} with ${claim} when ${hung} hangs`, async () => {
+  const fixture = engineFixture();
+  const gateway = fixture.gateway("/fixture");
+  if (claim === "native container") fixture.native.containers.set("codex-lb", codexContainer());
+  const record = claim === "saved WSL" ? { ...gateway, engineId: fixture.answers.wsl } : gateway;
+  const clock = new SteppedAdmissionClock();
+  const caller = new AbortController();
+  const calls: string[] = [];
+  const adapter = createModelGatewayDockerAdapter("win32", (program, args, mode, signal) => {
+    if (args.includes("info")) calls.push(program);
+    if (program !== hung) return fixture.runner(program, args, mode, signal);
+    queueMicrotask(() => clock.step(1_000));
+    return new Promise<never>(() => {});
+  }, undefined, undefined, undefined, undefined, () => Promise.resolve({ gateway: record }), clock);
+  const checking = adapter.inspectEngine!(record, caller.signal);
+  const settled = await Promise.race([checking, new Promise<undefined>(resolve => setImmediate(() => resolve(undefined)))]);
+  if (settled === undefined) caller.abort();
+  assert.equal(settled?.kind, "local");
+  assert.equal(adapter.commandPrefix, target === "native" ? "docker" : "wsl.exe --exec docker");
+  assert.deepEqual(calls, claim === "native container" ? ["docker"] : ["docker", "wsl.exe"]);
+  assert.equal(caller.signal.aborted, false);
+});
 
 void test("an SSH gateway save removes the local engine ID without probing SSH for an ID", async () =>
   withTemporaryDirectory(async directory => {
     const fixture = engineFixture();
     const record = { ...emptyRecord(), modelGateway: { ...fixture.gateway(directory), engineId: "local-engine" } };
     const stopped = new Error("stop after SSH save");
-    const adapter = createModelGatewayDockerAdapter("win32", () => assert.fail("unexpected Docker probe"), undefined,
+    const calls: string[][] = [];
+    const adapter = createModelGatewayDockerAdapter("win32", (_program, args) => { calls.push([...args]); return Promise.resolve({ exitCode: 1, stdout: "" }); }, undefined,
       undefined, undefined, () => "ssh://made@up");
     await assert.rejects(engineInstall(adapter, directory, record, () => {
       assert.equal(record.modelGateway.engineId, undefined);
       return Promise.reject(stopped);
     }), stopped);
     assert.equal(record.modelGateway.engineId, "local-engine");
+    assert.deepEqual(calls, []);
   }));
 
 void test("gateway update saves the proved engine before the first container lookup", async t => {
   const gateway = await movable(t);
-  const adapter = createModelGatewayDockerAdapter("darwin", async (_program, args) => {
+  gateway.record.modelGateway = { ...gateway.record.modelGateway!, engineId: "stale-engine" };
+  await writeInstallRecord(gateway.paths.recordPath, gateway.record);
+  const programs: string[] = [];
+  const adapter = createModelGatewayDockerAdapter("darwin", async (program, args) => {
+    programs.push(program);
     if (args[0] === "info") return { exitCode: 0, stdout: "updated-engine" };
     if (args.at(-1) === "{{.ID}}") return { exitCode: 0, stdout: gateway.server.containerId };
     assert.equal((await gateway.saved()).engineId, "updated-engine");
     return { exitCode: 1, stdout: "" };
   });
-  assert.equal(await gateway.update({ adapter }), 1);
+  const writeOperations = { ...nodeConfigWriteOperations, commitReplacing: async (...commit: Parameters<typeof nodeConfigWriteOperations.commitReplacing>) => {
+    await nodeConfigWriteOperations.commitReplacing(...commit);
+    throw new ConfigPublicationError("unconfirmed", "engine saved without a confirmed reply");
+  } };
+  assert.equal(await gateway.update({ adapter, writeOperations }), 1);
+  assert.ok(!gateway.output.some(line => line.includes("engine saved without a confirmed reply")));
+  assert.deepEqual([...new Set(programs)], ["docker"]);
   assert.equal((await gateway.saved()).engineId, "updated-engine");
 });
 
@@ -2389,15 +2421,22 @@ void test("only absent pinned images are pulled before any container and install
 void test("a pinned image pull failure names the image and error and creates nothing", async () => {
   for (const failure of [{ exitCode: 1, stdout: "", stderr: "registry unavailable" }, new Error("spawn failed"), { exitCode: 7, stdout: "" }]) {
     await withTemporaryDirectory(async (directory) => {
-      const adapter = new FakeDockerAdapter();
-      adapter.missingImages.add(CODEX_LB_IMAGE);
-      adapter.pullFailure = failure;
-      const problem = await install(adapter, directory, emptyRecord(), []);
+      const fixture = engineFixture();
+      fixture.native.containers.clear();
+      fixture.native.volumes.clear();
+      fixture.native.missingImages.add(CODEX_LB_IMAGE);
+      fixture.native.pullFailure = failure;
+      const record = emptyRecord();
+      const path = join(directory, "install-record.json");
+      await writeInstallRecord(path, record);
+      const docker = createModelGatewayDockerAdapter("win32", fixture.runner);
+      const problem = await engineInstall(docker, directory, record, () => writeInstallRecord(path, record));
       assert.ok(problem?.includes(CODEX_LB_IMAGE));
       assert.ok(problem?.includes(failure instanceof Error ? failure.message : failure.stderr ?? "Docker exit code 7"));
-      assert.equal(adapter.calls.some((call) => call.argumentsList[0] === "run"), false);
-      assert.equal(adapter.containers.size, 0);
-      assert.equal(adapter.volumes.size, 0);
+      assert.equal(fixture.native.containers.size, 0);
+      assert.equal(fixture.native.volumes.size, 0);
+      assert.equal(record.modelGateway, undefined);
+      assert.equal((await readInstallRecord(path, [])).modelGateway, undefined);
     });
   }
 });
@@ -2406,12 +2445,14 @@ void test("an inspection failure other than absence refuses without pulling or s
   await withTemporaryDirectory(async directory => {
     const { native, runner } = engineFixture();
     native.containers.clear();
+    native.volumes.clear();
     native.imageInspectionFailure = { exitCode: 1, stdout: "", stderr: "Cannot connect to the Docker daemon" };
     const record = emptyRecord();
     const adapter = createModelGatewayDockerAdapter("win32", runner);
     assert.match(await engineInstall(adapter, directory, record, () => assert.fail("unexpected save")) ?? "", /could not be read/u);
     assert.deepEqual(record, emptyRecord());
     assert.ok(!native.calls.some(({ argumentsList }) => ["pull", "run"].includes(argumentsList[0]!)));
+    assert.equal(native.volumes.size, 0);
   });
 });
 
@@ -5369,7 +5410,18 @@ void test("update through Docker over SSH leaves out only the read on this machi
 
 void test("update checks the network with one volumeless container of the new image and removes it", async (t) => {
   const gateway = await movable(t);
-  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  const adapter = Object.assign(gateway.adapter, { inspectEngine: (record?: InstallRecord["modelGateway"]) =>
+    Promise.resolve({ kind: "local" as const, id: "update-engine",
+      proven: record?.resources.some(entry => entry.kind === "container" && entry.containerId === newServerId) === true }) });
+  const run = adapter.run.bind(adapter);
+  adapter.run = async (args, mode) => {
+    if (args[0] === "container" && args[1] === "start" && args[2] === newServerId) {
+      const { move, engineId } = await gateway.saved();
+      assert.deepEqual([move?.newId, engineId], [newServerId, "update-engine"]);
+    }
+    return run(args, mode);
+  };
+  assert.equal(await gateway.update({ adapter }), 0, gateway.output.join("\n"));
   assert.deepEqual(serving(gateway), newServing);
   const [start, ...more] = gateway.network.starts;
   assert.deepEqual([more.length, start!.includes(current()), start!.includes("--volume"), start!.includes("--rm"), start![start!.indexOf("--network") + 1]],
@@ -5998,7 +6050,7 @@ void test("CAI-6886 a dead login container that Docker cannot remove ends the ru
   assert.ok(record.modelGateway?.resources.some(({ name }) => name === "teamclaude-login"));
 }));
 
-for (const running of [true, false]) void test(`CAI-6886 an owner's ${running ? "running" : "stopped"} TeamClaude with no account is left as it is`, async testContext => withTemporaryDirectory(async (directory) => {
+for (const running of [true, false]) void test(`CAI-6886 an owner's ${running ? "running" : "stopped"} TeamClaude with no account is left as it is`, async () => withTemporaryDirectory(async (directory) => {
   const adapter = new FakeDockerAdapter();
   const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"] };
   assert.equal(await install(adapter, directory, record, []), undefined);
@@ -6014,40 +6066,18 @@ for (const running of [true, false]) void test(`CAI-6886 an owner's ${running ? 
   assert.deepEqual([record.modelGateway?.unfinished, host.output.at(-1)], [undefined, `Gateways ${running ? "running" : "installed"}. Add accounts with: cairn model-gateway login`]);
   assert.equal(host.output.includes("teamclaude is stopped. Start it with: docker container start teamclaude"), !running);
   if (running) return;
-  const freshCases = [
-    { codex: true, volume: false, name: "fresh Codex setup saves the engine without marking skipped Claude unfinished" },
-    { codex: true, volume: true, name: "fresh Codex setup narrows the provisional unfinished list after a volume probe" },
-    { codex: false, volume: true, name: "fresh Claude-only setup clears its provisional gateway record" },
-  ];
-  for (const { codex, volume, name } of freshCases) await testContext.test(name, async () => withTemporaryDirectory(async freshDirectory => {
-    const engineId = "local-engine";
-    const fresh = emptyRecord();
-    const docker = Object.assign(new FakeDockerAdapter(), { accountConfig: adapter.accountConfig,
-      inspectEngine: () => Promise.resolve({ kind: "local" as const, id: engineId, proven: false }) });
-    docker.containers.set(server.name, { ...server });
-    if (volume) docker.volumes.add(server.volume);
-    const path = join(freshDirectory, "install-record.json");
-    await writeInstallRecord(path, fresh);
-    const saves: (NonNullable<InstallRecord["modelGateway"]>["unfinished"])[] = [];
-    const setup = unaskedInstall({ adapter: docker, record: fresh, directory: freshDirectory }, { balancers: codex ? ["claude", "codex"] : ["claude"],
-      persist: async () => { saves.push(fresh.modelGateway?.unfinished); await writeInstallRecord(path, fresh); } });
+  const fresh = emptyRecord();
+  const docker = Object.assign(new FakeDockerAdapter(), { accountConfig: adapter.accountConfig,
+    inspectEngine: () => Promise.resolve({ kind: "local" as const, id: "local-engine", proven: false }) });
+  docker.containers.set(server.name, { ...server });
+  docker.volumes.add(server.volume);
+  await withTemporaryDirectory(async freshDirectory => {
+    const setup = unaskedInstall({ adapter: docker, record: fresh, directory: freshDirectory }, { balancers: ["claude"],
+      persist: () => assert.fail("the owner's stopped server needs no record") });
     assert.equal(await setup.run(), undefined);
-    assert.deepEqual(setup.asked(), []);
     assert.equal(docker.containers.get(server.name)?.running, false);
-    const problems: string[] = [];
-    const saved = await readInstallRecord(path, problems);
-    assert.deepEqual(problems, []);
-    assert.deepEqual(saved.modelGateway, fresh.modelGateway);
-    if (codex) {
-      if (volume) assert.deepEqual(saves[0], ["claude", "codex"]);
-      assert.deepEqual(saves[volume ? 1 : 0], ["codex"]);
-      assert.equal(saved.modelGateway?.engineId, engineId);
-      assert.equal(saved.modelGateway?.unfinished, undefined);
-    } else {
-      assert.deepEqual(saves, [["claude"], undefined]);
-      assert.equal(saved.modelGateway, undefined);
-    }
-  }));
+    assert.equal(fresh.modelGateway, undefined);
+  });
 }));
 
 void test("CAI-6886 a running gateway that this run did not check is not called running", async () => withTemporaryDirectory(async (directory) => {
