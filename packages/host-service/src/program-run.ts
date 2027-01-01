@@ -3,6 +3,10 @@ import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/co
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { aheadIn, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, resolveProgramRunPath, saveProgramRun, showProgramRunAlive, turnProgramRunBack, type ProgramRun } from "@cairn/contract/program-run";
 
+type StepCompletion = Readonly<{ summary: NonNullable<ProgramRun["summary"]>; report?: string }>;
+
+export class RemovalNeedsVerification extends Error {}
+
 /** One step of a run. A break can come at any moment, so each function must be safe to call again. */
 export type ProgramStep = Readonly<{
   name: string;
@@ -11,7 +15,8 @@ export type ProgramStep = Readonly<{
    * stays stopped for a question that failed. At that point and after it a throw means "can't tell", never "no".
    */
   isDone(): Promise<boolean>;
-  run(bindRecord?: (at: string) => Promise<void>): Promise<void>;
+  /** Returns any summary fields to save with the finished step. */
+  run(bindRecord?: (at: string) => Promise<void>, journal?: Readonly<ProgramRun>): Promise<void | StepCompletion>;
   /** Takes the effect back, also after a break in the middle of `run`, or when `run` was never called. */
   undo(): Promise<void>;
   /**
@@ -83,7 +88,7 @@ export async function continueProgramRun(options: ProgramRunOptions): Promise<Pr
   return whileShowingAlive(options, () => workThrough(started, options));
 }
 
-async function workThrough(started: ProgramRun, { steps, environment = process.env, operations, turnBack }: ProgramRunOptions): Promise<ProgramRunResult> {
+async function workThrough(started: ProgramRun, { steps, environment = process.env, operations, turnBack, report }: ProgramRunOptions): Promise<ProgramRunResult> {
   let journal = started;
 
   async function save(change: Partial<ProgramRun>): Promise<void> {
@@ -96,20 +101,35 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
     if (journal.recordAt !== undefined) throw new Error("The journal belongs to another recorded yes.");
     return save({ recordAt: at });
   };
-  // The machine ahead stays named until the step works: a later failure may only mean that nobody answered.
-  const mark = (index: number, state: ProgramRun["steps"][number]["state"], reason: string | null = null, error?: unknown): Pick<ProgramRun, "steps"> => ({
-    steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, ahead: state === "finished" || state === "undone" ? undefined : aheadIn(error) ?? step.ahead, at: step.state === state ? step.at : new Date().toISOString() } : step),
-  });
+  // A later failure may only mean that nobody answered, so keep earlier failures until the step works.
+  const mark = (index: number, state: ProgramRun["steps"][number]["state"], reason: string | null = null, error?: unknown): Pick<ProgramRun, "steps"> => {
+    const settled = state === "finished" || state === "undone";
+    const needsVerification = error instanceof RemovalNeedsVerification;
+    const ahead = aheadIn(needsVerification ? error.cause : error);
+    return { steps: journal.steps.map((step, position) => position === index ? {
+      ...step, state, reason, ahead: settled ? undefined : ahead ?? step.ahead,
+      removalNeedsVerification: state !== "begun" ? undefined : needsVerification ? true : step.removalNeedsVerification,
+      at: step.state === state ? step.at : new Date().toISOString(),
+    } : step) };
+  };
   const recordFailure = (index: number, state: "begun" | "undoing", error: unknown) => save(mark(index, state, text(error), error));
   const pastNoWayBack = () => steps.some(({ noWayBack }, index) => noWayBack === true && journal.steps[index]!.state === "finished");
+
+  async function finish(index: number, completion: void | StepCompletion): Promise<void> {
+    const finished = mark(index, "finished");
+    if (completion === undefined) return save(finished);
+    await save({ ...finished, summary: { ...journal.summary, ...completion.summary } });
+    if (completion.report !== undefined) report?.(completion.report);
+  }
 
   async function forward(index: number): Promise<Direction> {
     const step = steps[index]!;
     if (journal.steps[index]!.state === "waiting") await save(mark(index, "begun"));
     let failure: unknown;
+    let completion: void | StepCompletion = undefined;
     try {
       if (!await step.isDone()) {
-        await step.run(bindRecord);
+        completion = await step.run(bindRecord, journal);
         if (!await step.isDone()) failure = new Error(`${step.name} had no effect.`);
       }
     } catch (error) { failure = error ?? new Error(); }
@@ -121,7 +141,7 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
       }
     }
     if (failure === undefined) {
-      await save(mark(index, "finished"));
+      await finish(index, completion);
       return "on";
     }
     if (pastNoWayBack()) {
