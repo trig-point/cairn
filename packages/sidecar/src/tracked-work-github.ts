@@ -821,28 +821,29 @@ function interpretMerge(pull: Fields, repositoryRef: ExternalRef, errors: readon
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: state.changedAt } : failed("malformed-response", readAt);
 }
 
+const rollupError = (error: Fields) => Array.isArray(error.path) && error.path[1] === "pullRequest" &&
+  error.path[2] === "commits" && error.path[6] === "statusCheckRollup";
+const queueError = (error: Fields) => Array.isArray(error.path) && error.path[1] === "pullRequest" && error.path[2] === "mergeQueueEntry";
+
 function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: readonly Fields[], readAt: Date, unknownTitle: (title: string) => void): RefreshResult<"pr-status"> {
-  const rollupError = (error: Fields) => Array.isArray(error.path) && error.path[1] === "pullRequest" &&
-    error.path[2] === "commits" && error.path[6] === "statusCheckRollup";
-  const queueError = (error: Fields) => Array.isArray(error.path) && error.path[1] === "pullRequest" && error.path[2] === "mergeQueueEntry";
   if (errors.some((error) => !rollupError(error) && !queueError(error))) return failed(errors.some(isForbidden) ? "forbidden" : "read-error", readAt);
   const nodes = record(pull.commits)?.nodes;
   const head = Array.isArray(nodes) && nodes.length === 1 ? record(record(nodes[0])?.commit) : undefined;
   if (pull.state === "OPEN" && head === undefined) return failed("malformed-response", readAt);
   const rollup = head?.statusCheckRollup;
   const read = head?.oid === pull.headRefOid ? headChecksOf(rollup, errors) : undefined;
-  const step = queueStepFromRollup(errors.some(queueError) ? {} : pull, rollup, read !== undefined && !errors.some(rollupError), unknownTitle);
+  const queue = queueStepFromRollup(pull, rollup, read !== undefined && !errors.some(rollupError), !errors.some(queueError), unknownTitle);
   const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
   const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks, ...pull.archived === true ? { archived: true } : {},
-    ...(step === undefined ? {} : { queueStep: step }),
+    ...queue,
     ...typeof pull.baseRefName === "string" && pull.baseRefName.length > 0 ? { baseBranch: pull.baseRefName } : {},
     ...read !== undefined && "runsUnread" in read ? { checksUnread: `workflow runs ${read.runsUnread}` } : {},
     ...timeField("openedAt", pull.createdAt), ...timeField("mergedAt", pull.mergedAt) });
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : failed("malformed-response", readAt);
 }
 
-function queueStepFromRollup(pull: Fields, rollup: unknown, headRead: boolean, unknownTitle: (title: string) => void) {
+function queueStepFromRollup(pull: Fields, rollup: unknown, headRead: boolean, queueRead: boolean, unknownTitle: (title: string) => void) {
   const contexts = record(record(rollup)?.contexts);
   const checkNodes = contexts?.nodes;
   const runs: Parameters<typeof addContexts>[1] = [];
@@ -852,7 +853,8 @@ function queueStepFromRollup(pull: Fields, rollup: unknown, headRead: boolean, u
     return item?.__typename === "CheckRun" && isQueueCheck(item.name, record(record(item.checkSuite)?.app)?.databaseId);
   }) : [];
   const valid = addContexts(queueNodes, runs, []);
-  return complete && valid ? queueStateOf(pull, runs, unknownTitle).step : undefined;
+  const step = complete && valid ? queueStateOf(queueRead ? pull : {}, runs, unknownTitle).step : undefined;
+  return step === undefined ? {} : { queueStep: step };
 }
 
 /** The snapshot and GitHub's own time for it, or the failure reason when the fields disagree or the revision is missing. */
