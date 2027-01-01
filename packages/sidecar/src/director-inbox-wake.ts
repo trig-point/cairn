@@ -5,6 +5,7 @@ import type { MachineAuthorityRegistry } from "./connector-uplink/machine-author
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import type { DirectorInboxWaiting, HostInboxAddress, HostInboxOwner, hostInboxStorage } from "./director-inbox.ts";
 import type { FeedConsumer } from "./feed/index.ts";
+import type { harnessSuccessors } from "./harness-successors.ts";
 import type { SessionInputHandler } from "./input/index.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
@@ -51,6 +52,7 @@ export type DirectorInboxWakeOptions = Readonly<{
   diagnostics: (error: unknown) => void;
   now?: () => number;
   timer?: FenceReadinessTimer | undefined;
+  predecessors?: ReturnType<typeof harnessSuccessors>["predecessors"];
 }>;
 
 type Recipient = HostInboxOwner & Readonly<{ target: () => Target | undefined }> & (
@@ -101,7 +103,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const key = ownerKey(recipient.ref);
     const existing = states.get(key);
     if (existing !== undefined && existing.recipient.kind !== recipient.kind) existing.cancel();
-    let state = existing?.recipient.kind === recipient.kind ? existing : undefined;
+    let state = inheritWakeHistory(recipient, existing?.recipient.kind === recipient.kind ? existing : undefined);
     if (state === undefined && recipient.kind === "orchestrator" && recipient.provenAlias !== undefined) {
       const aliasKey = ownerKey(recipient.provenAlias);
       const aliased = aliasKey === key ? undefined : states.get(aliasKey);
@@ -116,6 +118,24 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     };
     Object.assign(state, { recipient, active: true });
     states.set(key, state);
+    return state;
+  }
+
+  function inheritWakeHistory(recipient: Recipient, state: State | undefined): State | undefined {
+    for (const ref of [...options.predecessors?.(recipient.ref) ?? [],
+      ...recipient.provenAlias === undefined ? [] : options.predecessors?.(recipient.provenAlias) ?? []]) {
+      const predecessorKey = ownerKey(ref);
+      const previous = states.get(predecessorKey);
+      if (previous?.recipient.kind !== recipient.kind) continue;
+      previous.cancel();
+      states.delete(predecessorKey);
+      if (state === undefined) state = previous;
+      else {
+        for (const [entry, schedule] of previous.schedules) {
+          if (!state.schedules.has(entry)) state.schedules.set(entry, schedule);
+        }
+      }
+    }
     return state;
   }
 

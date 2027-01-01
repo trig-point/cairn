@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { MESSAGE_KEPT_MS } from "@cairn/contract";
+import { MESSAGE_KEPT_MS, stableAgentRef } from "@cairn/contract";
 import type { fleetParentRefToWire, PromptSender, ServerMessage } from "@cairn/contract";
 import { readCompletionReport } from "@cairn/contract/fleet";
 
@@ -8,6 +8,7 @@ import { NOTHING_TYPED } from "./agent-command.ts";
 import { AgentMessageStore, type AgentMessageState, type NewAgentMessage, type SavedAgentMessage } from "./agent-message-store.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FeedConsumer } from "./feed/index.ts";
+import type { HarnessSuccessor } from "./harness-successors.ts";
 import { OCCUPIED_LINE_RETRY_MS, type SessionInputHandler } from "./input/index.ts";
 import { DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT } from "./input/prompt-attachment-refusal.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
@@ -59,6 +60,7 @@ type Options = Readonly<{
   /** Asked again before typing: the fleet may have changed since the message was saved. */
   mayWrite?: (message: SavedAgentMessage, target?: Readonly<{ nodeId: string; occurrenceId: string }>) => MayWrite;
   routeHeld?: (message: SavedAgentMessage) => HeldRoute;
+  successor?: HarnessSuccessor;
   diagnostics: (error: unknown) => void;
   now?: () => number;
   timer?: (callback: () => void, delayMs: number) => () => void;
@@ -69,6 +71,7 @@ type Found = Readonly<{ nodeId: string; sessionId: string; occurrenceId: string;
 type Lookup = Found | "wait" | "absent" | Readonly<{ gone: string }>;
 
 const agentOf = (record: Readonly<Record<string, unknown>>): MessageAgent => record as unknown as MessageAgent;
+export const messageAgentRef = (agent: MessageAgent) => stableAgentRef({ ...agent, nodeId: agent.node, cairnAgentIdStatus: "bound" });
 
 /** One key for each agent, so every line for it waits in one row. */
 export const agentMessageTargetKey = ({ cairnAgentId, node, sessionId }: MessageAgent): string => cairnAgentId ?? `${node}:${sessionId}`;
@@ -219,6 +222,10 @@ export class AgentMessageDelivery {
       const busy = new Set<string>(this.#tries.keys());
       const open = this.#options.store.open();
       for (const message of open) {
+        if (!this.#tries.has(message.targetKey)) continue;
+        try { busy.add(agentMessageTargetKey(this.#target(message))); } catch (error) { this.#options.diagnostics(error); }
+      }
+      for (const message of open) {
         if (message.state !== "held") {
           // Still `trying` with no try here: the write that should have ended it failed.
           if (!this.#tries.has(message.targetKey)) this.#unproven(message);
@@ -239,14 +246,15 @@ export class AgentMessageDelivery {
   }
 
   #considerHeld(message: SavedAgentMessage, busy: Set<string>): void {
+    const targetKey = agentMessageTargetKey(this.#target(message));
     const route = this.#route(message);
-    if (route === "unreadable") { busy.add(message.targetKey); return; }
+    if (route === "unreadable") { busy.add(targetKey); return; }
     const found = this.#find(message);
     const pane = typeof found === "object" && !("gone" in found) ? found : undefined;
     if (route === "posted") return this.#posted(message, pane);
     const may = this.#stillAllowed(message, pane);
-    if (typeof may === "object" || this.#expire(message, found) || busy.has(message.targetKey)) return;
-    busy.add(message.targetKey);
+    if (typeof may === "object" || this.#expire(message, found) || busy.has(targetKey)) return;
+    busy.add(targetKey);
     if (may !== "yes") return;
     if (route === "direct" && pane !== undefined) return this.#start(message, pane);
     const result = typeof route === "function" ? this.#options.store.pinInbox(message.id) ? route() : "wait" : route;
@@ -254,11 +262,25 @@ export class AgentMessageDelivery {
     if (typeof result === "object") this.#abandon(message, result.refused);
   }
 
-  #route(message: SavedAgentMessage): HeldRoute { return this.#options.routeHeld?.(message) ?? "direct"; }
+  #target(message: SavedAgentMessage): MessageAgent {
+    const original = agentOf(message.target);
+    const ref = messageAgentRef(original);
+    const successor = ref === undefined ? undefined : this.#options.successor?.(ref);
+    if (successor === undefined) return original;
+    const [agentKind, sessionId] = JSON.parse(successor.sessionRef.value) as [string, string];
+    const target = { ...original, node: successor.ref.node, agentKind, sessionId, name: successor.name };
+    if (successor.ref.kind === "cairn") target.cairnAgentId = successor.ref.value;
+    else delete target.cairnAgentId;
+    return target;
+  }
+
+  #route(message: SavedAgentMessage): HeldRoute {
+    return this.#options.routeHeld?.({ ...message, target: this.#target(message) }) ?? "direct";
+  }
 
   #posted(message: SavedAgentMessage, pane?: Found): void {
     if (!this.#options.store.move(message.id, "posted")) return;
-    const target = agentOf(message.target);
+    const target = this.#target(message);
     this.#announce(message, pane ?? { nodeId: target.node, sessionId: target.sessionId, occurrenceId: undefined });
     this.#settle(message, "written", pane?.occurrenceId);
   }
@@ -277,7 +299,7 @@ export class AgentMessageDelivery {
   }
 
   #find(message: SavedAgentMessage): Lookup {
-    const target = agentOf(message.target);
+    const target = this.#target(message);
     const { feed } = this.#options;
     const roster = feed.getRoster({ completedOnly: true });
     const matches = roster.filter(({ nodeId, message: agent }) => sameAgent(target, { ...agent, nodeId }));
@@ -407,9 +429,10 @@ export class AgentMessageDelivery {
         this.#settle(message, "written", occurrenceId);
       };
       // Asked at the write: a turn may have begun since the claim.
-      const rests = () => {
+      const current = () => {
         const now = this.#find(message);
-        return typeof now === "object" && !("gone" in now) && now.occurrenceId === occurrenceId && !now.working;
+        return typeof now === "object" && !("gone" in now) && now.nodeId === nodeId && now.sessionId === sessionId
+          && now.occurrenceId === occurrenceId && (!idleOnly || !now.working);
       };
       const answer = await input.handleClientMessage(
         { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch: lease.epoch, prompt: this.#dated(message),
@@ -419,8 +442,7 @@ export class AgentMessageDelivery {
         { receiptOnly: true, expectedTerminalId: found.terminalId, senderLine: { answerNeeded: message.question },
           sender: { kind: sender.role ?? "lane", ...(sender.name === undefined ? {} : { name: sender.name }), ...(message.notice ? {} : { machine: sender.node }),
             ...(sender.relation === undefined ? {} : { relation: sender.relation }) },
-          canDispatch: () => (!idleOnly || rests()) && this.#route(message) === "direct"
-            && (message.notice || (this.#options.mayWrite?.(message, found) ?? "yes") === "yes"),
+          canDispatch: () => current() && this.#route(message) === "direct" && this.#mayWrite(message, found) === "yes",
           atRest: idleOnly && found.agentKind === "gemini", ...way },
       );
       if (this.#closing.signal.aborted) return false;
@@ -432,9 +454,13 @@ export class AgentMessageDelivery {
 
   /** Whether the message may be typed now; a "no" gives it up with a word to its sender. */
   #stillAllowed(message: SavedAgentMessage, found?: Found): MayWrite {
-    const answer = message.notice ? "yes" : this.#options.mayWrite?.(message, found) ?? "yes";
+    const answer = this.#mayWrite(message, found);
     if (typeof answer === "object") this.#abandon(message, answer.refused);
     return answer;
+  }
+
+  #mayWrite(message: SavedAgentMessage, found?: Found): MayWrite {
+    return message.notice ? "yes" : this.#options.mayWrite?.({ ...message, target: this.#target(message) }, found) ?? "yes";
   }
 
   #abandon(message: SavedAgentMessage, reason: string): void {

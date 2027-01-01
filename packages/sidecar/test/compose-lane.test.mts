@@ -27,6 +27,8 @@ import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-st
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
+import { FeedConsumer } from "../src/feed/consumer.ts";
+import { openAsks } from "../src/operator-asks.ts";
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { gatewayHealthBinding } from "@cairn/connector";
@@ -207,6 +209,8 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     laneModelSettings?: true;
     savedLanes?: readonly (object | undefined)[];
     savedMessages?: readonly NewAgentMessage[];
+    beforeCompose?: (statePath: string) => void;
+    feedSources?: NonNullable<Parameters<typeof composeSidecar>[1]>["feedSources"];
     killTiming?: Partial<CairnConfig["kill"]>;
     minimumActionBudgetMs?: number;
     boundPrompt?: true;
@@ -249,6 +253,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     record.close();
   }
   await saveStores(root, config.sidecar.fleet!.statePath, report?.savedLanes, report?.savedMessages);
+  report?.beforeCompose?.(config.sidecar.fleet!.statePath);
   seedTrackedItem(config, config.sidecar.fleet!.statePath, report?.trackedItem);
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
@@ -283,6 +288,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   }
   const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
     stateEnvironment: { XDG_STATE_HOME: stateHome },
+    feedSources: report?.feedSources,
     resetNewsIO: report?.resetNewsIO,
     ...(report?.laneModelSettings ? { laneTemplatesPath: join(root, "lane-templates.json") } : {}),
     ...(keys === undefined ? {} : {
@@ -1653,6 +1659,85 @@ void test("the composed host stores a lane message in its orchestrator inbox wit
     assert.partialDeepStrictEqual(db.prepare(`SELECT box, json_extract(record, '$.senderName') AS sender,
       json_extract(record, '$.text') AS text FROM inbox_entries`).all(), [{ box: "lanes", sender: "completing-lane", text: "hello" }]);
   } finally { db.close(); }
+});
+
+void test("the composed host reads the predecessor inbox and routes new parent mail to the successor", async context => {
+  const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true, reportParentRole: "orchestrator" });
+  const state = rig.world.config.sidecar.fleet!.statePath;
+  const predecessor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const successor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["codex", "successor-session"]) } as const;
+  const send = async (requestId: string) => {
+    rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId, parent: true, question: false,
+      text: requestId, senderRef: { kind: "pane", value: completingLane.pane_id } }));
+    await waitFor(() => replyTo(rig.lane.messages, requestId, "agent.message.result") !== undefined, "the host answers");
+    return replyTo(rig.lane.messages, requestId, "agent.message.result");
+  };
+  assert.partialDeepStrictEqual(await send("before-switch"), { outcome: "delivered" });
+  const asks = new DatabaseSync(`${state}.operator-asks`);
+  const roles = new SenderIdentityStore({ path: `${state}.sender-identity.sqlite` });
+  try {
+    asks.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", predecessor.value,
+      JSON.stringify({ predecessor: { ref: predecessor, sessionRef: predecessor, name: "lane-target", agentId: "lane-target-terminal" },
+        children: [{ kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["codex", completingSession]) }] }),
+      JSON.stringify({ ref: successor, sessionRef: successor, name: "next-orch", agentId: "next-terminal" }));
+    roles.setRole(successor, "orchestrator");
+  } finally { roles.close(); asks.close(); }
+  rig.world.control.send(agentList("idle", [completingLane, { ...completingLane, terminal_id: "next-terminal", name: "next-orch",
+    pane_id: "next-pane", workspace_id: "next-workspace", agent: "codex",
+    agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: "successor-session" } }]));
+  await waitFor(() => rig.lane.messages.some(message => message.type === "agent.state" && message.sessionId === "successor-session"), "the successor appears");
+  assert.partialDeepStrictEqual(await send("after-switch"), { outcome: "delivered", target: { name: "next-orch" } });
+  rig.lane.socket.send(JSON.stringify({ type: "agent.inbox.request", requestId: "next-inbox", paneId: "next-pane", operation: { action: "read", box: "lanes" } }));
+  await waitFor(() => replyTo(rig.lane.messages, "next-inbox", "agent.inbox.result") !== undefined, "the successor inbox answers");
+  const reply = replyTo(rig.lane.messages, "next-inbox", "agent.inbox.result");
+  assert.ok(reply?.type === "agent.inbox.result" && reply.result.kind === "entries");
+  assert.deepEqual(reply.result.entries.map(entry => entry.text).sort(), ["after-switch", "before-switch"]);
+});
+
+void test("a composed host restates saved parents at startup and refuses the replaced spawn parent", async context => {
+  const predecessor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const successor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["codex", "successor-session"]) } as const;
+  const child = { ...completingLane, parent_link: { ref: predecessor, label: "lane-target" } };
+  const restated: Array<NonNullable<RawAgentSnapshot["parent_link"]>["ref"] | undefined> = [];
+  const restate: unknown = Reflect.get(FeedConsumer.prototype, "restateSuccessorParents");
+  assert.ok(typeof restate === "function");
+  context.mock.method(FeedConsumer.prototype, "restateSuccessorParents", function (this: FeedConsumer) {
+    let replaying = true;
+    const unsubscribe = this.subscribe(({ message }) => {
+      if (!replaying && message.type === "agent.state" && message.sessionId === completingSession) restated.push(message.parentRef);
+    });
+    replaying = false;
+    try { Reflect.apply(restate, this, []); } finally { unsubscribe(); }
+  });
+  const world = await startWorld(context, undefined, {
+    feedSources: [{ nodeId: OTHER_NODE_ID, subscribe(listener, lifecycle) {
+      lifecycle.open(1);
+      listener({ event: "agent.list", agents: [child] });
+      return () => {};
+    } }],
+    beforeCompose(statePath) {
+      const database = openAsks(`${statePath}.operator-asks`);
+      try {
+        database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", predecessor.value,
+          JSON.stringify({ predecessor: { ref: predecessor, sessionRef: predecessor }, children: [] }),
+          JSON.stringify({ ref: successor, sessionRef: successor }));
+      } finally { database.close(); }
+    },
+  });
+  setReportParentRole(world, "orchestrator");
+  world.control.send(agentList("idle", [child]));
+  const browser = await openBrowser(world);
+  browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+  const lane = () => browser.messages.findLast(message => message.type === "agent.state" && message.sessionId === completingSession
+    && message.nodeId === LANE_NODE_ID);
+  await waitFor(() => lane() !== undefined, "the lane is listed");
+  assert.partialDeepStrictEqual(lane(), { parentRef: successor });
+  assert.deepEqual(restated, [successor], "composition republishes the early lane with its saved successor");
+  browser.socket.send(JSON.stringify({ type: "agent.spawn", requestId: "start", nodeId: LANE_NODE_ID, name: "worker", kind: "claude",
+    workingDirectory: "/repo", parentAgentId: "lane-target-terminal" }));
+  await waitFor(() => browser.messages.some(message => "requestId" in message && message.requestId === "start"), "the start answers");
+  assert.partialDeepStrictEqual(replyTo(browser.messages, "start", "error"),
+    { message: "Parent agent lane-target-terminal is not live on machine lane-member" });
 });
 
 async function orchestratorWakeWorld(context: TestContext, requireIdleComposer?: true) {

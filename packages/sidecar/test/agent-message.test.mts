@@ -7,6 +7,7 @@ import test, { type TestContext } from "node:test";
 import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, parseWireMessage, roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage, type FleetAgentsResultMessage } from "@cairn/contract";
 
 import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType } from "../src/agent-message.ts";
+import type { HarnessSuccessor } from "../src/harness-successors.ts";
 import { AgentMessageStore, type NewAgentMessage, type SavedAgentMessage } from "../src/agent-message-store.ts";
 import { hostInboxStorage, openInbox, type DirectorInboxMessage } from "../src/director-inbox.ts";
 import { TerminalRecord } from "../src/terminal-record.ts";
@@ -109,10 +110,10 @@ function host(context: TestContext) {
     return replies[0]!;
   };
   /** Rule 4 as delivery asks it right before typing the last saved message. */
-  const recheck = () => {
+  const recheck = (successor?: HarnessSuccessor) => {
     const message = world.sent.at(-1)!;
     const target = world.agents.find((agent) => `c-${agent.name}` === (message.target as { cairnAgentId: string }).cairnAgentId);
-    return mayStillType(fleet, message as unknown as SavedAgentMessage,
+    return mayStillType({ ...fleet, ...(successor === undefined ? {} : { successor }) }, message as unknown as SavedAgentMessage,
       target === undefined ? undefined : { nodeId: target.node, occurrenceId: `o-${target.name}` });
   };
   return { world, listed, send, recheck, store, hostInbox, audit, prompt, fleet, roster, database };
@@ -121,6 +122,23 @@ function host(context: TestContext) {
 const LANE = "a lane writes only up its chain";
 const UNTOLD = "the host can't tell now who is under whom; try again";
 const ORCHESTRATOR = "an orchestrator writes only down its chain and to other orchestrators";
+
+void test("a queued parent message waits for its successor to appear in the completed roster", async context => {
+  const { world, listed, send, recheck } = host(context);
+  const lane = listed("lane-a"), parent = listed("a-orch");
+  world.away.add(parent.node);
+  assert.equal((await send(lane.name, { parent: true })).outcome, "pending");
+  lane.parent = "next-orch";
+  const ref = { kind: "cairn", node: listed("boss").node, value: "c-next-orch" } as const;
+  const successor = (reference: Parameters<HarnessSuccessor>[0]) => reference.value !== "c-a-orch" ? undefined : {
+    ref, name: "next-orch", agentId: "next-orch", sessionRef: { kind: "session" as const, node: ref.node, value: '["codex","next-session"]' },
+  };
+  assert.equal(recheck(successor), "yes");
+  lane.parent = "different-orch";
+  lane.sessionLink = true;
+  world.agents.push({ name: lane.parent, node: parent.node });
+  assert.deepEqual(recheck(successor), { refused: "your parent changed. Send it again" });
+});
 
 function fleetListFixture(context: TestContext) {
   const { world, fleet, hostInbox, database } = host(context);
