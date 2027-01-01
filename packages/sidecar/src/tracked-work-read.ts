@@ -41,7 +41,7 @@ import type { BoardListDraft } from "./tracked-work-board-record.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, readyOrderOf } from "./tracked-work-page.ts";
 import { buildRowReader } from "./tracked-work-build-tokens.ts";
 import { reviewTokensList } from "./tracked-work-review-tokens.ts";
-import { loadStartedPrReads, ticketPrReads, workflowRepositories } from "./tracked-work-pr-status.ts";
+import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { HOST_START_MS } from "./tracked-work-status.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
@@ -114,7 +114,6 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
       }
     }
   }
-  const repositories = workflowRepositories(store, item.projectRef);
   return {
     project: store.listObservations("project", item.projectRef),
     membership,
@@ -122,7 +121,6 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     merges: [...prScopes.values()].map(({ subject, scopes }) => ({ subject, rows: store.listObservations("merge", subject).filter((row) => scopes.has(scopeKey(row.scope))) })),
     keel: store.listObservations("keel", item.projectRef),
     workflow: store.listObservations("workflow", item.projectRef),
-    workflowRepository: repositories.length === 1 ? repositories[0]! : null,
     workflowTeams: store.listObservations("workflow-teams", item.projectRef),
   };
 }
@@ -779,6 +777,7 @@ export function createTrackedWorkDispositions(
       const item = store.item(request.project);
       const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
         reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
+        startedPrReads: loadStartedPrReads(store, item === undefined ? [] : [item.projectRef]),
         prStatusOf: storedPrStatus(store), items: store.listItems().map((tracked) => ({ item: tracked, evidence: loadItemEvidence(store, tracked) })),
         outsideTickets: readOncePerConnection((connectionId) => store.outsideTickets(connectionId)) });
       return fitSlice(requestId, draft, encodeTrackedWorkSlice);

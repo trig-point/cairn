@@ -41,7 +41,7 @@ import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { entriesByIssue, outsideCategories, outsideMemberOf, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
 import { openBlockers } from "./tracked-work-readiness.ts";
-import { membersToRead, confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
+import { membersToRead, confirmedPrStatus, OPEN_LINKS_REFUSALS, repositoriesOfPulls, type StartedPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
 import type { ReadyOrder } from "./tracked-work-board-record.ts";
 import { lanesNeverSetUp, planNextStep, planReadyOrder, readyTicketRows, readyWaitsCount, type OrderInput, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { asNewestRead, countedFor, newestReads, NOT_STARTED, askedAs, planNames, planResolver, type ResolvedPlan, type ResolvedTask, type ResolvePlan, type NewestRead, type TicketName } from "./tracked-work-plan-reading.ts";
@@ -789,8 +789,8 @@ function workflowFailureText(failure: string): string {
 
 const projectPostMerge = (item: TrackedItem) => item.workflowOverride?.kind === "statuses" ? item.workflowOverride.postMerge : undefined;
 
-function postMergeForProject(item: TrackedItem, evidence: ItemEvidence): Readonly<{ detail: NonNullable<ProjectDetail["workflow"]>; declared: readonly string[] }> | undefined {
-  const repository = workflowRepository(item, newestConfirmed(evidence.project), evidence.workflowRepository);
+function postMergeForProject(item: TrackedItem, evidence: ItemEvidence, fallback: string | null): Readonly<{ detail: NonNullable<ProjectDetail["workflow"]>; declared: readonly string[] }> | undefined {
+  const repository = workflowRepository(item, newestConfirmed(evidence.project), fallback);
   const latest = repository == null ? evidence.workflow?.[0] : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
   const ambiguous = latest?.latest.failure === "workflow-multiple-repositories";
   const workflow = ambiguous ? evidence.workflow?.find((row) => row.confirmed?.outcome === "read") : latest;
@@ -828,7 +828,7 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: Resol
   const placed = latestHolders(snapshot === null ? { tracked: new Map(), outside: new Set() } : placeTickets(snapshot, judged, tickets), newest);
   const planRepository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
   const started = (present ?? []).flatMap((member) => {
-    const reads = member.category === "started" ? statuses?.pullRequestsOf?.(member.issueRef) ?? startedPrReadsFor(member, statuses?.startedPrReads) : [];
+    const reads = member.category === "started" ? statuses?.startedPrReads?.get(refKey(member.issueRef)) ?? statuses?.pullRequestsOf?.(member.issueRef) ?? [] : [];
     return reads.length === 0 ? [] : [{ member, issueRef: member.issueRef, reads, rows: startedPrRows(reads, statuses!.evaluatedAt, roundOf, planRepository, names) }];
   });
   const startedNoAccess = started.flatMap(({ reads }) => reads.flatMap(({ prRef, row }) => {
@@ -836,7 +836,10 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: Resol
     return owner !== undefined && "latest" in row && row.latest.failure === GITHUB_NO_ACCESS ? [owner] : [];
   }));
   const worked = lanes === null ? null : new Set(lanes.map(({ issueRef }) => refKey(issueRef)));
-  const workflow = postMergeForProject(item, evidence);
+  const pulls = [...started.flatMap(({ reads }) => reads.map(({ prRef }) => prRef)), ...evidence.links.flatMap(({ rows }) =>
+    rows.flatMap(({ confirmed }) => confirmed?.outcome === "read" ? confirmed.snapshot.links.map(({ prRef }) => prRef) : []))];
+  const repositories = repositoriesOfPulls(pulls, names);
+  const workflow = postMergeForProject(item, evidence, repositories.length === 1 ? repositories[0]! : null);
   const postMergeMembers = new Set(started.filter(({ member, reads }) => isPostMerge(member, reads, workflow?.declared ?? []))
     .map(({ issueRef }) => refKey(issueRef)));
   return {
@@ -1370,6 +1373,7 @@ export type SliceInput = Readonly<{
   reviews?: Observation<"reviews">;
   /** The stored status read of any pull request: a merge it saw outranks an older merge read. */
   prStatusOf?: (prRef: ExternalRef) => Observation<"pr-status">;
+  startedPrReads?: StartedPrReads;
   /** Every tracked item and Linear's answers, so that the list resolves the plan as the page does. */
   items?: PageInput["items"];
   outsideTickets?: PageInput["outsideTickets"];
@@ -1381,14 +1385,14 @@ export type SliceDraft = Readonly<{ available: number; slice: (take: number) => 
  * One slice of a list. The cursor binds the project, director scope, list, revision and last row emitted, so a cursor
  * for another view, a changed list or a moved row is answered `stale` rather than skipping or repeating rows.
  */
-export function buildTrackedWorkSlice({ request, evaluatedAt, found, reviews, prStatusOf, items = [], outsideTickets }: SliceInput): SliceDraft {
+export function buildTrackedWorkSlice({ request, evaluatedAt, found, reviews, prStatusOf, startedPrReads, items = [], outsideTickets }: SliceInput): SliceDraft {
   const readAt = new Date(evaluatedAt).toISOString();
   const fixed = (result: TrackedWorkSlice["result"]): SliceDraft => ({ available: 0, slice: () => ({ request, readAt, result }) });
   // As on the page, a named director has no items yet.
   if (found === undefined || request.directors.scope === "director") return fixed({ kind: "missing" });
   const newest = newestReads(railOrder(items), found.item.itemId);
   const selection = selectProject(found.item, found.evidence, planResolver(items.length === 0 ? [found] : items, outsideTickets)(found.item), undefined, null, reviewRounds(reviews, evaluatedAt, prStatusOf), namesOfReviews(reviews),
-    undefined, undefined, undefined, undefined, newest, blockerLookupOf(items, newest, outsideTickets, found.item));
+    undefined, { evaluatedAt, ...(startedPrReads === undefined ? {} : { startedPrReads }) }, undefined, undefined, newest, blockerLookupOf(items, newest, outsideTickets, found.item));
   const rows = listRows(selection, request.list, selection.taskMapping);
   if (revisionOf(selection, rows) !== request.revision) return fixed({ kind: "stale" });
   const binding = (index: number) => digest([found.item.itemId, request.directors, request.list, request.revision, rows[index]!.key]);

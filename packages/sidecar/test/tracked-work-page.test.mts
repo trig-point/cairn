@@ -128,6 +128,19 @@ void test("clearing project statuses restores the saved file immediately", () =>
   assert.deepEqual(detail(page([{ item: { ...own, workflowOverride: null }, evidence: { ...evidence([]), workflow: [file], workflowTeams: teams } }])).workflow?.statuses, ["File", "Done"]);
 });
 
+void test("project workflow uses repositories from already loaded ticket links", () => {
+  const completed = member("TEST-1", "done");
+  const started = member("TEST-2", "doing");
+  const workflow = [row({ role: "workflow", repository: "example/other" }, { version: 1, postMerge: { onMerge: "Other" } }),
+    row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge: { onMerge: "Correct" } })];
+  for (const members of [[completed], [started], [completed, started]]) {
+    const reads = { ...evidence(members, [["TEST-1", ["example/project#1"]]]), workflow };
+    const input = { request: ALL, evaluatedAt: T0, items: [{ item: item("one"), evidence: reads }], policyFor: () => policy, neglectWindowMs: new Map(), claims: [],
+      startedPrReads: new Map([[refKey(started.issueRef), [{ prRef: ref("example/project#2", "github"), row: { outcome: "unread" as const } }]]]) };
+    assert.deepEqual(detail(buildTrackedWorkPage(input)).workflow?.statuses, ["Correct"]);
+  }
+});
+
 void test("project statuses name any status missing from all teams without a file read", () => {
   const own = { ...item("one"), workflowOverride: { kind: "statuses" as const, postMerge: { onMerge: "Missing" } } };
   const teams = [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: [] }] })];

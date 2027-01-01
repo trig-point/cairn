@@ -5,7 +5,14 @@ import { BUDGET_REFUSALS } from "./tracked-work-linear-quota.ts";
 import { dueOnTick, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 import { isClosedByArchive } from "./tracked-work-state.ts";
-import { storedRepositoryNames } from "./repository-names.ts";
+import { storedRepositoryNames, type RepositoryNames } from "./repository-names.ts";
+
+export function repositoriesOfPulls(pulls: readonly ExternalRef[], names: RepositoryNames): string[] {
+  return [...new Set(pulls.flatMap(({ externalId }) => {
+    const repository = parsePullRequestRef(externalId)?.repository;
+    return repository === undefined ? [] : [names.first(repository).toLowerCase()];
+  }))];
+}
 
 export function workflowRepositories(store: TrackedWorkStore, projectRef: ExternalRef): string[] {
   const names = storedRepositoryNames(store);
@@ -16,10 +23,7 @@ export function workflowRepositories(store: TrackedWorkStore, projectRef: Extern
     const links = store.readObservation(member.issueRef, { role: "links", completion: member.completion });
     return "confirmed" in links && links.confirmed?.outcome === "read" ? [...open, ...links.confirmed.snapshot.links.map(({ prRef }) => prRef)] : open;
   });
-  return [...new Set(pulls.flatMap(({ externalId }) => {
-    const repository = parsePullRequestRef(externalId)?.repository;
-    return repository === undefined ? [] : [names.first(repository).toLowerCase()];
-  }))];
+  return repositoriesOfPulls(pulls, names);
 }
 
 /** The limits that stop a link read before it is sent. */

@@ -49,7 +49,6 @@ export type ItemEvidence = Readonly<{
   /** The item's keel reads, every scope; none when it has no keel source or none was read. */
   keel?: readonly StoredObservation<"keel">[];
   workflow?: readonly StoredObservation<"workflow">[];
-  workflowRepository?: string | null;
   workflowTeams?: readonly StoredObservation<"workflow-teams">[];
 }>;
 
