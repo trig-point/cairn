@@ -291,6 +291,7 @@ type ParsedObservation = Readonly<{ row: Row; value: StoredObservation<EvidenceR
 type ObservationRows = Readonly<{
   subjects: Map<string, Map<string, ObservationEntry>>;
   parsed: Map<string, ParsedObservation>;
+  prStatuses: Map<string, ObservationEntry>;
 }>;
 
 export class TrackedWorkStore {
@@ -1019,6 +1020,7 @@ export class TrackedWorkStore {
     const previous = this.#cachedObservations.get(role);
     const subjects: ObservationRows["subjects"] = new Map();
     const parsed: ObservationRows["parsed"] = new Map();
+    const prStatuses: ObservationRows["prStatuses"] = new Map();
     for (const row of this.#observationStatement(SELECT_ROLE_OBSERVATIONS).all(role)) {
       const subject = refKey({ connectionId: text(row.connection_id), externalId: text(row.external_id) });
       const scope = text(row.scope_key);
@@ -1026,11 +1028,19 @@ export class TrackedWorkStore {
       const prior = previous?.get(key);
       if (prior !== undefined && OBSERVATION_COLUMNS.every((column) => prior.row[column] === row[column])) parsed.set(key, prior);
       const entries = subjects.get(subject) ?? new Map<string, ObservationEntry>();
-      entries.set(scope, { key, row });
+      const entry = { key, row };
+      entries.set(scope, entry);
       subjects.set(subject, entries);
+      if (role === "pr-status" && row.confirmed_outcome === "read") {
+        const address = text(row.external_id).toLowerCase();
+        const previousStatus = prStatuses.get(address);
+        if (previousStatus === undefined || Number(row.confirmed_sequence) > Number(previousStatus.row.confirmed_sequence)) {
+          prStatuses.set(address, entry);
+        }
+      }
     }
     this.#cachedObservations.set(role, parsed);
-    const rows = { subjects, parsed };
+    const rows = { subjects, parsed, prStatuses };
     read.set(role, rows);
     return rows;
   }
@@ -1047,6 +1057,17 @@ export class TrackedWorkStore {
   }
 
   public readPullRequestStatus(addresses: readonly string[]): Observation<"pr-status"> {
+    if (this.#observationRead !== undefined) {
+      const { prStatuses, parsed } = this.#observationRows("pr-status", this.#observationRead);
+      let newest: ObservationEntry | undefined;
+      for (const address of addresses) {
+        const match = prStatuses.get(address.toLowerCase());
+        if (match !== undefined && (newest === undefined || Number(match.row.confirmed_sequence) > Number(newest.row.confirmed_sequence))) {
+          newest = match;
+        }
+      }
+      return newest === undefined ? { outcome: "unread" } : parseObservationEntry(newest, "pr-status", parsed);
+    }
     const row = this.#observationStatement(`SELECT * FROM observations WHERE role = 'pr-status'
       AND lower(external_id) IN (SELECT value FROM json_each(?)) AND confirmed_outcome = 'read'
       ORDER BY confirmed_sequence DESC LIMIT 1`).get(JSON.stringify(addresses.map(address => address.toLowerCase())));

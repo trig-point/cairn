@@ -1991,20 +1991,30 @@ void test("pull request status chooses the newest confirmed read across its name
   const store = openStore(scratch(context, () => store.close()));
   const scope = { role: "pr-status" } as const;
   const former = ref("owner/old#7", "github");
-  const present = ref("owner/new#7", "github-work");
+  const present = ref("Owner/NeW#7", "github-work");
   const addresses = ["OWNER/OLD#7", "owner/new#7"];
   assert.deepEqual(store.readPullRequestStatus(addresses), { outcome: "unread" });
   const save = (subject: ExternalRef, state: "closed" | "open" | "merged") => {
     const snapshot = { repositoryRef: ref("owner/new", subject.connectionId), state, draft: false, checks: "none", headOid: "a".repeat(40) } as const;
     assert.equal(store.commitRefresh(begin(store, subject, scope), read(snapshot)).kind, "accepted");
   };
-  const state = () => stored(store.readPullRequestStatus(addresses)).confirmed?.snapshot?.state;
+  const state = (expected: "closed" | "open" | "merged") => {
+    const readStatus = () => stored(store.readPullRequestStatus(addresses)).confirmed?.snapshot?.state;
+    assert.equal(readStatus(), expected);
+    assert.equal(store.withObservationRows(readStatus), expected);
+  };
   save(former, "closed");
   save(present, "open");
   save(ref("owner/other#7", "github"), "merged");
-  assert.equal(state(), "open");
+  state("open");
   assert.equal(store.commitRefresh(begin(store, former, scope), failed).kind, "accepted");
-  assert.equal(state(), "open");
-  save(former, "merged");
-  assert.equal(state(), "merged");
+  state("open");
+  assert.equal(store.commitRefresh(begin(store, ref("owner/new#7", "github-other"), scope), absent).kind, "accepted");
+  state("open");
+  save(former, "closed");
+  state("closed");
+  save(former, "open");
+  state("open");
+  save(present, "merged");
+  state("merged");
 });

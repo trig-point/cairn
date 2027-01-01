@@ -63,3 +63,14 @@ void test("round records keep unknown authorship and read older records without 
     assert.deepEqual(pullRequestAgentRecord.parse(JSON.parse(JSON.stringify(found.record))).authorship, { kind: "not-known", reason });
   }
 });
+
+void test("missing authorship and blank host failures each record an unknown reason", async () => {
+  for (const [ask, reason] of [
+    [() => Promise.resolve(answer("worker")), "The host did not report author companies"],
+    [() => Promise.reject(new Error(" ")), "the host was not asked"],
+  ] as const) {
+    const found = await asked(ask);
+    assert.equal(found.kind, "start");
+    assert.deepEqual(found.record.authorship, { kind: "not-known", reason });
+  }
+});
