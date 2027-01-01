@@ -247,6 +247,7 @@ export const MIGRATIONS = [
   // One row for each list a branch has had. An empty branch holds only why a repository with no list was not read.
   `CREATE TABLE required_checks (sequence INTEGER PRIMARY KEY, repository TEXT NOT NULL, branch TEXT NOT NULL, checks TEXT,
     first_read_at TEXT, read_at TEXT, failure TEXT, failed_at TEXT) STRICT`,
+  "CREATE TABLE director_sweeps (director TEXT PRIMARY KEY, findings TEXT NOT NULL CHECK (json_valid(findings)), sent_at TEXT) STRICT",
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -620,6 +621,21 @@ export class TrackedWorkStore {
   public saveNoticeToldAt(listener: string, at: string): Busy | Readonly<{ kind: "saved" }> {
     return writeTransaction(this.#database, () => {
       this.#database.prepare("INSERT OR REPLACE INTO notice_hours VALUES (?, ?)").run(listener, at);
+      return { kind: "saved" } as const;
+    });
+  }
+
+  public directorSweep(director: string): Readonly<{ findings: readonly string[]; sentAt: string | null }> {
+    const row = this.#database.prepare("SELECT findings, sent_at FROM director_sweeps WHERE director = ?").get(director);
+    if (row === undefined) return { findings: [], sentAt: null };
+    const findings: unknown = JSON.parse(String(row.findings));
+    if (!Array.isArray(findings) || !findings.every((finding) => typeof finding === "string")) throw new Error("Invalid director sweep findings");
+    return { findings, sentAt: row.sent_at === null ? null : timestamp.parse(row.sent_at) };
+  }
+
+  public saveDirectorSweep(director: string, findings: readonly string[], sentAt: string | null): Busy | Readonly<{ kind: "saved" }> {
+    return writeTransaction(this.#database, () => {
+      this.#database.prepare("INSERT OR REPLACE INTO director_sweeps VALUES (?, ?, ?)").run(director, JSON.stringify(findings), sentAt);
       return { kind: "saved" } as const;
     });
   }

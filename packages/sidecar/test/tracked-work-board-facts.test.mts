@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pullRequestReview, REVIEWS_SUBJECT, type ApproachCheck, type ExternalRef, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import { reviewRoundText } from "@cairn/contract/tracked-work-page";
@@ -6,10 +9,113 @@ import { loadBoardFacts, type BoardSources } from "../src/tracked-work-board-fac
 import { boardStep, type BoardInput } from "../src/tracked-work-board-step.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { fleetReader } from "../src/tracked-work-owners.ts";
+import { DirectorSweep } from "../src/tracked-work-director-sweep.ts";
+import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
+import { agent } from "./tracked-work-fleet-fixture.mts";
+import { hostInboxStorage, openInbox } from "../src/director-inbox.ts";
 import { withRequirementReads, type DescriptionReads } from "../src/tracked-work-ticket-requirements.ts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 import { agentList, createQuestionHarness, rawAgent, readPromptFixture, withFakeClock } from "./feed-question-harness.mts";
 import { at, fleetOf, host, issue, laneOn, LINEAR, MINUTE, nameOf, OTHER, PROJECT, pull, SETTINGS, START, unstamped } from "./support/tracked-work-board-host.mts";
+
+void test("the director sweep combines findings and remembers them across checks", (context) => {
+  const run = host(context, { "TEST-1": "started", "TEST-2": "unstarted" }, ["TEST-1", "TEST-2"]);
+  const item = run.store.listItems()[0]!;
+  assert.equal(run.store.setOrchestratorName(item.itemId, "lead").kind, "saved");
+  const other = run.store.register({ projectRef: OTHER, words: "Other project", tier: "now", doneCheck: { kind: "merged-prs" } });
+  assert.equal(other.kind, "registered");
+  assert.equal(run.store.setOrchestratorName(other.itemId, "other").kind, "saved");
+  run.poll(OTHER, { "TEST-3": "unstarted" }, ["TEST-3"]);
+  run.commit(OTHER, { role: "project" }, { snapshot: { name: "Other project", url: `${LINEAR}/project/other`, keelSource: KEEL_SOURCE } });
+  const leader = agent({ id: "lead", role: "orchestrator", node: "box" });
+  const lane = laneOn("box", "TEST-1");
+  const waits = new ReadyWaits({ store: run.store, fleet: () => run.fleet!, hasTeam: () => true, now: () => run.now });
+  const sent: string[] = [], diagnostics: unknown[] = [];
+  let idle = false, unread: string[] = [], refuse = false, directorPresent = true, questionsAvailable = true;
+  let crews = ["lead"];
+  const director = { kind: "cairn", node: "box", value: "director" } as const;
+  const options: ConstructorParameters<typeof DirectorSweep>[0] = { store: run.store, waits, now: () => run.now, policy: () => ({ derive: { refreshIntervalMs: { project: 60 * MINUTE, membership: 60 * MINUTE }, reviewStates: new Map() }, staleAfterMs: null }),
+    hasTeam: () => true, board: { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => questionsAvailable ? [] : undefined },
+    director: () => directorPresent ? director : null, crews: () => crews, fleet: () => run.fleet!, orchestrator: () => idle ? { kind: "idle", unread } : { kind: "active" },
+    diagnostics: (message) => diagnostics.push(message), write: (_director, _id, text) => { if (refuse) return "busy"; sent.push(text); return "stored"; } };
+  let sweep = new DirectorSweep(options);
+  const check = (working: boolean, disconnected = false) => {
+    run.see(fleetOf(working ? [leader, lane] : [leader], disconnected ? { remote: "offline" } : {}));
+    run.poll();
+    for (const ticket of ["TEST-1", "TEST-2", "TEST-3"]) run.links(ticket);
+    for (const project of run.store.listItems()) waits.evaluate(project, null);
+    sweep.run();
+  };
+  const checks = [
+    { name: "startup grace", run: () => check(false), count: 0 },
+    { name: "no director", run: () => { run.now += 6 * MINUTE; directorPresent = false; check(false); }, count: 0 },
+    { name: "no crews", run: () => { directorPresent = true; crews = []; check(false); }, count: 0 },
+    { name: "restore crews", run: () => { crews = ["lead"]; }, count: 0 },
+    { name: "healthy", run: () => check(true), count: 0 },
+    { name: "idle project", run: () => check(false), count: 1 },
+    { name: "ticket becomes stalled", run: () => { run.now += 60 * MINUTE; check(false); assert.match(sent.at(-1)!, /TEST-1: started, no lane or open PR/u); }, count: 2 },
+    { name: "same next hour", run: () => { run.now += 60 * MINUTE; check(false); }, count: 2 },
+    { name: "restart", run: () => { sweep = new DirectorSweep(options); run.now += 6 * MINUTE; check(false); }, count: 2 },
+    { name: "same after a day", run: () => { run.now += 24 * 60 * MINUTE; check(false); }, count: 3 },
+    { name: "gone", run: () => check(true), count: 3 },
+    { name: "back", run: () => check(false), count: 4 },
+    { name: "not connected", run: () => check(false, true), count: 4 },
+    { name: "write fails", run: () => { idle = true; unread = ["mail"]; refuse = true; check(false); }, count: 4 },
+    { name: "retry", run: () => { run.now += 60 * MINUTE; refuse = false; check(false); }, count: 5 },
+    { name: "questions unavailable", run: () => { questionsAvailable = false; unread = ["mail", "new"]; check(false); }, count: 6 },
+  ];
+  for (const checkCase of checks) { checkCase.run(); assert.equal(sent.length, checkCase.count, `${checkCase.name}: ${JSON.stringify(sent)}`); }
+  assert.match(sent[0]!, /board: idle, .*ready/u);
+  assert.match(sent.at(-1)!, /lead: idle, 2 unread/u);
+  assert.ok(sent.every((text) => !text.includes("Other project")));
+  assert.ok(diagnostics.some((message) => String(message).includes("inbox write failed")));
+  questionsAvailable = true;
+  idle = false;
+  run.now += 60 * MINUTE;
+  run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE });
+  sweep.run();
+  assert.equal(sent.length, 6, "a failed plan cannot report idle work");
+  run.poll();
+  run.links("TEST-1");
+  run.links("TEST-2");
+  sweep.run();
+  assert.equal(sent.length, 6, "the same findings survive a failed read");
+  run.fail(PROJECT, { role: "project" });
+  run.now += 24 * 60 * MINUTE;
+  sweep.run();
+  assert.equal(sent.length, 6, "a failed project read cannot report idle work");
+});
+
+void test("the director sweep writes an entry to the real inbox", (context) => {
+  const run = host(context, { "TEST-1": "started" }, ["TEST-1"]);
+  assert.equal(run.store.setOrchestratorName(run.store.listItems()[0]!.itemId, "other").kind, "saved");
+  const folder = mkdtempSync(join(tmpdir(), "director-sweep-"));
+  const database = openInbox(join(folder, "inbox.sqlite"));
+  context.after(() => { database.close(); rmSync(folder, { recursive: true, force: true }); });
+  const inbox = hostInboxStorage(() => database, (error) => assert.fail(String(error)), () => new Date(run.now));
+  const director = { kind: "cairn", node: "box", value: "director" } as const;
+  const crews = Array.from({ length: 12 }, (_, index) => `lead-${index}`);
+  const leaders = crews.map((name) => agent({ id: name, role: "orchestrator", node: "box" }));
+  run.see(fleetOf(leaders));
+  const waits = new ReadyWaits({ store: run.store, fleet: () => run.fleet!, hasTeam: () => true, now: () => run.now });
+  const sweep = new DirectorSweep({ store: run.store, waits, now: () => run.now, policy: () => ({ derive: { refreshIntervalMs: { project: 60 * MINUTE, membership: 60 * MINUTE }, reviewStates: new Map() }, staleAfterMs: null }),
+    hasTeam: () => true, board: { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => [] },
+    director: () => director, crews: () => crews, fleet: () => run.fleet!, orchestrator: () => ({ kind: "idle", unread: ["message"] }),
+    diagnostics: (message) => assert.fail(String(message)), write: (recipient, id, text) => inbox.appendNotice({ ref: recipient }, { id, box: "orchestrators", subject: recipient, text }).kind });
+  run.now += 6 * MINUTE;
+  const tracked = run.store.listItems()[0]!;
+  assert.equal(run.store.updateInputs(tracked.itemId, tracked.version, { abandoned: true }).kind, "updated");
+  sweep.run();
+  const result = inbox.openEntries({ ref: director }, "orchestrators");
+  assert.equal(result.kind, "open");
+  assert.equal(result.entries.length, 1);
+  const [entry] = result.entries;
+  assert.equal(entry!.store, "orchestrator");
+  if (entry?.store !== "orchestrator") assert.fail("Expected a host inbox entry");
+  assert.match(entry.entry.text, /lead-0: idle, 1 unread/u);
+  assert.equal(entry.entry.text.split("\n").length, 11);
+  assert.match(entry.entry.text, /\n2 more$/u);
+});
 
 void test("each ticket of the plan or the project gives one input, and a finished one is listed while something is left on it", (context) => {
   const run = host(context, { "CAI-1": "unstarted", "CAI-2": "started", "CAI-3": "completed", "CAI-4": "completed", "CAI-5": "completed", "CAI-6": "completed", "CAI-7": "completed", "CAI-8": "canceled", "CAI-9": "canceled" }, ["CAI-1", "CAI-3", "CAI-9", "CAI-10"]);

@@ -2566,6 +2566,27 @@ async function composeStartedSidecar(
       // A host without an uplink keeps no asks store, so no question can be open there.
       return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
     } },
+    directorSweep: {
+      director: () => readDesignatedDirector()?.ref ?? null,
+      crews: () => asks.readDirectedCrews(),
+      fleet: readLanes,
+      orchestrator: (agent) => {
+        const recipient = orchestratorWakeRecipients(messageRouting, senderIdentity).find((candidate) => {
+          const target = candidate.target();
+          return target?.nodeId === agent.nodeId && target.occurrenceId === agent.message.occurrenceId;
+        });
+        if (recipient === undefined) return undefined;
+        const status = consumer.locateOccurrence(agent.nodeId, agent.message.occurrenceId)?.agentStatus;
+        if (status === undefined) return undefined;
+        if ((status !== "idle" && status !== "done") || agent.message.state === "question") return { kind: "active" };
+        const unread = inbox.hostInbox.openEntriesForWake(recipient).filter(({ entry }) => entry.readAt == null).map(({ key }) => key);
+        return { kind: "idle", unread };
+      },
+      write: (director, id, text) => {
+        const result = inbox.hostInbox.appendNotice({ ref: director }, { id, box: "orchestrators", subject: director, text });
+        return result.kind === "error" ? `${result.code}: ${result.detail}` : result.kind;
+      },
+    },
     keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: directorPane },
       ready: { notices: config.sidecar.readyTicketNotices, asks: (after) => {
         const database = asks.openDatabase();

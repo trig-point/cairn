@@ -640,16 +640,7 @@ export class KeelNotices {
 
   /** The stored orchestrator decides, else the one its lanes have; with neither, a plan repository shared with a directed orchestrator's project does. */
   #directed(item: TrackedItem, evidence: ItemEvidence, crew: Crew | null, pass: KeelNoticePass): boolean {
-    const { store } = this.#options;
-    const crews = this.#directedCrews();
-    const named = ({ orchestratorName }: TrackedItem) => orchestratorName !== undefined && crews.includes(orchestratorName);
-    if (item.orchestratorName !== undefined) return named(item);
-    if (crew !== null) return crews.includes(crew.name);
-    const names = pass.names ??= storedRepositoryNames(store);
-    const filed = (repository: string | undefined) => repository === undefined ? undefined : names.first(repository);
-    const repository = filed(planRepository(item, evidence.project));
-    return repository !== undefined && store.listItems().some((other) => other.abandonment === null && named(other)
-      && filed(planRepository(other, store.listObservations("project", other.projectRef))) === repository);
+    return directedProject(this.#options.store, item, evidence, crew?.name, this.#directedCrews(), pass);
   }
 
   #directorPane(): NoticeTarget | undefined {
@@ -789,6 +780,18 @@ export class KeelNotices {
       }
     };
   }
+}
+
+export function directedProject(store: TrackedWorkStore, item: TrackedItem, evidence: ItemEvidence, crew: string | undefined,
+  crews: readonly string[], pass: Pick<KeelNoticePass, "names">): boolean {
+  const named = ({ orchestratorName }: TrackedItem) => orchestratorName !== undefined && crews.includes(orchestratorName);
+  if (item.orchestratorName !== undefined) return named(item);
+  if (crew !== undefined) return crews.includes(crew);
+  const names = pass.names ??= storedRepositoryNames(store);
+  const filed = (repository: string | undefined) => repository === undefined ? undefined : names.first(repository);
+  const repository = filed(planRepository(item, evidence.project));
+  return repository !== undefined && store.listItems().some((other) => other.abandonment === null && named(other)
+    && filed(planRepository(other, store.listObservations("project", other.projectRef))) === repository);
 }
 
 const planRepository = (item: TrackedItem, project: ItemEvidence["project"]): string | undefined =>
