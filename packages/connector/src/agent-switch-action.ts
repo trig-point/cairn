@@ -626,6 +626,7 @@ async function withdrawHarnessEnd(step: "release" | "cancel", marker: SavedHarne
   deps: HarnessEndDependencies, update: HarnessEndUpdate): Promise<HarnessEndResult> {
   const result = { kind: step === "release" ? "released" : "cancelled" } as const;
   if (saved === undefined) return result;
+  // Herdr can run a close after the client gives up, so expiry or restart cannot clear a pending hold.
   if (marker === undefined || marker.phase === "pending") return harnessWait(saved);
   if ((step === "release") !== (marker.phase === "ended")) return harnessWait(marker);
   if (marker.phase === "settled" && await switchProcessState(marker.target.process, deps).catch((error: unknown) => {
@@ -668,10 +669,15 @@ async function sendHarnessClose(owner: AgentIdentityRecord, target: SavedHarness
       return await reservation !== undefined;
     }, () => { written = true; });
   } catch (error: unknown) {
-    const pending = await reservation;
+    const pending = await reservation?.catch((failure: unknown) => {
+      deps.onError("Harness close reservation failed", failure);
+      return undefined;
+    });
     const refusal = written ? deps.refusedClose(error) : undefined;
     if (!written || refusal !== undefined) {
-      await update(pending ?? prepared, null);
+      await update(pending ?? prepared, null).catch((failure: unknown) => {
+        deps.onError("Harness close hold could not be cleared", failure);
+      });
       throw refusal ?? error;
     }
     deps.onError("Harness close unconfirmed", error);
