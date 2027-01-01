@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { FIXTURE_EMAIL } from "../support/install-fixture-identity.mts";
 import { journeyLogName, machineCheckLogName } from "../support/install-run-files.mts";
-import { AccessApi, AccessFailure, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, journeyWords, privateAccessFile, publishAccessResult, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
+import { AccessApi, AccessFailure, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, journeyWords, privateAccessFile, publishAccessResult, publishMacScreens, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
 import type { BrowserContext, Page } from "playwright";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { checkWindowsInstalledCairn, herdrCaptureProblem, installedHerdrConfigHome, windowsWindowReport, type WindowObservation, parseWindowsReplicaInputs, refreshWindowsSavedSignIns, requireWindowsClaudeSignIn, restoreWindowsSavedSignIns, verifyWindowsSession, runWindowsInstalledJourney, requireCleanWindowsInventory, requireWindowsUninstallConfirmation, windowsRunCompleted, collectUninstallEvidence, captureRevokeEvidence, installedCairnResult, stoppedAtCeiling, waitForWindowsRemoval, WINDOWS_INSTALL_CEILING_MS, WINDOWS_UNINSTALL_CEILING_MS, windowsSignInPaths, verifyWindowsSavedBytes, disposeWindowsRun, saveWindowsBalancerSignIns, windowsBrowserEvidence, prepareWindowsRunAccess, launchWindowsBootstrap } from "../support/install-windows.mts";
@@ -1018,6 +1018,20 @@ void test("one-computer pane capture removes the run's keys before saving", asyn
   const screen = await readFile(join(root, "panes-day-claude.log"), "utf8");
   assert.match(screen, /waiting \[REDACTED\]/u);
   assert.doesNotMatch(screen, /made-up-day-key/u);
+});
+
+void test("a failed browser and one-computer day each keep an encrypted agent screen", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-day-screens-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const browserBase = join(root, "browser.log"), dayBase = join(root, "day.log"), upload = join(root, "upload");
+  await writeFile(join(root, "browser-claude.log"), "browser screen");
+  await writeFile(join(root, "day-claude.log"), "day screen");
+  assert.deepEqual(await publishMacScreens(upload, browserBase, dayBase, ["claude"], readFile, rm), []);
+  const browserScreen = await readFile(join(upload, "panes-browser-claude.enc"));
+  const dayScreen = await readFile(join(upload, "one-computer", "panes-browser-claude.enc"));
+  assert.notEqual(browserScreen.toString("utf8"), "browser screen");
+  assert.notEqual(dayScreen.toString("utf8"), "day screen");
+  assert.notDeepEqual(browserScreen, dayScreen);
 });
 
 void test("a failed browser stage's diagnostics reach the upload folder, a log holding a secret is withheld, and a missing one is named", async (context: TestContext) => {

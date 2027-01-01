@@ -14,7 +14,7 @@ import { PRODUCT_NAMES } from "@cairn/contract/config-values";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { helperFailureLine, isSafeAccessCode, safeDiagnosticLine, redactKnownText, tokenShapedText } from "./install-helper-diagnostic.mts";
 import { captureTargets, saveCapture, startReadinessCapture } from "./install-failure-evidence.mts";
-import { browserAgents, HERDR_CAPTURE_CEILING_MS, installedHerdr, paneName, panePath, type BrowserAgent } from "../../../ci/install-screens.mts";
+import { browserAgents, HERDR_CAPTURE_CEILING_MS, installedHerdr, paneName, panePath, publishBrowserScreens, type BrowserAgent } from "../../../ci/install-screens.mts";
 import { redactCredentials } from "./client.mts";
 import { captured as captureHerdrCommand } from "./install-run-files.mts";
 import { inspectJourneyOutput } from "./journey-sign-in-evidence.mts";
@@ -688,6 +688,13 @@ export function browserFailure(output: string): string {
 
 const BROWSER_PANE_READ_FAILED = "BROWSER_PANE_READ_FAILED";
 export const browserPaneReadFailure = (kind: BrowserAgent): string => `${BROWSER_PANE_READ_FAILED} ${paneName(kind)}`;
+
+export async function publishMacScreens(upload: string, browserBase: string | undefined, dayBase: string | undefined, agents: readonly BrowserAgent[],
+  read: (path: string) => Promise<Buffer | undefined>, remove: (path: string) => Promise<unknown>): Promise<string[]> {
+  const problems = await publishBrowserScreens(upload, browserBase, agents, read, remove);
+  if (dayBase !== undefined) problems.push(...await publishBrowserScreens(join(upload, "one-computer"), dayBase, ["claude"], read, remove));
+  return problems;
+}
 
 export function installedReadinessEvidence(directory: string, kind: BrowserAgent, browser: boolean) {
   const evidence = process.env.CAIRN_FAILURE_CAPTURE_DIRECTORY;

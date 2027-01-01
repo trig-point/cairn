@@ -16,6 +16,7 @@ import { driverInputChecks, machineNotTested, machineReady, machineSkipReported,
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
 import { DAY_KEY_FILE, dayFile, oneComputerAccount, takeDayKey, takenDayKeys, otherAccount, parseParts, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account } from "./one-computer.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
+import { publishMacScreens } from "./install-access.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, parseSignInEvidenceBatch, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { choosePreviousInstall, previousReceipt, previousReleaseMode, type PreviousInstall } from "./install-previous-release.mts";
 import { bootstrapKeys, buildPlace, publicKeys } from "../../../scripts/archive-names.mts";
@@ -23,7 +24,7 @@ import { publishedBuild } from "./install-download.mts";
 import { installStages, parseReceiptJson, type InstallMachine, type ReadyCheck } from "./install-stage-receipts.mts";
 import { prepareInstallReceipts, readControllerMachine, recordMacReadiness, requestInstallAction, runReceiptAction, scanMacReceiptRows, withInstallReceiptDirectory } from "../../../ci/install-stage-artifacts.mts";
 import { productStages, recordMacHostMemberError, recordMacHostPairOutcome, writeMacProductReceiptBundle } from "../../../ci/installed-product.mts";
-import { browserAgents, bundleStatus, isStagedPane, publishBrowserScreens } from "../../../ci/install-screens.mts";
+import { browserAgents, bundleStatus, isStagedPane } from "../../../ci/install-screens.mts";
 import { CAPTURE_STAGES, captureNodeId, captureResults, finishCapture, privateCaptureImageDirectory, requireLocalCaptureCommand,
   LEFTOVER_UNRESOLVED, LEFTOVER_UNRESOLVED_EXIT, TUNNEL_UNCONFIRMED, TUNNEL_UNCONFIRMED_EXIT } from "./install-macos-capture.mts";
 
@@ -1144,13 +1145,14 @@ async function exportTeardownEvidence(config: GuestConfig, id: Identity, temp: s
   if (row && ours && !row.Running) failures.push("The guest stopped before teardown; its evidence is unavailable");
   const exported = row?.Running && ours ? await exportQuiet(config, id, staging, secrets, destroyAt, missing, failures) : { report: undefined, signInTokens: undefined };
   const dayFailed = exported.report?.stages["one-computer"] !== undefined && exported.report.stages["one-computer"] !== 0;
-  const base = dayFailed || browserStageFailed(exported.report)
-    ? join((await import("./install-macos.mts")).replicaRunDirectory(config.home, `${id.run}-${id.attempt}`), dayFailed ? "panes-one-computer.log" : "panes-browser.log") : undefined;
+  const runDirectory = (await import("./install-macos.mts")).replicaRunDirectory(config.home, `${id.run}-${id.attempt}`);
+  const browserBase = browserStageFailed(exported.report) ? join(runDirectory, "panes-browser.log") : undefined;
+  const dayBase = dayFailed ? join(runDirectory, "panes-one-computer.log") : undefined;
   const chosen = (await readFile(join(jobFolder(config, id), RUN_ACCOUNT), "utf8").catch((error: unknown) => { if (errorCode(error) === "ENOENT") return oneComputerAccount(); throw error; })) || undefined;
   const problem = otherAccount(chosen as Account | undefined, "Mac teardown");
   if (problem !== undefined) failures.push(problem);
   const budget = () => Math.max(1, Math.min(120_000, destroyAt - Date.now()));
-  const problems = await publishBrowserScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), base, dayFailed || chosen === "claude" ? ["claude"] : browserAgents,
+  const problems = await publishMacScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), browserBase, dayBase, chosen === "claude" ? ["claude"] : browserAgents,
     path => Date.now() < destroyAt ? readGuest(config, path, budget()) : Promise.resolve(undefined),
     path => inGuest(config, '/bin/rm -f "$1"', [path], budget()));
   if (problems.length) await writeFile(join(staging, "bundle-status.txt"), bundleStatus(problems), { mode: 0o600 });
