@@ -19,6 +19,7 @@ export type CommitAddress = Readonly<{ owner: string; name: string; number: numb
 type Fields = Readonly<Record<string, unknown>>;
 const fields = (value: unknown): Fields | undefined => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : undefined;
 const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
+const checkTitle = (value: unknown): Readonly<{ title?: string }> => typeof value === "string" ? { title: value } : {};
 /** No paged read goes further: past this many pages of 100 the answer is "not read". */
 const MAX_PAGES = 20;
 
@@ -83,7 +84,7 @@ export function addContexts(nodes: readonly unknown[], runs: CommitCheckRun[], s
     const made = fields(suite?.workflowRun);
     const run = made === undefined ? undefined : runRef(made.databaseId, made.runAttempt, fields(made.workflow)?.databaseId, made.event);
     if (made !== undefined && run === undefined) return false;
-    runs.push({ id: context.databaseId, name: context.name, app: typeof app === "number" ? app : null, answer, ...(typeof context.title === "string" ? { title: context.title } : {}), ...run === undefined ? {} : { run },
+    runs.push({ id: context.databaseId, name: context.name, app: typeof app === "number" ? app : null, answer, ...checkTitle(context.title), ...run === undefined ? {} : { run },
       ...(context.status === "COMPLETED" && { conclusion: context.conclusion as CheckConclusion }) });
   }
   return true;

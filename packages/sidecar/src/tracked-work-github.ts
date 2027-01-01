@@ -831,16 +831,7 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
   if (pull.state === "OPEN" && head === undefined) return failed("malformed-response", readAt);
   const rollup = head?.statusCheckRollup;
   const read = head?.oid === pull.headRefOid ? headChecksOf(rollup, errors) : undefined;
-  const contexts = record(record(rollup)?.contexts);
-  const checkNodes = contexts?.nodes;
-  const runs: Parameters<typeof addContexts>[1] = [];
-  const complete = read !== undefined && !errors.some(rollupError) && Array.isArray(checkNodes) && contexts?.totalCount === checkNodes.length;
-  const queueNodes = complete ? checkNodes.filter((node: unknown) => {
-    const item = record(node);
-    return item?.__typename === "CheckRun" && isQueueCheck(item.name, record(record(item.checkSuite)?.app)?.databaseId);
-  }) : [];
-  const valid = addContexts(queueNodes, runs, []);
-  const step = complete && valid ? queueStateOf(errors.some(queueError) ? {} : pull, runs, unknownTitle).step : undefined;
+  const step = queueStepFromRollup(errors.some(queueError) ? {} : pull, rollup, read !== undefined && !errors.some(rollupError), unknownTitle);
   const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
   const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks, ...pull.archived === true ? { archived: true } : {},
@@ -849,6 +840,19 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
     ...read !== undefined && "runsUnread" in read ? { checksUnread: `workflow runs ${read.runsUnread}` } : {},
     ...timeField("openedAt", pull.createdAt), ...timeField("mergedAt", pull.mergedAt) });
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : failed("malformed-response", readAt);
+}
+
+function queueStepFromRollup(pull: Fields, rollup: unknown, headRead: boolean, unknownTitle: (title: string) => void) {
+  const contexts = record(record(rollup)?.contexts);
+  const checkNodes = contexts?.nodes;
+  const runs: Parameters<typeof addContexts>[1] = [];
+  const complete = headRead && Array.isArray(checkNodes) && contexts?.totalCount === checkNodes.length;
+  const queueNodes = complete ? checkNodes.filter((node: unknown) => {
+    const item = record(node);
+    return item?.__typename === "CheckRun" && isQueueCheck(item.name, record(record(item.checkSuite)?.app)?.databaseId);
+  }) : [];
+  const valid = addContexts(queueNodes, runs, []);
+  return complete && valid ? queueStateOf(pull, runs, unknownTitle).step : undefined;
 }
 
 /** The snapshot and GitHub's own time for it, or the failure reason when the fields disagree or the revision is missing. */
