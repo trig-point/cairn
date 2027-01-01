@@ -531,8 +531,8 @@ export class SpawnRelay {
     const remainingMs = deadline === undefined ? undefined : () => deadline - performance.now();
     if (remainingMs !== undefined && remainingMs() <= 0) return startOnlyFailure("admission", "canary-timeout");
     const availability = checkAgentModelAvailability(frame.kind, this.#options.launchModelsFor?.(frame.nodeId));
-    if (availability !== "available") return { ...startOnlyFailure("validation", `check-model-${availability}`),
-      message: `${CHECK_AGENT_MODELS[frame.kind].model} ${availability === "unreported" ? "was not reported" : "is not available"}.` };
+    if (availability === "unavailable") return { ...startOnlyFailure("validation", "check-model-unavailable"),
+      message: `${CHECK_AGENT_MODELS[frame.kind].model} is not available.` };
     const root = resolve(canarySpawnRoot);
     const folder = frame.workingDirectory;
     if (frame.name !== LANE_CANARY_NAME) return startOnlyFailure("workspace", "invalid-canary-name");

@@ -48,7 +48,7 @@ export function gatewayLane(client: Pick<PlaneClient, "send" | "wait" | "signal"
     async request() {
       const status = client.messages.findLast(message => message.type === "agent.feed.status" && message.nodeId === nodeId);
       const availability = checkAgentModelAvailability(kind, status?.type === "agent.feed.status" ? status.launchModels : undefined);
-      if (availability !== "available") throw new Error(`check-model-${availability}: ${CHECK_AGENT_MODELS[kind].model} ${availability === "unreported" ? "was not reported" : "is not available"}.`);
+      if (availability === "unavailable") throw new Error(`check-model-unavailable: ${CHECK_AGENT_MODELS[kind].model} is not available.`);
       client.send({ type: "agent.spawn", requestId, nodeId, name: gatewayLaneName(marker), kind, workingDirectory, parentAgentId: null, ...CHECK_AGENT_MODELS[kind] });
       spawnSent = true;
       const spawned = await client.wait(answer(requestId), "Gateway member lane did not start");

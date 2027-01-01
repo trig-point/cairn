@@ -66,13 +66,19 @@ void test("setup checks pin each cheap model and effort", SOCKET_TEST, async con
   }
 });
 
-void test("setup checks refuse an unoffered or unreported cheap model", SOCKET_TEST, async context => {
+void test("setup checks start when models are unreported and refuse unavailable models", SOCKET_TEST, async context => {
   for (const launchModels of [{ codex: ["gpt-6.1-terra"] }, undefined]) {
     await context.test(launchModels === undefined ? "unreported" : "unavailable", async () => withPlane({ statuses: [{ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-available",
       ...(launchModels === undefined ? {} : { launchModels }) }] }, async ({ plane, runtime }) => {
       const result = await checkPlaneAgent(INPUT, {}, runtime);
-      assert.equal(result.code, launchModels === undefined ? "check-model-unreported" : "check-model-unavailable");
-      assert.equal(plane.received.some(message => message.type === "agent.spawn"), false);
+      const spawn = plane.received.find(message => message.type === "agent.spawn");
+      if (launchModels === undefined) {
+        assert.equal(result.ok, true, result.reason);
+        assert.deepEqual([spawn?.model, spawn?.effort], ["gpt-6-luna", "low"]);
+      } else {
+        assert.equal(result.code, "check-model-unavailable");
+        assert.equal(spawn, undefined);
+      }
     }));
   }
 });

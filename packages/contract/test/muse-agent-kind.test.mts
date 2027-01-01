@@ -26,6 +26,11 @@ void test("the Gemini check accepts the machine's suffixed Flash offer", () => {
   assert.equal(checkAgentModelAvailability("gemini", { gemini: ["gemini-3.8-flash-low"] }), "available");
 });
 
+void test("an absent check model report stays unknown", () => {
+  assert.equal(checkAgentModelAvailability("codex", undefined), "unknown");
+  assert.equal(checkAgentModelAvailability("codex", { claude: ["claude-haiku-5-5"] }), "unknown");
+});
+
 void test("Gemini reports require the current kind protocol and capability", () => {
   const agentCliPresence = { claude: "present", gemini: "present" } as const;
   const protocolVersion = CONNECTOR_PROTOCOL_VERSION;

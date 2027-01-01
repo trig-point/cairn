@@ -77,8 +77,8 @@ export async function startSetupPlaneAgent(plane: PlaneConnection,
   }
   if (status.status !== "feed-available") throw new Error(`machine ${input.machine} is offline (${status.unavailable ?? status.reason ?? "feed unavailable"})`);
   const availability = checkAgentModelAvailability(input.kind, status.launchModels);
-  if (availability !== "available") throw new SetupCheckFailure("outside", `check-model-${availability}`,
-    `${CHECK_AGENT_MODELS[input.kind].model} ${availability === "unreported" ? "was not reported" : "is not available"} on ${input.machine}.`);
+  if (availability === "unavailable") throw new SetupCheckFailure("outside", "check-model-unavailable",
+    `${CHECK_AGENT_MODELS[input.kind].model} is not available on ${input.machine}.`);
   const spawnId = `lane-start-spawn-${input.name}`;
   plane.send({ type: "agent.spawn", requestId: spawnId, nodeId: input.machine, name: input.name,
     kind: input.kind, workingDirectory: input.workingDirectory, parentAgentId: null, setupCheck: true, ...CHECK_AGENT_MODELS[input.kind] });

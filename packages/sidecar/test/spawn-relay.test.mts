@@ -1718,10 +1718,10 @@ void test("the host canary pins its cheap model and refuses unavailable models",
         return Promise.resolve({ relay: 1, outcome: "start-only", ok: true, closed: true, stage: "complete", dispatch: "not dispatched" });
       } } });
     const result = await relay.relay("target", start, context.signal);
-    if (models?.includes("gpt-6-luna")) assert.deepEqual([sent?.model, sent?.effort], ["gpt-6-luna", "low"]);
+    if (models === undefined || models.includes("gpt-6-luna")) assert.deepEqual([sent?.model, sent?.effort], ["gpt-6-luna", "low"]);
     else {
       assert.equal(sent, undefined);
-      assert.partialDeepStrictEqual(result, { code: models === undefined ? "check-model-unreported" : "check-model-unavailable", closed: true });
+      assert.partialDeepStrictEqual(result, { code: "check-model-unavailable", closed: true });
     }
     });
   }
