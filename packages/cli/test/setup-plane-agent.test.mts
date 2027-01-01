@@ -88,6 +88,14 @@ void test("Gemini's immediate brief reply completes with one marker and leaves t
   assert.deepEqual(plane.received.filter(message => message.type === "transcript.read").map(message => message.vendor), ["gemini", "gemini"]);
 }));
 
+void test("Gemini accepts whitespace around its initial READY answer", SOCKET_TEST, async () => {
+  await withPlane({ briefTranscript: { items: [reply({ text: "  READY\n" })] } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(markers(plane).length, 1);
+  });
+});
+
 void test("Gemini releases its brief lease under the transferred session and epoch", SOCKET_TEST, async () => {
   await withPlane({}, async ({ plane, runtime }) => {
     const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);

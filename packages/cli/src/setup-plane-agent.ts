@@ -244,7 +244,8 @@ function recordReplyPage(page: ServerMessage, target: Target, marker: string, ev
     evidence.push(page);
     throw new Error(`Cannot read this agent's reply: reply read answered ${page.type}.`);
   }
-  const matches = page.items.filter((item) => item.kind === "agent" && !item.abandoned && !item.clip.clipped && item.text === marker);
+  const matches = page.items.filter((item) => item.kind === "agent" && !item.abandoned && !item.clip.clipped
+    && (item.text === marker || (marker === "READY" && item.text.trim() === marker)));
   if (matches.length > 0) evidence.push(page);
   if (matches.length > 1) throw new Error("Multiple assistant replies matched the marker.");
   return matches.length === 1;
