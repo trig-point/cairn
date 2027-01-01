@@ -84,11 +84,11 @@ export class AgentPage {
     return this.page.locator(".xterm-rows").innerText();
   }
 
-  async answerQuestion(answer: string, ceiling?: number): Promise<void> {
+  async answerQuestion(answer: string, options: { timeout?: number } = {}): Promise<void> {
     const question = this.page.getByRole("region", { name: "Question", exact: true });
-    await question.getByRole("textbox", { name: "Answer question", exact: true }).fill(answer, { timeout: ceiling });
-    await question.getByRole("button", { name: "Answer", exact: true }).click({ timeout: ceiling });
-    await question.waitFor({ state: "detached", timeout: ceiling });
+    await question.getByRole("textbox", { name: "Answer question", exact: true }).fill(answer, options);
+    await question.getByRole("button", { name: "Answer", exact: true }).click(options);
+    await question.waitFor({ ...options, state: "detached" });
   }
 
   async askWork(wanted: { ask: string; done: string; failed: string }, prompt: string, timer: AnswerTimer = answerTimer): Promise<string> {
@@ -103,7 +103,7 @@ export class AgentPage {
         cancel = timer(() => reject(new Error(`Agent waits for an answer on the page during ${wanted.ask}`)), ANSWER_CEILING_MS);
       });
       try {
-        await Promise.race([this.answerQuestion("Yes", 0), limit]);
+        await Promise.race([this.answerQuestion("Yes", { timeout: 0 }), limit]);
       } finally {
         cancel();
       }
