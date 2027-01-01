@@ -92,11 +92,7 @@ type ReportRecord = {
   expiresAt: number;
 };
 
-type Wait =
-  | { kind: "ready" }
-  | { kind: "inbox-retry"; cancel: () => void }
-  | { kind: "occupied-line"; cancel: () => void; refusal: ErrorMessage }
-  | { kind: "input-confirmation"; cancel: () => void; refusal: ErrorMessage; check: () => void };
+type Wait = { kind: "ready" } | { kind: "inbox-retry"; cancel: () => void } | { kind: "occupied-line"; cancel: () => void; refusal: ErrorMessage };
 function clearWait(attempt: ReportAttempt): void {
   if (attempt.wait.kind !== "ready") attempt.wait.cancel();
   attempt.wait = { kind: "ready" };
@@ -128,7 +124,7 @@ type ReportAttempt = {
 
 type Options = Readonly<{
   authority: Pick<MachineAuthorityRegistry, "controlReadiness" | "holderOf" | "onFenceAcknowledged" | "onControlAdmitted">;
-  feed: Pick<FeedConsumer, "getRoster" | "locateSession" | "locateOccurrence" | "occurrenceAfterReconnect" | "inputUnconfirmedForAgent" | "rosterGenerationFor" | "onRosterComplete" | "subscribe">;
+  feed: Pick<FeedConsumer, "getRoster" | "locateSession" | "locateOccurrence" | "occurrenceAfterReconnect" | "rosterGenerationFor" | "onRosterComplete" | "subscribe">;
   leases: Pick<LeaseRegistry, "claim" | "release" | "onLeaseEvent">;
   input: Pick<SessionInputHandler, "handleClientMessage" | "occupiedLine">;
   diagnostics: RouterDiagnostics;
@@ -199,7 +195,7 @@ export class ReportPrompts {
     this.unsubscribe = [options.leases.onLeaseEvent(() => this.wake()), options.feed.onRosterComplete(nodeId => {
       this.followQueuedReports(nodeId);
       this.wake();
-    }), options.feed.subscribe(() => this.wake(), { screenOnly: true }),
+    }), options.feed.subscribe(() => this.wake()),
       options.authority.onFenceAcknowledged(() => this.wake()), options.authority.onControlAdmitted(() => this.wake())];
   }
 
@@ -421,18 +417,11 @@ export class ReportPrompts {
         const active = attempts.find(({ epoch }) => epoch !== undefined);
         const firstReport = attempts.find(({ context }) => context.laneNodeId !== NOTICE_SENDER);
         for (const attempt of active ? [active] : attempts) {
-          if (attempt.wait.kind === "input-confirmation" && this.inputConfirmed(attempt.message)) attempt.wait.check();
           if (attempt.wait.kind === "ready" && (attempt === active || attempt === firstReport || attempt.context.laneNodeId === NOTICE_SENDER)) this.advance(key, attempt);
           if (attempt.epoch !== undefined || (attempt.awaitingInputConfirmation && !attempt.finished)) break;
         }
       }
     });
-  }
-
-  private inputConfirmed(message: SessionPromptMessage): boolean {
-    const occurrenceId = this.occurrenceFor(message);
-    const target = occurrenceId === undefined ? undefined : this.options.feed.locateOccurrence(message.nodeId, occurrenceId);
-    return target !== undefined && !this.options.feed.inputUnconfirmedForAgent(message.nodeId, target.agentId);
   }
 
   private followQueuedReports(nodeId: string): void {
@@ -611,19 +600,15 @@ export class ReportPrompts {
       this.logAttempt(`report held: ${response.message}`, attempt);
       this.tellQueued(attempt);
     }
-    if (retry === "line") this.defer(attempt, response, attempt.awaitingInputConfirmation === true);
+    if (retry === "line") this.defer(attempt, response);
     const { nodeId, sessionId } = attempt.message;
     if (epoch !== undefined) this.options.leases.release({ nodeId, sessionId }, record.id, epoch, record.id);
     this.wake();
     return true;
   }
 
-  private defer(attempt: ReportAttempt, refusal?: ErrorMessage, checkWhenConfirmed = false): void {
-    let checking = false;
-    const check = () => {
-      if (checking || attempt.finished) return;
-      checking = true;
-      cancel();
+  private defer(attempt: ReportAttempt, refusal?: ErrorMessage): void {
+    const cancel = this.timer(() => {
       const { message, wait } = attempt, occurrenceId = this.occurrenceFor(message);
       const owner = attempt.delivery !== "direct" && this.options.inbox?.().destination({ ...message, occurrenceId });
       const ready = () => { clearWait(attempt); this.wake(); };
@@ -632,10 +617,8 @@ export class ReportPrompts {
       void this.options.input.occupiedLine(message).then(reason => checked(reason !== undefined), (error: unknown) => {
         this.options.diagnostics(error); checked(true);
       });
-    };
-    const cancel = this.timer(check, OCCUPIED_LINE_RETRY_MS);
-    attempt.wait = refusal === undefined ? { kind: "inbox-retry", cancel }
-      : checkWhenConfirmed ? { kind: "input-confirmation", cancel, refusal, check } : { kind: "occupied-line", cancel, refusal };
+    }, OCCUPIED_LINE_RETRY_MS);
+    attempt.wait = refusal ? { kind: "occupied-line", cancel, refusal } : { kind: "inbox-retry", cancel };
     const { epoch, message, record } = attempt; attempt.epoch = undefined;
     if (epoch !== undefined) this.options.leases.release(message, record.id, epoch, record.id);
     this.wake();
@@ -652,9 +635,7 @@ export class ReportPrompts {
 
   private expireAttempt(key: string, attempt: ReportAttempt): void {
     const ready = this.options.authority.controlReadiness(attempt.message.nodeId).acknowledgedFence !== undefined;
-    const wait = attempt.wait;
-    this.complete(key, attempt, ready && (wait.kind === "occupied-line" || wait.kind === "input-confirmation") ? wait.refusal
-      : refusal(attempt.message.requestId, ready ? "no-lease" : "machine-not-connected", "Report wait expired"));
+    this.complete(key, attempt, ready && attempt.wait.kind === "occupied-line" ? attempt.wait.refusal : refusal(attempt.message.requestId, ready ? "no-lease" : "machine-not-connected", "Report wait expired"));
   }
 
   private complete(key: string, attempt: ReportAttempt, response: ServerMessage): void {
