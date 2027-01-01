@@ -2184,7 +2184,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Sends the sealed pack after the source hold",
+      "label": "Sends the approved image and later the sealed pack",
       "pointers": [
         {
           "path": "packages/cli/src/gateway-move-stream.ts",
@@ -2197,7 +2197,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Verifies the sealed pack before feeding CLI stdin",
+      "label": "Verifies the move item before feeding CLI stdin",
       "pointers": [
         {
           "path": "packages/connector/src/gateway-prepare-child.ts",

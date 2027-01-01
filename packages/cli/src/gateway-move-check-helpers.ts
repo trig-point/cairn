@@ -13,7 +13,8 @@ import { createConfiguredGatewayDockerAdapter } from "./gateway-docker-endpoint.
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 
-type CheckRecord = { engine: string; helper?: { name: string; owner: string }; image?: typeof CLIPROXY_CURL_IMAGE };
+type ImageTrial = { imageId: string; wasPresent: boolean; loaded?: string[] };
+type CheckRecord = { trial?: ImageTrial; engine: string; helper?: { name: string; owner: string }; image?: typeof CLIPROXY_CURL_IMAGE };
 export const GATEWAY_CHECK_HELPERS = "gateway-check-helpers";
 const writes = () => process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
 
@@ -28,18 +29,23 @@ async function readSaved(path: string): Promise<CheckRecord | undefined> {
   try {
     const saved = JSON.parse(text) as CheckRecord;
     if (links !== 1 || saved === null || typeof saved !== "object" || Array.isArray(saved) ||
-      Object.keys(saved).some(key => key !== "engine" && key !== "helper" && key !== "image") ||
+      Object.keys(saved).some(key => key !== "engine" && key !== "helper" && key !== "image" && key !== "trial") ||
       typeof saved.engine !== "string" || saved.engine.length === 0 ||
       (saved.image !== undefined && saved.image !== await helperImage()) ||
+      (saved.trial !== undefined && (saved.trial === null || typeof saved.trial !== "object" || saved.helper === undefined ||
+        Object.keys(saved.trial).some(key => key !== "imageId" && key !== "wasPresent" && key !== "loaded") ||
+        (saved.trial.loaded !== undefined && (!Array.isArray(saved.trial.loaded) || saved.trial.loaded.some(reference =>
+          typeof reference !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.:/@-]*$/u.test(reference)))) ||
+        typeof saved.trial.imageId !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(saved.trial.imageId) || typeof saved.trial.wasPresent !== "boolean")) ||
       (saved.helper !== undefined && (typeof saved.helper.name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(saved.helper.name) ||
         typeof saved.helper.owner !== "string" || !/^[a-f0-9]{64}$/u.test(saved.helper.owner)))) throw new Error("Invalid check helper record.");
     return saved;
   } catch (error) { throw new UnreadableHostFile(path, new Error("Invalid check helper record.", { cause: error })); }
 }
 
-async function removeHelper(adapter: ModelGatewayDockerAdapter, helper: NonNullable<CheckRecord["helper"]>): Promise<void> {
+async function removeHelper(adapter: ModelGatewayDockerAdapter, helper: NonNullable<CheckRecord["helper"]>, trial = false): Promise<void> {
   const refusals: GatewayMoveRefusal[] = [];
-  await removeOwnedContainer(adapter, helper.name, helper.owner, refusals, true);
+  await removeOwnedContainer(adapter, helper.name, helper.owner, refusals, true, trial);
   if (refusals.length > 0) throw new Error(refusals.map(({ message }) => message).join(" "));
   if ((await gatewayMoveOwnership(adapter, "container", helper.name, helper.owner)).kind !== "missing") {
     throw new Error(`Could not confirm removal of container ${helper.name}.`);
@@ -54,15 +60,18 @@ async function engineName(adapter: ModelGatewayDockerAdapter): Promise<string> {
   return result.stdout.trim();
 }
 
-async function removeSaved(path: string, adapter: ModelGatewayDockerAdapter, saved: CheckRecord): Promise<void> {
-  const name = [saved.helper?.name, saved.image].filter(Boolean).join(", ") || path;
+async function removeSaved(path: string, adapter: ModelGatewayDockerAdapter, saved: CheckRecord, keepTrialImage = false): Promise<void> {
+  const name = [saved.helper?.name, saved.image, saved.trial?.imageId].filter(Boolean).join(", ") || path;
   if (await engineName(adapter).catch((error: unknown) => { throw new Error(`Could not check ${name} in Docker: ${message(error)}`, { cause: error }); }) !== saved.engine) {
     throw new Error(`Could not check ${name}: the Docker engine changed. Switch back to the recorded Docker engine.`);
   }
-  if (saved.helper !== undefined) await removeHelper(adapter, saved.helper).catch((error: unknown) => {
+  if (saved.helper !== undefined) await removeHelper(adapter, saved.helper, saved.trial !== undefined).catch((error: unknown) => {
     if (!(error instanceof Error) || saved.image === undefined) throw error;
     throw new Error(`${error.message} Image ${saved.image} is still recorded.`, { cause: error });
   });
+  if (saved.trial !== undefined && saved.helper !== undefined) {
+    await removeTrial(adapter, saved.helper, saved.trial, keepTrialImage);
+  }
   if (saved.image !== undefined) {
     const refusals: GatewayMoveRefusal[] = [];
     await removeThrowaway(adapter, ["image", "rm", saved.image], `image ${saved.image}`, refusals);
@@ -75,6 +84,20 @@ async function removeSaved(path: string, adapter: ModelGatewayDockerAdapter, sav
   }
   await removeHostFile(path);
   await confirmConfigFileSurvives(path, writes());
+}
+
+async function removeTrial(adapter: ModelGatewayDockerAdapter, { name, owner }: NonNullable<CheckRecord["helper"]>,
+  trial: ImageTrial, keepImage: boolean): Promise<void> {
+  const refusals: GatewayMoveRefusal[] = [];
+  const volume = await gatewayMoveOwnership(adapter, "volume", name, owner);
+  if (volume.kind === "unread") throw new Error(`Could not read trial volume ${name}.`);
+  if (volume.kind === "ours") await removeThrowaway(adapter, ["volume", "rm", name], `volume ${name}`, refusals);
+  if (refusals.length === 0 && !keepImage) {
+    for (const reference of trial.loaded ?? (trial.wasPresent ? [] : [trial.imageId])) {
+      await removeThrowaway(adapter, ["image", "rm", reference], `image ${reference}`, refusals);
+    }
+  }
+  if (refusals.length > 0) throw withStays("Could not clear the image trial.", refusals);
 }
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -93,10 +116,10 @@ export async function removeGatewayCheckHelpers(environment: NodeJS.ProcessEnv, 
     throw new Error(`${message(error)} ${recovery}`, { cause: error });
   }
 }
-export type CheckHelpers = HelperJournal & Readonly<{ savePull(): Promise<void>; removeContainer(): Promise<boolean> }>;
+export type CheckHelpers = HelperJournal & Readonly<{ saveTrial(name: string, trial: ImageTrial): Promise<void>; keepTrialImage(): void; savePull(): Promise<void>; removeContainer(): Promise<boolean> }>;
 
 export async function withGatewayCheckHelpers<Result>(environment: NodeJS.ProcessEnv, adapter: ModelGatewayDockerAdapter,
-  refusals: GatewayMoveRefusal[], work: (helpers: CheckHelpers) => Promise<Result>): Promise<Result> {
+  refusals: GatewayMoveRefusal[], work: (helpers: CheckHelpers) => Promise<Result>, cleanupImageId?: string): Promise<Result> {
   const lock = resolveInstallLockPath(withSystemHome(environment));
   const held = await tryTakeRunLock(lock, "checking gateway move");
   if (held.kind === "busy") throw new GatewayCheckBusy(`${held.holder?.command ?? "Another command"} is running.`);
@@ -105,9 +128,12 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
     await protectInstallLock(lock);
     const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, environment);
     const previous = await readSaved(path);
-    if (previous !== undefined) await removeSaved(path, adapter, previous).catch((error: unknown) => {
-      throw withStays(message(error), [], error);
-    });
+    if (previous !== undefined && (cleanupImageId === undefined || previous.trial !== undefined)) {
+      if (cleanupImageId !== undefined && previous.trial?.imageId !== cleanupImageId) {
+        throw Object.assign(new Error("The saved image trial does not match the requested cleanup."), { code: "GATEWAY_TRIAL_MISMATCH" });
+      }
+      await removeSaved(path, adapter, previous).catch((error: unknown) => { throw withStays(message(error), [], error); });
+    }
     let saved: CheckRecord | undefined;
     const sourceId = randomBytes(32).toString("hex");
     const save = async (change: Omit<CheckRecord, "engine">) => {
@@ -115,7 +141,7 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
       await writeConfigFileAtomically(path, JSON.stringify(record), { replaceExisting: true, flushFolder: true }, writes());
       saved = record;
     };
-    let cleanupFailed = false;
+    let cleanupFailed = false, keepTrialImage = false;
     const removeContainer = async () => {
       if (saved?.helper === undefined) return true;
       try { await removeHelper(adapter, saved.helper); delete saved.helper; return true; }
@@ -134,6 +160,11 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
           if (!await removeContainer()) throw new Error("The previous gateway check helper could not be removed.");
           await save({ helper: { name, owner: sourceId } });
         },
+        saveTrial: (name, trial) => {
+          if (saved?.helper?.name === name && saved.trial?.imageId === trial.imageId && trial.loaded !== undefined) saved.trial = trial;
+          return save({ helper: { name, owner: sourceId }, trial });
+        },
+        keepTrialImage: () => { keepTrialImage = true; },
         savePull: async () => save({ image: await helperImage() }),
       });
     } catch (error) {
@@ -147,7 +178,7 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
     return result;
 
     async function clean(): Promise<void> {
-      if (saved !== undefined && !cleanupFailed) await removeSaved(path, adapter, saved);
+      if (saved !== undefined && !cleanupFailed) await removeSaved(path, adapter, saved, keepTrialImage);
     }
   } finally { held.lock.release(); }
 }
