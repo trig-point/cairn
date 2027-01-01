@@ -3831,10 +3831,17 @@ export class ActionExecutor {
   }
 
   private async preparedPromptTarget(entry: PendingAction, payload: PromptInputActionPayload, agent: unknown,
-    geminiSettingChecked: boolean): Promise<PromptDeliveryTarget | undefined> {
+    preImageDelivery: Awaited<ReturnType<ActionExecutor["resolvePromptDeliveryTarget"]>> | undefined): Promise<PromptDeliveryTarget | undefined> {
     const hasImages = payload.attachments !== undefined;
+    if (this.platform === "win32" && preImageDelivery !== undefined
+      && (deliveryKindOfAgent(agent) === "codex" || deliveryKindOfAgent(preImageDelivery.initialAgent) === "codex")
+      && !sameDeliveryOccupant(preImageDelivery.initialAgent, agent)) {
+      throw new ActionRefusalError("not-found", "Agent session changed");
+    }
     if (payload.delivery !== undefined) {
-      return (await this.verifyDeliveryTargetForAgent(entry, payload.paneId, agent, payload.delivery, hasImages, geminiSettingChecked)).target;
+      return (await this.verifyDeliveryTargetForAgent(
+        entry, payload.paneId, agent, payload.delivery, hasImages, preImageDelivery?.geminiSettingChecked ?? false,
+      )).target;
     }
     return hasImages && payload.verifySubmission === true ? await this.pathImageDeliveryTarget(entry, payload, agent) : undefined;
   }
@@ -3887,13 +3894,8 @@ export class ActionExecutor {
       const agent = payload.expectedAgent !== undefined || hasImages || payload.delivery !== undefined
         ? await this.executePromptOccupant(entry, payload, hasImages)
         : undefined;
-      if (this.platform === "win32" && preImageDelivery !== undefined
-        && (deliveryKindOfAgent(agent) === "codex" || deliveryKindOfAgent(preImageDelivery.initialAgent) === "codex")
-        && !sameDeliveryOccupant(preImageDelivery.initialAgent, agent)) {
-        throw new ActionRefusalError("not-found", "Agent session changed");
-      }
       if (payload.delivery !== undefined || verifyImages) {
-        deliveryTarget = await this.preparedPromptTarget(entry, payload, agent, preImageDelivery?.geminiSettingChecked ?? false);
+        deliveryTarget = await this.preparedPromptTarget(entry, payload, agent, preImageDelivery);
       }
       const occupant = promptImageOccupant(payload, agent);
       const claudeImages = hasImages && classifyPaneAgent(agent) === "claude";
