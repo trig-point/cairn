@@ -108,7 +108,7 @@ A command can refuse for other reasons and will say why.
 | `cairn role-move status` | Shows an unfinished move of the host or gateway role, and what it needs. | anyone on this machine | machine with the move's record |
 | `cairn role-move go-back` | Reverses a role move before the host records it as started. | anyone on this machine | machine that runs the move |
 | `cairn role-move end-wait` | Uses the move reference from status to finish when the old machine is gone. | anyone on this machine | machine that runs the move |
-| `cairn role-move end` | Clears stopped moves and keeps damaged journals. Copy the id@recordAt reference from status for --recover-open or --new-lost. Use --new-lost only if the destination is lost for good. | anyone on this machine | machine with the move's record |
+| `cairn role-move end` | Clears stopped moves and keeps damaged journals. Copy the id@recordAt reference from status for --recover-open or --new-lost. Use --new-lost only if the destination is lost for good. Use --cleanup-gateways to settle an ended gateway move on this machine or --discard-gateway-role-plan to keep the current files and remove its saved plan. | anyone on this machine | machine with the move's record |
 | `cairn role-move start` | Reports that moving the host or gateways is unavailable. | anyone on this machine | any |
 | `cairn paths` | Prints this computer's Cairn folders, commands and services as JSON. | anyone on this machine | any |
 | `cairn bot-round-sweep` | Records review bot findings from pull requests merged since a given date into review history. | anyone on this machine | any |
