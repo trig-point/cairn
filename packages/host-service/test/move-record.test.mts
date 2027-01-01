@@ -453,6 +453,7 @@ void test("a host whose disk was put back to the middle of a move neither copies
 });
 
 const FORWARD = ["prepare", "host: open", "old: open", "new: open", "stop", "copy", "host: started", "new: started", "start-new", "host: done", "new: done", "old: done", "forget plan"];
+const GATEWAY_FORWARD = ["prepare", "host: open", "old: open", "new: open", "stop", "copy", "host: started", "new: started", "old: started", "start-new", "host: done", "new: done", "old: done", "forget plan"];
 const BACK = ["undo copy", "undo stop", "host: went-back", "old: went-back", "new: went-back", "start old again", "undo prepare"];
 const GATEWAY_BACK = ["undo copy", "undo stop", "new: went-back", "host: went-back", "old: went-back", "start old again", "undo prepare"];
 // In a move of the host the old machine is the host, so it stands only once in the list.
@@ -460,13 +461,14 @@ const places = (names: Machines, list: readonly string[]) => names === THREE ? l
 
 for (const [what, names, role] of [["the gateways", THREE, "gateways"], ["the host", OF_HOST, "host"]] as const) {
   void test(`a move of ${what} that stopped at any step starts no side while the old or the new machine has a newer entry, and names the machine`, async (context) => {
-    const rows = ([["forward", places(names, FORWARD)], ["back", role === "gateways" ? GATEWAY_BACK : places(names, BACK)]] as const).flatMap(([direction, list]) =>
+    const rows = ([["forward", role === "gateways" ? GATEWAY_FORWARD : places(names, FORWARD)], ["back", role === "gateways" ? GATEWAY_BACK : places(names, BACK)]] as const).flatMap(([direction, list]) =>
       list.flatMap((place) => (["old", "new"] as const).map((machine) => ({ direction, place, machine, isLast: place === list.at(-1) }))));
     // Side by side: each row has its own machines and mostly waits for the disk.
     await Promise.all(rows.map(async ({ direction, place, machine, isLast }) => {
       const home = await machines(context);
       const made = await move(home, names, { ...direction === "back" ? { failing: "copy" } : {}, ...role === "host" ? { role } : {} });
       await made.cutAt(place);
+      if (role === "gateways" && place === "old: started") assert.equal(made.log.includes("start-new"), false, place);
       await put(home(machine), [said("started", { role, number: 8, machine: "third", previousMachine: "new", at: "2027-01-16T18:30:00.000Z" })]);
       const length = made.log.length;
       // Only the plan is left at these two, so nothing is asked and nothing can start.
