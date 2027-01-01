@@ -937,6 +937,15 @@ void test("the facts of a project read each stored row once", (context) => {
   assert.equal(reads.size, 100);
 });
 
+void test("a skipped project does not extend outside ticket freshness in board facts", (context) => {
+  const run = host(context, {}, ["FAKE-19"]);
+  run.outside("FAKE-19", "unstarted");
+  run.now += 100 * MINUTE;
+  run.poll();
+  const facts = run.load({ staleAfterMs: (_connectionId, itemId) => (itemId === undefined ? 60 : 120) * MINUTE });
+  assert.ok(facts.inputs.every(({ ticket }) => !("value" in ticket)));
+});
+
 void test("an outside ticket with unread blockers or a pre-change member without descriptionWait reads as tickets-not-read, while a read outside ticket reports its blockers and description wait", (context) => {
   const run = host(context, { "CAI-1": "unstarted" }, ["CAI-1", "PER-8"]);
   run.links("CAI-1");

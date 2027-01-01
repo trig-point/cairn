@@ -53,6 +53,16 @@ function failure(result: Awaited<ReturnType<typeof checkPlaneAgent>>, stage: str
 function kills(plane: FakePlane): Extract<ClientMessage, { type: "agent.kill" }>[] { return plane.received.filter(message => message.type === "agent.kill"); }
 function releases(plane: FakePlane): ClientMessage[] { return plane.received.filter(message => message.type === "lease.release" && message.requestId.startsWith("check-release")); }
 function markers(plane: FakePlane): ClientMessage[] { return plane.received.filter(message => message.type === "session.prompt" && message.requestId === "setup-check-prompt"); }
+function observeClaimRefusal(refused: PromiseWithResolvers<void>): OpenPlaneConnection {
+  return async (endpoint, signal) => {
+    const connection = await openPlaneConnection(endpoint, signal);
+    return { ...connection, waitFor: (match, waitSignal, fromIndex) => connection.waitFor(message => {
+      const result = match(message);
+      if ((message.type === "error" || message.type === "lease.rejected") && message.requestId?.startsWith("check-lease") === true) refused.resolve();
+      return result;
+    }, waitSignal, fromIndex) };
+  };
+}
 
 void test("a reply deadline keeps its original error as the cause", SOCKET_TEST, async () => {
   await withPlane({}, async ({ plane, runtime }) => {
@@ -183,6 +193,199 @@ void test("a reconnected agent that exits before its reply fails the check", SOC
     const result = await checkPlaneAgent(INPUT, {}, world.runtime);
     assert.equal(result.ok, false);
     assert.match(result.reason ?? "", /Agent exited before replying/u);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(plane.received.filter(message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")).length, 0);
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+void test("cleanup skips the lease when the check agent already exited", SOCKET_TEST, async () => {
+  await withPlane({ briefTranscript: "gone", killLease: "refused" }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    failure(result, "brief", "Agent exited before replying");
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(plane.received.filter(message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")).length, 0);
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+void test("cleanup requests a lease after the agent is replaced", SOCKET_TEST, async () => {
+  let plane!: FakePlane;
+  await withPlane({ initialBriefError: true, onRequest: message => {
+    if (message.type === "session.prompt" && message.requestId === "lane-start-brief") {
+      plane.broadcast({ ...GONE, reason: "snapshot-absent", replacedBy: { occurrenceId: "replacement", sessionId: "replacement-session" } });
+    }
+  }, requestReplies: message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+    ? [{ type: "error", requestId: message.requestId, code: "already-owned", message: "Lease held" }] : undefined },
+  async world => {
+    plane = world.plane;
+    const result = await checkPlaneAgent(INPUT, {}, world.runtime);
+    assert.equal(result.cleanup, "unconfirmed", result.cleanupReason);
+    assert.equal(plane.received.filter(message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")).length, 1);
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+void test("cleanup does not confirm a switched agent during a lease request", SOCKET_TEST, async () => {
+  await withPlane({ initialBriefError: true, requestReplies: message =>
+    message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+      ? [{ ...GONE, reason: "snapshot-absent", switched: true },
+        { type: "error", requestId: message.requestId, code: "already-owned", message: "Lease held" }] : undefined },
+  async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    assert.equal(result.cleanup, "unconfirmed", result.cleanupReason);
+    assert.equal(plane.received.filter(message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")).length, 1);
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+void test("cleanup does not confirm a sessionless agent missing from a snapshot", SOCKET_TEST, async () => {
+  await withPlane({ initialBriefError: true, requestReplies: message =>
+    message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+      ? [{ ...GONE, sessionId: null, reason: "snapshot-absent" },
+        { type: "error", requestId: message.requestId, code: "already-owned", message: "Lease held" }] : undefined },
+  async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+    assert.equal(result.target?.sessionId, null);
+    assert.equal(result.cleanup, "unconfirmed", result.cleanupReason);
+    assert.equal(plane.received.filter(message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")).length, 1);
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+void test("cleanup does not confirm a session agent missing from a snapshot", SOCKET_TEST, async () => {
+  await withPlane({ initialBriefError: true, requestReplies: message =>
+    message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+      ? [{ ...GONE, reason: "snapshot-absent" },
+        { type: "error", requestId: message.requestId, code: "already-owned", message: "Lease held" }] : undefined },
+  async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    assert.equal(result.target?.sessionId, GONE.sessionId);
+    assert.equal(result.cleanup, "unconfirmed", result.cleanupReason);
+    assert.equal(plane.received.filter(message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")).length, 1);
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+void test("cleanup confirms departure while waiting for a lease", SOCKET_TEST, async () => {
+  await withPlane({ initialBriefError: true, requestReplies: message =>
+    message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+      ? [GONE, { type: "error", requestId: message.requestId, code: "not-found", message: "Agent gone" }] : undefined },
+  async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+void test("cleanup confirms departure when the lease claim has no reply", SOCKET_TEST, async () => {
+  const interrupted = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const cleanup = new AbortController();
+  let claimWaiting = false;
+  let claimFinished = false;
+  let closedEarly = false;
+  const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+    const connection = await openPlaneConnection(endpoint, signal);
+    return { ...connection, send: message => {
+      connection.send(message);
+      if (message.type === "lease.claim" && message.requestId.startsWith("check-lease")) claimWaiting = true;
+    }, waitFor: (match, waitSignal, fromIndex) => {
+      const pending = connection.waitFor(match, waitSignal, fromIndex);
+      if (!claimWaiting) return pending;
+      claimWaiting = false;
+      return pending.catch(async (error: unknown) => {
+        interrupted.resolve();
+        await finish.promise;
+        claimFinished = true;
+        throw error;
+      });
+    }, close: mode => { closedEarly = !claimFinished; connection.close(mode); } };
+  };
+  await withPlane({ initialBriefError: true, requestReplies: message =>
+    message.type === "lease.claim" && message.requestId.startsWith("check-lease") ? [GONE] : undefined },
+  async ({ plane, runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, openPlane, cleanupSignal: () => cleanup.signal });
+    await interrupted.promise;
+    finish.resolve();
+    const result = await pending;
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(closedEarly, false);
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+void test("cleanup records an observed departure once", SOCKET_TEST, async () => {
+  await withPlane({ initialBriefError: true }, async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(result.evidence.filter(message => message.type === "agent.gone").length, 1);
+  });
+});
+
+void test("cleanup keeps the kill acknowledgement when departure arrives first", SOCKET_TEST, async () => {
+  await withPlane({ initialBriefError: true, requestReplies: message => message.type === "agent.kill"
+    ? [GONE, { type: "agent.kill.ack", requestId: message.requestId, nodeId: message.nodeId, agentId: message.agentId,
+      occurrenceId: message.occurrenceId, sessionId: message.sessionId, paneId: message.paneId, daemonResult: "accepted" }] : undefined },
+  async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(result.cleanupReason, undefined);
+    assert.equal(result.evidence.filter(message => message.type === "agent.kill.ack").length, 1);
+    assert.equal(result.evidence.filter(message => message.type === "agent.gone").length, 1);
+  });
+});
+
+void test("cleanup does not accept another agent's departure", SOCKET_TEST, async () => {
+  for (const field of ["nodeId", "agentId", "occurrenceId", "paneId"] as const) {
+    await withPlane({ initialBriefError: true, requestReplies: message =>
+      message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+        ? [{ ...GONE, [field]: `another-${field}` }, { type: "error", requestId: message.requestId, code: "already-owned", message: "Lease held" }] : undefined },
+    async ({ plane, runtime }) => {
+      const result = await checkPlaneAgent(INPUT, {}, runtime);
+      assert.equal(result.cleanup, "unconfirmed", field);
+      assert.equal(kills(plane).length, 0);
+    });
+  }
+});
+
+void test("cleanup stays unconfirmed without a departure report", SOCKET_TEST, async () => {
+  await withPlane({ initialBriefError: true, requestReplies: message =>
+    message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+      ? [{ type: "error", requestId: message.requestId, code: "already-owned", message: "Lease held" }] : undefined }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    assert.equal(result.cleanup, "unconfirmed");
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+void test("cleanup returns after a missing target lease refusal", SOCKET_TEST, async () => {
+  const refused = Promise.withResolvers<void>();
+  const observed = Promise.withResolvers<void>();
+  const deadline = new AbortController();
+  const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+    const connection = await observeClaimRefusal(refused)(endpoint, signal);
+    return { ...connection, waitFor: (match, waitSignal, fromIndex) => connection.waitFor(message => {
+      const result = match(message);
+      if (message.type === "agent.state" && message.agentId === "another-agent") observed.resolve();
+      return result;
+    }, waitSignal, fromIndex) };
+  };
+  await withPlane({ initialBriefError: true, requestReplies: message =>
+    message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+      ? [{ type: "error", requestId: message.requestId, code: "not-found", message: "Agent unavailable" }] : undefined },
+  async ({ plane, runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, openPlane, cleanupSignal: () => deadline.signal });
+    await refused.promise;
+    plane.broadcast({ ...GONE, type: "agent.state", agentId: "another-agent", name: "another-agent",
+      parentAgentId: null, questionId: null, state: "waiting" });
+    const first = await Promise.race([pending.then(() => "finished"), observed.promise.then(() => "observed")]);
+    deadline.abort(new Error("cleanup deadline"));
+    const result = await pending;
+    assert.equal(first, "finished");
+    assert.equal(result.cleanup, "unconfirmed");
+    assert.match(result.cleanupReason ?? "", /not-found/u);
+    assert.equal(kills(plane).length, 0);
   });
 });
 
@@ -898,10 +1101,7 @@ for (const [name, briefTranscript, reason] of [
   ["departed", "gone", "Agent exited before replying"],
   ["cancelled", { items: [] }, "Brief cancelled"],
   ["changed session", { items: [reply({ text: "READY" })] }, "Initial brief session changed"],
-  ["blocked", { items: [reply({ text: "READY" })] }, "Agent cannot accept a marker after its brief (blocked)"],
-  ["question", { items: [reply({ text: "READY" })] }, "Agent cannot accept a marker after its brief (question)"],
 ] as const) void test(`${name} brief fails before any marker`, SOCKET_TEST, async () => withPlane({ briefTranscript,
-  ...(name === "blocked" || name === "question" ? { readingAfterBrief: name } : {}),
   ...(name === "changed session" ? { readingAfterBrief: "waiting", sessionAfterBrief: "other-session", kill: "refused" } : {}) }, async ({ plane, runtime }) => {
   const controller = new AbortController();
   const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: AbortSignal.any([runtime.signal!, controller.signal]),
@@ -912,6 +1112,46 @@ for (const [name, briefTranscript, reason] of [
   assert.equal(markers(plane).length, 0); assert.equal(result.reason?.includes("do not resend"), false);
   assert.equal(result.cleanup, name === "changed session" ? "unconfirmed" : "gone", result.cleanupReason);
 }));
+
+void test("a brief answer waits for a blocked or questioned agent to be ready", SOCKET_TEST, async () => {
+  for (const state of ["blocked", "question"] as const) for (const clears of [true, false]) {
+    const clock = new SteppedClock();
+    const observed = Promise.withResolvers<void>();
+    let pageRead = false;
+    let reads = 0;
+    let plane!: FakePlane;
+    const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+      const connection = await openPlaneConnection(endpoint, signal);
+      return { ...connection, waitFor: (match, waitSignal, fromIndex) => connection.waitFor(message => {
+        const result = match(message);
+        if (message.type === "transcript.page" && message.items.some(item => item.kind === "agent" && item.text === "READY") && result !== undefined) pageRead = true;
+        if (pageRead && message.type === "agent.state" && message.state === state) observed.resolve();
+        return result;
+      }, waitSignal, fromIndex) };
+    };
+    await withPlane({ onRequest: message => {
+      if (message.type === "transcript.read" && ++reads === 1) plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE),
+        parentAgentId: null, questionId: state === "question" ? "question-lane" : null, state });
+    }, requestReplies: message => message.type === "transcript.read" && reads === 1
+      ? [{ type: "transcript.page", requestId: message.requestId, nodeId: message.nodeId, sessionId: message.sessionId,
+        items: [reply({ text: "READY" })], cursor: "1", reachedEnd: true }] : undefined }, async world => {
+      plane = world.plane;
+      const pending = checkPlaneAgent({ ...INPUT, kind: "claude" }, {}, { ...world.runtime, openPlane, blockedClock: clock });
+      await Promise.race([observed.promise, pending.then(result => assert.fail(`Blocked state was not read: ${JSON.stringify(result)}`))]);
+      if (clears) plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null, questionId: null, state: "waiting" });
+      else {
+        clock.advance(INPUT_READING_WAIT_MILLISECONDS - 1);
+        assert.equal(clock.callbacks.size, 1);
+        clock.advance(1);
+      }
+      const result = await pending;
+      assert.equal(result.ok, clears, result.reason);
+      assert.equal(result.cleanup, "gone", result.cleanupReason);
+      if (!clears) assert.equal(result.reason, `${INPUT.machine} claude brief: the agent waits for an answer on its screen`);
+      assert.equal(markers(plane).length, clears ? 1 : 0);
+    });
+  }
+});
 
 void test("generated run names satisfy Herdr's constraint and differ across full UUID nonces", SOCKET_TEST, async () => {
   const names = new Set<string>();

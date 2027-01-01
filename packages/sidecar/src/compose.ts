@@ -2630,7 +2630,7 @@ async function composeStartedSidecar(
   trackedTeams.lacks = trackedWork.lacksTeam;
   void afterOpen(() => { seedRepositories(repositories, trackedWork.access?.store()); });
   const stopReviewStamps = startAfterOpen(() => startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
-    staleAfterMs: (connectionId) => trackedWork.access?.policyFor(connectionId).staleAfterMs ?? null,
+    staleAfterMs: (connectionId, itemId) => trackedWork.access?.policyFor(connectionId, itemId).staleAfterMs ?? null,
     onError: (error) => diagnostics(error) }));
   const lookupsStopping = new AbortController();
   const [readPullForStops, mergeCheck] = composeStopsPullReader(github, readReviewHistory, () => trackedWork.access?.store(), liftedStops, waitingPullRequests, lookupsStopping.signal, diagnostics, pullDesignDecision, verificationPackets, {

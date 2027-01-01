@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { defaultReviewModelSettings } from "@cairn/contract";
+import { resolveReviewRoster } from "@cairn/critic-harness";
+import { reviewersSetUp } from "../src/review-seat-login.ts";
 import { preProcessFile } from "typescript";
 
 void test("The shared seat module imports only connector, contract, harness and Node modules", () => {
@@ -12,4 +15,15 @@ void test("The shared seat module imports only connector, contract, harness and 
       || (fileName.startsWith("./") && new URL(fileName, source).href.startsWith(new URL("./", source).href)),
     `Disallowed seat module import: ${fileName}`);
   }
+});
+
+void test("a Gemini model on the generic gateway has neither a route nor a setup company", () => {
+  const roster = resolveReviewRoster(
+    [{ provider: "gateway", model: "gemini-helium", effort: "high", on: true }], defaultReviewModelSettings().conventions);
+  const [row] = roster;
+  assert.ok(row);
+  assert.match(row.seat.unavailableReason ?? "", /No review gateway route/u);
+  assert.equal(row.company, undefined);
+  assert.deepEqual(reviewersSetUp([row.seat], {}, undefined, { CAIRN_REVIEW_GATEWAY_BASE_URL: "http://localhost" }),
+    [{ seatId: row.seat.id, state: "not-set-up" }]);
 });
