@@ -12,6 +12,23 @@ export const OWNER_CEILING_MS = 10_000;
 const POLL_MS = 25;
 const MAX_LSOF_BYTES = 64 * 1024;
 
+export const LISTENER_FAILURE_REASONS = [
+  "owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
+  "ambiguous socket rows", "malformed socket row",
+  "socket holder unreadable", "account unavailable", "invalid owner deadline", "invalid connection",
+] as const;
+export type ListenerFailureReason = (typeof LISTENER_FAILURE_REASONS)[number] | "connection closed";
+const FIRST_LISTENER_REASON_EXIT = 200;
+
+export function listenerFailureExit(reason: ListenerFailureReason): number {
+  if (reason === "connection closed") return LISTENER_CLOSED_EXIT;
+  return FIRST_LISTENER_REASON_EXIT + LISTENER_FAILURE_REASONS.indexOf(reason);
+}
+
+export function listenerFailureReason(code: number | null): ListenerFailureReason | undefined {
+  return code === null ? undefined : LISTENER_FAILURE_REASONS[code - FIRST_LISTENER_REASON_EXIT];
+}
+
 export function parseOwnerCeilingMs(value: string | undefined): number | undefined {
   if (value === undefined || !/^[1-9]\d*$/u.test(value)) return undefined;
   const milliseconds = Number(value);
@@ -61,16 +78,18 @@ export interface AcceptedRow {
  * The /proc/net row for the accepted end of `connection`: null until the listener accepts it (inode 0,
  * with a uid of 0 or the listener's, depending on the kernel), undefined when the rows are ambiguous or malformed.
  */
-export function procAcceptedRow(table: string, connection: Connection): AcceptedRow | null | undefined {
+export function procAcceptedRow(table: string, connection: Connection, report?: (reason: ListenerFailureReason) => void): AcceptedRow | null | undefined {
   const locals = procAddresses(connection.host, connection.port);
   const remotes = procAddresses(connection.host, connection.localPort);
   const rows = table.split("\n").map(row => row.trim().split(/\s+/u))
     .filter(columns => locals.includes(columns[1] ?? "") && remotes.includes(columns[2] ?? "") && columns[3] === "01");
-  if (rows.length > 1) return undefined;
+  if (rows.length > 1) { report?.("ambiguous socket rows"); return undefined; }
   const [row] = rows;
   if (row === undefined || row[9] === "0") return null;
   const [uid, inode] = [row[7] ?? "", row[9] ?? ""];
-  return /^\d+$/u.test(uid) && /^\d+$/u.test(inode) && Number.isSafeInteger(Number(uid)) ? { uid: Number(uid), inode } : undefined;
+  if (/^\d+$/u.test(uid) && /^\d+$/u.test(inode) && Number.isSafeInteger(Number(uid))) return { uid: Number(uid), inode };
+  report?.("malformed socket row");
+  return undefined;
 }
 
 /**
@@ -78,7 +97,7 @@ export function procAcceptedRow(table: string, connection: Connection): Accepted
  * this account may read; undefined when a live holder's uid cannot be read. A holder reaped mid-scan
  * is not counted.
  */
-export function procHolders(inode: string, self: number, root = "/proc"): number[] | undefined {
+export function procHolders(inode: string, self: number, root = "/proc", report?: (reason: ListenerFailureReason) => void): number[] | undefined {
   const target = `socket:[${inode}]`;
   const link = (path: string) => { try { return readlinkSync(path); } catch { return ""; } };
   const holders: number[] = [];
@@ -94,10 +113,11 @@ export function procHolders(inode: string, self: number, root = "/proc"): number
       const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
       // A child forked from the listener, reaped between the fd scan and the status read.
       if (code === "ENOENT" || code === "ESRCH") continue;
+      report?.("socket holder unreadable");
       return undefined;
     }
     const uid = /^Uid:\s+\d+\s+(\d+)\s/mu.exec(status)?.[1];
-    if (uid === undefined) return undefined;
+    if (uid === undefined) { report?.("socket holder unreadable"); return undefined; }
     holders.push(Number(uid));
   }
   return holders;
@@ -139,11 +159,12 @@ function lsofOutput(connection: Connection, timeoutMs: number): Promise<string |
 }
 
 /** Uids holding the accepted end of `connection`, other than this process: empty while none is visible yet. */
-async function acceptedOwnersOnce(connection: Connection, account: number, remainingMs: number): Promise<number[] | undefined> {
+async function acceptedOwnersOnce(connection: Connection, account: number, remainingMs: number,
+  report: (reason: ListenerFailureReason) => void): Promise<number[] | undefined> {
   if (process.platform === "linux") {
-    const row = procAcceptedRow(procTables(connection), connection);
+    const row = procAcceptedRow(procTables(connection), connection, report);
     if (!row) return row === null ? [] : undefined;
-    return procOwners(row, account, () => procHolders(row.inode, process.pid));
+    return procOwners(row, account, () => procHolders(row.inode, process.pid, undefined, report));
   }
   if (process.platform !== "darwin") return undefined;
   const output = await lsofOutput(connection, remainingMs);
@@ -157,16 +178,28 @@ async function acceptedOwnersOnce(connection: Connection, account: number, remai
  */
 export async function confirmAcceptedOwner<Owner = number>(
   connection: Connection, account: Owner, stillOpen: () => boolean, ownerCeilingMs: number,
-  readOwners: (connection: Connection, account: Owner, remainingMs: number) => Promise<Owner[] | undefined> =
-    acceptedOwnersOnce as unknown as (connection: Connection, account: Owner, remainingMs: number) => Promise<Owner[] | undefined>, now = () => performance.now(), pause = () => delay(POLL_MS),
+  readOwners?: (connection: Connection, account: Owner, remainingMs: number) => Promise<Owner[] | undefined>,
+  now = () => performance.now(), pause = () => delay(POLL_MS), report?: (reason: ListenerFailureReason) => void,
 ): Promise<boolean> {
   const deadline = now() + ownerCeilingMs;
   for (;;) {
-    const owners = await readOwners(connection, account, Math.max(1, Math.ceil(deadline - now()))).catch(() => undefined);
+    let issue: { reason: ListenerFailureReason; cause?: unknown } = { reason: "owner reading unavailable" };
+    const read = readOwners ?? ((target: Connection, user: Owner, remaining: number) =>
+      acceptedOwnersOnce(target, user as number, remaining, reason => { issue = { reason }; }) as unknown as Promise<Owner[] | undefined>);
+    const owners = await Promise.resolve().then(() => read(connection, account, Math.max(1, Math.ceil(deadline - now())))).catch((cause: unknown) => {
+      issue = { reason: "owner reading failed", cause };
+      return undefined;
+    });
     // The ceiling bounds the whole check, so a reading that lands after it does not count.
-    if (owners === undefined || !stillOpen() || now() > deadline) return false;
-    if (owners.length > 0) return owners.every(owner => owner === account);
+    if (!stillOpen()) { report?.("connection closed"); return false; }
+    if (now() > deadline) { report?.("owner not visible before deadline"); return false; }
+    if (owners === undefined) { report?.(issue.reason); return false; }
+    if (owners.length > 0) {
+      const confirmed = owners.every(owner => owner === account);
+      if (!confirmed) report?.("wrong owner");
+      return confirmed;
+    }
     await pause();
-    if (now() >= deadline) return false;
+    if (now() >= deadline) { report?.("owner not visible before deadline"); return false; }
   }
 }
