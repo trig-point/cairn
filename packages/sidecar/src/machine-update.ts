@@ -36,8 +36,8 @@ export type MachineUpdateOptions = AskRunOptions & Readonly<{
   hostBuild: string | undefined;
   /** The agent kinds a machine has now, read at the click. */
   installedKinds: (nodeId: string) => readonly string[];
-  /** Current connector, roster, build and program inventory. */
-  machineStatus: (nodeId: string) => Pick<AgentFeedStatusMessage, "status" | "rosterComplete" | "build" | "agentCliPresence">;
+  /** Current connector, roster and build. */
+  machineStatus: (nodeId: string) => Pick<AgentFeedStatusMessage, "status" | "rosterComplete" | "build">;
 }>;
 
 type Click = Readonly<{ nodeId: string; runId: string; build: string; endedRunId?: string | undefined }>;
@@ -87,15 +87,13 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   const readyCheck = (run: UpdateRun): MachineUpdateRun["check"] => {
     const status = options.machineStatus(run.nodeId);
     if (status.status !== "feed-available" || status.rosterComplete !== true || status.build !== run.wantedBuild) return undefined;
-    const missing = run.expectKinds?.filter(kind => status.agentCliPresence?.[kind as keyof NonNullable<typeof status.agentCliPresence>] === "missing") ?? [];
-    const reason = missing.length === 0 ? undefined : `${missing.map(kind => kind[0]!.toUpperCase() + kind.slice(1)).join(", ")} ${missing.length === 1 ? "is" : "are"} missing`;
-    return { state: "passed", ...(reason === undefined ? {} : { reason }) };
+    return { state: "passed" };
   };
   const view = (run: UpdateRun): MachineUpdateRun => {
     const result: MachineUpdateRun = { ...runView(run), nodeId: run.nodeId, wantedBuild: run.wantedBuild,
       ...(run.reportedBuild === undefined ? {} : { reportedBuild: run.reportedBuild }) };
     if (!runEnded(run) || !canCheckReadiness(run)) return result;
-    if (run.check?.state === "passed") return { ...result, reportedBuild: run.wantedBuild, check: run.check };
+    if (run.check?.state === "passed") return { ...result, reportedBuild: run.wantedBuild, check: { state: "passed" } };
     const status = options.machineStatus(run.nodeId);
     if (status.status !== "feed-available") return { ...result, check: { state: "checking", reason: "Not connected" } };
     let wait = waits.get(run.nodeId);

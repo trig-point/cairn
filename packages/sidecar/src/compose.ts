@@ -2430,12 +2430,10 @@ async function composeStartedSidecar(
       return SUPPORTED_AGENT_KINDS.filter(kind => presence?.[kind] === "present");
     },
     machineStatus: nodeId => {
-      const presence = uplink?.agentCliPresenceFor(nodeId);
       const build = reportedBuilds.get(nodeId);
       return { status: uplink?.hasControlLeg(nodeId) === true ? "feed-available" : "feed-unavailable",
         rosterComplete: consumer.rosterGenerationFor(nodeId) !== undefined,
-        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }),
-        ...(presence === undefined ? {} : { agentCliPresence: presence }) };
+        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }) };
     } });
   const stopUpdateStatus = consumer.subscribe(({ nodeId, message }) => {
     if (message.type === "agent.feed.status") updates.statusChanged(nodeId);
