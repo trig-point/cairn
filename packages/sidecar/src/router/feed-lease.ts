@@ -470,6 +470,7 @@ export class FeedLeaseRouterController {
       "tracked-work.register": { kind: "unsupported" },
       "tracked-work.remove": { kind: "unsupported" },
       "tracked-work.orchestrator.set": { kind: "unsupported" },
+      "tracked-work.workflow.set": { kind: "unsupported" },
       "tracked-work.director.request": { kind: "unsupported" },
       "tracked-work.board-setting.request": { kind: "unsupported" },
       "tracked-work.workflow-setting.request": { kind: "unsupported" },

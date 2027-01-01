@@ -111,12 +111,13 @@ void test("a failed workflow read reports its problem while retaining the confir
 for (const failedRead of [false, true]) void test(`project statuses replace ${failedRead ? "a failed" : "a successful"} file read`, () => {
   const file = row({ role: "workflow", repository: null }, { version: 1, postMerge: { statuses: ["File"], onMerge: "Done" } });
   const teams = [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["File", "Own", "Done"] }] })];
-  const own = { ...item("one"), workflowOverride: { kind: "statuses" as const, postMerge: { statuses: ["Own"], onMerge: "Done" } } };
+  const ownStatuses = { kind: "statuses" as const, postMerge: { statuses: ["Own"], onMerge: "Done" } };
+  const own = { ...item("one"), workflowOverride: ownStatuses };
   const workflow = failedRead ? [{ ...file, latest: { ...file.latest, outcome: "failed" as const, failure: "workflow-invalid" } }] : [file];
-  assert.deepEqual(detail(page([{ item: own, evidence: { ...evidence([]), workflow, workflowTeams: teams } }])).workflow, { statuses: ["Own", "Done"], problems: [] });
+  assert.deepEqual(detail(page([{ item: own, evidence: { ...evidence([]), workflow, workflowTeams: teams } }])).workflow, { statuses: ["Own", "Done"], problems: [], source: ownStatuses });
   if (failedRead) {
     const unread = failed(row({ role: "workflow", repository: null }, "absent"), "no-access");
-    assert.deepEqual(detail(page([{ item: own, evidence: { ...evidence([]), workflow: [unread], workflowTeams: teams } }])).workflow, { statuses: ["Own", "Done"], problems: [] });
+    assert.deepEqual(detail(page([{ item: own, evidence: { ...evidence([]), workflow: [unread], workflowTeams: teams } }])).workflow, { statuses: ["Own", "Done"], problems: [], source: ownStatuses });
   }
 });
 
@@ -149,10 +150,13 @@ void test("project statuses name any status missing from all teams without a fil
 });
 
 void test("a chosen repository without a workflow names the repository", () => {
-  const own = { ...item("one"), workflowOverride: { kind: "repository" as const, repository: "example/chosen" } };
+  const chosen = { kind: "repository" as const, repository: "example/chosen" };
+  const own = { ...item("one"), workflowOverride: chosen };
   const absent = row({ role: "workflow", repository: "example/chosen" }, "absent");
   for (const read of [absent, failed(absent, "no-access"), failed(absent, "workflow-invalid")]) {
-    assert.ok(detail(page([{ item: own, evidence: { ...evidence([]), workflow: [read] } }])).workflow?.problems.some((problem) => problem.text.includes("example/chosen")));
+    const shown = detail(page([{ item: own, evidence: { ...evidence([]), workflow: [read] } }])).workflow;
+    assert.deepEqual(shown?.source, chosen);
+    assert.ok(shown?.problems.some((problem) => problem.text.includes("example/chosen")));
   }
 });
 

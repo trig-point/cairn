@@ -7,3 +7,4 @@ export { NextSteps } from "./NextSteps.tsx";
 export { ProjectView } from "./ProjectView.tsx";
 export { SourceIndicators } from "./SourceIndicators.tsx";
 export { TrackProjectForm } from "./TrackProjectForm.tsx";
+export { WorkflowSetting, workflowSourceText, type WorkflowSettingChoice } from "./WorkflowSetting.tsx";

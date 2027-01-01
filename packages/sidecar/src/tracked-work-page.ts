@@ -806,7 +806,7 @@ function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repo
       ? [{ kind: "access" as const, text: prefix + workflowFailureText(failure), owner }] : [{ kind: "read" as const, text: prefix + workflowFailureText(failure) }]),
     ...(declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? [{ kind: "read" as const, text: `${source}: team statuses not read` }] : []),
     ...missing.map((name) => ({ kind: "status" as const, text: `${source}: no status ${JSON.stringify(name)} in ${teams!.confirmed!.snapshot!.teams.length > 1 ? "any team" : "the team"}` }))];
-  return { statuses: declared, problems };
+  return { statuses: declared, problems, ...(item.workflowOverride == null ? {} : { source: item.workflowOverride }) };
 }
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */

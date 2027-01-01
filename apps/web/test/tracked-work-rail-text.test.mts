@@ -501,3 +501,13 @@ void test("the source footer updates each last-read time independently of covera
   }
   assert.doesNotMatch(render({ linear: snapshot(null), github: empty }), /last read/u);
 });
+
+void test("workflowSourceText names the source of post-merge statuses in short words", async () => {
+  const [{ workflowSourceText }] = await loadWebSsrModules(["/src/features/tracked-work/WorkflowSetting.tsx"]) as [{ workflowSourceText: typeof import("../src/features/tracked-work/WorkflowSetting.tsx").workflowSourceText }];
+  assert.equal(workflowSourceText(undefined), "None");
+  assert.equal(workflowSourceText({ statuses: [], problems: [] }), "None");
+  assert.equal(workflowSourceText({ statuses: ["Done"], problems: [] }), "Project repository");
+  assert.equal(workflowSourceText({ statuses: ["Done"], problems: [], source: { kind: "repository", repository: "example/other" } }), "example/other");
+  assert.equal(workflowSourceText({ statuses: [], problems: [], source: { kind: "repository", repository: "example/other" } }), "example/other (none)");
+  assert.equal(workflowSourceText({ statuses: ["Done"], problems: [], source: { kind: "statuses", postMerge: { onMerge: "Done" } } }), "Project list");
+});
