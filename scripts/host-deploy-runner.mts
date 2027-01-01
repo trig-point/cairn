@@ -81,10 +81,12 @@ const RESIDUAL_CHECK_MS = 30_000;
 const START_TASKS_MS = 120_000;
 const REVIEW_HISTORY_MS = 30_000;
 export const HERDR_RESUME_CHECK_MS = 30_000;
-const HERDR_DRIFT_CHECK_MS = HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS;
+export const HERDR_DRIFT_CHECK_MS = HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS;
 const PAGE_OFF_MS = 60_000;
 export const FORWARD_RUN_MS = STOP_TASKS_MS * 2 + HOST_STATE_MS + INSTALL_MS + START_TASKS_MS + TASK_EXPORT_MS * 2 + FACTS_READ_MS;
 export const CHECK_RUN_MS = REVIEW_HISTORY_MS + CANARY_CEILING_MS + HERDR_DRIFT_CHECK_MS;
+const herdrCheckLimit = (herdrTrack: boolean): number => herdrTrack ? HERDR_RESUME_CHECK_MS : HERDR_DRIFT_CHECK_MS;
+const checkRunLimit = (herdrTrack: boolean): number => REVIEW_HISTORY_MS + CANARY_CEILING_MS + herdrCheckLimit(herdrTrack);
 const ROLLBACK_PASS_MS = PAGE_OFF_MS + ROLLBACK_JUDGE_WAIT_MS + STOP_TASKS_MS * 2 + HOST_STATE_MS * 2 + START_TASKS_MS + HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2;
 export const ROLLBACK_RUN_MS = ROLLBACK_PASS_MS * 2;
 export const UPDATE_RUN_MS = RUN_DEADLINE_MS + FORWARD_RUN_MS + CHECK_RUN_MS + ROLLBACK_RUN_MS;
@@ -2283,7 +2285,7 @@ async function runCanaryAttempts(run: Run, checked: Checked, bin: string, releas
     run.step("canary", attempt);
     const args = [bin, "lane", "canary", "--kind", attempt.kind, "--json", "--request-id", attempt.requestId,
       "--timeout-ms", String(budget), "--deadline-at", String(deadline)];
-    const options = { cwd: releaseDir, env: cairnEnv(run.paths) };
+    const options = { cwd: releaseDir, env: cairnEnv(run.paths), acceptedExit: 1 };
     const dispatch = { kind: "dispatched", requestId: attempt.requestId } as const;
     saveCheck(run, dispatch);
     const savePane = (result: ChildResult) => {
@@ -3333,7 +3335,7 @@ async function recordSwitchIntent(run: Run, folder: string, clock: Clock, io: De
   await writeRunJournalAtomically(switchIntentPath(paths, digest), JSON.stringify({ digest }));
   run.checkStarts = () => {
     const firstServe = new Date(clock.now()).toISOString();
-    startUpdatePhase(run, clock, "check", CHECK_RUN_MS, journal, firstServe);
+    startUpdatePhase(run, clock, "check", checkRunLimit(go.track === "herdr"), journal, firstServe);
     run.receipt.servedAt = firstServe;
     run.check = { kind: "startup" };
   };
@@ -3378,7 +3380,7 @@ async function checkUpdatedHerdr(run: Run, checked: Checked, before: HerdrSnapsh
 function boundedHerdrRead(run: Run, checked: Checked): (() => Promise<HerdrSnapshot>) | undefined {
   const read = checked.readHerdr, started = run.left(CHECK_RUN_MS);
   if (read === undefined) return undefined;
-  return () => read((ceiling) => Math.min(run.left(ceiling), HERDR_RESUME_CHECK_MS - (started - run.left(CHECK_RUN_MS))));
+  return () => read((ceiling) => Math.min(run.left(ceiling), HERDR_DRIFT_CHECK_MS - (started - run.left(CHECK_RUN_MS))));
 }
 
 async function waitForRollbackAdmission(error: unknown, locked: boolean | undefined, journal: UpdateJournalHandle | undefined, step: Run["step"]): Promise<number | undefined> {
@@ -3596,13 +3598,14 @@ function readCheckProgress(value: unknown): CheckProgress | undefined {
   }
 }
 
-function checkReplayCeiling(check: CheckProgress, review: boolean): number {
+function checkReplayCeiling(check: CheckProgress, review: boolean, herdrTrack: boolean): number {
   const reviewTime = review ? REVIEW_HISTORY_MS : 0;
+  const herdrTime = herdrCheckLimit(herdrTrack);
   switch (check.kind) {
-    case "startup": case "review": return reviewTime + CANARY_CEILING_MS + HERDR_RESUME_CHECK_MS;
-    case "canary": return CANARY_CEILING_MS + HERDR_RESUME_CHECK_MS;
-    case "herdr": return HERDR_RESUME_CHECK_MS;
-    case "canary failed": return check.external ? HERDR_RESUME_CHECK_MS : 0;
+    case "startup": case "review": return reviewTime + CANARY_CEILING_MS + herdrTime;
+    case "canary": return CANARY_CEILING_MS + herdrTime;
+    case "herdr": return herdrTime;
+    case "canary failed": return check.external ? herdrTime : 0;
     case "complete": return 0;
     case "dispatched": return Infinity;
   }
@@ -3650,9 +3653,10 @@ const hasCheckProgress = (facts: Record<string, unknown>, used: unknown, state: 
   facts.checkStartedAt !== undefined || facts.check !== undefined || used !== 0 || FORWARD_CHECK_STEPS.some((name) => state(name) !== "waiting");
 
 function checkReplayFits(facts: Record<string, unknown>, check: CheckProgress | undefined, used: unknown): boolean {
+  const herdrTrack = savedHerdrTrack(facts.go), limit = checkRunLimit(herdrTrack);
   return check !== undefined && typeof facts.checkStartedAt === "string" && Number.isFinite(Date.parse(facts.checkStartedAt)) &&
-    typeof used === "number" && Number.isFinite(used) && used >= 0 && used < CHECK_RUN_MS &&
-    CHECK_RUN_MS - used >= checkReplayCeiling(check, facts.reviewDataHost === true);
+    typeof used === "number" && Number.isFinite(used) && used >= 0 && used < limit &&
+    limit - used >= checkReplayCeiling(check, facts.reviewDataHost === true, herdrTrack);
 }
 
 const canReplayForward = (word: UpdateDecision | undefined, failure: unknown, continuation: unknown) =>
@@ -3688,7 +3692,7 @@ async function resumeForward(run: Run, replay: UpdateReplay, clock: Clock, io: D
   run.recoverable = true;
   const checking = forward.step === "check";
   if (forward.check !== undefined) run.check = forward.check;
-  startUpdatePhase(run, clock, checking ? "check" : "forward", checking ? CHECK_RUN_MS : FORWARD_RUN_MS, journal);
+  startUpdatePhase(run, clock, checking ? "check" : "forward", checking ? checkRunLimit(run.go.track === "herdr") : FORWARD_RUN_MS, journal);
   const stopped = readJson(stoppedFile(paths, digest));
   if (stopped.digest !== digest || stopped.target !== run.go.target.sha || stopped.rollback !== run.go.rollback.sha ||
       typeof facts.managedHerdr !== "string" || typeof facts.herdrLauncher !== "string" || typeof facts.configPath !== "string" || typeof facts.reviewDataHost !== "boolean") {
@@ -3741,7 +3745,7 @@ async function verifyForwardReplay(run: Run, facts: Record<string, unknown>, for
     return;
   }
   await requireHeldTarget(run.go, configPath, boot.tasks, io, left);
-  if (left(CHECK_RUN_MS) <= 0 || left(CHECK_RUN_MS) < checkReplayCeiling(check, facts.reviewDataHost === true)) throw new Error("The interrupted check has too little time left");
+  if (left(CHECK_RUN_MS) <= 0 || left(CHECK_RUN_MS) < checkReplayCeiling(check, facts.reviewDataHost === true, run.go.track === "herdr")) throw new Error("The interrupted check has too little time left");
   run.receipt.servedAt = facts.checkStartedAt;
 }
 

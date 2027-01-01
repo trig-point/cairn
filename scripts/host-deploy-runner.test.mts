@@ -1970,7 +1970,7 @@ function interruptedCheck(context: Parameters<typeof scratch>[0], check: Record<
 }
 
 void test("a check resumes from the saved first serve and the first unfinished step", async (context) => {
-  for (const [kind, used] of [["startup", 1_000], ["review", 1_000], ["canary", runner.CHECK_RUN_MS - runner.CANARY_CEILING_MS - runner.HERDR_RESUME_CHECK_MS],
+  for (const [kind, used] of [["startup", 1_000], ["review", 1_000], ["canary", runner.CHECK_RUN_MS - runner.CANARY_CEILING_MS - runner.HERDR_DRIFT_CHECK_MS],
     ["herdr", 1_000], ["complete", 1_000]] as const) {
     const { paths, io, steps, facts, firstServe } = interruptedCheck(context, { kind, warning: null }, used);
     let canaries = 0;
@@ -1990,11 +1990,12 @@ void test("a check resumes from the saved first serve and the first unfinished s
 });
 
 void test("an expired check, changed boot or third repeat keeps the full rollback budget", async (context) => {
-  for (const scenario of ["expired", "short", "changed boot", "unreadable boot", "third repeat"]) {
+  for (const scenario of ["expired", "short", "changed boot", "unreadable boot", "third repeat", "restore already started"]) {
     const used = scenario === "expired" ? runner.CHECK_RUN_MS : scenario === "short"
-      ? runner.CHECK_RUN_MS - runner.CANARY_CEILING_MS - runner.HERDR_RESUME_CHECK_MS + 1 : 0;
-    const { paths, digest, io, steps, backup, facts, rollbackAdmissionBudget } = interruptedCheck(context, { kind: "canary" }, used, scenario === "third repeat" ? 2 : 0);
-    if (scenario === "expired") writeFileSync(join(backup, runner.RESTORE_PLAN_FILE), "{}");
+      ? runner.CHECK_RUN_MS - runner.CANARY_CEILING_MS - runner.HERDR_DRIFT_CHECK_MS + 1 : 0;
+    const { paths, digest, io, steps, backup, facts, rollbackAdmissionBudget } = interruptedCheck(context,
+      { kind: scenario === "expired" ? "complete" : "canary", warning: null }, used, scenario === "third repeat" ? 2 : 0);
+    if (scenario === "restore already started") writeFileSync(join(backup, runner.RESTORE_PLAN_FILE), "{}");
     const shell = io.powershell;
     io.powershell = (script, env, timeout) => {
       if (script.includes("update=")) assert.match(readFileSync(decisionFile(paths, digest), "utf8"), /"word":"go back"/u);
@@ -2012,6 +2013,45 @@ void test("an expired check, changed boot or third repeat keeps the full rollbac
     assert.equal(facts().forwardAttempts, scenario === "third repeat" ? 2 : Number(scenario.endsWith("boot")));
   }
 });
+
+void test("a healthy slow Herdr drift read fits the drift budget", async (context) => {
+  const { paths, io, steps, herdr } = interruptedCheck(context, { kind: "herdr" });
+  const shell = io.powershell, child = io.runChild;
+  let elapsed = 0, driftReads = 0;
+  io.elapsed = () => elapsed;
+  io.powershell = (script, env, timeout) => {
+    if (script.includes("CairnRunnerJobList") && driftReads++ === 0) elapsed += 20_000;
+    return shell(script, env, timeout);
+  };
+  io.runChild = (file, args, timeout, options) => {
+    if (file === herdr) {
+      if (timeout < 15_000) return Promise.resolve({ code: null, stdout: "", timedOut: true });
+      elapsed += 15_000;
+    }
+    return child(file, args, timeout, options);
+  };
+  assert.equal(await runner.scheduledUpdate(paths, false, io, steps), 0);
+  assert.equal(receiptOf(paths).outcome, "DONE");
+  assert.equal(elapsed, 35_000);
+});
+
+async function checkSavedCanaryFailure(context: Parameters<typeof scratch>[0], external: boolean): Promise<void> {
+  const reason = "Saved canary failure";
+  const { paths, digest, io, steps, facts } = interruptedCheck(context, { kind: "canary failed", external, reason });
+  writeFileSync(join(runner.runDir(paths, digest), "child.json"),
+    encode({ name: "Global\\cairn-update-" + "b".repeat(32), deadline: io.now(), failure: true, code: 1, timedOut: false }));
+  let launches = 0;
+  steps.canary = () => { launches += 1; return Promise.resolve(); };
+  assert.equal(await runner.scheduledUpdate(paths, false, io, steps), 1);
+  const result = receiptOf(paths);
+  assert.equal(result.outcome, external ? "EXTERNAL-OUTAGE" : "ROLLED-BACK");
+  assert.match(result.reason ?? "", /Saved canary failure/u);
+  assert.equal(launches, 0);
+  assert.equal(facts().forwardAttempts, 1);
+}
+
+void test("a saved external canary failure settles as an outage after checking Herdr", (context) => checkSavedCanaryFailure(context, true));
+void test("a saved internal canary failure rolls back after its child is gone", (context) => checkSavedCanaryFailure(context, false));
 
 void test("recovery repeats the review read and goes back if the review reply or Herdr is unreadable", async (context) => {
   for (const failed of ["none", "review", "herdr"]) {
@@ -2113,6 +2153,33 @@ void test("a break after confirmed canary cleanup repeats the Herdr check withou
   assert.equal(await runner.scheduledUpdate(paths, false, io, steps), 0);
   assert.equal(receiptOf(paths).outcome, "DONE");
   assert.equal(launches, 1);
+});
+
+void test("a retryable canary exit can replay after its cleanup was confirmed", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const { paths, digest, io, steps, bin } = interruptedCheck(context, { kind: "canary" });
+  const configPath = join(paths.root, "canary-config.json"), reached = Promise.withResolvers<void>();
+  writeFileSync(configPath, encode({ connector: { paths: { spawnRoot: paths.root } } }));
+  steps.canary = (run, checked) => runner.runDeployCanary(run, {
+    ...checked, configPath, readHerdr: () => Promise.resolve(herdrSnapshot({ agents: [], panes: [] })),
+  }, bin, dirname(bin), {
+    now: io.now, pause: () => { reached.resolve(); return new Promise<never>(() => undefined); },
+    child: (file, args, timeout, options) => {
+      const requestId = args[args.indexOf("--request-id") + 1];
+      const launchUpdateChild = () => Promise.resolve({ code: 1, timedOut: false, stdout: JSON.stringify({
+        relay: 1, outcome: "start-only", ok: false, closed: true, stage: "relay", code: "machine-not-connected",
+        dispatch: "not dispatched", name: "cairn-lane-canary", kind: "claude", requestId,
+      }) });
+      return runner.runUpdateChild(run, { ...io, launchUpdateChild }, file, args, timeout, options ?? {});
+    },
+  });
+  void runner.recoverUpdate(paths, digest, io, undefined, (replay) =>
+    runGo(paths, steps, io, { locked: true, io, replay })).then(
+    (exit) => reached.reject(new Error(`The update ended before retry (${String(exit)})`)), reached.reject);
+  await reached.promise;
+  steps.canary = () => Promise.resolve();
+  assert.equal(await runner.scheduledUpdate(paths, false, io, steps), 0);
+  assert.equal(receiptOf(paths).outcome, "DONE");
 });
 
 void test("an interrupted old-task restart never reenters forward recovery", async (context) => {
