@@ -12,7 +12,7 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
   Tests: nothing is sent before the answer; the page shows the new conversation only once the agent reports it.
 - [x] 1.4 Switch a running Claude or Codex agent's model for this session (CAI-4653)
   It changes the same part of the page as 1.3. Tests: the switch saves no new default; the new model reads as pending until the agent reports it.
-- [ ] 1.4b Switch a running Gemini agent's model, with a restart in the same conversation (CAI-7663)
+- [x] 1.4b Switch a running Gemini agent's model, with a restart in the same conversation (CAI-7663)
   Tried on Dec 27, 2026: Gemini's own switch also changes the default of the whole computer. The operator gets 1.4, 1.4b and 1.4c together.
 - [ ] 1.4c The page picks another model for a running Gemini agent, and shows how the restart went (CAI-7758)
 - [ ] 1.4d After a Gemini agent's model switch the row says "changing" until the new model answered, and a failed one can go back to the old model (CAI-7794)
@@ -68,8 +68,8 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
     { "task": "1.3", "ticket": "CAI-4664", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.4", "ticket": "CAI-4653", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
     { "task": "1.4b", "ticket": "CAI-7663", "noPr": null, "dependsOn": ["1.4"], "complexity": "judgment", "gate": "none" },
-    { "task": "1.4c", "ticket": "CAI-7758", "noPr": null, "dependsOn": ["1.4b"], "complexity": "standard", "gate": "none" },
-    { "task": "1.4d", "ticket": "CAI-7794", "noPr": null, "dependsOn": ["1.4b", "1.4c"], "complexity": "standard", "gate": "none" },
+    { "task": "1.4c", "ticket": "CAI-7758", "noPr": null, "dependsOn": ["1.4b", "1.4d"], "complexity": "standard", "gate": "none" },
+    { "task": "1.4d", "ticket": "CAI-7794", "noPr": null, "dependsOn": ["1.4b"], "complexity": "judgment", "gate": "none" },
     { "task": "1.5", "ticket": "CAI-4665", "noPr": null, "dependsOn": ["1.4b"], "complexity": "standard", "gate": "none" },
     { "task": "1.6", "ticket": "CAI-3544", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.6b", "ticket": "CAI-7639", "noPr": null, "dependsOn": ["1.6"], "complexity": "standard", "gate": "none" },
