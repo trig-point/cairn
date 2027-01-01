@@ -54,7 +54,7 @@ import {
 import { parseConnectorAgentSpawn, parseConnectorAgentSpawnReply, parseSpawnProfile, PROFILE_SPAWN_REFUSALS, managedRouteSchema, managedRoutesSchema, type ManagedRoute, type ManagedRoutes,
   type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame, type SpawnProfile } from "./spawn-relay.ts";
 import type { AgentParentLink } from "./parent-ref.ts";
-import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS,
+import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, CODEX_SPEEDS,
   type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ModelPair, type SwitchLaunch } from "../agent-switch.ts";
 import type { MachineSlashCommands } from "../slash-commands.ts";
 import type { CorpusHelperReading } from "../corpus-helper.ts";
@@ -3846,9 +3846,11 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
 }
 
 function parseSwitchAim(payload: Record<string, unknown>, context: string) {
-  if ((payload.permissionMode === undefined) === (payload.launch === undefined)) {
-    throw new UplinkWireError(`${context} takes a permission mode or a model`);
+  const targets = [payload.permissionMode, payload.launch, payload.codexSpeed].filter(target => target !== undefined);
+  if (targets.length !== 1 || (payload.codexSpeed !== undefined && payload.forRole !== undefined)) {
+    throw new UplinkWireError(`${context} needs one switch target`);
   }
+  if (payload.codexSpeed !== undefined) return { codexSpeed: oneOf(payload, "codexSpeed", CODEX_SPEEDS, context) };
   if (payload.launch === undefined) return { permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context) };
   return { launch: { to: parseModelPair(asRecord(payload.launch, context).to) } };
 }
@@ -3875,6 +3877,7 @@ export function parseAgentSwitch(value: unknown): AgentSwitch {
     ...(record.reason === undefined ? {} : { reason: oneOf(record, "reason", AGENT_SWITCH_REASONS, context) }),
     ...(record.detail === undefined ? {} : { detail: requiredString(record, "detail") }),
     ...(record.launch === undefined ? {} : { launch: parseSwitchLaunch(record.launch) }),
+    ...(record.codexSpeed === undefined ? {} : { codexSpeed: oneOf(record, "codexSpeed", CODEX_SPEEDS, context) }),
     ...(record.forRole === true ? { forRole: true as const } : {}),
   };
 }

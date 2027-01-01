@@ -123,7 +123,7 @@ function hasNewerStoredVeto(
   return false;
 }
 
-function matchesTrackedProject(store: TrackedWorkStore, item: TrackedItem, target: string): boolean {
+export function matchesTrackedProject(store: TrackedWorkStore, item: TrackedItem, target: string): boolean {
   if (sameLinearProject([item.projectRef.externalId, item.canonicalProjectId], [target])) return true;
   const [latest] = store.listObservations("project", item.projectRef);
   const confirmed = latest?.confirmed;

@@ -261,8 +261,11 @@ export class CompactPresses {
         { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId: found.occurrenceId, epoch: 0, prompt },
         ownerId, undefined, undefined, run.abort.signal, "operator", claim, () => { if (compacting) run.sent = true; }, undefined,
         { receiptOnly: true, observeWireSend: true, sender: compacting ? run.sender : { kind: "automation" }, current: () => !this.#closing.signal.aborted,
-          // Read again at the write: a cancel may have come while this waited its turn.
-          canDispatch: () => !this.#ended(run), expectedTerminalId: run.terminalId,
+          // The pane can change while the write waits its turn.
+          canDispatch: () => {
+            const agent = this.#agent(run);
+            return !this.#ended(run) && typeof agent === "object" && isIdle(agent);
+          }, expectedTerminalId: run.terminalId,
           ...(compacting ? { beforeDispatch: () => this.#markSending(run.pressId) } : {}),
           idleEmpty: { claudeSessionId: sessionId, onMark: (transcriptMark: number) => { mark = transcriptMark; }, ...guard } });
       if (answer.type !== "error") return { mark, refused: undefined };

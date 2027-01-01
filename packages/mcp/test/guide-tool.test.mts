@@ -1,20 +1,100 @@
 import assert from "node:assert/strict";
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {fileURLToPath} from "node:url";
 
-import {AGENT_ROLES} from "@cairn/contract";
+import {AGENT_ROLES, CAIRN_TOOLS, CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
 import {processReleaseBuild} from "@cairn/contract/config";
 import {agentInstructions, guideList, GUIDES, guideWithVersion} from "@cairn/contract/guides";
+import {registerCorpusTools} from "@cairn/corpus-core";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import {registerGuideTool} from "../src/guide-tool.ts";
+import {registerDirectorTools} from "../src/director-tools.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
+
+void test("the command page lists exactly the tools registered for agents and the corpus reader", async () => {
+	const registered = new Set<string>();
+	for (const name of ["command-reference-test", CORPUS_READER_MCP_CLIENT_NAME]) {
+		const server = new McpServer({name: "command-reference-test", version: "1"});
+		const registrar = createToolRegistrar(server, {});
+		registerCorpusTools(server, {buildHash: "test", buildTime: "test", resolveReadRoot: () => Promise.reject(new Error("listing reads nothing"))});
+		registerDirectorTools(registrar, {environment: {}});
+		registerGuideTool(registrar);
+		const client = new Client({name, version: "1"});
+		const [near, far] = InMemoryTransport.createLinkedPair();
+		await server.connect(far);
+		await client.connect(near);
+		for (const tool of (await client.listTools()).tools) registered.add(tool.name);
+		await client.close();
+		await server.close();
+	}
+	const page = await readFile(new URL("../../../docs/wiki/commands.md", import.meta.url), "utf8");
+	const section = page.split("## MCP tools\n")[1]?.split("\n## Used by Cairn itself")[0];
+	assert.ok(section);
+	const names = section.split("\n").flatMap(line => /^\| `([^`]+)` \|/u.exec(line)?.[1] ?? []);
+	const internal = page.split("## Used by Cairn itself\n")[1];
+	assert.ok(internal);
+	for (const line of internal.split("\n")) {
+		const name = /^- `([^`]+)`:/u.exec(line)?.[1];
+		if (name !== undefined && !name.startsWith("cairn ")) names.push(name);
+	}
+	assert.deepEqual(names.sort(), [...registered].sort());
+	assert.deepEqual(Object.keys(CAIRN_TOOLS).sort(), [...registered].sort());
+});
+
+void test("the listed sessions match real tool registrations", async () => {
+	const page = await readFile(new URL("../../../docs/wiki/commands.md", import.meta.url), "utf8");
+	const section = page.split("## MCP tools\n")[1]?.split("\n## Used by Cairn itself")[0];
+	assert.ok(section);
+	const rows = section.split("\n").filter(line => line.startsWith("| `"));
+	for (const role of [...AGENT_ROLES, "no role", "other role"] as const) {
+		const environment = role === "no role" ? {} : {CAIRN_AGENT_KIND: role};
+		const server = new McpServer({name: "visibility-test", version: "1"});
+		const registrar = createToolRegistrar(server, environment);
+		registerCorpusTools(server, {buildHash: "test", buildTime: "test", resolveReadRoot: () => Promise.reject(new Error("listing reads nothing"))});
+		registerDirectorTools(registrar, {environment});
+		registerGuideTool(registrar);
+		const client = new Client({name: "visibility-test", version: "1"});
+		const [near, far] = InMemoryTransport.createLinkedPair();
+		await server.connect(far);
+		await client.connect(near);
+		try {
+			const listed = new Set((await client.listTools()).tools.map(tool => tool.name));
+			for (const row of rows) {
+				const columns = row.split("|").map(column => column.trim());
+				const name = columns[1]?.replaceAll("`", "");
+				assert.ok(name);
+				assert.equal(columns[4]?.split(", ").includes(role), listed.has(name), `${name}: ${role}`);
+			}
+		} finally {
+			await client.close();
+			await server.close();
+		}
+	}
+});
+
+void test("the director stop registration describes its full target scope", async () => {
+	const server = new McpServer({name: "stop-description-test", version: "1"});
+	registerDirectorTools(createToolRegistrar(server, {CAIRN_AGENT_KIND: "director"}), {environment: {}});
+	const client = new Client({name: "stop-description-test", version: "1"});
+	const [near, far] = InMemoryTransport.createLinkedPair();
+	await server.connect(far);
+	await client.connect(near);
+	try {
+		const tool = (await client.listTools()).tools.find(entry => entry.name === "director_agent_stop");
+		assert.equal(tool?.title, "Stop an agent");
+		assert.match(tool?.description ?? "", /Closes an agent's pane/u);
+	} finally {
+		await client.close();
+		await server.close();
+	}
+});
 
 void test("guide_read serves every role the guide it names with version and reread guidance, read-only", async () => {
 	const build = processReleaseBuild();

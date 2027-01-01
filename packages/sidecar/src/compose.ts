@@ -1269,6 +1269,16 @@ function startResetNews(news: ResetNews, schedule: NonNullable<ComposeSidecarOpt
   };
 }
 
+export function sessionInputFeed(consumer: FeedConsumer) {
+  return {
+    locator: { locate: consumer.locateSession.bind(consumer) },
+    occurrenceLocator: consumer,
+    inputStateFor: consumer.inputStateForSession.bind(consumer),
+    inputStateForAgent: consumer.inputStateForAgent.bind(consumer),
+    inputUnconfirmedForAgent: consumer.inputUnconfirmedForAgent.bind(consumer),
+  };
+}
+
 export function wireDeliveryFeed(authority: Pick<MachineAuthorityRegistry, "onDelivery">,
   consumer: Pick<FeedConsumer, "deliveryStarted" | "deliverySettled">): void {
   authority.onDelivery((event) => {
@@ -1986,22 +1996,16 @@ async function composeStartedSidecar(
       ...(message.occurrenceId === undefined ? {} : { targetOccurrenceId: message.occurrenceId }),
     }, consumer.getRoster());
   const inputHandler = new SessionInputHandler({
+    ...sessionInputFeed(consumer),
     questionNeedsOpen: (nodeId, sessionId, agentId) => consumer.questionNeedsOpen(nodeId, sessionId, agentId),
     onFollowUpWritten: (nodeId, occurrenceId, startedAfterWrite) => laneAutoClose?.inputWritten(nodeId, occurrenceId, startedAfterWrite),
     promptSender: senderIdentity,
     sentImages,
     leases,
-    locator: { locate: (nodeId, sessionId) => {
-      const located = consumer.locateSession(nodeId, sessionId);
-      return located === undefined ? undefined : { paneId: located.paneId, occurrenceId: located.occurrenceId };
-    } },
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
     isReadyForPrompt: (nodeId) => consumer.rosterGenerationFor(nodeId) !== undefined
       && machineAuthority.controlReadiness(nodeId).acknowledgedFence !== undefined,
     onReconnect: (nodeId, listener) => subscribePromptReconnect(consumer, machineAuthority, nodeId, listener),
-    occurrenceLocator: consumer,
-    inputStateFor: (nodeId, sessionId) => consumer.inputStateForSession(nodeId, sessionId),
-    inputStateForAgent: (nodeId, agentId) => consumer.inputStateForAgent(nodeId, agentId),
     port: hearingEffortKeys(config.daemon.nodeId, source, composedInputPort({
       config,
       uplink,
@@ -2659,7 +2663,8 @@ async function composeStartedSidecar(
         tracked: () => trackedWork.access, fleet: readLanes, onError: error => diagnostics(error) }),
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
-        lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, postQuestion: asks.postDecisionAsk, onError: error => diagnostics(error) }),
+        lookUp: trackedWork.lookUpTicket, trackedStore: () => trackedWork.access?.store(), lacksTeam: trackedWork.lacksTeam,
+        postQuestion: asks.postDecisionAsk, onError: error => diagnostics(error) }),
       "receipt-check.request": receiptCheckDisposition(receiptChecks),
       ...askRuns.dispositions,
       ...updates.dispositions,

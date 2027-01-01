@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentSwitch } from "@cairn/contract";
 
-import { isOpenSwitch, restartCosts, runsOnRow, showsSwitch, switchReading, switchTooltip } from "../src/features/fleet/switchWords.ts";
+import { isOpenSwitch, restartCosts, runsOnRow, showsCodexSpeed, showsSwitch, switchReading, switchTooltip } from "../src/features/fleet/switchWords.ts";
 
 const saved = (rest: Partial<AgentSwitch>): AgentSwitch => ({ id: "switch-1", permissionMode: "bypass", state: "waiting", ...rest });
 
@@ -18,6 +18,8 @@ void test("each state of a saved switch has its one line, or none once it is don
     [{ state: "closed", reason: "not-stopped" }, "Not switched: the agent did not stop", false],
     [{ state: "closed", reason: "conversation-changed" }, "Conversation changed", false],
     [{ state: "closed", reason: "other-mode" }, "Not switched: running in another mode", false],
+    [{ state: "closed", reason: "start-refused", detail: "Codex started at another speed", codexSpeed: "priority" },
+      "Not restarted: Codex started at another speed", false],
     [{ state: "closed", reason: "cancelled" }, undefined, false],
     [{ state: "switched" }, undefined, false],
   ];
@@ -36,11 +38,18 @@ void test("every Claude switch says that background work stops, and an open ques
     assert.deepEqual(restartCosts({ agentKind: "claude", assignment }), costs, assignment);
   }
   assert.deepEqual(restartCosts({ agentKind: "gemini", assignment: "blocked" }), ["Background commands and scheduled tasks will stop."]);
-  assert.deepEqual(restartCosts({ agentKind: "codex", assignment: "blocked" }), []);
+  assert.deepEqual(restartCosts({ agentKind: "codex", assignment: "blocked" }), [work]);
 });
 
 void test("a waiting switch says where Claude is asking about its background work", () => {
   assert.equal(switchReading(saved({ state: "waiting", detail: "Claude asks about background work" }))?.line, "Claude is asking in the terminal");
+});
+
+void test("the Codex speed control stays visible during its saved switch without a live tier", () => {
+  const agent = { agentKind: "codex" } as const;
+  assert.equal(showsCodexSpeed(agent), false);
+  assert.equal(showsCodexSpeed({ ...agent, agentSwitch: saved({ state: "starting", codexSpeed: "priority" }) }), true);
+  assert.equal(showsCodexSpeed({ ...agent, agentSwitch: saved({ state: "closed", codexSpeed: "priority" }) }), false);
 });
 
 void test("a detail of the machine that is not a known one stays off the line and goes to the tooltip", () => {

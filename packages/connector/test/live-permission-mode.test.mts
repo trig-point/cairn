@@ -522,3 +522,53 @@ void test("a Muse switch mode read ignores a commit before the newest resume in 
   await appendFile(file, JSON.stringify({ ...committed, recorded_at: 1_900_000 }) + "\n");
   assert.equal((await read(target)).mode, "default");
 });
+
+void test("Codex speed comes from the latest supported rollout settings before a reply", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "codex-speed-")));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const sessionId = "01a2cefd-5828-7d31-ac66-6c6fbb7c7398";
+  await mkdir(join(home, "sessions"));
+  const path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  const reader = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) },
+    home, undefined, model => model === "gpt-6.2-sol");
+  const records = [
+    '{"timestamp":"2027-01-01T02:05:47.714Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6.2-sol","model_provider_id":"openai","service_tier":"priority"}}}',
+    '{"timestamp":"2027-01-01T02:05:50.440Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6.2-sol","model_provider_id":"openai","service_tier":"default"}}}',
+  ];
+  await writeFile(path, "");
+  assert.equal(await reader.readSpeed(sessionId, 0), undefined);
+  for (const [record, tier] of [[records[0], "priority"], [records[1], "default"],
+    [records[1]?.replace("gpt-6.2-sol", "gpt-5.5"), undefined],
+    [records[1]?.replace('"service_tier":"default"', '"service_tier":null'), undefined]] as const) {
+    await appendFile(path, record + "\n");
+    assert.equal(await reader.readSpeed(sessionId, 0), tier);
+  }
+  await writeFile(path, "");
+  assert.equal(await reader.readSpeed(sessionId, 0), undefined);
+});
+
+void test("a Codex fleet row hides a tier from before the current process", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "codex-speed-process-")));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const sessionId = "01a2cf65-1a9d-7a83-be06-17be2e807c42";
+  await mkdir(join(home, "sessions"));
+  const path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  const line = '{"timestamp":"2027-01-01T03:57:33.623Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6.2-sol","model_provider_id":"openai","service_tier":"priority"}}}';
+  await writeFile(path, line + "\n");
+  const codex = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) },
+    home, undefined, model => model === "gpt-6.2-sol");
+  await codex.readLive(sessionId);
+  const reader = new LivePermissionModeReader({ readClaude: () => Promise.resolve({}), codex, onDiagnostic: () => {} });
+  const event = { event: "agent.list", agents: [{ agent: "codex", terminal_id: "term", pane_id: "pane", workspace_id: "work",
+    agent_status: "idle", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }] } satisfies RawFeedEvent;
+  let startedAtMs = Date.parse("2027-01-01T03:57:33.000Z");
+  const reading = () => ({ process: { pid: 41, startedAtMs }, listedSession: sessionId });
+  const shown = () => {
+    const result = reader.apply(event, reading);
+    return result.event === "agent.list" ? result.agents[0]?.codex_speed : undefined;
+  };
+  assert.equal(shown(), "priority");
+  startedAtMs = Date.parse("2027-01-01T03:57:34.000Z");
+  assert.equal(shown(), undefined);
+  await reader.settled();
+});

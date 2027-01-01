@@ -88,7 +88,7 @@ export type ApiErrorRetriesOptions = Readonly<{
   /** `sidecar.continueAfterApiError`; off means nothing is read, saved or sent. */
   enabled: boolean;
   path: string;
-  feed: Pick<FeedConsumer, "getRoster" | "locateOccurrence" | "onRosterComplete" | "closePending" | "absenceProvenFor" | "subscribe" | "restateApiErrorRetry">;
+  feed: Pick<FeedConsumer, "getRoster" | "locateOccurrence" | "onRosterComplete" | "closePending" | "absenceProvenFor" | "subscribe" | "restateApiErrorRetry" | "inputUnconfirmedForAgent">;
   isConnected: (nodeId: string) => boolean;
   holdsOperatorView: (ownerId: string) => boolean;
   authority: Readonly<{ holderOf: (nodeId: string, sessionId: string) => Readonly<{ ownerId: string }> | undefined }>;
@@ -409,6 +409,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
 
   const presentForInput = (row: Row): boolean =>
     options.isConnected(row.nodeId) && row.state !== "question" && row.away !== true && row.agentSwitch === undefined
+      && !options.feed.inputUnconfirmedForAgent(row.nodeId, row.agentId)
       && !options.feed.closePending(row.nodeId, row.occurrenceId);
 
   /** Idle, here to stay, and reachable: nothing is typed at an agent that is away, switching or closing. */
