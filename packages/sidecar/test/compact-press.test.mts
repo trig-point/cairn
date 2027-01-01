@@ -18,6 +18,7 @@ const SENDER = { kind: "operator", via: "web" } as const;
 type World = {
   agent: Record<string, unknown> | undefined;
   terminalId: string;
+  secondPane?: true;
   /** What the next handoff and compaction reads answer; the last answer repeats. */
   handoff: (string | (() => string))[];
   compaction: (string | (() => string))[];
@@ -62,8 +63,14 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
   const ended = new Promise<void>((resolve) => { finish = resolve; });
   const presses = new CompactPresses({
     feed: {
-      getRoster: () => state.agent === undefined ? [] : [{ nodeId: TARGET.nodeId, message: state.agent }],
-      rosterTargets: () => [{ occurrenceId: state.agent?.occurrenceId, terminalId: state.terminalId }],
+      getRoster: () => state.agent === undefined ? [] : [
+        { nodeId: TARGET.nodeId, message: state.agent },
+        ...(state.secondPane ? [{ nodeId: TARGET.nodeId, message: { ...state.agent, occurrenceId: "occurrence-2" } }] : []),
+      ],
+      rosterTargets: () => [
+        { occurrenceId: state.agent?.occurrenceId, terminalId: state.terminalId },
+        ...(state.secondPane ? [{ occurrenceId: "occurrence-2", terminalId: "terminal-2" }] : []),
+      ],
       ...(liveFeed === undefined ? {} : { getRoster: () => liveFeed.getRoster({ completedOnly: true }), rosterTargets: liveFeed.rosterTargets.bind(liveFeed) }),
       restateCompactPress: () => { if (presses.view(TARGET.nodeId, TARGET.sessionId)?.step === "ended") finish(); },
     },
@@ -252,6 +259,15 @@ void test("Compact rechecks input after both writes have waited their turn", asy
     recorded.push([step, press.commands(), press.view()?.reason]);
   }
   assert.deepEqual(recorded, [["question", [], "send-refused"], ["compact", ["question"], "send-refused"]]);
+});
+
+void test("Compact refuses a session open in two panes", async (context) => {
+  const press = host(context, await storePath(context), { secondPane: true });
+  for (const anyway of [false, true]) {
+    assert.equal(press.presses.start("press-shared", TARGET, SENDER, anyway), "Session is open in two panes");
+    assert.deepEqual(press.commands(), []);
+    assert.equal(press.view(), undefined);
+  }
 });
 
 void test("a second press cancels before /compact is sent and is too late after", async (context) => {

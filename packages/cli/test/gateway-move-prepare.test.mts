@@ -23,8 +23,9 @@ import { gatewayProbeRefusal, gatewayRoleRefusal, serveGatewayPrepare, sourcePre
 import { GATEWAY_CHECK_HELPERS } from "../src/gateway-move-check-helpers.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
-import { readOldGateway, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
+import { readHeldGatewayLaunch, readOldGateway, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
 import { PrivateEnvironment, type GatewayMoveSource } from "../src/gateway-move-source-types.ts";
+import { buildPlan } from "../src/model-gateway-install.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 
 const ID = "a".repeat(64);
@@ -104,6 +105,70 @@ async function read(container = oldContainer(), changes: Partial<ReadOldGatewayI
     portProblem: () => Promise.resolve(undefined), ...changes });
 }
 const codes = (result: Readonly<{ refusals: readonly Readonly<{ code: string }>[] }>) => result.refusals.map((entry) => entry.code);
+
+void test("source prepare names a running custom Codex container without stopping it", async () => {
+  const plan = buildPlan(absolute("/made-up"), undefined, ["codex"])!.codexLb;
+  const fake = docker([[/^info .*ID/u, { stdout: "old-engine" }], [/LoggingDriver/u, { stdout: "json-file" }],
+    [/^container inspect/u, { stdout: JSON.stringify({ Id: ID, Image: IMAGE, State: { Running: true }, NetworkSettings: { Networks: {} },
+      Config: { Image: IMAGE, Hostname: ID.slice(0, 12) }, HostConfig: { RestartPolicy: { Name: "always" }, NetworkMode: "bridge", LogConfig: { Type: "json-file" },
+        PortBindings: Object.fromEntries(plan.ports.map(({ hostPort, containerPort }) => [`${containerPort}/tcp`, [{ HostIp: "127.0.0.1", HostPort: String(hostPort) }]])) },
+      Mounts: [{ Type: "volume", Name: plan.volume, Destination: plan.mountPath, RW: true }] }) }],
+    [/^image inspect/u, { stdout: '{"Size":1,"Architecture":"arm64","RepoDigests":[],"Config":{}}' }],
+    [/^volume inspect/u, { stdout: "local 0" }], [/--entrypoint du/u, { stdout: "4\t/measure" }], [/--entrypoint df/u, df(PLENTY)]]);
+  const source = await read(undefined, { adapter: fake.adapter, codexGatewayImage: IMAGE, gateway: { ...record, balancers: ["codex"] } });
+  assert.ok(!fake.asked.some(line => /^container (?:stop|kill|rename|update)\b/u.test(line)));
+  assert.match(gatewayProbeRefusal(source.refusals).refused, /custom image.*Container: codex-lb\./u);
+});
+void test("held launch reads follow the set-up gateways and preserve their launch settings", async context => {
+  const stateDirectory = absolute("/made-up");
+  const { teamClaude, codexLb, cliproxy } = buildPlan(stateDirectory, undefined, ["claude", "codex", "gemini"])!;
+  const gateways = (["gemini", "codex", "claude"] as const).map((kind, index) => {
+    const plan = [cliproxy, codexLb, teamClaude][index]!;
+    const id = String(index + 1).repeat(64);
+    const pin = MODEL_GATEWAY_IMAGES[kind];
+    return { kind, plan, pin, id, imageId: `sha256:${id}`, name: plan.name, volume: plan.volume, created: true,
+      restart: "unless-stopped", startedAt: "stopped", server: { kind, port: plan.ports[0]!.hostPort } };
+  });
+  const fake = docker([
+    [/LoggingDriver/u, { stdout: "json-file" }],
+    ...gateways.flatMap(({ kind, plan, pin, id, imageId, name, volume }) => [
+      [new RegExp(`^container inspect --format \\{\\{json \\.\\}\\} ${id}$`, "u"), { stdout: JSON.stringify({
+        Id: id, Name: `/${name}-moving`, Image: imageId, State: { Running: false }, NetworkSettings: { Networks: {} },
+        Config: { Image: pin.reference, Env: [], Cmd: null, Entrypoint: null, Hostname: id.slice(0, 12) },
+        HostConfig: { RestartPolicy: { Name: "no" }, NetworkMode: "bridge", LogConfig: { Type: kind === "gemini" ? "none" : "json-file" },
+          PortBindings: Object.fromEntries(plan.ports.map(port => [`${port.containerPort}/tcp`, [{ HostIp: "127.0.0.1", HostPort: String(port.hostPort) }]])),
+          ...kind === "gemini" && { CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges"], Tmpfs: { [plan.tmpfs!.path]: plan.tmpfs!.options } } },
+        Mounts: [{ Type: "volume", Name: volume, Destination: plan.mountPath, RW: true }],
+      }) }],
+      [new RegExp(`^image inspect .* ${imageId}$`, "u"), { stdout: JSON.stringify({ Size: 1, Architecture: "arm64", RepoDigests: [pin.repoDigest], Config: {} }) }],
+      [new RegExp(`^container inspect .*cairn.created.* ${id}$`, "u"), { stdout: `${id}|/${name}-moving|1|["ALL"]|["no-new-privileges"]|volume:${volume}:/data:true|false|2026-12-31T00:00:00Z` }],
+    ] as const),
+    [/^volume inspect/u, { stdout: "local 0" }],
+  ]);
+  const resources = gateways.map(({ id, name, volume, pin, plan }) => ({
+    kind: "container" as const, name, volume, image: pin.repoDigest, created: true, containerId: id, ports: plan.ports.map(({ hostPort }) => hostPort),
+  }));
+  const readHeld = (balancers: ReadOldGatewayInputs["gateway"]["balancers"], held = gateways) =>
+    readHeldGatewayLaunch({ adapter: fake.adapter, gateway: { resources, publicCaPath: absolute("/made-up/ca.pem"), ...(balancers === undefined ? {} : { balancers }) },
+      stateDirectory, codexGatewayImage: undefined }, held);
+  await context.test("the held pack uses the prepare order and omits a gateway that was not set up", async () => {
+    assert.deepEqual((await readHeld(["claude", "codex"])).map(({ kind }) => kind), ["claude", "codex"]);
+    await assert.rejects(readHeld(["claude", "codex"], gateways.filter(({ kind }) => kind !== "claude")), /does not identify TeamClaude/u);
+  });
+  await context.test("the held pack keeps the original restart policy and refuses a retry count", async () => {
+    const codex = gateways.find(({ kind }) => kind === "codex")!;
+    const [launch] = await readHeld(["codex"], [codex]);
+    assert.equal(launch?.restartPolicy, "unless-stopped");
+    await assert.rejects(readHeld(["codex"], [{ ...codex, restart: "on-failure:3" }]), /RestartPolicy/u);
+  });
+  await context.test("the held Gemini check verifies the renamed container by its saved ID", async () => {
+    const gemini = gateways.find(({ kind }) => kind === "gemini")!;
+    const [launch] = await readHeld(["gemini"], [gemini]);
+    assert.equal(launch?.id, gemini.id);
+    assert.ok(fake.asked.some(line => line.includes("cairn.created") && line.endsWith(gemini.id)));
+    await assert.rejects(readHeld(["gemini"], [{ ...gemini, name: "foreign-gemini" }]), /not the Gemini container Cairn installed/u);
+  });
+});
 
 void test("the old machine is read with environment values that only their own method shows", async () => {
   const source = await read();

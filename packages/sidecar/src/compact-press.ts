@@ -24,6 +24,7 @@ const QUIET_WAIT_MILLISECONDS = 10_000;
 export const ENDED_SHOWN_MILLISECONDS = 10 * 60_000;
 const PROOF_DEADLINE_MILLISECONDS = 30_000;
 const CALLER_PANE = "agent.compact";
+const SHARED_SESSION = "Session is open in two panes";
 
 const handoffQuestion = (pressId: string): string => "Before compacting: bring your handoff up to date. Use your handoff skill if you "
   + "have one, else save one with create_handoff. Rewrite it if it is older than your last compaction or context alert, or if you received "
@@ -116,6 +117,7 @@ export class CompactPresses {
     const existing = this.#presses.get(keyOf(target));
     if (existing !== undefined && existing.view.step !== "ended") return "Compact already running";
     const found = this.#find(target);
+    if (found === SHARED_SESSION) return found;
     if (found === undefined) return "Agent session changed";
     const { entry, terminalId, occurrenceId } = found;
     if (entry.message.agentKind !== "claude") return "Not supported";
@@ -232,6 +234,7 @@ export class CompactPresses {
   ): Promise<Sent> {
     const compacting = guard.compact !== undefined;
     const found = this.#find(run);
+    if (found === SHARED_SESSION) return { mark: undefined, refused: found };
     if (found === undefined || found.terminalId !== run.terminalId) return { mark: undefined, refused: "Agent session changed" };
     const refusal = busyReason(found.entry.message);
     if (refusal !== undefined) return { mark: undefined, refused: refusal };
@@ -310,13 +313,14 @@ export class CompactPresses {
   #agent(run: Run): AgentStateMessage | "away" | "changed" {
     if (!this.#options.isConnected(run.nodeId)) return "away";
     const found = this.#find(run);
-    return found === undefined || found.terminalId !== run.terminalId ? "changed" : found.entry.message;
+    return typeof found !== "object" || found.terminalId !== run.terminalId ? "changed" : found.entry.message;
   }
 
   /** By session, not occurrence: a reconnect gives the same agent a new occurrence. */
   #find({ nodeId, sessionId }: CompactTarget) {
-    const entry = this.#options.feed.getRoster({ completedOnly: true })
-      .find((candidate) => candidate.nodeId === nodeId && candidate.message.sessionId === sessionId);
+    const [entry, other] = this.#options.feed.getRoster({ completedOnly: true })
+      .filter((candidate) => candidate.nodeId === nodeId && candidate.message.sessionId === sessionId);
+    if (other !== undefined) return SHARED_SESSION;
     const terminalId = entry === undefined ? undefined : this.#options.feed.rosterTargets(nodeId)
       ?.find((listed) => listed.occurrenceId === entry.message.occurrenceId)?.terminalId;
     return entry?.message.occurrenceId === undefined || terminalId === undefined ? undefined : { entry, terminalId, occurrenceId: entry.message.occurrenceId };

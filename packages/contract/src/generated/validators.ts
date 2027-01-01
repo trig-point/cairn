@@ -8,8 +8,10 @@ import {
 } from "../director-inbox.ts";
 import {
   mergeCheckAnswerSchema,
+  pullVerificationSchema,
 } from "../github-pull-request.ts";
 import {
+  workflowOverrideSchema,
   boardSettingChangeRequestSchema,
 } from "../tracked-work.ts";
 import type {
@@ -101,6 +103,8 @@ import type {
   TrackedWorkDirectorResultMessage,
   TrackedWorkBoardSettingRequestMessage,
   TrackedWorkBoardSettingResultMessage,
+  TrackedWorkWorkflowSettingRequestMessage,
+  TrackedWorkWorkflowSettingResultMessage,
   GlossaryDefineMessage,
   GlossaryDefinitionMessage,
   FleetJoinAnswerMessage,
@@ -2359,6 +2363,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "recordedBy": zod.string().min(1).optional(),
       }).strip()),
     }).strip(),
+    "verification": pullVerificationSchema.optional(),
   }).strict(), zod.object({
     "kind": zod.literal("changed"),
     "firstCommit": zod.string().min(1),
@@ -2603,6 +2608,10 @@ export const trackedWorkDirectorRequestSchema = zod.object({
     "projects": zod.array(zod.string().min(1)).optional(),
     "limit": zod.number().int().optional(),
     "operatorFromRound": zod.number().int().optional(),
+  }).strict(), zod.object({
+    "action": zod.literal("workflow-setting"),
+    "itemId": zod.string().min(1),
+    "value": workflowOverrideSchema.nullable().optional(),
   }).strict()]),
 }).strict();
 export const trackedWorkDirectorResultSchema = zod.object({
@@ -2672,6 +2681,10 @@ export const trackedWorkDirectorResultSchema = zod.object({
         }).strict()]).nullable(),
       }).strip().nullable(),
     }).strip(),
+  }).strict(), zod.object({
+    "kind": zod.literal("workflow-setting"),
+    "current": workflowOverrideSchema.nullable(),
+    "previous": workflowOverrideSchema.nullable(),
   }).strict(), zod.object({
     "kind": zod.literal("move-status"),
     "reading": zod.discriminatedUnion("kind", [zod.object({
@@ -2758,6 +2771,18 @@ export const trackedWorkBoardSettingResultSchema = zod.object({
       }).strict()]).nullable(),
     }).strip().nullable(),
   }).strip(),
+}).strict();
+export const trackedWorkWorkflowSettingRequestSchema = zod.object({
+  "type": zod.literal("tracked-work.workflow-setting.request"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "itemId": zod.string().min(1),
+  "value": workflowOverrideSchema.nullable().optional(),
+}).strict();
+export const trackedWorkWorkflowSettingResultSchema = zod.object({
+  "type": zod.literal("tracked-work.workflow-setting.result"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "current": workflowOverrideSchema.nullable(),
+  "previous": workflowOverrideSchema.nullable(),
 }).strict();
 export const glossaryDefineSchema = zod.object({
   "type": zod.literal("glossary.define"),
@@ -5465,6 +5490,8 @@ export const wireMessageSchemas = {
   "tracked-work.director.result": trackedWorkDirectorResultSchema,
   "tracked-work.board-setting.request": trackedWorkBoardSettingRequestSchema,
   "tracked-work.board-setting.result": trackedWorkBoardSettingResultSchema,
+  "tracked-work.workflow-setting.request": trackedWorkWorkflowSettingRequestSchema,
+  "tracked-work.workflow-setting.result": trackedWorkWorkflowSettingResultSchema,
   "glossary.define": glossaryDefineSchema,
   "glossary.definition": glossaryDefinitionSchema,
   "fleet.join.answer": fleetJoinAnswerSchema,
@@ -5633,6 +5660,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   gatewayMoveAgentsRequestSchema,
   trackedWorkDirectorRequestSchema,
   trackedWorkBoardSettingRequestSchema,
+  trackedWorkWorkflowSettingRequestSchema,
   glossaryDefineSchema,
   fleetJoinAnswerSchema,
   helloSchema,
@@ -5731,6 +5759,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   gatewayMoveAgentsResultSchema,
   trackedWorkDirectorResultSchema,
   trackedWorkBoardSettingResultSchema,
+  trackedWorkWorkflowSettingResultSchema,
   glossaryDefinitionSchema,
   fleetJoinResultSchema,
   updateNoticeSchema,
@@ -5844,6 +5873,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   gatewayMoveAgentsRequestSchema,
   trackedWorkDirectorRequestSchema,
   trackedWorkBoardSettingRequestSchema,
+  trackedWorkWorkflowSettingRequestSchema,
   glossaryDefineSchema,
   fleetJoinAnswerSchema,
   helloSchema,
@@ -5940,6 +5970,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   gatewayMoveAgentsResultSchema,
   trackedWorkDirectorResultSchema,
   trackedWorkBoardSettingResultSchema,
+  trackedWorkWorkflowSettingResultSchema,
   glossaryDefinitionSchema,
   fleetJoinResultSchema,
   updateNoticeSchema,
@@ -6190,6 +6221,10 @@ type TrackedWorkBoardSettingRequestMessageConformance = AssertMutuallyAssignable
 void (true satisfies TrackedWorkBoardSettingRequestMessageConformance);
 type TrackedWorkBoardSettingResultMessageConformance = AssertMutuallyAssignable<TrackedWorkBoardSettingResultMessage, zod.infer<typeof trackedWorkBoardSettingResultSchema>>;
 void (true satisfies TrackedWorkBoardSettingResultMessageConformance);
+type TrackedWorkWorkflowSettingRequestMessageConformance = AssertMutuallyAssignable<TrackedWorkWorkflowSettingRequestMessage, zod.infer<typeof trackedWorkWorkflowSettingRequestSchema>>;
+void (true satisfies TrackedWorkWorkflowSettingRequestMessageConformance);
+type TrackedWorkWorkflowSettingResultMessageConformance = AssertMutuallyAssignable<TrackedWorkWorkflowSettingResultMessage, zod.infer<typeof trackedWorkWorkflowSettingResultSchema>>;
+void (true satisfies TrackedWorkWorkflowSettingResultMessageConformance);
 type GlossaryDefineMessageConformance = AssertMutuallyAssignable<GlossaryDefineMessage, zod.infer<typeof glossaryDefineSchema>>;
 void (true satisfies GlossaryDefineMessageConformance);
 type GlossaryDefinitionMessageConformance = AssertMutuallyAssignable<GlossaryDefinitionMessage, zod.infer<typeof glossaryDefinitionSchema>>;

@@ -28,16 +28,19 @@ const CANNOT_CARRY = /^(?:block|character) special file\|/u;
 export const withStays = (problem: string, stays: readonly GatewayMoveRefusal[], cause?: unknown) =>
   new PackProblem([problem, ...stays.map((stay) => stay.message)].join(" "), { cause });
 
-export type HelperJournal = Readonly<{ sourceId: string; save(name: string): Promise<void> }>;
+export type HelperJournal = Readonly<{ sourceId: string; save(name: string): Promise<void | string> }>;
+export async function namedHelperArguments(name: string, argumentsList: readonly string[], journal?: HelperJournal): Promise<readonly string[]> {
+  const saved = await journal?.save(name);
+  return ["run", "--name", saved ?? name, ...journal === undefined ? [] : ["--label", moveLabel(journal.sourceId)], ...argumentsList.slice(1)];
+}
+
 export async function helperOutput(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], problem: string, signal: AbortSignal,
   stays: GatewayMoveRefusal[] = [], journal?: HelperJournal): Promise<string> {
-  const [verb, ...rest] = argumentsList;
-  const name = verb === "run" ? `cairn-move-helper-${randomUUID()}` : undefined;
-  const label = journal === undefined ? [] : ["--label", moveLabel(journal.sourceId)];
-  if (name !== undefined) await journal?.save(name);
+  const args = argumentsList[0] === "run" ? await namedHelperArguments(`cairn-move-helper-${randomUUID()}`, argumentsList, journal) : argumentsList;
+  const name = args[0] === "run" ? args[2] : undefined;
   let exitCode: number | undefined;
   try {
-    const result = await adapter.run(name === undefined ? argumentsList : [verb!, "--name", name, ...label, ...rest], "capture", signal);
+    const result = await adapter.run(args, "capture", signal);
     exitCode = result.exitCode;
     signal.throwIfAborted();
     // Docker's own words can hold file names, and a file can be named after an account.
@@ -122,9 +125,9 @@ print(json.dumps({"version": app.__version__, "revisions": sorted(row[0] for row
 `;
 
 /** The version of codex-lb's image and the revisions its store is at. */
-export async function readCodexStore(adapter: ModelGatewayDockerAdapter, image: string, volume: string, signal: AbortSignal): Promise<CodexStore> {
+export async function readCodexStore(adapter: ModelGatewayDockerAdapter, image: string, volume: string, signal: AbortSignal, journal?: HelperJournal): Promise<CodexStore> {
   return JSON.parse(await helperOutput(adapter, [...helperArguments(image, volume, "python3", true), "-c", CODEX_STORE_SCRIPT],
-    "codex-lb's store could not be read.", signal)) as CodexStore;
+    "codex-lb's store could not be read.", signal, undefined, journal)) as CodexStore;
 }
 
 /** The version of an image and the newest store revisions it knows. */
@@ -151,7 +154,7 @@ const fs = require("node:fs");
 const NEW_CERTIFICATE = "TeamClaude would make a new certificate. Run: docker restart teamclaude, then cairn install, restart the Claude agents, then move.";
 
 /** Undefined when the new machine's TeamClaude will go on with this CA. Reads only, so it runs before the gateways stop. */
-export async function checkGatewayCertificate(adapter: ModelGatewayDockerAdapter, image: string, volume: string, signal: AbortSignal): Promise<string | undefined> {
-  const answer = await helperOutput(adapter, [...helperArguments(image, volume, "node", true), "-e", CERTIFICATE_SCRIPT], "TeamClaude's certificate could not be checked.", signal);
+export async function checkGatewayCertificate(adapter: ModelGatewayDockerAdapter, image: string, volume: string, signal: AbortSignal, journal?: HelperJournal): Promise<string | undefined> {
+  const answer = await helperOutput(adapter, [...helperArguments(image, volume, "node", true), "-e", CERTIFICATE_SCRIPT], "TeamClaude's certificate could not be checked.", signal, undefined, journal);
   return answer === "kept" ? undefined : NEW_CERTIFICATE;
 }

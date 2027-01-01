@@ -1,6 +1,6 @@
 /** Judges each required check of one commit by name. No reads: the facts come in. */
 import { READINESS_CHECK_NAMES, REQUIRED_CHECK_ANSWERS, type JudgedCheck, type ReadinessChecks, type RequiredCheckAnswer } from "@cairn/contract";
-import { newestRunIds } from "./github-check-runs.ts";
+import { newestRunIds, type CheckConclusion } from "./github-check-runs.ts";
 import type { BranchChecks, RequiredCheck } from "./tracked-work-store.ts";
 
 export type WorkflowRunRef = Readonly<{ id: number; attempt: number; workflow: number; event: string }>;
@@ -8,7 +8,7 @@ export type WorkflowRunRef = Readonly<{ id: number; attempt: number; workflow: n
  * A check run of the head commit; `run` only for one that a workflow made. `superseded`: GitHub no longer lists it
  * among the latest jobs of its run.
  */
-export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; answer: RequiredCheckAnswer; run?: WorkflowRunRef; superseded?: boolean }>;
+export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; answer: RequiredCheckAnswer; conclusion?: CheckConclusion; run?: WorkflowRunRef; superseded?: boolean }>;
 export type CommitStatus = Readonly<{ name: string; answer: RequiredCheckAnswer }>;
 
 export type CommitFacts = Readonly<{
@@ -26,7 +26,9 @@ export type CommitFacts = Readonly<{
 /** Why the commit's checks as a whole were not read, such as GitHub refusing a private repository's. */
 export type UnreadCommit = Readonly<{ failure: string }>;
 
-type RunAnswer = Readonly<{ answer: RequiredCheckAnswer; checkRun?: number; workflowRun?: number }>;
+type RunAnswer = Readonly<{ answer: RequiredCheckAnswer; checkRun?: number; workflowRun?: number; conclusion?: CheckConclusion }>;
+type CheckRunEvidence = Readonly<{ id: number; workflow?: number; conclusion?: CheckConclusion }>;
+export type ObserveCheckRuns = (check: RequiredCheck, runs: readonly CheckRunEvidence[]) => void;
 
 const worst = (answers: readonly JudgedCheck[]): RequiredCheckAnswer =>
   REQUIRED_CHECK_ANSWERS.find((answer) => answers.some((check) => check.answer === answer))!;
@@ -39,6 +41,7 @@ const workflowKey = ({ workflow, event }: WorkflowRunRef): string => JSON.string
 const answerOfRun = (check: CommitCheckRun): RunAnswer => ({
   answer: check.answer,
   checkRun: check.id,
+  ...(check.conclusion === undefined ? {} : { conclusion: check.conclusion }),
   ...(check.run === undefined ? {} : { workflowRun: check.run.id }),
 });
 
@@ -76,15 +79,23 @@ function mergeAnswers(runs: readonly CommitCheckRun[]): RunAnswer[] {
 }
 
 /** One required check on the head and the test merge commit; undefined if neither reports the name. */
-function judgeCheck({ name, app }: RequiredCheck, commit: CommitFacts, listed: Extract<CommitFacts["workflowRuns"], readonly unknown[]>): JudgedCheck | undefined {
+function judgeCheck(check: RequiredCheck, commit: CommitFacts, listed: Extract<CommitFacts["workflowRuns"], readonly unknown[]>,
+  observe?: ObserveCheckRuns): JudgedCheck | undefined {
+  const { name, app } = check;
   const named = (runs: readonly CommitCheckRun[]) => runs.filter((run) => run.name === name && (app === null || run.app === app));
   // A status names no app, so under a rule that names one nobody can say who wrote it.
   const ofStatus = (status: CommitStatus): JudgedCheck =>
     app === null ? { name, app, answer: status.answer } : { name, app, answer: "not-read", reason: "status-writer-unknown" };
   const reported = (answers: readonly RunAnswer[], statuses: readonly CommitStatus[]): JudgedCheck[] =>
-    [...answers.map((entry) => ({ name, app, ...entry })), ...statuses.filter((status) => status.name === name).map(ofStatus)];
-  const head = reported(headAnswers(named(commit.runs), commit, listed), commit.statuses);
-  const merge = reported(mergeAnswers(named(commit.mergeCommit.runs)), commit.mergeCommit.statuses);
+    [...answers.map(({ answer, checkRun, workflowRun }) => ({ name, app, answer, ...(checkRun === undefined ? {} : { checkRun }),
+      ...(workflowRun === undefined ? {} : { workflowRun }) })), ...statuses.filter((status) => status.name === name).map(ofStatus)];
+  const headRuns = headAnswers(named(commit.runs), commit, listed);
+  const mergeRuns = mergeAnswers(named(commit.mergeCommit.runs));
+  observe?.(check, [...headRuns, ...mergeRuns].flatMap(({ checkRun, workflowRun, conclusion }) => checkRun === undefined ? [] : [
+    { id: checkRun, ...(workflowRun === undefined ? {} : { workflow: workflowRun }), ...(conclusion === undefined ? {} : { conclusion }) },
+  ]));
+  const head = reported(headRuns, commit.statuses);
+  const merge = reported(mergeRuns, commit.mergeCommit.statuses);
   if (head.length === 0) {
     if (merge.length > 0) return { name, app, answer: "not-read", reason: "only-on-merge-commit" };
     return commit.mergeCommit.complete ? undefined : { name, app, answer: "not-read", reason: "merge-commit-incomplete" };
@@ -118,7 +129,7 @@ const absentAnswerOf = (going: boolean, queue: boolean): RequiredCheckAnswer =>
  * `ownApp` is the number of the ledger's own GitHub app, null when there is none. Its two checks are left out by
  * name and app together, so the same name from another app counts like any other.
  */
-export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts | UnreadCommit, ownApp: number | null): ReadinessChecks {
+export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts | UnreadCommit, ownApp: number | null, observe?: ObserveCheckRuns): ReadinessChecks {
   if (!("failure" in commit) && commit.conflict === "conflict") return { answer: "conflict" };
   if ("failure" in required) return { answer: "list-not-read", reason: required.failure };
   const own = (name: string): boolean => ownApp !== null && (READINESS_CHECK_NAMES as readonly string[]).includes(name);
@@ -142,7 +153,7 @@ export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts 
   const others = withoutOwn(commit, own, ownApp);
   const absentAnswer = absentAnswerOf(workflowRuns.some(({ ended }) => !ended), commit.queue);
   const checks = wanted.map((check) =>
-    markUnknown(judgeCheck(check, others, workflowRuns) ?? { name: check.name, app: check.app, answer: absentAnswer }, commit.conflict));
+    markUnknown(judgeCheck(check, others, workflowRuns, observe) ?? { name: check.name, app: check.app, answer: absentAnswer }, commit.conflict));
   return {
     answer: worst(checks), checks, ...queueMark(commit.inQueue),
     ...conflictUnknownMark(commit.conflict), ...mergeIncompleteMark(commit.mergeCommit.complete),

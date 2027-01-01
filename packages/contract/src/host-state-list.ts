@@ -24,6 +24,7 @@ type PlaceRoot = HostStateRoot | "home";
 export type HostStateRoots = Readonly<Partial<Record<PlaceRoot, string>>>;
 
 /** Appended to the host's state path. */
+export const DESIGN_DECISION_PROOFS_SUFFIX = ".design-decision-proofs.sqlite";
 export const DESIGN_DECISION_READINGS_SUFFIX = ".design-decision-readings.sqlite";
 export const DESIGN_DECISION_NOTICES_SUFFIX = ".design-decision-notices.sqlite";
 export const APP_SURFACE_SQLITE_SUFFIX = ".app-surface.sqlite";
@@ -93,6 +94,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "operator-rulings", root: "fleet", path: ".operator-rulings", kind: "sqlite", after: "refuses" },
   { name: "app-surface", root: "fleet", path: APP_SURFACE_SQLITE_SUFFIX, kind: "sqlite", after: "kept" },
   { name: "reset-news", root: "fleet", path: RESET_NEWS_SUFFIX, kind: "sqlite", after: "kept" },
+  { name: "design-decision-proofs", root: "fleet", path: DESIGN_DECISION_PROOFS_SUFFIX, kind: "sqlite", after: "kept" },
   { name: "design-decision-notices", root: "fleet", path: DESIGN_DECISION_NOTICES_SUFFIX, kind: "sqlite", after: "kept" },
   { name: "director-inbox", root: "fleet", path: DIRECTOR_INBOX_SUFFIX, kind: "sqlite", after: "refuses" },
   // The agent still has the text and can hand it in again, and a hand-in must not stop a way back.
@@ -189,7 +191,7 @@ const hex = (value: unknown, length: number): value is string =>
 async function updateDecisionIsOpen(path: string, onError: (error: unknown) => void): Promise<boolean> {
   try {
     const { word } = JSON.parse(await readFile(path, "utf8")) as { word?: unknown };
-    if (word !== "open" && word !== "go back") throw new Error("Invalid host update decision");
+    if (word !== "open" && word !== "go back" && word !== "pending failure") throw new Error("Invalid host update decision");
     return word === "open";
   } catch (error) {
     if (errorCode(error) !== "ENOENT") onError(error);

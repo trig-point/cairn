@@ -1,10 +1,10 @@
 import { CAIRN_SOURCE_REPOSITORY, cairnCommandWords, GITHUB_WEB_ORIGIN } from "@cairn/contract";
-import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_COMMANDS_WITHOUT_OPERANDS, CAIRN_GUIDE_TERMS, CAIRN_ITSELF, type CommandHelp } from "@cairn/contract/command-help";
+import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_COMMANDS_WITHOUT_OPERANDS, CAIRN_GUIDE_TERMS, CAIRN_ITSELF, type CommandHelp, type CommandReference } from "@cairn/contract/command-help";
 
 export type CairnAnswer = Readonly<{ definition: string; learnMoreUrl: string; learnMoreLabel: string }>;
 
 const NOT_A_COMMAND: CommandHelp = ["Not a Cairn command.", "README.md"];
-const answer = ([definition, page]: CommandHelp): CairnAnswer => ({
+const answer = ([definition, page]: CommandHelp | CommandReference): CairnAnswer => ({
   definition,
   learnMoreUrl: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/${page}`,
   learnMoreLabel: "Open in the Cairn guide",

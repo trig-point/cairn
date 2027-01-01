@@ -8,11 +8,18 @@ import { optInReviewSeatIds, pausedSeatIds, reviewPanelRoster, type ReviewPanelS
 import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
-const REVIEW_COUNT_VERSION = 6;
+const REVIEW_COUNT_VERSION = 7;
 
 const GEMINI_HYDROGEN_MODEL = "gemini-4-hydrogen";
 const GEMINI_HYDROGEN_SEAT = "hydrogen-agy";
 export const GOOGLE_REPAIR_AUTHOR_MODELS = [GEMINI_HYDROGEN_MODEL, GEMINI_HELIUM_MODEL];
+export function heliumReviewer(id: string, recordedModel?: unknown): typeof GEMINI_HELIUM_MODEL | undefined {
+  if (id === GEMINI_HYDROGEN_SEAT) {
+    return typeof recordedModel === "string" && modelName(recordedModel) === GEMINI_HELIUM_MODEL ? GEMINI_HELIUM_MODEL : undefined;
+  }
+  const parsed = parseReviewSeatId(id, "review");
+  return parsed?.name === GEMINI_HELIUM_MODEL ? GEMINI_HELIUM_MODEL : undefined;
+}
 
 function reviewerOf(id: string): string | undefined {
   const parsed = parseReviewSeatId(id);
@@ -67,6 +74,8 @@ export type ReviewCount = Readonly<{
   unrecordedRuns: readonly CountKey[];
   /** Each file that needs a reader, with who read it; an empty list is a file nobody read. */
   files: readonly Readonly<{ path: string; readers: readonly string[] }>[];
+  creditedRuns?: readonly CountKey[];
+  excludedPaths?: readonly string[];
   readFiles?: readonly string[];
   commit?: string; targetBranch?: string; mergeBase?: string;
   oneCompany?: boolean;
@@ -81,6 +90,8 @@ export function uncounted(result: "not-recorded" | "not-read", missing: string):
 export const needsReader = (path: string) => !harmlessPath(path, generalRiskEntries, new Set()) && !PRODUCED.test(path);
 const keyOf = ({ machine, runId }: CountKey) => JSON.stringify([machine, runId]);
 const optInReviewers = new Set([...optInReviewSeatIds].flatMap((id) => reviewerOf(id) ?? []));
+const optInCompanies = new Set([...optInReviewSeatIds].flatMap((id) => knownSeat(id)?.company ?? []));
+const optInSetup = ({ company }: NonNullable<ReturnType<typeof knownSeat>>) => company !== null && optInCompanies.has(company);
 
 type Seat = CountKey & { reviewer: string; recordedReviewer: string; company: ReviewCompany | null; aside: boolean; model: string; word: Word; votes: boolean; read: ReadonlySet<string> };
 
@@ -93,7 +104,7 @@ function verdicts(runs: readonly CountRun[]): Seat[] {
       const known = knownSeat(seat.seatId);
       if (!known || seat.verdict === null || (known.readsFolder && !(run.cleanBefore && run.cleanAfter))) return [];
       const model = modelName(seat.observedModel ?? seat.askedModel);
-      const reviewer = seat.seatId === GEMINI_HYDROGEN_SEAT && model === GEMINI_HELIUM_MODEL ? GEMINI_HELIUM_MODEL : known.name;
+      const reviewer = heliumReviewer(seat.seatId, model) ?? known.name;
       return [{ machine: run.machine, runId: run.runId, reviewer, recordedReviewer: known.name, company: known.company, aside: known.aside === true,
         model, word: seat.verdict, votes: seat.votes, read }];
     });
@@ -122,16 +133,16 @@ type SetupAnswer = { machine: string; reviewer: string; company: ReviewCompany |
 function votingSetupSeats(report: CountSetUp) {
   return report.reviewers.filter(({ seatId }) => {
     const known = knownSeat(seatId);
-    return known !== undefined && !known.aside && (report.enabledOnly === true || !optInReviewSeatIds.has(seatId));
+    return known !== undefined && !known.aside && (report.enabledOnly === true || !optInSetup(known));
   });
 }
-const setupReviewer = (id: string) => id === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : reviewerOf(id);
+const setupReviewer = (id: string) => heliumReviewer(id, GEMINI_HELIUM_MODEL) ?? reviewerOf(id);
 function setupAnswers(report: CountSetUp): Map<string, SetupAnswer> {
   const answers = new Map<string, SetupAnswer>();
   for (const { seatId, state } of votingSetupSeats(report)) {
     const known = knownSeat(seatId);
     if (!known || state === "unknown") continue;
-    const reviewer = seatId === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : known.name;
+    const reviewer = heliumReviewer(seatId, GEMINI_HELIUM_MODEL) ?? known.name;
     answers.set(reviewer, { machine: report.machine, reviewer, company: known.company, whenAlone: known.whenAlone,
       setUp: state === "set-up" || answers.get(reviewer)?.setUp === true });
   }
@@ -187,8 +198,10 @@ export function companiesNowOf(reports: readonly CountSetUp[], offered?: readonl
   // A computer that could not tell for any reviewer may be the one with the second company.
   const told = new Set(recent.filter((report) => report.enabledOnly === true
     ? report.reviewers.length === 0 || votingSetupSeats(report).some(({ state }) => state !== "unknown")
-    : report.reviewers.some(({ seatId, state }) => state !== "unknown" && knownSeat(seatId) !== undefined
-      && !optInReviewSeatIds.has(seatId))).map((report) => report.machine));
+    : report.reviewers.some(({ seatId, state }) => {
+      const known = knownSeat(seatId);
+      return state !== "unknown" && known !== undefined && !optInSetup(known);
+    })).map((report) => report.machine));
   if (companies.size < 2 && recent.some((report) => report.reviewers.length > 0 && !told.has(report.machine))) return { state: "unknown" };
   const [only, ...rest] = companies;
   if (only === undefined) return { state: "none" };
@@ -236,7 +249,8 @@ function coverage(input: CountInput, seats: readonly Seat[], voted: readonly Vot
   const unknownCompany = setup.unknownCompany || seats.some((seat) => seat.votes && !seat.aside && seat.company === null);
   const companies = new Set([...setup.companies, ...input.required, ...seats.filter((seat) => seat.votes && !seat.aside)
     .flatMap(({ company }) => company === null ? [] : [company])]);
-  const paths = [...new Set(input.runs.flatMap((run) => run.changedFiles))].filter(needsReader).sort();
+  const changed = [...new Set(input.runs.flatMap((run) => run.changedFiles))].sort();
+  const paths = changed.filter(needsReader);
   const files = paths.map((path) => ({ path, readers: voted.filter((voter) => voter.read.has(path)) }));
   // Text-only and generated changes still need a quorum when a panel is required.
   const subjects = files.length ? files : [{ path: undefined, readers: voted.filter((voter) => voter.inGroup) }];
@@ -246,7 +260,8 @@ function coverage(input: CountInput, seats: readonly Seat[], voted: readonly Vot
   const deficits = subjects.flatMap(({ path, readers }) => fullDeficits(readers, setup, input.required, path).map((reason) => `${path ?? "whole change"}: ${reason}`));
   const size = judged.some(({ missing }) => missing.length > 0) ? "neither" as const : deficits.length > 0 ? "quick" as const : "full" as const;
   const fullMissing = [...deficits, ...(setup.reviewers.size === 0 ? [missingSetup] : [])];
-  return { files, judged, size, fullMissing, ...(setup.reported && (!unknownCompany || companies.size >= 2) && { oneCompany: companies.size <= 1 }) };
+  return { files, judged, size, fullMissing, excludedPaths: changed.filter((path) => !needsReader(path)),
+    ...(setup.reported && (!unknownCompany || companies.size >= 2) && { oneCompany: companies.size <= 1 }) };
 }
 
 /** Whether a reviewer said something that a recorded round has to judge. */
@@ -295,7 +310,7 @@ export function countReview(input: CountInput): ReviewCount {
   const standing = verdicts(input.others).filter((seat) => seat.word === "HOLD");
   const declined = input.rounds.flatMap((round) => round.declinedHolds);
   const voted = voters(seats, standing, declined);
-  const { files, judged, size, fullMissing, oneCompany } = coverage(input, seats, voted);
+  const { files, judged, size, fullMissing, excludedPaths, oneCompany } = coverage(input, seats, voted);
   const findings = findingsOf(all, input.rounds);
   const unknown = [...new Set(all.flatMap((run) => run.seats)
     .filter((seat) => seat.verdict !== null && knownSeat(seat.seatId) === undefined).map((seat) => `${seat.seatId} answered and is not on the reviewer list`))];
@@ -315,6 +330,9 @@ export function countReview(input: CountInput): ReviewCount {
       .map(({ machine, runId, recordedReviewer }) => ({ machine, runId, reviewer: recordedReviewer }))),
     unrecordedRuns: findings.unrecordedRuns,
     files: files.map(({ path, readers }) => ({ path, readers: readers.filter((voter) => !voter.aside).map((voter) => voter.reviewer) })),
+    creditedRuns: [...new Map(voted.flatMap(({ seats: voters }) => voters.filter(({ inGroup }) => inGroup)
+      .map(({ machine, runId }) => ({ machine, runId }))).map((run) => [keyOf(run), run])).values()],
+    excludedPaths,
     readFiles: [...new Set(voted.filter(({ aside }) => !aside).flatMap(({ read }) => [...read]))],
     ...(first && { commit: first.commit, targetBranch: first.targetBranch, mergeBase: first.mergeBase }),
     ...(oneCompany !== undefined && { oneCompany }),
