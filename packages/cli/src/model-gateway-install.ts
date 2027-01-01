@@ -608,10 +608,18 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
     await inputs.persist();
   }
+  await stageKeptMuseHelper(inputs, plan, preflight, problem);
   const removalProblem = problem ?? await removeDeselectedGemini(inputs, plan, removing);
   if (removalProblem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
   if (removalProblem === undefined) (inputs.askForSignIn ? printSignInOutcome : printGatewaysRunning)(inputs, plan, preflight);
   return removalProblem;
+}
+
+async function stageKeptMuseHelper(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, preflight: ModelGatewayInstallPreflight, problem: string | undefined): Promise<void> {
+  if (problem !== undefined || !plan.balancers.includes("gemini") || preflight.plan.balancers.includes("gemini")) return;
+  // Keep fetching the optional Muse usage helper even when the Gemini container is left running.
+  const { stageMuseHelperImage } = await import("./cliproxy-install.ts");
+  stageMuseHelperImage(inputs.adapter, inputs.print, inputs.signal);
 }
 
 /** The last step of every install and login, once this machine's connector is up. It prints a problem and never fails the run that called it. */
