@@ -27,7 +27,7 @@ export function ProviderSettingsSection(props: ProviderSettingsProps): React.JSX
 }
 
 /** Room for the price-weighted usage sentence. It stays empty until CAI-8401 lands, so no percentage is shown here yet. */
-export function ProviderSummaryLine({ provider }: { readonly provider: "claude" | "codex" | "gemini" }): React.JSX.Element {
+function ProviderSummaryLine({ provider }: { readonly provider: "claude" | "codex" | "gemini" }): React.JSX.Element {
   return <p data-provider-summary={provider} className="m-0 text-step--1 text-ink-2" />;
 }
 
