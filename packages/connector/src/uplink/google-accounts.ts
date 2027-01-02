@@ -133,12 +133,22 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, museUsage, no
     let reading = await code.readCliproxyGeminiUsage(
       manage, code.createCliproxyGeminiPool(manage).list, undefined, now(), onDiagnostic,
     );
+    let clearedIndices: ReadonlySet<number> | undefined;
     if (limits !== undefined && reading.accounts.rows !== null) {
       withLimits ??= Promise.resolve(code.createGoogleLimits({ ...limits, stepBudgetMs: STEP_BUDGET_MILLISECONDS, onDiagnostic, now }));
-      const rows = await (await withLimits)(reading.accounts.rows, reading.identities, ask, current);
+      const limitReader = await withLimits;
+      let rows = await limitReader(reading.accounts.rows, reading.identities, ask, current);
+      if (reading.cooldowns !== undefined && reading.seenAt !== undefined) {
+        const cleared = await limitReader.clearCooldowns({
+          rows, identities: reading.identities, cooldowns: reading.cooldowns,
+          seenAt: reading.seenAt, step: current, reserveMs: READ_RESERVE_MILLISECONDS,
+        });
+        rows = cleared.rows;
+        if (cleared.clearedIndices.size > 0) clearedIndices = cleared.clearedIndices;
+      }
       reading = { ...reading, accounts: { rows, failure: null } };
     }
-    const pausedModels = reading.readPausedModels === undefined ? undefined : await reading.readPausedModels(current.left);
+    const pausedModels = reading.readPausedModels === undefined ? undefined : await reading.readPausedModels(current.left, clearedIndices);
     const lists = code.geminiLists(pausedModels === undefined ? reading : { ...reading, pausedModels });
     if (!resetAccountIds && lists.accounts.status === "read") {
       for (const account of lists.accounts.rows) delete account.resetAccountId;

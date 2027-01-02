@@ -291,7 +291,7 @@ void test("a Gemini window reads old after 45 minutes or its reset, and a refuse
   const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
   const window = (after: "refused" | null, resetAt: string) =>
     ({ status: "read" as const, percentUsed: 25, resetAt, measuredAt: at(0), after });
-  const row = { state: "active" as const, pausedUntil: null, counts: null,
+  const row = { state: "active" as const, pausedUntil: null, counts: null, clearedLocks: { count: 1, at: at(0) },
     limits: { fiveHour: window(null, at(30)), weekly: window("refused", at(5 * 24 * 60)) } };
   const list = { status: "read" as const, rows: [row] };
   world.answer = () => Promise.resolve({ status: "usage", accounts: list, keys: { status: "read", rows: [] },
@@ -306,6 +306,7 @@ void test("a Gemini window reads old after 45 minutes or its reset, and a refuse
   assert.deepEqual(await seen(false), ["none", "none"]);
   const withPaused = read();
   assert.deepEqual(withPaused.status === "available" ? withPaused.pausedModels : undefined, [{ family: "neon", until: at(30) }]);
+  assert.deepEqual(withPaused.status === "available" && withPaused.accounts.status === "read" ? withPaused.accounts.rows[0]?.clearedLocks : undefined, { count: 1, at: at(0) });
   assert.deepEqual(await seen(true), ["current", "current"]);
   world.now = 30 * 60_000;
   assert.deepEqual(await seen(true), ["old", "current"]);

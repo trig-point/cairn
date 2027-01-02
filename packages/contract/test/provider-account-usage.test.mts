@@ -168,6 +168,7 @@ void test("the largest possible usage snapshot with Gemini windows fits both sna
   const maxGeminiWindow = { status: "available" as const, percentUsed: 100, resetAt: observedAt, measuredAt: observedAt, stale: false };
   const maxGeminiAccount = {
     state: "sign-in-required" as const, pausedUntil: observedAt, counts: maxCounts,
+    clearedLocks: { count: 256, at: observedAt },
     fiveHour: maxGeminiWindow, weekly: maxGeminiWindow,
   };
   const maxGeminiKey = { fingerprint: "f".repeat(64), state: "unavailable" as const, counts: maxCounts };

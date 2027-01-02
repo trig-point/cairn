@@ -147,7 +147,7 @@ void test("the usage summary lists each Gemini account and key without its finge
   const ago = (minutes: number) => new Date(Date.parse(nowIso) - minutes * 60_000).toISOString();
   const snapshot: UsageSnapshot = { ...pool(), gemini: { status: "available",
     accounts: { status: "read", readAt: nowIso, stale: false, rows: [
-      { state: "active", pausedUntil: null, counts,
+      { state: "active", pausedUntil: null, counts, clearedLocks: { count: 2, at: "2026-12-28T11:45:00.000Z" },
         fiveHour: { status: "available", percentUsed: 25, resetAt: "2026-12-28T17:00:00.000Z", measuredAt: nowIso, stale: false },
         weekly: { status: "available", percentUsed: 0, resetAt: null, measuredAt: nowIso, stale: false } },
       { state: "paused", pausedUntil: "2026-12-28T13:00:00.000Z", counts: null,
@@ -163,7 +163,7 @@ void test("the usage summary lists each Gemini account and key without its finge
     keys: { status: "read", readAt: nowIso, stale: true, rows: [{ fingerprint: "a".repeat(64), state: "disabled", counts }] } } };
   assert.deepEqual(usageSummary(snapshot, Date.parse(nowIso), "UTC").split("\n").slice(2), [
     "Gemini: 3 of 5 accounts active, 0 of 1 keys active (old reading)",
-    "  Gemini 1      5 hours 25%, resets 5:00 PM · week 0%",
+    "  Gemini 1      5 hours 25%, resets 5:00 PM · week 0% · 2 locks cleared 11:45 AM",
     "  Gemini 2      paused until 1:00 PM · 5 hours 100%, resets 1:00 PM (50m old) · week 40%, resets Jan 1, 6:00 PM (2h old)",
     "  Gemini 3      5 hours Google refused the reading · week reading stopped",
     "  Gemini 4      5 hours not understood · week limits are being read",

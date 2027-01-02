@@ -55,7 +55,7 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
     files: held, models: {} as Record<string, readonly string[]>, keys: [] as string[], callback: 200 as number | "lost", statuses: [{ status: "ok" }] as Entry[], saves: google(),
     cancel: 200, wall: Date.parse(ASKED), containerId: "c".repeat(64), startedAt: "2026-12-28T10:00:00.000000001Z",
     liveStartedAt: undefined as string | undefined, onCredentials: undefined as (() => Promise<void> | void) | undefined,
-    failWrite: false, asks: [] as Parameters<CliproxyManagement>[0][],
+    failWrite: false, asks: [] as Parameters<CliproxyManagement>[0][], resets: [] as Parameters<CliproxyManagement>[0][], resetStatus: 200 as number | "throw",
     google: (): { status: number; body: string } | Promise<{ status: number; body: string }> => quota(), stopped: false, openError: undefined as Error | undefined, keyUsage: 200, now: 0, asked: null as string | null, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
   };
   const modelsReply = (requestPath: string) => {
@@ -63,6 +63,30 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
     return modelIds === undefined ? { status: 500, body: "{}" } : { status: 200, body: JSON.stringify({ models: modelIds.map((id) => ({ id })) }) };
   };
   let links = 0;
+  const handleReset = (request: Parameters<CliproxyManagement>[0]) => {
+    world.resets.push(request);
+    if (world.resetStatus === "throw") throw new Error("made-up reset failure");
+    if (world.resetStatus === 200) {
+      const index = "body" in request ? (request.body as { auth_index: string }).auth_index : undefined;
+      world.files = world.files.map(file => file.auth_index === index ? { ...file, quota_blocked: false, cooldowns: [] } : file);
+    }
+    return { status: world.resetStatus, body: "{}" };
+  };
+  const handleCallback = (request: Parameters<CliproxyManagement>[0]) => {
+    assert.ok(request.method === "POST" && request.path === "/oauth/callback");
+    world.sent.push(request.body);
+    if (world.callback === "lost") throw new Error("lost");
+    if (world.callback === 200 && world.statuses[0]!.status !== "error") world.files = [...world.files.filter((file) => file.name !== world.saves.name), world.saves];
+    return { status: world.callback, body: "{}" };
+  };
+  const handleOAuthUrl = (requestPath: string) => {
+    links += 1;
+    world.asked = new URLSearchParams(requestPath.split("?")[1]).get("name");
+    world.state = `made-up-state-${links}`;
+    const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    url.search = new URLSearchParams({ redirect_uri: "http://localhost:51121/oauth-callback", scope: "https://www.googleapis.com/auth/cloud-platform", state: world.state }).toString();
+    return { status: 200, body: JSON.stringify({ status: "ok", url: url.href, state: world.state }) };
+  };
   const answer = async (request: Parameters<CliproxyManagement>[0]) => {
     const path = request.path.split("?")[0]!;
     world.calls.push(`${request.method} ${path}`);
@@ -74,10 +98,7 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
       return await world.google();
     }
     const ok = (body: unknown, status = 200) => ({ status, body: JSON.stringify(body) });
-    if (path === "/credentials" && request.method === "GET") {
-      await world.onCredentials?.();
-      return ok({ files: world.files });
-    }
+    if (path === "/credentials" && request.method === "GET") { await world.onCredentials?.(); return ok({ files: world.files }); }
     if (path === "/credentials/models" && request.method === "GET") return modelsReply(request.path);
     if (path === "/observability/usage/api-keys") return ok({}, world.keyUsage);
     if (path === "/config/api-keys/gemini") {
@@ -85,21 +106,11 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
       return { status: 200, etag: `"${"a".repeat(64)}"`, body: JSON.stringify(entries) };
     }
     if (path === "/credentials") { world.files = world.files.filter((file) => file.name !== new URLSearchParams(request.path.split("?")[1]).get("name")); return ok({ status: "ok" }); }
-    if (path === "/oauth/auth-url") {
-      links += 1;
-      world.asked = new URLSearchParams(request.path.split("?")[1]).get("name");
-      world.state = `made-up-state-${links}`;
-      const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-      url.search = new URLSearchParams({ redirect_uri: "http://localhost:51121/oauth-callback", scope: "https://www.googleapis.com/auth/cloud-platform", state: world.state }).toString();
-      return ok({ status: "ok", url: url.href, state: world.state });
-    }
+    if (path === "/oauth/auth-url") return handleOAuthUrl(request.path);
     if (path === "/oauth/session") return ok({}, world.cancel);
     if (path === "/oauth/status") return ok(world.statuses.length > 1 ? world.statuses.shift() : world.statuses[0]);
-    assert.ok(request.method === "POST" && request.path === "/oauth/callback");
-    world.sent.push(request.body);
-    if (world.callback === "lost") throw new Error("lost");
-    if (world.callback === 200 && world.statuses[0]!.status !== "error") world.files = [...world.files.filter((file) => file.name !== world.saves.name), world.saves];
-    return ok({}, world.callback);
+    if (path === "/routing/cooldown/reset" && request.method === "POST") return handleReset(request);
+    return handleCallback(request);
   };
   const manage: CliproxyManagement = (request) => answer(request);
   const makePort = () => createGoogleAccounts({ open: () => world.openError !== undefined ? Promise.reject(world.openError) : world.stopped ? Promise.reject(new Error("stopped"))
@@ -759,4 +770,103 @@ void test("neither the answer, the file nor the log holds what names an account"
     const saved = await readFile(path, "utf8").catch(() => "");
     assert.doesNotMatch(JSON.stringify([result, world.logged, saved]), markers, label);
   }
+});
+
+void test("quota cooldowns clear once after a newer Google reading shows room in both windows, never affecting other locks or accounts", async (context) => {
+  const later = "2026-12-30T12:00:00.000Z";
+  const quotaLock = (model = "secret-model-neon") => ({ scope: "model", model_key: model, reason: "quota", retry_at: later });
+  const otherLock = { scope: "model", model_key: "gemini-4-neon-high", reason: "transient_error", retry_at: later };
+  const rig = await limitsRig(context, [
+    askable(FILE, { quota_blocked: true, next_retry_after: later, cooldowns: [quotaLock("secret-model-a"), quotaLock("secret-model-b")] }),
+    askable("other-account", { quota_blocked: true, next_retry_after: later, cooldowns: [quotaLock(), otherLock] }),
+    askable("full-account", { quota_blocked: true, next_retry_after: later, cooldowns: [quotaLock()] }),
+  ]);
+  rig.world.models = { [FILE]: ["secret-model-a", "secret-model-b"], "other-account": ["gemini-4-neon-high"], "full-account": ["secret-model-neon"] };
+  rig.world.google = () => {
+    const last = rig.world.asks.at(-1);
+    return last !== undefined && "authIndex" in last && last.authIndex === "made-up-index-full-account"
+      ? quota([bucket("fiveHour", { remainingFraction: 0 }), bucket("weekly")]) : quota();
+  };
+  const readUsage = async (ask = true, port = rig.port) => {
+    const result = await port.usage(signal(), ask);
+    assert.ok(result.status === "usage" && result.accounts.status === "read", JSON.stringify(result));
+    return result.accounts.rows;
+  };
+  await readUsage(true);
+  assert.deepEqual(rig.world.resets, [], "reading at the same instant as first seen does not clear yet");
+  rig.world.wall += 30 * 60_000;
+  const clearedAt = new Date(rig.world.wall).toISOString();
+  const cleared = await readUsage(true);
+  assert.deepEqual(rig.world.resets, [{ method: "POST", path: "/routing/cooldown/reset", body: { auth_index: `made-up-index-${FILE}` } }]);
+  assert.deepEqual(cleared[0]?.state, "active");
+  assert.deepEqual(cleared[0]?.clearedLocks, { count: 2, at: clearedAt });
+  assert.equal(cleared[1]?.clearedLocks, undefined);
+  assert.equal(cleared[2]?.clearedLocks, undefined);
+  const stored = await readFile(join(rig.folder, "google-cooldowns.json"), "utf8");
+  assert.doesNotMatch(JSON.stringify([cleared, rig.world.logged, stored]), /antigravity|example\.invalid|made-up-index|secret-model/u);
+  const again = await readUsage(false, rig.reopen());
+  assert.equal(rig.world.resets.length, 1);
+  assert.deepEqual(again[0]?.clearedLocks, { count: 2, at: clearedAt });
+  // A returning 429 carries a later retry_at and must still stay blocked until the cleared lock ends.
+  const laterAgain = "2026-12-31T12:00:00.000Z";
+  rig.world.files[0] = { ...rig.world.files[0]!, quota_blocked: true,
+    cooldowns: [{ ...quotaLock("secret-model-a"), retry_at: laterAgain }, quotaLock("secret-model-b")] };
+  rig.world.wall += 30 * 60_000;
+  const returned = await readUsage(true, rig.reopen());
+  assert.equal(rig.world.resets.length, 1, "a returning lock with a later retry_at stays after restart");
+  assert.equal(returned[0]?.clearedLocks, undefined);
+  rig.world.wall = Date.parse(later);
+  assert.equal((await readUsage(false))[0]?.clearedLocks, undefined);
+
+  const notRoomCases: readonly (readonly [string, () => ReturnType<typeof quota>, boolean])[] = [
+    ["missing window", () => quota([bucket("fiveHour")]), false],
+    ["unread account", () => quota([], 500), false],
+    ["stale reading", () => quota(), true],
+    ["passed reset", () => quota([bucket("fiveHour", { resetTime: new Date(Date.parse(ASKED) + 10 * 60_000).toISOString() }), bucket("weekly")]), false],
+    ["full five-hour", () => quota([bucket("fiveHour", { remainingFraction: 0 }), bucket("weekly")]), false],
+    ["full weekly", () => quota([bucket("fiveHour"), bucket("weekly", { remainingFraction: 0 })]), false],
+  ];
+  for (const [label, reply, stale] of notRoomCases) {
+    const check = await limitsRig(context, [askable("a", { cooldowns: [quotaLock()] })]);
+    await check.limits(false);
+    if (stale) {
+      const measuredAt = new Date(Date.parse(ASKED) + 1_000).toISOString();
+      const share = { percentUsed: 25, resetAt: "2026-12-28T17:00:00.000Z" };
+      await writeFile(check.path, JSON.stringify({ version: 1, pending: null, refusal: null,
+        accounts: { [machineSecretHash("a")]: { askedAt: measuredAt, reading: { measuredAt, fiveHour: share, weekly: share } } } }));
+      check.world.wall += 45 * 60_000 + 1_000;
+      await check.limits(false);
+    } else {
+      check.world.wall += 30 * 60_000;
+      check.world.google = reply;
+      await check.limits(true);
+    }
+    assert.deepEqual(check.world.resets, [], label);
+  }
+
+  const corrupt = await limitsRig(context, [askable("a", { cooldowns: [quotaLock()] })]);
+  await writeFile(join(corrupt.folder, "google-cooldowns.json"), '{"version":2}');
+  await corrupt.limits(true);
+  corrupt.world.wall += 30 * 60_000;
+  assert.equal((await corrupt.limits(true))[0]?.fiveHour.status, "read", "usage limits still read");
+  assert.deepEqual(corrupt.world.resets, []);
+  assert.ok(corrupt.world.logged.some(line => line.startsWith("provider accounts: gemini cooldowns file not read")));
+
+  const guards = await limitsRig(context, [
+    askable("dup-a", { auth_index: "shared-idx", cooldowns: [quotaLock()] }),
+    askable("dup-b", { auth_index: "shared-idx", cooldowns: [quotaLock()] }),
+    askable("bad-scope", { cooldowns: [quotaLock(), { scope: "unknown", retry_at: later }] }),
+    askable("reset-fail", { cooldowns: [quotaLock()] }),
+  ]);
+  guards.world.resetStatus = 500;
+  await guards.limits(true);
+  guards.world.wall += 30 * 60_000;
+  const afterFail = await guards.port.usage(signal(), true);
+  assert.ok(afterFail.status === "usage" && afterFail.accounts.status === "read");
+  assert.deepEqual(guards.world.resets.map(entry => "body" in entry ? entry.body : undefined), [{ auth_index: "made-up-index-reset-fail" }]);
+  assert.equal(afterFail.accounts.rows[3]?.clearedLocks, undefined);
+  guards.world.resetStatus = 200;
+  guards.world.wall += 30 * 60_000;
+  await guards.limits(true);
+  assert.equal(guards.world.resets.length, 1, "a failed reset is not retried");
 });
