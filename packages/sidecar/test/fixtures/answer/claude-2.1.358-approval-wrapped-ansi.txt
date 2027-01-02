@@ -1,0 +1,24 @@
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50mOne-computer test, step 2: push branch one-computer-42 and open the pull [0m[48;2;50;50;50m     [0m
+[0m[48;2;50;50;50m  [0m[38;2;255;255;255m[48;2;50;50;50mrequest.[0m[48;2;50;50;50m                                                                      [0m
+
+[0m[38;2;168;168;168m  [0mOne-computer test, step 2:
+[0m[38;2;168;168;168m  ⎿  $ git push -u origin HEAD && gh pr create --title 'One-computer test pull [0m
+     [0m[38;2;168;168;168mrequest' --body 'Opened by the one-computer test. It can be closed.' && [0m
+     [0m[38;2;168;168;168mecho one-computer-step-2-done[0m
+
+[0m[38;2;177;185;249m────────────────────────────────────────────────────────────────────────────────[0m
+ [0m[1m[38;2;177;185;249mBash command[0m
+ [0m[38;2;168;168;168mOne-computer test, step 2:[0m
+[0m[38;2;80;80;80m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[0m
+ [0m[2m│ [0mgit push -u origin HEAD && gh pr create --title 'One-computer test pull
+ [0m[2m│[0m  request' --body 'Opened by the one-computer test. It can be closed.' &&
+ [0m[2m│[0m  echo one-computer-step-2-done
+[0m[38;2;80;80;80m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[0m
+ Do you want to proceed?
+ [0m[38;2;177;185;249m❯ [0m[38;2;168;168;168m1. [0m[38;2;177;185;249mYes[0m
+   [0m[38;2;168;168;168m2. [0mYes, and don't ask again for [0m[1mgit push * [0mand [0m[1mgh pr * [0mcommands in
+      [0m[1m/private/tmp/cr74w-cWXDTK/one-computer/repository[0m
+   [0m[38;2;168;168;168m3. [0mYes, and switch to auto mode[0m[38;2;168;168;168m · auto mode handles these prompts for you[0m
+   [0m[38;2;168;168;168m4. [0mNo
+
+ [0m[38;2;168;168;168mtab to amend · esc to cancel[0m

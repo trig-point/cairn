@@ -284,6 +284,7 @@ module.exports = {
           "(^|/)vite\\.config\\.[cm]?[jt]s$",
           "(^|/)(check-eslint-baseline|check-depcruise-baseline|run-script-tests)\\.mts$",
           "(^|/)scripts/__eslint_rule_fixtures__/",
+          "^apps/desktop-windows/build-app\\.mts$",
         ],
       },
       to: {},
@@ -301,6 +302,7 @@ module.exports = {
     exclude: {
       path: [
         "(^|/)(?:apps|packages)/[^/]+/(?:dist|build|storybook-static)/",
+        "^apps/desktop-windows/(?:target|app|gen)/",
         "\\.test\\.[cm]?[jt]sx?$",
         ...webBoundaryFixtureExclusions,
       ],

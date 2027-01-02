@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import test, { after, before } from "node:test";
+import test from "node:test";
 
-import { chromium, type Browser, type FileChooser, type Page } from "playwright";
+import type { FileChooser, Page } from "playwright";
 
+import { launchBrowser, openCachedPage } from "./support/launched-browser.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
@@ -152,23 +153,13 @@ void test("a send is named by the record it began, though an earlier one has the
   assert.equal(namedSend(store, key, () => false), false);
 });
 
-let browser: Browser;
-
-before(async () => {
-  browser = await chromium.launch({ headless: true });
-});
-
-after(async () => {
-  await browser.close();
-});
+launchBrowser();
 
 /** The composer of agent A, with agent B beside it and buttons for what the machine replies. */
 async function withComposer(run: (page: Page, box: Composer) => Promise<void>): Promise<void> {
-  const page = await browser.newPage();
+  const page = await openCachedPage();
   try {
     page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
     await page.evaluate(async (origin) => {
       const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
       const host = document.createElement("div");
@@ -560,11 +551,9 @@ const ROWS: readonly Row[] = [
 ];
 
 async function withLive(run: (page: Page, picker: FileChooser) => Promise<void>): Promise<void> {
-  const page = await browser.newPage();
+  const page = await openCachedPage();
   try {
     page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
     await mountLive(page);
     await page.evaluate(() => {
       const { live } = window as unknown as LiveWindow;
@@ -761,11 +750,9 @@ void test("a restored Photo not added is said again when its agent leaves", asyn
 });
 
 void test("working delivery buttons route Enter, secondary click, and slash commands to sendPrompt and wrap cleanly at 360px phone width", async () => {
-  const page = await browser.newPage({ viewport: { width: 360, height: 800 } });
+  const page = await openCachedPage({ viewport: { width: 360, height: 800 } });
   try {
     page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
     const mounted = await page.evaluateHandle(async (origin) => {
       const harness = await import(`${origin}/test/working-delivery-harness.mts`) as typeof import("./working-delivery-harness.mts");
       const host = document.createElement("div");

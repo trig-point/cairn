@@ -1,6 +1,6 @@
 import type { ModelBalancerId } from "@cairn/contract/config";
 import { installWait } from "./install-progress.ts";
-import { GATEWAY_MOVE_OPEN, openGatewayMove } from "./model-gateway-record.ts";
+import { gatewayMoveOpen, openGatewayMove } from "./model-gateway-record.ts";
 import { answers, findForeign, isUp, names, problemOf, readContainerRun, readServers, readState, saveStoppedFiles, startAndWait, stopAll, waitForClosing,
   type Server, type ServerState, type StopRun, blockRestart } from "./model-gateway-stop.ts";
 import { docker, MoveProblem } from "./model-gateway-update.ts";
@@ -190,7 +190,8 @@ export async function readStillStopped(run: StopRun, held: readonly HeldGateway[
 }
 
 function refuseOpenUpdate(run: StopRun): void {
-  if (openGatewayMove(run.gateway)) throw new MoveProblem(GATEWAY_MOVE_OPEN);
+  const open = openGatewayMove(run.gateway);
+  if (open !== undefined) throw new MoveProblem(gatewayMoveOpen(open).message);
 }
 
 /** The entry without `wasDown` once the container is up or has begun another run. */

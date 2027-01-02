@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { checkOffered, machineUpdateLine, machineUpdateOutcome, serverMessageSchema, UPDATE_RUNNING_CLOSE, type UpdateHold } from "@cairn/contract";
+import { machineUpdateLine, machineUpdateOutcome, serverMessageSchema, UPDATE_RUNNING_CLOSE, type UpdateHold } from "@cairn/contract";
 import { LANE_MESSAGE_TYPES } from "@cairn/contract/fleet";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
 import { resolveHostRecordPaths } from "@cairn/contract/host-record";
@@ -530,7 +530,7 @@ for (const scenario of [
       const record = sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
       assert.equal((JSON.parse(String(record?.record)) as { check?: { state: string } }).check?.state, "passed");
     }
-    if (scenario.oldBuild) assert.deepEqual([sidecar.updates.updateBlocked(NODE), checkOffered(run as never)], [undefined, false]);
+    if (scenario.oldBuild) assert.equal(sidecar.updates.updateBlocked(NODE), undefined);
     if (scenario.name === "cannot save a pass") {
       sidecar.asks.openDatabase()!.exec("DROP TRIGGER refuse_pass");
       sidecar.updates.statusChanged(NODE);
@@ -654,16 +654,6 @@ void test("CAI-8288: a missing build names the wait and recovers", async (contex
   assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Waiting for build");
   state.sidecar.updates.reported(NODE, "new");
   assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
-});
-
-void test("CAI-8288: an old page can request a check without changing the run", async (context) => {
-  const state = await clicked(context);
-  state.ends(0);
-  await state.sidecar.tick();
-  state.sidecar.updates.reported(NODE, "new");
-  state.sidecar.asks.openDatabase()!.exec(`UPDATE update_runs SET record = json_set(record, '$.check', json('{"state":"failed","fault":"outside","code":"limit","reason":"limit"}'))`);
-  const reply = await state.sidecar.call({ type: "machine.update.check", nodeId: NODE, runId: state.runId });
-  assert.equal(machineUpdateOutcome(reply.result!.run! as never), "updated");
 });
 
 void test("CAI-8288: a stopped update on the old build stays failed", async (context) => {

@@ -1873,3 +1873,194 @@ void test("answering the folder trust dialog moves to the chosen row and presses
   assert.equal((await handler.handleClientMessage(message)).type, "question.answer.accepted");
   assert.deepEqual(port.writes, [["keys", ["Down", "Enter"]]]);
 });
+
+const CLAUDE_WRAPPED_APPROVAL_ANSI = readFixture("claude-2.1.358-approval-wrapped-ansi.txt");
+const CLAUDE_WRAPPED_APPROVAL_SECOND = CLAUDE_WRAPPED_APPROVAL_ANSI
+  .replace("\u001b[38;2;177;185;249m❯ \u001b[0m\u001b[38;2;168;168;168m1. \u001b[0m\u001b[38;2;177;185;249mYes", "  \u001b[0m\u001b[38;2;168;168;168m1. \u001b[0mYes")
+  .replace("   \u001b[0m\u001b[38;2;168;168;168m2. ", " \u001b[0m\u001b[38;2;177;185;249m❯ \u001b[0m\u001b[38;2;168;168;168m2. ");
+const CLAUDE_MULTISELECT_TOP_ANSI = readFixture("claude-2.1.358-multiselect-top-ansi.txt");
+const CLAUDE_MULTISELECT_DOWN_ANSI = readFixture("claude-2.1.358-multiselect-down-ansi.txt");
+const CLAUDE_MULTISELECT_TICKED_CHOICE_ANSI = readFixture("claude-2.1.358-multiselect-ticked-choice-ansi.txt");
+const CLAUDE_MULTISELECT_TICKED_SUBMIT_ANSI = readFixture("claude-2.1.358-multiselect-ticked-submit-ansi.txt");
+const CLAUDE_MULTISELECT_NEXT_ANSI = readFixture("claude-2.1.358-multiselect-next-ansi.txt");
+const CLAUDE_MULTISELECT_NO_SUBMIT_ANSI = CLAUDE_MULTISELECT_TOP_ANSI.replace(/\r?\n[^\n]*Submit[^\n]*/u, "");
+const CLAUDE_MULTISELECT_NEXT_CONFIRM_ANSI = CLAUDE_MULTISELECT_NEXT_ANSI.replace("space to toggle", "enter to confirm");
+const SINGLE_CHOICE_TOGGLE_LABEL = [
+  INTERACTION_RULE,
+  "? Which shortcut note should be shown?",
+  "❯ 1. Space to toggle, Enter to confirm",
+  "  2. Use defaults",
+  "Enter to select · ↑/↓ to navigate · Esc to cancel",
+].join("\n");
+const SINGLE_CHOICE_CHECKBOX_LABEL = [
+  INTERACTION_RULE,
+  "? Which status should be saved?",
+  "❯ 1. [x] Reviewed",
+  "  2. Pending",
+  "Enter to select · ↑/↓ to navigate · Esc to cancel",
+].join("\n");
+const UNNUMBERED_BOLD_CHOICES = ANSI_MARKED_OPTION_FIXTURE.replace(
+  "\u001b[7mSecondary path\u001b[0m",
+  "  \u001b[7mSecondary path\u001b[0m",
+);
+const BORDERED_WRAPPED_MENU_ANSI = MENU_WITHOUT_MARK
+  .replace("\nPick a color\n", "\n│ Pick a color?\n│ for the page\n")
+  .replace("  2. Blue\n     Blue", "  2. Blue\n     \u001b[0m\u001b[1mCobalt blue\u001b[0m");
+const INDENTED_CURSOR_ROW_ANSI = [
+  INTERACTION_RULE,
+  "? Which action should run?",
+  "❯ 1. First choice",
+  "     \u001b[0m\u001b[1m❯ Second row\u001b[0m",
+  "  2. Third choice",
+  "Enter to select · ↑/↓ to navigate · Esc to cancel",
+].join("\n");
+
+void test("a wrapped bold line indented under a numbered choice belongs to that choice", async () => {
+  const wrappedOptions = [
+    "Yes",
+    "Yes, and don't ask again for git push * and gh pr * commands in /private/tmp/cr74w-cWXDTK/one-computer/repository",
+    "Yes, and switch to auto mode · auto mode handles these prompts for you",
+    "No",
+  ];
+  const rows = [
+    { name: "first selected, second wrapped bold", screen: CLAUDE_WRAPPED_APPROVAL_ANSI, kind: "approval",
+      options: wrappedOptions, selectedOptionIndex: 0, answer: "Yes", keys: ["Enter"] },
+    { name: "wrapped bold choice itself selected", screen: CLAUDE_WRAPPED_APPROVAL_SECOND, kind: "approval",
+      options: wrappedOptions, selectedOptionIndex: 1, answer: "Yes", keys: ["Up", "Enter"] },
+    { name: "bordered question menu with wrapped bold choice", screen: BORDERED_WRAPPED_MENU_ANSI, kind: "question",
+      options: ["Red Red", "Blue Cobalt blue", "Type something.", "Chat about this"],
+      selectedOptionIndex: 0, answer: "Blue", keys: ["Down", "Enter"] },
+  ] as const;
+  for (const row of rows) {
+    const parsed = parseInteraction(row.screen, "claude");
+    assert.equal(parsed?.kind, row.kind, row.name);
+    assert.deepEqual(parsed?.options, row.options, row.name);
+    assert.equal(parsed?.selectedOptionIndex, row.selectedOptionIndex, row.name);
+    const port = new MenuPort(row.screen, [CLAUDE_IDLE_FIXTURE]);
+    const handler = steppedHandler(port);
+    const message = answerMessageFor(handler, row.screen, { answer: row.answer });
+    assert.equal((await handler.handleClientMessage(message)).type, "question.answer.accepted", row.name);
+    assert.deepEqual(port.writes, [["keys", row.keys]], row.name);
+  }
+  const unnumbered = parseInteraction(UNNUMBERED_BOLD_CHOICES, "claude");
+  assert.deepEqual(unnumbered?.options, ["Primary path The path is safe for the probe.", "Secondary path"]);
+  assert.equal(unnumbered?.selectedOptionIndex, 1);
+  const unnumberedPort = new MenuPort(UNNUMBERED_BOLD_CHOICES);
+  const unnumberedHandler = steppedHandler(unnumberedPort);
+  const unnumberedResult = await unnumberedHandler.handleClientMessage(
+    answerMessageFor(unnumberedHandler, UNNUMBERED_BOLD_CHOICES, { answer: "Primary path" }),
+  );
+  assert.deepEqual(
+    unnumberedResult,
+    errorResult("request-1", "validation-failed", "Answer does not match an available option", "answer"),
+  );
+  assert.deepEqual(unnumberedPort.writes, []);
+});
+
+void test("a cursor row or checkbox menu Submit row is never joined to the option above", async () => {
+  const checkboxOptions = [
+    "[ ] Alpha Enable alpha checks.",
+    "[ ] Beta Enable beta checks.",
+    "[ ] Gamma Enable gamma checks.",
+    "[ ] Type something else",
+    "Submit",
+  ];
+  const tickedCheckboxOptions = [
+    "[✔] Alpha Enable alpha checks.",
+    "[✔] Beta Enable beta checks.",
+    "[✔] Gamma Enable gamma checks.",
+    "[✔] Delta",
+    "Submit",
+  ];
+  const nextCheckboxOptions = [
+    "[ ] Alpha Enable alpha checks.",
+    "[ ] Beta Enable beta checks.",
+    "[ ] Type something else",
+    "Next",
+  ];
+  for (const [name, screen, expectedOptions, selectedOptionIndex, answer] of [
+    ["multi-select cursor on first choice", CLAUDE_MULTISELECT_TOP_ANSI, checkboxOptions, 0, "Submit"],
+    ["multi-select cursor on Submit", CLAUDE_MULTISELECT_DOWN_ANSI, checkboxOptions, 4, "Submit"],
+    ["ticked multi-select cursor on first choice", CLAUDE_MULTISELECT_TICKED_CHOICE_ANSI, tickedCheckboxOptions, 0, "Submit"],
+    ["ticked multi-select cursor on Submit", CLAUDE_MULTISELECT_TICKED_SUBMIT_ANSI, tickedCheckboxOptions, 4, "Submit"],
+    ["multi-select without Submit row", CLAUDE_MULTISELECT_NO_SUBMIT_ANSI, checkboxOptions.slice(0, 4), 0, "1"],
+    ["two-question multi-select with Next row", CLAUDE_MULTISELECT_NEXT_ANSI, nextCheckboxOptions, 0, "Next"],
+    ["two-question multi-select with Next row and confirm footer", CLAUDE_MULTISELECT_NEXT_CONFIRM_ANSI, nextCheckboxOptions, 0, "Next"],
+  ] as const) {
+    const parsed = parseInteraction(screen, "claude");
+    assert.deepEqual(parsed?.options, expectedOptions, name);
+    assert.equal(parsed?.selectedOptionIndex, selectedOptionIndex, name);
+    const port = new MenuPort(screen);
+    const handler = steppedHandler(port);
+    const result = await handler.handleClientMessage(answerMessageFor(handler, screen, { answer }));
+    assert.deepEqual(
+      result,
+      errorResult("request-1", "validation-failed", "Answer cannot be applied to a checkbox menu", "answer"),
+      name,
+    );
+    assert.deepEqual(port.writes, [], name);
+  }
+  const topIdentity = questionIdentity(requireInteraction(CLAUDE_MULTISELECT_TOP_ANSI));
+  const downIdentity = questionIdentity(requireInteraction(CLAUDE_MULTISELECT_DOWN_ANSI));
+  assert.equal(topIdentity, downIdentity);
+  const tickedChoiceIdentity = questionIdentity(requireInteraction(CLAUDE_MULTISELECT_TICKED_CHOICE_ANSI));
+  const tickedSubmitIdentity = questionIdentity(requireInteraction(CLAUDE_MULTISELECT_TICKED_SUBMIT_ANSI));
+  assert.equal(tickedChoiceIdentity, tickedSubmitIdentity);
+  const indentedCursor = parseInteraction(INDENTED_CURSOR_ROW_ANSI, "claude");
+  assert.deepEqual(indentedCursor?.options, ["First choice", "Second row", "Third choice"]);
+  assert.equal(indentedCursor?.selectedOptionIndex, 1);
+});
+
+void test("a single-choice question labeled [x] Reviewed is answered", async () => {
+  const parsed = parseInteraction(SINGLE_CHOICE_CHECKBOX_LABEL, "claude");
+  assert.deepEqual(parsed?.options, ["[x] Reviewed", "Pending"]);
+  assert.equal(parsed?.selectedOptionIndex, 0);
+  const port = new MenuPort(SINGLE_CHOICE_CHECKBOX_LABEL, [CLAUDE_IDLE_FIXTURE]);
+  const handler = steppedHandler(port);
+  const result = await handler.handleClientMessage(
+    answerMessageFor(handler, SINGLE_CHOICE_CHECKBOX_LABEL, { answer: "[x] Reviewed" }),
+  );
+  assert.equal(result.type, "question.answer.accepted");
+  assert.deepEqual(port.writes, [["keys", ["Enter"]]]);
+
+  const togglePort = new MenuPort(SINGLE_CHOICE_TOGGLE_LABEL, [CLAUDE_IDLE_FIXTURE]);
+  const toggleHandler = steppedHandler(togglePort);
+  const toggleResult = await toggleHandler.handleClientMessage(
+    answerMessageFor(toggleHandler, SINGLE_CHOICE_TOGGLE_LABEL, { answer: "Space to toggle, Enter to confirm" }),
+  );
+  assert.equal(toggleResult.type, "question.answer.accepted");
+  assert.deepEqual(togglePort.writes, [["keys", ["Enter"]]]);
+});
+
+void test("refuses moving across a gap in visible option numbers without writes", async () => {
+  const scrolledCursorOnFive = CLAUDE_QUESTION_FIXTURE
+    .replace("❯ 1. Staging", "  1. Staging")
+    .replace("  5. Chat about this", "❯ 5. Chat about this");
+  for (const [name, screen, answer] of [
+    ["forward across 3 to 5", CLAUDE_QUESTION_FIXTURE, "Chat about this"],
+    ["backward across 5 to 3", scrolledCursorOnFive, "Production with backup + rollback plan"],
+  ] as const) {
+    const port = new FakePort(screen);
+    const handler = handlerFor(blockedReader(), port);
+    const result = await handler.handleClientMessage(answerMessageFor(handler, screen, { answer }));
+    assert.deepEqual(
+      result,
+      errorResult(
+        "request-1",
+        "validation-failed",
+        "Some choices are hidden; answer in the terminal",
+        "answer",
+      ),
+      name,
+    );
+    assert.equal(port.sendKeysCalls.length, 0, name);
+    assert.equal(port.sendTextCalls.length, 0, name);
+  }
+  const port = new FakePort(CLAUDE_QUESTION_FIXTURE);
+  const handler = handlerFor(blockedReader(), port);
+  const accepted = await handler.handleClientMessage(
+    answerMessageFor(handler, CLAUDE_QUESTION_FIXTURE, { answer: "Production" }),
+  );
+  assert.equal(accepted.type, "question.answer.accepted");
+  assert.deepEqual(port.sendKeysCalls, [["node-1", "pane-1", ["Down", "Enter"]]]);
+});

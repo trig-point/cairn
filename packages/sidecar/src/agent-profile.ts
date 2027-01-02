@@ -13,6 +13,7 @@ import { inspectNativeFile, ProfileConfirmations, type NativeFileReading } from 
 import type { RawData } from "ws";
 import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAccess } from "./access/index.ts";
 import type { UplinkLane } from "./connector-uplink/server.ts";
+import { withStallSection } from "./event-loop-watch.ts";
 
 const MAX_DRAFT_BYTES = MAX_PROFILE_FRAME_BYTES;
 const MAX_BACKUP_BYTES = 16 * 1024 * 1024;
@@ -300,7 +301,8 @@ export class AgentProfileRoutes {
     if (action === "verify-backup") {
       const release = this.#reserve(MAX_BACKUP_BYTES);
       try {
-        return this.#store.verifyBackup(await readBytes(request, MAX_BACKUP_BYTES));
+        const bytes = await readBytes(request, MAX_BACKUP_BYTES);
+        return withStallSection("backup", () => this.#store.verifyBackup(bytes));
       } finally {
         release();
       }
@@ -362,11 +364,11 @@ export class AgentProfileRoutes {
     const release = this.#reserve(MAX_BACKUP_BYTES);
     try {
       const bytes = await readBytes(request, MAX_BACKUP_BYTES);
-      const backup = this.#store.verifyBackup(bytes);
+      const backup = withStallSection("backup", () => this.#store.verifyBackup(bytes));
       if (backup.digest !== value) throw new Error("Verified backup changed.");
       return this.#confirmations.stage({
         inspect: () => Promise.resolve({ action, current, backup, newEpoch: true }),
-        commit: ({ isLive }) => this.#store.restore(current.head, backup.digest, bytes, isLive),
+        commit: ({ isLive }) => withStallSection("backup", () => this.#store.restore(current.head, backup.digest, bytes, isLive)),
         release,
       });
     } catch (error) {

@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import type { TranscriptReadMessage } from "@cairn/contract";
 
 import { machineRosterComplete } from "../../shared/fleet/derive.ts";
-import type { AgentRow, FleetSnapshot, MachineFeed } from "../../shared/fleet/model.ts";
+import { machineRevoked, type AgentRow, type FleetSnapshot, type MachineFeed } from "../../shared/fleet/model.ts";
 import { chatAvailability } from "./availability.ts";
 import { createChatSessionController, type ChatClock, type ChatSessionController } from "./controller.ts";
 import { ChatEchoStore } from "./echo.ts";
@@ -39,6 +39,8 @@ function keyId(key: ChatTranscriptKey): string {
 export interface ChatTranscriptListing {
   /** Machines whose feed is live and serves transcripts; only they may prefetch orchestrators. */
   readonly liveNodes: ReadonlySet<string>;
+  /** Machines still registered in Cairn; absent ones drop their pins and cached chats. */
+  readonly knownNodes?: ReadonlySet<string>;
   /** Live transcript-serving machines with a complete roster; only their entries may be judged gone. */
   readonly completeNodes?: ReadonlySet<string>;
   readonly panes: readonly { nodeId: string; paneId: string }[];
@@ -76,6 +78,7 @@ export function chatTranscriptListing(
     rows.flatMap((row) => transcriptKeyOf(row, feeds) ?? []);
   // A socket flap keeps feeds live but withdraws their capabilities; a reconnect also marks rows
   // pending or rosterComplete false. Only a complete live roster proves a session has gone.
+  const knownNodes = new Set(feeds.filter((feed) => !machineRevoked(feed)).map((feed) => feed.machine));
   const liveNodes = new Set(feeds
     .filter((feed) => feed.feed === "live" && feed.actionCapabilities?.includes(TRANSCRIPT_READ_CAPABILITY) === true)
     .map((feed) => feed.machine));
@@ -93,6 +96,7 @@ export function chatTranscriptListing(
   }
   return {
     liveNodes,
+    knownNodes,
     completeNodes,
     sessions: keysOf(agents),
     panes: agents.map((agent) => ({ nodeId: agent.machine, paneId: agent.paneId })),
@@ -160,6 +164,7 @@ export class ChatTranscriptCache {
   readonly #backgroundRefreshMs: number;
   readonly #maxCachedIdle: number;
   readonly #entries = new Map<string, CachedTranscript>();
+  #liveNodes = new Set<string>();
   readonly #stopWatching: () => void;
   #intervalMs: number;
 
@@ -222,10 +227,15 @@ export class ChatTranscriptCache {
   /** Applies what the fleet lists: prefetch new orchestrators, drop transcripts proven gone. */
   public sync(listing: ChatTranscriptListing): void {
     this.echoes.syncPanes(listing.liveNodes, listing.panes);
+    this.#liveNodes = new Set(listing.liveNodes);
     const completeNodes = listing.completeNodes ?? new Set<string>();
     const listed = new Set([...listing.sessions, ...listing.orchestrators].map(keyId));
     const orchestratorIds = new Set(listing.orchestrators.map(keyId));
     for (const [id, entry] of this.#entries) {
+      if (listing.knownNodes !== undefined && !listing.knownNodes.has(entry.key.nodeId)) {
+        this.remove(entry.key);
+        continue;
+      }
       if (listed.has(id)) {
         entry.listed = true;
         entry.paneKey = listing.panesBySession?.get(id) ?? entry.paneKey;
@@ -243,6 +253,7 @@ export class ChatTranscriptCache {
         this.#pin(entry);
       }
     }
+    this.#syncBackground();
   }
 
   /** Drops a transcript: its agent was killed, closed or cleared. A chat still showing it keeps it until it closes. */
@@ -347,7 +358,8 @@ export class ChatTranscriptCache {
   }
 
   #applyBackground(entry: CachedTranscript, defer = this.#hasOpeningViewer()): void {
-    const following = entry.listed && entry.unpin !== null && !this.#visibility.hidden() && (entry.controller.isActive() || !defer);
+    const following = entry.listed && entry.unpin !== null && this.#liveNodes.has(entry.key.nodeId)
+      && !this.#visibility.hidden() && (entry.controller.isActive() || !defer);
     const pinnedMs = following ? this.#backgroundRefreshMs : null;
     entry.controller.setBackgroundIntervalMs(pinnedMs);
   }

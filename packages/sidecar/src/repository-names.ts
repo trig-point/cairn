@@ -1,6 +1,9 @@
 /** The names of renamed repositories, from the links the review store last answered with. */
-import { REVIEWS_SUBJECT, type Observation, type RepositoryLink } from "@cairn/contract/tracked-work";
-import type { TrackedWorkStore } from "./tracked-work-store.ts";
+import { REVIEWS_SUBJECT, type ExternalRef, type Observation, type RepositoryLink, type ScopeFor } from "@cairn/contract/tracked-work";
+
+type ReviewObservationReader = Readonly<{
+  readObservation(subject: ExternalRef, scope: ScopeFor<"reviews">): Observation<"reviews">;
+}>;
 
 export type RepositoryNames = Readonly<{
   links: readonly RepositoryLink[];
@@ -23,7 +26,7 @@ export function namesOfReviews(reviews: Observation<"reviews"> | undefined): Rep
   return repositoryNames(reviews !== undefined && "latest" in reviews && reviews.confirmed?.outcome === "read" ? reviews.confirmed.snapshot.links : []);
 }
 
-export function storedRepositoryNames(store: Pick<TrackedWorkStore, "readObservation"> | undefined): RepositoryNames {
+export function storedRepositoryNames(store: ReviewObservationReader | undefined): RepositoryNames {
   return namesOfReviews(store?.readObservation(REVIEWS_SUBJECT, { role: "reviews" }));
 }
 

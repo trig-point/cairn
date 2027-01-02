@@ -240,6 +240,14 @@ after(async () => { await browser.close(); }, ceiling);
 
 declare global {
   interface Window {
+    nameFieldDrop: {
+      drop: () => Promise<void>;
+      reconnect: () => Promise<void>;
+      reconnectAndDrop: () => Promise<void>;
+      pending: () => Promise<void>;
+      fresh: () => Promise<void>;
+      sentCount: () => number;
+    };
     railWire: {
       readonly sent: FleetRailGroupsRequestMessage[];
       readonly opened: string[];
@@ -250,6 +258,7 @@ declare global {
 }
 
 interface RailHarness {
+  readonly act: (callback: () => void) => Promise<void>;
   readonly RailGroupsStore: typeof import("../src/features/fleet/state/railGroupsStore.ts").RailGroupsStore;
   readonly RailGroupsContext: { readonly Provider: unknown };
   readonly RailWithGroups: unknown;
@@ -857,3 +866,95 @@ void test("a cross-group drag cancels when the orchestrator becomes a stand-in",
   await page.mouse.up();
   assert.deepEqual(await sentOrders(page), []);
 });
+
+async function groupNameAfterDrop(mode: "rename" | "create"): Promise<void> {
+  const page = await (await browser.newContext()).newPage();
+  const origin = sharedWebTestServerUrl();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${origin}/`);
+  await page.evaluate(async ({ origin, rows, machineFeeds, group }) => {
+    const harness = await import(`${origin}/rail-groups-browser-harness.js`) as RailHarness;
+    const { LiveFleetSource } = await import(`${origin}/src/shared/fleet/liveSource.ts`) as typeof import("../src/shared/fleet/liveSource.ts");
+    const { FleetSourceProvider } = await import(`${origin}/src/shared/fleet/source.ts`) as typeof import("../src/shared/fleet/source.ts");
+    const source = new LiveFleetSource({ initialSnapshot: {
+      agents: rows, feeds: machineFeeds, departures: [], transport: { state: "live", since: null, reason: null },
+    } });
+    const sent: FleetRailGroupsRequestMessage[] = [];
+    const store = new harness.RailGroupsStore(
+      (text) => sent.push(JSON.parse(text) as FleetRailGroupsRequestMessage) > 0,
+      () => ({ getItem: () => null, removeItem: () => undefined }),
+    );
+    store.connect();
+    store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups: [group] });
+    const root = harness.createRoot(document.getElementById("root")!);
+    await harness.act(() => root.render(harness.createElement(FleetSourceProvider, { source },
+      harness.createElement(harness.RailGroupsContext.Provider, { value: store },
+        harness.createElement(harness.RailWithGroups, { rows, machineFeeds })))));
+    window.nameFieldDrop = {
+      drop: () => harness.act(() => source.markTransportUnavailable()),
+      reconnect: () => harness.act(() => source.setTransportState("live")),
+      reconnectAndDrop: () => harness.act(() => {
+        source.setTransportState("live");
+        source.markTransportUnavailable();
+      }),
+      pending: () => harness.act(() => {
+        store.disconnect();
+        source.markTransportUnavailable();
+        source.setTransportState("live");
+        store.connect();
+        const field = document.querySelector<HTMLInputElement>('[aria-label="Group name"]');
+        if (field === null) throw new Error("Missing group name field");
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      }),
+      fresh: () => harness.act(() => store.receive({
+        type: "fleet.rail-groups.snapshot", requestId: sent.at(-1)!.requestId, groups: [group],
+      })),
+      sentCount: () => sent.length,
+    };
+  }, { origin, rows: orderedRows, machineFeeds: feeds, group: storedGroup });
+  try {
+    if (mode === "rename") {
+      const group = page.locator('[data-rail-group="g"]');
+      await group.locator('[data-rail-group-header="g"]').click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Rename" }).click();
+    } else {
+      await page.getByRole("button", { name: "Menu" }).click();
+      await page.getByRole("menuitem", { name: "New group" }).click();
+    }
+    const field = page.getByRole("textbox", { name: "Group name" });
+    const draft = mode === "rename" ? "Rename draft" : "New group draft";
+    await field.fill(draft);
+    await page.evaluate(() => window.nameFieldDrop.drop());
+    await field.press("Enter");
+    assert.equal(await field.count(), 1);
+    assert.equal(await field.inputValue(), draft);
+    assert.equal(await page.getByText("Not connected").count(), 1);
+    assert.equal(await page.evaluate(() => window.nameFieldDrop.sentCount()), 1);
+    await page.evaluate(() => window.nameFieldDrop.reconnect());
+    assert.equal(await page.getByText("Not connected").count(), 0);
+    await page.evaluate(() => window.nameFieldDrop.drop());
+    assert.equal(await page.getByText("Not connected").count(), 0);
+    await field.fill("");
+    await field.press("Enter");
+    assert.equal(await field.count(), 1);
+    assert.equal(await page.getByText("Not connected").count(), 1);
+    await page.evaluate(() => window.nameFieldDrop.reconnectAndDrop());
+    assert.equal(await page.getByText("Not connected").count(), 0);
+    await page.evaluate(() => window.nameFieldDrop.reconnect());
+    await field.fill(draft);
+    if (mode === "create") {
+      await page.evaluate(() => window.nameFieldDrop.pending());
+      assert.equal(await field.count(), 1);
+      assert.equal(await field.inputValue(), draft);
+      assert.equal(await page.getByText("Not connected").count(), 1);
+      assert.equal(await page.evaluate(() => window.nameFieldDrop.sentCount()), 2);
+      await page.evaluate(() => window.nameFieldDrop.fresh());
+      assert.equal(await page.getByText("Not connected").count(), 0);
+    }
+    await field.press("Enter");
+    assert.equal(await page.evaluate(() => window.nameFieldDrop.sentCount()), mode === "create" ? 3 : 2);
+  } finally { await page.context().close(); }
+}
+
+void test("rename keeps its draft and explains a lost connection", ceiling, () => groupNameAfterDrop("rename"));
+void test("new group keeps its draft and explains a lost connection", ceiling, () => groupNameAfterDrop("create"));

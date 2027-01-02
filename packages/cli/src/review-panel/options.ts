@@ -58,7 +58,9 @@ Without the handoff, use --include to select a gateway seat explicitly. It still
 --include replaces the default selection. Examples of gateway seats (glm-5.4 / glm-5.3, qwen3.8,
   deepseek-v4.1-flash-1214, kimi-k3.1-pro, and opt-in minimax-m3.1-flash, ember1).
 To pin a Windows CLI-only round without the gateway, pass --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000.
-Muse reviewers are opt-in on all platforms (Windows included): pass --include muse-ember-1.1 or --include musewonder-1.0.
+Muse reviewers are opt-in on all platforms (Windows included).
+With saved Settings, turn on Muse reviewers there before using --include.
+Without saved Settings, use --include muse-ember-1.1 or --include musewonder-1.0.
 
 Admitted runs print a versioned JSON result. panelStatus is passed when more than half of the voting seats gave a SHIP or HOLD:
 enough reviewers answered, not that they approved. Each reviewer's verdict is in the result.
@@ -320,13 +322,18 @@ function selectorIds(values: readonly string[] | undefined): string[] {
   return [...new Set(values?.flatMap(option => option.split(",").map(value => value.trim())))].sort();
 }
 
+export function reviewTimeoutRefusal(seats: readonly ReviewPanelSeat[], timeoutMs: number, platform = process.platform): string | undefined {
+  const maxTimeoutMs = seats.some(seat => seat.transport === "agentic-harness") ? apiStageBudgetMs : cliStageBudget(platform);
+  return timeoutMs > maxTimeoutMs ? `--timeout-ms must be between 1 and ${maxTimeoutMs}` : undefined;
+}
+
 export function selectReviewPanel(caller: ReviewCallerOptions, roster: readonly ResolvedReviewRow[] = fallbackReviewRoster, local: LocalSelection = {}): PanelOptions {
   const include = seatFilters(roster, caller.includeIds, "include");
   const exclude = seatFilters(roster, caller.excludeIds, "exclude");
   const seats = selectPanelSeats(roster, include, exclude, local);
   if (!seats.length) throw new Error("Review panel selection is empty");
-  const maxTimeoutMs = seats.some(seat => seat.transport === "agentic-harness") ? apiStageBudgetMs : cliStageBudget(local.platform);
-  if (caller.timeoutMs > maxTimeoutMs) throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
+  const refusal = caller.panel === "auto" ? undefined : reviewTimeoutRefusal(seats, caller.timeoutMs, local.platform);
+  if (refusal !== undefined) throw new Error(refusal);
   return { ...caller, roster, seats, ...secondSeatOptions(roster, include, exclude, local) };
 }
 

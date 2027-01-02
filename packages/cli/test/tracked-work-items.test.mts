@@ -242,10 +242,11 @@ async function mayStart(context: TestContext, replies: readonly object[], args: 
     { deadline: () => new AbortController().signal, wait: milliseconds => { waits.push(milliseconds); return Promise.resolve(); } });
   return { code, out, waits, asked: plane.received.flatMap(message => (message.type === "tracked-work.may-start.get" ? [message.key] : [])) };
 }
-const answered = (answer: object) => ({ type: "tracked-work.may-start.result", answer });
+const answered = (answer: object, ticketFacts?: object) => ({ type: "tracked-work.may-start.result", answer, ...(ticketFacts === undefined ? {} : { ticketFacts }) });
 
 // Purpose: each kind has its own words, exits 0 and reaches a script unchanged; only not-read has the other exit code.
 void test("tracked-work may-start prints each answer in words and as JSON, and only not-read exits with its own code", SOCKET, async context => {
+  const sampleFacts = { key: "CAI-1", project: null, stateType: "unstarted", labels: [{ name: "standard", group: "Complexity" }], labelsIncomplete: false, blockers: [{ key: "CAI-9", stateType: "started" }], blockersIncomplete: true };
   for (const [answer, words] of [
     [{ kind: "ready" }, "ready"], [{ kind: "ready", first: { ticket: "CAI-7", title: "Store it" } }, "ready, but CAI-7 comes first (Store it)"],
     [{ kind: "ready", lifted: { id: "lift-1", by: "operator@cairn.invalid" } }, "ready, lifted by operator@cairn.invalid (lift lift-1)"],
@@ -264,6 +265,8 @@ void test("tracked-work may-start prints each answer in words and as JSON, and o
     const json = await mayStart(context, [answered(answer)], ["--json"]);
     assert.deepEqual([json.code, JSON.parse(json.out[0]!)], [code, { key: "CAI-1", ...answer }]);
   }
+  const withFacts = await mayStart(context, [answered({ kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it" }, sampleFacts)], ["--json"]);
+  assert.deepEqual([withFacts.code, JSON.parse(withFacts.out[0]!)], [0, { key: "CAI-1", kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it", ticketFacts: sampleFacts }]);
 });
 
 // Purpose: a host that cannot answer never gives a kind a script would refuse on, and too-soon gets exactly one more try.
