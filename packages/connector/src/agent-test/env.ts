@@ -1,49 +1,30 @@
 import { chmod, mkdir } from "node:fs/promises";
-import { posix, win32 } from "node:path";
+import { dirname, posix, relative, sep, win32 } from "node:path";
+import { accountConfigFolder, STATE_HOME_FALLBACK_SEGMENTS } from "@cairn/contract/config";
 import { pinnedMcpFolders } from "../mcp-registration.ts";
 
-export type AgentTestDirectories = Readonly<{
-  root: string;
-  home: string;
-  config: string;
-  cache: string;
-  data: string;
-  state: string;
-  tmp: string;
-  work: string;
-  claudeConfig: string;
-  codexHome: string;
-  codexSqlite: string;
-  museDir: string;
-  museAuth: string;
-  appData?: string;
-  localAppData?: string;
-}>;
+export type AgentTestDirectories = ReturnType<typeof agentTestDirectories>;
 
-const POSIX_ALLOW = [
-  "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "SHELL",
-  "USER", "LOGNAME", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
-] as const;
-
+const POSIX_ALLOW = ["LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "USER", "LOGNAME", "TZ"] as const;
 const WINDOWS_ALLOW = [
-  "PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "OS",
+  "PATHEXT", "COMSPEC", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "OS",
   "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROGRAMFILES", "PROGRAMFILES(X86)",
-  "COMMONPROGRAMFILES", "PROGRAMDATA", "TERM", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+  "COMMONPROGRAMFILES", "PROGRAMDATA", "TERM", "TZ",
 ] as const;
+const POSIX_SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] as const;
+const HOST_ROOT = sep === "\\" ? "C:\\" : "/";
+const CONFIG_HOME_FALLBACK = relative(HOST_ROOT, dirname(accountConfigFolder(HOST_ROOT))).split(sep);
 
 const ISOLATED_KEYS = new Set([
-  "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+  "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
   "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
   "TMPDIR", "TMP", "TEMP", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "CODEX_SQLITE_HOME", "MUSE_AUTH_PATH",
 ]);
 
 const STATIC_TEST_ENV: readonly (readonly [string, string])[] = [
-  ["DISABLE_AUTOUPDATER", "1"],
-  ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"],
-  ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"],
-  ["MUSE_NO_AUTO_UPDATE", "1"],
-  ["NO_PROXY", "localhost,127.0.0.1,::1"],
-  ["no_proxy", "localhost,127.0.0.1,::1"],
+  ["DISABLE_AUTOUPDATER", "1"], ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"],
+  ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"], ["MUSE_NO_AUTO_UPDATE", "1"],
+  ["NO_PROXY", "localhost,127.0.0.1,::1"], ["no_proxy", "localhost,127.0.0.1,::1"],
 ];
 
 function readEnv(env: NodeJS.ProcessEnv, name: string, caseInsensitive: boolean): string | undefined {
@@ -62,34 +43,25 @@ function requireNonEmpty(key: string, value: string): string {
   return value;
 }
 
-function agentTestDirectories(runDir: string, platform: NodeJS.Platform = process.platform): AgentTestDirectories {
+function agentTestDirectories(runDir: string, platform: NodeJS.Platform = process.platform) {
   const paths = platform === "win32" ? win32 : posix;
   if (runDir.trim() === "" || !paths.isAbsolute(runDir)) throw new Error("Agent test run folder must be an absolute path");
   const root = paths.normalize(runDir);
   const museDir = paths.join(root, "muse");
   return {
-    root,
-    home: paths.join(root, "home"),
-    config: paths.join(root, "config"),
-    cache: paths.join(root, "cache"),
-    data: paths.join(root, "data"),
-    state: paths.join(root, "state"),
-    tmp: paths.join(root, "tmp"),
-    work: paths.join(root, "work"),
-    claudeConfig: paths.join(root, "claude"),
-    codexHome: paths.join(root, "codex"),
-    codexSqlite: paths.join(root, "codex-sqlite"),
-    museDir,
-    museAuth: paths.join(museDir, "auth.json"),
+    root, home: paths.join(root, "home"), config: paths.join(root, "config"), cache: paths.join(root, "cache"),
+    data: paths.join(root, "data"), state: paths.join(root, "state"), tmp: paths.join(root, "tmp"),
+    work: paths.join(root, "work"), claudeConfig: paths.join(root, "claude"), codexHome: paths.join(root, "codex"),
+    codexSqlite: paths.join(root, "codex-sqlite"), museDir, museAuth: paths.join(museDir, "auth.json"),
     ...(platform === "win32"
       ? { appData: paths.join(root, "appdata", "roaming"), localAppData: paths.join(root, "appdata", "local") }
       : {}),
-  };
+  } as const;
 }
 
 function buildRealMcpEnv(realEnv: NodeJS.ProcessEnv, isWin: boolean, paths: typeof posix): Record<string, string> {
   const realHome = isWin
-    ? (readEnv(realEnv, "USERPROFILE", true) ?? readEnv(realEnv, "HOME", true))
+    ? (readEnv(realEnv, "HOME", true) ?? readEnv(realEnv, "USERPROFILE", true))
     : readEnv(realEnv, "HOME", false);
   if (realHome === undefined || realHome.trim() === "" || !paths.isAbsolute(realHome)) {
     throw new Error("Real home environment variable is missing or empty");
@@ -102,27 +74,48 @@ function buildRealMcpEnv(realEnv: NodeJS.ProcessEnv, isWin: boolean, paths: type
       if (value !== undefined) entries.set(winVar, requireNonEmpty(winVar, value));
     }
   }
-  for (const [key, value] of Object.entries(pinnedMcpFolders(realEnv))) {
-    entries.set(key, requireNonEmpty(key, value));
-  }
+  const pinned = pinnedMcpFolders(realEnv);
+  entries.set("XDG_CONFIG_HOME", pinned.XDG_CONFIG_HOME !== undefined
+    ? requireNonEmpty("XDG_CONFIG_HOME", pinned.XDG_CONFIG_HOME)
+    : paths.join(realHome, ...CONFIG_HOME_FALLBACK));
+  entries.set("XDG_STATE_HOME", pinned.XDG_STATE_HOME !== undefined
+    ? requireNonEmpty("XDG_STATE_HOME", pinned.XDG_STATE_HOME)
+    : paths.join(realHome, ...STATE_HOME_FALLBACK_SEGMENTS));
   return Object.fromEntries(entries);
+}
+
+function buildAgentPath(
+  isWin: boolean,
+  paths: typeof posix,
+  realEnv: NodeJS.ProcessEnv,
+  agentExecutable: string | undefined,
+  nodeExecutable: string | undefined,
+): string {
+  const directories: string[] = [];
+  for (const [label, candidate] of [["agentExecutable", agentExecutable], ["nodeExecutable", nodeExecutable]] as const) {
+    if (candidate === undefined) continue;
+    requireNonEmpty(label, candidate);
+    if (!paths.isAbsolute(candidate)) throw new Error(`${label} must be an absolute path`);
+    directories.push(paths.dirname(paths.normalize(candidate)));
+  }
+  if (isWin) {
+    const systemRoot = readEnv(realEnv, "SYSTEMROOT", true) ?? readEnv(realEnv, "WINDIR", true);
+    if (systemRoot !== undefined && systemRoot.trim() !== "" && win32.isAbsolute(systemRoot)) {
+      const normalized = win32.normalize(systemRoot);
+      directories.push(win32.join(normalized, "System32"), normalized);
+    }
+  } else {
+    directories.push(...POSIX_SYSTEM_PATH);
+  }
+  return [...new Set(directories)].join(paths.delimiter);
 }
 
 function isolatedEnvEntries(dirs: AgentTestDirectories, isWin: boolean, paths: typeof posix): Map<string, string> {
   const entries = new Map<string, string>([
-    ["HOME", dirs.home],
-    ["USERPROFILE", dirs.home],
-    ["XDG_CONFIG_HOME", dirs.config],
-    ["XDG_CACHE_HOME", dirs.cache],
-    ["XDG_DATA_HOME", dirs.data],
-    ["XDG_STATE_HOME", dirs.state],
-    ["TMPDIR", dirs.tmp],
-    ["TMP", dirs.tmp],
-    ["TEMP", dirs.tmp],
-    ["CLAUDE_CONFIG_DIR", dirs.claudeConfig],
-    ["CODEX_HOME", dirs.codexHome],
-    ["CODEX_SQLITE_HOME", dirs.codexSqlite],
-    ["MUSE_AUTH_PATH", dirs.museAuth],
+    ["HOME", dirs.home], ["USERPROFILE", dirs.home], ["XDG_CONFIG_HOME", dirs.config],
+    ["XDG_CACHE_HOME", dirs.cache], ["XDG_DATA_HOME", dirs.data], ["XDG_STATE_HOME", dirs.state],
+    ["TMPDIR", dirs.tmp], ["TMP", dirs.tmp], ["TEMP", dirs.tmp], ["CLAUDE_CONFIG_DIR", dirs.claudeConfig],
+    ["CODEX_HOME", dirs.codexHome], ["CODEX_SQLITE_HOME", dirs.codexSqlite], ["MUSE_AUTH_PATH", dirs.museAuth],
   ]);
   if (isWin) {
     entries.set("APPDATA", dirs.appData!);
@@ -147,6 +140,8 @@ export function buildAgentTestEnvironment(options: Readonly<{
   runDir: string;
   realEnv: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  agentExecutable?: string;
+  nodeExecutable?: string;
   extra?: Readonly<Record<string, string>>;
 }>): Readonly<{ dirs: AgentTestDirectories; agentEnv: Record<string, string>; mcpEnv: Record<string, string> }> {
   const platform = options.platform ?? process.platform;
@@ -159,6 +154,8 @@ export function buildAgentTestEnvironment(options: Readonly<{
     const value = readEnv(options.realEnv, key, isWin);
     if (value !== undefined && value.length > 0) agent.set(key, value);
   }
+  const agentPath = buildAgentPath(isWin, paths, options.realEnv, options.agentExecutable, options.nodeExecutable);
+  if (agentPath.length > 0) agent.set("PATH", agentPath);
   for (const [key, value] of isolatedEnvEntries(dirs, isWin, paths)) agent.set(key, value);
   for (const [key, value] of Object.entries(options.extra ?? {})) {
     if (ISOLATED_KEYS.has(key.toUpperCase())) throw new Error(`Cannot override isolated variable: ${key}`);

@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { parseExistingConfig, resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { readClaudeCorpusDefinition } from "./mcp-install.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { isCairnMcpLaunch, pinnedMcpFolders } from "@cairn/connector/mcp-registration";
+import { isCairnMcpLaunch, MCP_SERVER_SEGMENTS, pinnedMcpFolders } from "@cairn/connector/mcp-registration";
 import { claudeTarget, configFile, readRegistrationRecord, registeredEntry, switchedOff } from "./mcp-registration-record.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import { redactCommandText } from "./command-redaction.ts";
@@ -29,7 +29,6 @@ export type ConfigScope = Readonly<{ environment: ConfigEnvironment; platform: N
 export type SetupMcpInvocation = { command: string; args: readonly string[]; env: Readonly<Record<string, string>> };
 type Execute = (context: McpContext, agent: Agent | "cairn", args: readonly string[], signal: AbortSignal) => Promise<ToolProcessResult>;
 const NAME = "cairn-corpus";
-const SERVER_BUNDLE = ["packages", "mcp", "dist", "server.mjs"];
 
 /** The lookup confirmed there is no such CLI, which is not a failure to look. */
 class AgentNotInstalled extends Error {}
@@ -78,7 +77,7 @@ async function call(run: Execute, context: McpContext, agent: Agent, step: "remo
 /** The release folder of a registration that launches Cairn's bundle; other paths are not printed. */
 function releaseOf(args: unknown, paths: PathRules): string | undefined {
   const server: unknown = Array.isArray(args) ? args.at(-1) : undefined;
-  return typeof server === "string" ? rootBefore(server, SERVER_BUNDLE, paths) : undefined;
+  return typeof server === "string" ? rootBefore(server, MCP_SERVER_SEGMENTS, paths) : undefined;
 }
 
 async function installedConfig(context: McpContext) {

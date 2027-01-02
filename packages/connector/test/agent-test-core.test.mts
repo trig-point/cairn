@@ -75,36 +75,33 @@ void test("buildAgentTestEnvironment isolates every home and temp variable insid
   context.after(() => rm(scratch, { recursive: true, force: true }));
   const runDir = join(scratch, "run-1");
   const realEnv = {
-    PATH: "/usr/bin:/bin",
-    HOME: FIXTURE_HOME,
-    XDG_CONFIG_HOME: `${FIXTURE_HOME}/.config`,
-    XDG_CACHE_HOME: `${FIXTURE_HOME}/.cache`,
-    XDG_DATA_HOME: `${FIXTURE_HOME}/.local/share`,
-    XDG_STATE_HOME: `${FIXTURE_HOME}/.local/state`,
-    TMPDIR: "/var/folders/real-tmp",
-    CLAUDE_CONFIG_DIR: `${FIXTURE_HOME}/.claude`,
-    CODEX_HOME: `${FIXTURE_HOME}/.codex`,
-    CODEX_SQLITE_HOME: `${FIXTURE_HOME}/.codex-sqlite`,
-    MUSE_AUTH_PATH: `${FIXTURE_HOME}/.muse/auth.json`,
-    ANTHROPIC_API_KEY: "secret-key",
+    PATH: `${FIXTURE_HOME}/.local/bin:/usr/bin:/bin`, SHELL: "/bin/zsh", SSL_CERT_FILE: "/etc/ssl/cert.pem",
+    SSL_CERT_DIR: "/etc/ssl/certs", NODE_EXTRA_CA_CERTS: "/etc/ca.pem", HOME: FIXTURE_HOME,
+    XDG_CONFIG_HOME: `${FIXTURE_HOME}/.config`, XDG_CACHE_HOME: `${FIXTURE_HOME}/.cache`,
+    XDG_DATA_HOME: `${FIXTURE_HOME}/.local/share`, XDG_STATE_HOME: `${FIXTURE_HOME}/.local/state`,
+    TMPDIR: "/var/folders/real-tmp", CLAUDE_CONFIG_DIR: `${FIXTURE_HOME}/.claude`,
+    CODEX_HOME: `${FIXTURE_HOME}/.codex`, CODEX_SQLITE_HOME: `${FIXTURE_HOME}/.codex-sqlite`,
+    MUSE_AUTH_PATH: `${FIXTURE_HOME}/.muse/auth.json`, ANTHROPIC_API_KEY: "secret-key",
   };
-  const { dirs, agentEnv, mcpEnv } = buildAgentTestEnvironment({ runDir, realEnv, platform: "darwin" });
+  const { dirs, agentEnv, mcpEnv } = buildAgentTestEnvironment({
+    runDir, realEnv, platform: "darwin", agentExecutable: "/opt/agents/bin/claude", nodeExecutable: "/opt/node/bin/node",
+  });
   for (const [key, value] of Object.entries(agentEnv)) {
     assert.ok(value.length > 0, `${key} must be non-empty`);
     assert.equal(value.includes(FIXTURE_HOME), false, `${key} leaked real home`);
     assert.equal(value.includes("real-tmp"), false, `${key} leaked real temp`);
   }
-  assert.equal(agentEnv.ANTHROPIC_API_KEY, undefined);
-  assert.equal(agentEnv.PATH, "/usr/bin:/bin");
+  for (const blocked of ["ANTHROPIC_API_KEY", "SHELL", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"]) {
+    assert.equal(agentEnv[blocked], undefined);
+  }
+  assert.equal(agentEnv.PATH, "/opt/agents/bin:/opt/node/bin:/usr/bin:/bin:/usr/sbin:/sbin");
   assert.equal(agentEnv.HOME, dirs.home);
   assert.equal(agentEnv.CODEX_HOME, dirs.codexHome);
   assert.equal(agentEnv.CLAUDE_CONFIG_DIR, dirs.claudeConfig);
   assert.equal(agentEnv.DISABLE_AUTOUPDATER, "1");
-  assert.deepEqual(mcpEnv, {
-    HOME: FIXTURE_HOME,
-    XDG_CONFIG_HOME: `${FIXTURE_HOME}/.config`,
-    XDG_STATE_HOME: `${FIXTURE_HOME}/.local/state`,
-  });
+  const expectedMcp = { HOME: FIXTURE_HOME, XDG_CONFIG_HOME: `${FIXTURE_HOME}/.config`, XDG_STATE_HOME: `${FIXTURE_HOME}/.local/state` };
+  assert.deepEqual(mcpEnv, expectedMcp);
+  assert.deepEqual(buildAgentTestEnvironment({ runDir, realEnv: { HOME: FIXTURE_HOME }, platform: "darwin" }).mcpEnv, expectedMcp);
 
   await prepareAgentTestDirs(dirs, process.platform);
   assert.ok((await stat(join(dirs.work, ".git"))).isDirectory());
@@ -112,14 +109,21 @@ void test("buildAgentTestEnvironment isolates every home and temp variable insid
 
   const win = buildAgentTestEnvironment({
     runDir: "D:\\cairn\\runs\\run-1",
-    realEnv: { Path: "C:\\Windows\\System32", USERPROFILE: WIN_FIXTURE_HOME, APPDATA: `${WIN_FIXTURE_HOME}\\AppData\\Roaming` },
-    platform: "win32",
+    realEnv: {
+      Path: `${WIN_FIXTURE_HOME}\\bin;C:\\Windows\\System32`, SystemRoot: "C:\\Windows",
+      HOME: "D:\\fixture\\home-first", USERPROFILE: WIN_FIXTURE_HOME, APPDATA: `${WIN_FIXTURE_HOME}\\AppData\\Roaming`,
+    },
+    platform: "win32", agentExecutable: "D:\\tools\\agents\\claude.exe", nodeExecutable: "D:\\tools\\node\\node.exe",
   });
   assert.equal(win.agentEnv.USERPROFILE, "D:\\cairn\\runs\\run-1\\home");
   assert.equal(win.agentEnv.HOMEDRIVE, "D:");
   assert.equal(win.agentEnv.HOMEPATH, "\\cairn\\runs\\run-1\\home");
-  assert.equal(win.mcpEnv.USERPROFILE, WIN_FIXTURE_HOME);
-  assert.equal(win.mcpEnv.APPDATA, `${WIN_FIXTURE_HOME}\\AppData\\Roaming`);
+  assert.equal(win.agentEnv.PATH, "D:\\tools\\agents;D:\\tools\\node;C:\\Windows\\System32;C:\\Windows");
+  assert.deepEqual(win.mcpEnv, {
+    HOME: "D:\\fixture\\home-first", USERPROFILE: "D:\\fixture\\home-first",
+    XDG_CONFIG_HOME: "D:\\fixture\\home-first\\.config", XDG_STATE_HOME: "D:\\fixture\\home-first\\.local\\state",
+    APPDATA: `${WIN_FIXTURE_HOME}\\AppData\\Roaming`,
+  });
 });
 
 void test("buildAgentTestEnvironment refuses empty home, config, runDir and extra values", () => {
@@ -129,6 +133,7 @@ void test("buildAgentTestEnvironment refuses empty home, config, runDir and extr
   assert.throws(() => buildAgentTestEnvironment({ runDir: "", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin" }), /absolute path/u);
   assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", extra: { HOME: "" } }), /Empty environment value|Cannot override/u);
   assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", extra: { CODEX_HOME: `${FIXTURE_HOME}/.codex` } }), /Cannot override/u);
-  const { agentEnv } = buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME, PATH: "" }, platform: "darwin" });
-  assert.equal(agentEnv.PATH, undefined);
+  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", agentExecutable: "" }), /Empty environment value/u);
+  const { agentEnv } = buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME, LANG: "" }, platform: "darwin" });
+  assert.equal(agentEnv.LANG, undefined);
 });

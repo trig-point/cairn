@@ -1,5 +1,5 @@
 import { posix, win32 } from "node:path";
-import { isCairnMcpLaunch, registeredEntry, switchedOff, type McpAgent } from "../mcp-registration.ts";
+import { configFile, isCairnMcpLaunch, registeredEntry, switchedOff, type McpAgent } from "../mcp-registration.ts";
 
 export const ONLY_TOOL_ARG = "--only-tool=index_status";
 export type AgentTestMcpKind = McpAgent | "muse";
@@ -23,10 +23,8 @@ function realCorpusConfigFile(
   platform: NodeJS.Platform = process.platform,
 ): string {
   const paths = platform === "win32" ? win32 : posix;
-  if (kind === "gemini") return paths.join(home, ".gemini", "config", "mcp_config.json");
   if (kind === "muse") return paths.join(environment.XDG_CONFIG_HOME || paths.join(home, ".config"), "muse", "settings.json");
-  if (kind === "claude") return paths.join(environment.CLAUDE_CONFIG_DIR || home, ".claude.json");
-  return paths.join(environment.CODEX_HOME || paths.join(home, ".codex"), "config.toml");
+  return configFile(kind, environment, home, paths);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -85,7 +83,7 @@ export async function readRealCorpusMcpEntry(
   return { status: "foreign", file, reason: "command is not Cairn's MCP server" };
 }
 
-/** Locks a validated entry to index_status and pins real Cairn home/config vars on direct launches. */
+/** Locks a validated entry to index_status and supplies real Cairn home/config defaults where the saved entry omits them. */
 export function restrictCorpusMcpEntry(
   entry: CorpusMcpEntry,
   realMcpEnv: Readonly<Record<string, string>>,

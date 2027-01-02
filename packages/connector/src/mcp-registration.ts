@@ -4,7 +4,7 @@ import { join, posix, win32 } from "node:path";
 import type { CorpusToolsReport } from "@cairn/contract";
 import { parse as parseToml } from "smol-toml";
 
-const MCP_SERVER_SEGMENTS = ["packages", "mcp", "dist", "server.mjs"] as const;
+export const MCP_SERVER_SEGMENTS = ["packages", "mcp", "dist", "server.mjs"] as const;
 const PINNED_MCP_FOLDERS = ["XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
 
 export type McpPathRules = Pick<typeof posix, "basename" | "isAbsolute" | "normalize" | "sep">;
@@ -32,9 +32,11 @@ export function isCairnMcpLaunch(command: unknown, args: unknown, paths: McpPath
 export type McpAgent = "claude" | "codex" | "gemini";
 
 /** Where an agent keeps its user config, honouring CLAUDE_CONFIG_DIR and CODEX_HOME; agy has no such variable. */
-export function configFile(cli: McpAgent, environment: Readonly<{ CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string }>, home: string): string {
-  if (cli === "gemini") return join(home, ".gemini", "config", "mcp_config.json");
-  return cli === "claude" ? join(environment.CLAUDE_CONFIG_DIR ?? home, ".claude.json") : join(environment.CODEX_HOME || join(home, ".codex"), "config.toml");
+export function configFile(cli: McpAgent, environment: Readonly<{ CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string }>, home: string,
+  paths: Pick<typeof posix, "join"> = { join }): string {
+  if (cli === "gemini") return paths.join(home, ".gemini", "config", "mcp_config.json");
+  return cli === "claude" ? paths.join(environment.CLAUDE_CONFIG_DIR ?? home, ".claude.json")
+    : paths.join(environment.CODEX_HOME || paths.join(home, ".codex"), "config.toml");
 }
 
 function field(value: unknown, key: string): unknown {
