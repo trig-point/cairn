@@ -3,7 +3,7 @@ import { isLiveOperator } from "./access/index.ts";
 import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname, posix } from "node:path";
-import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import { DatabaseSync, type SQLOutputValue, type StatementSync } from "node:sqlite";
 import {
   DESIGN_DECISION_KEEP, END_DESIGN_DECISION, PERSON_CHECK_UNCHANGED, DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN,
   APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH,
@@ -172,13 +172,42 @@ function migrateReviewClaims(db: DatabaseSync): void {
   db.exec("DROP INDEX IF EXISTS review_active_approvals; DROP INDEX IF EXISTS review_approvals");
 }
 
+type DesignationCache = {
+  version: StatementSync;
+  read: StatementSync;
+  stamp?: string;
+  raw?: string | null;
+  base: DirectorDesignation | null;
+  designation: DirectorDesignation | null;
+  report?: AskDelivery["onError"] | undefined;
+  successors: ReturnType<typeof harnessSuccessors>;
+};
+const designationCache = new WeakMap<DatabaseSync, DesignationCache>();
+
 function readDesignation(db: DatabaseSync, report?: AskDelivery["onError"]): DirectorDesignation | null {
-  const row = db.prepare("SELECT record FROM director_designation WHERE id = 1").get();
-  if (row === undefined) return null;
-  const designation = designationSchema.parse(JSON.parse(String(row.record)));
-  if (designation === null) return null;
-  const successor = harnessSuccessors(() => db, report).successor(designation.ref);
-  return successor === undefined ? designation : { ...designation, ref: successor.ref, label: successor.name };
+  let saved = designationCache.get(db);
+  if (saved === undefined) {
+    const entry: DesignationCache = {
+      version: db.prepare("SELECT data_version || ':' || schema_version || ':' || total_changes() AS stamp FROM pragma_data_version, pragma_schema_version"),
+      read: db.prepare("SELECT record FROM director_designation WHERE id = 1"),
+      base: null,
+      designation: null,
+      report,
+      successors: harnessSuccessors(() => db, error => entry.report?.(error)),
+    };
+    saved = entry;
+    designationCache.set(db, saved);
+  }
+  saved.report = report;
+  const stamp = String(saved.version.get()?.stamp);
+  if (stamp === saved.stamp) return saved.designation;
+  const row = saved.read.get();
+  const raw = row === undefined ? null : String(row.record);
+  const base = raw === null ? null : raw === saved.raw ? saved.base : designationSchema.parse(JSON.parse(raw));
+  const successor = base === null ? undefined : saved.successors.successor(base.ref);
+  const designation = base === null ? null : successor === undefined ? base : { ...base, ref: successor.ref, label: successor.name };
+  if (!db.isTransaction) Object.assign(saved, { stamp, raw, base, designation });
+  return designation;
 }
 
 export function readStoredDirectorDesignation(path: string, report?: AskDelivery["onError"]): DirectorDesignation | null {

@@ -138,8 +138,18 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     });
   }
 
+  const successor = Object.assign(
+    (reference: LookupRef, child?: StableRef) => follow(links(), reference, child),
+    {
+      snapshot: () => {
+        let rows: readonly SavedLink[] | undefined;
+        return (reference: LookupRef, child?: StableRef) => follow(rows ??= links(), reference, child);
+      },
+    },
+  );
+
   return {
-    successor: (reference: LookupRef, child?: StableRef) => follow(links(), reference, child),
+    successor,
     pending(reference: LookupRef) {
       const rows = links(), current = follow(rows, reference);
       return (current === undefined ? matches(rows, reference)
@@ -151,4 +161,6 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
   };
 }
 
-export type HarnessSuccessor = ReturnType<typeof harnessSuccessors>["successor"];
+export type HarnessSuccessor = ((reference: LookupRef, child?: StableRef) => Identity | undefined) & Readonly<{
+  snapshot?: () => (reference: LookupRef, child?: StableRef) => Identity | undefined;
+}>;
