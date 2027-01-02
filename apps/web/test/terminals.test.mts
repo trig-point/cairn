@@ -99,8 +99,8 @@ void test("a closed terminal leaves the list", async () => {
   assert.equal(await closing, null);
   assert.deepEqual(client.view(), { terminals: [] });
   const dropped = { state: "down", since: null, reason: null, displayGrace: { drop: 1, active: [1] } } as const;
-  client.display.update(dropped); transport.disconnect();
-  assert.deepEqual(client.display.read(client.view(), dropped).value, { terminals: [] });
+  client.display!.update(dropped); transport.disconnect();
+  assert.deepEqual(client.display!.read(client.view(), dropped).value, { terminals: [] });
 });
 
 void test("an open sends the machine, the folder and the label only", async () => {
