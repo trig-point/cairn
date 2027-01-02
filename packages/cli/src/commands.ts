@@ -14,12 +14,12 @@ import { WindowsPasteCancelled } from "./setup-handoffs.ts";
 import { receiptSite } from "./install-receipt-writes.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { memberGatewayRerunCommand } from "./install-command.ts";
-import { GATEWAY_LOGIN_COMMAND } from "./model-gateway-record.ts";
+import { GATEWAY_LOGIN_COMMAND, geminiUpdateRefusal } from "./model-gateway-record.ts";
 import type { DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import type { DashboardBrowser } from "./dashboard-browser.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
-import { gatewayMoveOpen, gatewayUpdateBlocks, isGatewayKeyFingerprint } from "@cairn/contract/fleet";
+import { isGatewayKeyFingerprint } from "@cairn/contract/fleet";
 import type { ReadStream } from "node:tty";
 import { GeminiNoRetry, geminiKeyNotFound } from "@cairn/host-service/gemini-key-errors";
 import { SigningRefusal } from "./herdr-signing/refusal.ts";
@@ -76,10 +76,6 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     const record = await installWait({ progress }, "reading gateway install record", admissionClock, () => readInstallRecord(paths.recordPath, problems));
     if (problems.length > 0) {
       context.print("Model gateway install record unavailable.");
-      return 1;
-    }
-    if (variant === "gemini" && gatewayUpdateBlocks(record.modelGateway, "gemini")) {
-      context.print(gatewayMoveOpen("gemini").message);
       return 1;
     }
     if (keyChange !== undefined) return await changeInstalledGeminiKey(keyChange, record.modelGateway, context, progress);
@@ -220,6 +216,8 @@ async function refusedForAccount(pool: NonNullable<Awaited<ReturnType<typeof ope
 
 async function openGeminiPool(record: Parameters<typeof loginGemini>[0],
   context: Parameters<typeof runModelGatewayLoginCommand>[1], progress: ReturnType<typeof bindInstallProgress>) {
+  const refusal = geminiUpdateRefusal(record);
+  if (refusal !== undefined) { context.print(refusal); return undefined; }
   if (!record?.balancers?.includes("gemini")) {
     context.print("Gemini gateway is not installed.");
     return undefined;

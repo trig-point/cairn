@@ -9355,7 +9355,7 @@ void test("Gemini connector changes check each saved update and return a refusal
       ...(op === "remove-grok" ? { account: "grok", handle } : op === "sign-in-code" ? { attemptId: handle, code: "a".repeat(80) } : op === "sign-in" || op === "remove" ? { handle } : {}) }, "busy", op] as const),
     ...(["rename", "on", "off", "remove"] as const).map(op => ["balancer.gatewayEndpoints", { ...endpoint, op, ...(op === "rename" ? { newName: "new" } : {}) }, "gateway-update-open", op] as const),
     ["balancer.providerKeys", { ...gemini, op: "add", key }, "gateway-update-open", "Gemini add"],
-    ["balancer.providerKeys", { balancer: "codex", op: "add", name: "work", key: "sk-" + key }, "gateway-update-open", "paid add"],
+    ["balancer.providerKeys", { balancer: "codex", op: "add", name: "work", key: ["sk", "made", "up", "test", "key"].join("-") }, "gateway-update-open", "paid add"],
     ["balancer.providerKeys", { balancer: "codex", op: "remove", name: "work" }, "gateway-update-open", "paid remove"],
   ] as const;
   for (const [action, payload, reason, label] of rows) {

@@ -1,4 +1,4 @@
-import { gatewayMoveOpen, gatewayUpdateBlocks } from "@cairn/contract/fleet";
+import { geminiUpdateRefusal } from "./model-gateway-record.ts";
 import type { ReadStream } from "node:tty";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { readGatewayMoveRefusal, readGatewayWritesPaused } from "@cairn/contract/host-record";
@@ -111,14 +111,10 @@ async function locked(command: Command, context: Context): Promise<number> {
     return 1;
   }
   try {
-    if (command.action !== "list") {
-      const refusal = await readGatewayMoveRefusal(context.environment);
-      if (refusal !== undefined) {
-        if (command.action === "claim-grok") {
-          context.print(await grokGatewayRefusal(context.environment));
-        } else context.print(refusal);
-        return 1;
-      }
+    const moveRefusal = command.action === "list" ? undefined : await readGatewayMoveRefusal(context.environment);
+    if (moveRefusal !== undefined) {
+      context.print(command.action === "claim-grok" ? await grokGatewayRefusal(context.environment) : moveRefusal);
+      return 1;
     }
     await requireNoMemberHandoff(context.environment);
     const problems: string[] = [];
@@ -127,10 +123,8 @@ async function locked(command: Command, context: Context): Promise<number> {
       context.print(problems.length > 0 ? "Model gateway install record unavailable." : "Gemini gateway is not installed.");
       return 1;
     }
-    if (command.action !== "list" && gatewayUpdateBlocks(record.modelGateway, "gemini")) {
-      context.print(gatewayMoveOpen("gemini").message);
-      return 1;
-    }
+    const updateRefusal = geminiUpdateRefusal(record.modelGateway, command.action !== "list");
+    if (updateRefusal !== undefined) { context.print(updateRefusal); return 1; }
     const progress = bindInstallProgress();
     const wait = <T>(step: string, run: () => Promise<T>) => installWait({ progress }, step, admissionClock, run);
     const manage = await wait("checking CLIProxyAPI", () => openInstalledCliproxyManagement(context.adapter, record.modelGateway, context.signal));

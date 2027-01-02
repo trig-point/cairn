@@ -1,4 +1,4 @@
-import { findGatewayPin, gatewayName, MODEL_GATEWAY_IMAGES, validGatewayMove, validImage, validContainerId, type GatewayMove } from "@cairn/contract/fleet";
+import { findGatewayPin, gatewayMoveOpen, gatewayName, gatewayUpdateBlocks, MODEL_GATEWAY_IMAGES, validGatewayMove, validImage, validContainerId, type GatewayMove } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 
 export { gatewayName, gatewayMoveKind, gatewayMoveOpen, openGatewayMove, type GatewayMove, type GatewayMoveAccount, type UpdatableGatewayKind } from "@cairn/contract/fleet";
@@ -107,6 +107,10 @@ export type ModelGatewayInstallRecord = Readonly<{
 }>;
 
 /** A choice with Gemini ends an earlier removal order; callers clear it with the first save of that choice. */
+export function geminiUpdateRefusal(gateway: ModelGatewayInstallRecord | undefined, changesGemini = true): string | undefined {
+  return changesGemini && gatewayUpdateBlocks(gateway, "gemini") ? gatewayMoveOpen("gemini").message : undefined;
+}
+
 export function cancelGeminiRemoval(record: { modelGateway?: ModelGatewayInstallRecord }): boolean {
   if (record.modelGateway?.removingGemini === undefined) return false;
   const gateway = { ...record.modelGateway };

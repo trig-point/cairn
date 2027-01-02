@@ -2275,7 +2275,8 @@ export class ActionExecutor {
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await port.list(signal);
     if (request.op === "usage") return await accounts.gemini!.usage(signal, request.limits, request.resetAccountIds);
-    if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    const refusal = await this.accountChangeRefusal(request, signal);
+    if (refusal !== undefined) return refusal;
     if (request.op === "muse-usage") {
       const reading = await accounts.gemini?.museUsage?.(signal, () => entry.deadline.remainingMs() - GATEWAY_REPLY_RESERVE_MS);
       if (reading === undefined || reading === "not-installed") return { status: "muse-usage", muse: { status: "not-installed" } };
@@ -2284,15 +2285,20 @@ export class ActionExecutor {
         : { status: "unavailable" as const, reason: typeof reading === "object" ? "failed" as const : reading };
       return { status: "muse-usage", muse };
     }
-    if (request.balancer === "gemini") {
-      const blocked = await this.geminiUpdateRefusal?.(signal);
-      if (blocked !== undefined) return { status: "unavailable", reason: blocked === "gateway-update-open" ? "busy" : blocked };
-    }
     // The contract lets each of these name only the balancer that has it.
     if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
     if (request.op === "sign-in-code") return await accounts[request.balancer]!.signIn(request, signal);
     return await accounts[request.balancer]!.signIn(request, signal);
+  }
+
+  private async accountChangeRefusal(request: Pick<ProviderAccountsRequest, "balancer" | "op">, signal: AbortSignal): Promise<ProviderAccountsResult | undefined> {
+    if (request.op === "list") return undefined;
+    if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    if (request.balancer !== "gemini" || request.op === "muse-usage") return undefined;
+    const reason = await this.geminiUpdateRefusal?.(signal);
+    if (reason === undefined) return undefined;
+    return { status: "unavailable", reason: reason === "gateway-update-open" ? "busy" : reason };
   }
 
   private async executeGrokAccounts(
@@ -2302,11 +2308,8 @@ export class ActionExecutor {
   ): Promise<ProviderAccountsResult> {
     if (grok === undefined) return { status: "unavailable", reason: "not-in-gateway" };
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
-    if (request.op !== "list" && await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
-    if (request.op !== "list") {
-      const blocked = await this.geminiUpdateRefusal?.(signal);
-      if (blocked !== undefined) return { status: "unavailable", reason: blocked === "gateway-update-open" ? "busy" : blocked };
-    }
+    const refusal = await this.accountChangeRefusal(request, signal);
+    if (refusal !== undefined) return refusal;
     try {
       const store = await grok.open(signal);
       if (store === undefined) return { status: "unavailable", reason: "not-in-gateway" };
