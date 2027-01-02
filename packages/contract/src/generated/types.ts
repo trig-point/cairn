@@ -1433,13 +1433,6 @@ export type MachineUpdateRunMessage = {
   endedRunId?: string | undefined;
 };
 
-export type MachineUpdateCheckMessage = {
-  type: "machine.update.check";
-  requestId: string;
-  nodeId: string;
-  runId: string;
-};
-
 export type MachineUpdateOutputMessage = {
   type: "machine.update.output";
   requestId: string;
@@ -1773,6 +1766,21 @@ export type TrackedWorkMayStartGetMessage = {
 export type TrackedWorkMayStartResultMessage = {
   type: "tracked-work.may-start.result";
   requestId: string;
+  ticketFacts?: {
+    key: string;
+    project: string | null;
+    stateType: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled";
+    labels: Array<{
+      name: string;
+      group: string | null;
+    }>;
+    labelsIncomplete: boolean;
+    blockers: Array<{
+      key: string;
+      stateType: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled";
+    }>;
+    blockersIncomplete: boolean;
+  } | undefined;
   answer: ({
     kind: "ready";
     first?: {
@@ -5059,7 +5067,6 @@ export type ClientMessage =
   | OperatorAskRunMessage
   | OperatorAskOutputMessage
   | MachineUpdateRunMessage
-  | MachineUpdateCheckMessage
   | MachineUpdateOutputMessage
   | MachineUpdateSubscribeMessage
   | UsageGetMessage

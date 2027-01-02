@@ -30,7 +30,7 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
-import { parseReviewCallerOptions, parseReviewPanelOptions, quickPanelSeats, requiredPromptFile, REVIEW_PANEL_USAGE, selectReviewPanel, type ReviewCallerOptions } from "./options.ts";
+import { reviewTimeoutRefusal, parseReviewCallerOptions, parseReviewPanelOptions, quickPanelSeats, requiredPromptFile, REVIEW_PANEL_USAGE, selectReviewPanel, type ReviewCallerOptions } from "./options.ts";
 import { decidePanel, fullPanel, noPanelEnvelope, type PanelDecision } from "./panel-choice.ts";
 import { repositoryOf } from "./repository-of.ts";
 import { STANDARD_REVIEW_BRIEF } from "./standard-brief.ts";
@@ -633,9 +633,6 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   // The patch check and the run must measure with the same tools and rules.
   const enabled = execution.calibration === undefined;
   const setupRoster = enabledReviewSeats(options.settings?.roster ?? options.roster);
-  if (options.panelChoice?.panel === "quick") {
-    setupRoster.push(...options.seats.filter(seat => !setupRoster.some(full => full.id === seat.id)));
-  }
   const reviewerSetup = { setUp: reviewersSetUp(setupRoster, config, options.codexCommand), setUpAt };
   // Decided once, so a seat never set up here neither refuses the patch for the round nor raises its bar.
   const notSetUp = new Map(round.seats.map(seat => [seat.id, seatNotSetUp(seat, login, round.codexCommand)]));
@@ -811,6 +808,8 @@ async function planAutomatic(options: PanelOptions, admission: ReviewAdmission, 
   }
   const round: PanelOptions = { ...options, ...(picked.said && { panelChoice: { panel: picked.panel, ...picked.said } }),
     ...(picked.panel === "quick" && { seats: picked.seats, aloneSeats: [], roster: options.settings?.fastRoster ?? options.roster }) };
+  const refusal = reviewTimeoutRefusal(round.seats, options.timeoutMs);
+  if (refusal !== undefined) return { refusal };
   const roundCommits = picked.panel === "full" && options.expectedHead === undefined ? await requestedCommits(options) : commits;
   const auto: AutomaticRun = { fingerprint: fingerprint.startsWith(callerFingerprintPrefix)
     ? callerFingerprint(options, prompt, options.expectedHead ?? roundCommits.head) : fingerprint, commits: roundCommits, worker, recordRisk: picked.recordRisk === true,
@@ -1316,7 +1315,7 @@ function panelReadiness(options: PanelOptions, billing: Billing["requested"] | u
     return [seat.id, `${reason ?? `${program} launcher is unavailable`}${hint}`] as const;
   }));
   const gateway = login.kind === "pool" ? login.connector.modelGateway : login.kind === "own" ? login.gemini?.modelGateway : undefined;
-  const needsKey = gateway !== undefined && options.seats.some(seat => seat.unavailableReason === undefined &&
+  const needsKey = gateway !== undefined && options.seats.some(seat => unavailable.get(seat.id) === undefined &&
     (usesGemini(seat) && gateway.gemini !== undefined || login.kind === "pool" &&
       (usesCodex(seat) && gateway.codex !== undefined || usesClaude(seat) && gateway.claude !== undefined)));
   const key = needsKey ? readClientKey(gateway.clientKeyPath) : undefined;

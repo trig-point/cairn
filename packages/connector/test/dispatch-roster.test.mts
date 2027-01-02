@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
-import { renameSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   mergeDispatchRoster,
+  matchesRosterFileIdentity,
   DispatchRosterReader,
   parseDispatchRoster,
+  readRosterFileIdentity,
   roleForAgentName,
 } from "../src/dispatch-roster.ts";
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
@@ -295,4 +298,31 @@ async function waitFor(predicate: () => boolean, signal: AbortSignal): Promise<v
 void test("a version 1 dispatch roster is rejected", () => {
   const legacy = '{"version":1,"agents":{"lane":{"parent":"old-terminal"}}}';
   assert.throws(() => parseDispatchRoster(legacy), /dispatch roster must contain version 2/u);
+});
+
+void test("roster file identity treats ids differing only past MAX_SAFE_INTEGER as different", async (context) => {
+  const firstId = 6917529027654773621n;
+  const secondId = 6917529027654773622n;
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), "cai-8524-roster-"));
+  const rosterPath = join(temporaryDirectory, "dispatch-roster.json");
+  await writeFile(rosterPath, rosterContents(), "utf8");
+  const nativeStatSync = fs.statSync;
+  let reads = 0;
+  context.mock.method(fs, "statSync", (...args: Parameters<typeof nativeStatSync>) => {
+    const info = nativeStatSync(...args);
+    if (args[0] !== rosterPath || info === undefined) return info;
+    reads += 1;
+    const inode = reads === 1 ? firstId : secondId;
+    return Object.assign(info, { ino: typeof info.ino === "bigint" ? inode : Number(inode) });
+  });
+  syncBuiltinESMExports();
+  try {
+    const first = readRosterFileIdentity(rosterPath);
+    const second = readRosterFileIdentity(rosterPath);
+    assert.equal(matchesRosterFileIdentity(second, first), false);
+  } finally {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+    await rm(temporaryDirectory, { recursive: true, force: true });
+  }
 });

@@ -1,5 +1,5 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
-import { MODEL_SWITCH_WAYS, supportedAgentKindFor, type modelSwitchCommand } from "@cairn/contract";
+import { GEMINI_MODEL_EFFORT_SUFFIX, MODEL_SWITCH_WAYS, agentKindAcceptsEffort, supportedAgentKindFor, type AgentEffortLevel, type ModelPair, type modelSwitchCommand } from "@cairn/contract";
 import type { AgentRow, MachineFeed, SessionAgentRow } from "../../shared/fleet/model.ts";
 import type { LeaseState } from "../lease/index.ts";
 import type { SendTransportContextValue } from "../send/index.ts";
@@ -40,10 +40,24 @@ export function commandSender(
   return sessionSender(agent, leaseState, sendTransport);
 }
 
+export function modelSwitchWay(kind: string | undefined): "menu" | "restart" | undefined {
+  const supported = supportedAgentKindFor(kind ?? "");
+  return supported === undefined ? undefined : MODEL_SWITCH_WAYS[supported];
+}
+
+/** Splits a Gemini model ID into the wire model slug and optional effort level. */
+export function splitGeminiModelPair(chosen: string): ModelPair {
+  const match = GEMINI_MODEL_EFFORT_SUFFIX.exec(chosen);
+  const suffix = match?.[2]?.toLowerCase();
+  if (match !== null && suffix !== undefined && agentKindAcceptsEffort("gemini", suffix)) {
+    return { model: match[1]!, effort: suffix as AgentEffortLevel };
+  }
+  return { model: chosen, effort: null };
+}
+
 /** For a kind with a verified way to take another model; absent elsewhere. */
 export function modelSwitchSender(...[agent, leaseState, sendTransport]: Parameters<typeof commandSender>): SendCommand | undefined {
-  const kind = supportedAgentKindFor(agent.agentKind ?? "");
-  if (kind === undefined || MODEL_SWITCH_WAYS[kind] !== "menu") return undefined;
+  if (modelSwitchWay(agent.agentKind) !== "menu") return undefined;
   return sessionSender(agent, leaseState, sendTransport);
 }
 

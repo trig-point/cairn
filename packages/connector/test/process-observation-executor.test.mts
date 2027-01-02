@@ -327,7 +327,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** Herdr does not answer this read of the pane. */
   unread?: "pane.get" | "agent.get";
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
-  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[];
+  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true | "not-applicable"; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[];
     /** A model switch to this model: agy's own list, and a task strip or a working agent once it is saved. */
     model?: string; savedModel?: string; forRole?: true; listedModels?: readonly string[]; busyAfterSave?: "task" | "working" };
   /** A Codex in the pane: the line its box holds instead of being empty, and a question over it. */
@@ -425,7 +425,8 @@ async function switchEndFixture(context: test.TestContext, options: {
     switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
     seedTrust: request => options.codex?.realTrust === true
       ? seedCodexTrust({ ...request, spawnRoot: dirname(folder), homeDirectory: folder })
-      : Promise.resolve(options.agy?.stopsUntrusted === true ? "outside-spawn-root" : "already-trusted"),
+      : Promise.resolve(options.agy?.stopsUntrusted === "not-applicable" ? "not-applicable"
+        : options.agy?.stopsUntrusted === true ? "outside-spawn-root" : "already-trusted"),
     switchGeminiConversation: () => Promise.resolve(options.agy?.unlocked === true ? undefined : sessionId),
     agyProcesses: () => Promise.resolve((options.agy?.others ?? []).map((line, index) => ({ pid: 900 + index, line }))),
     ...(options.agy?.gateway === true ? { startAttempts: { geminiConversationRoute: () => "gateway", close: () => undefined } as never,
@@ -2514,11 +2515,13 @@ void test("a Gemini model switch ends agy only for a model its route serves and 
 });
 
 void test("nothing ends where the folder of a Gemini start is not trusted", async (context) => {
-  const fixture = await switchEndFixture(context, { agy: { stopsUntrusted: true } });
-  const reply = await fixture.end();
-  assert.deepEqual(reply.outcome === "refused" && reply.reason,
-    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.geminiTrust });
-  assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+  for (const stopsUntrusted of [true, "not-applicable"] as const) {
+    const fixture = await switchEndFixture(context, { agy: { stopsUntrusted } });
+    const reply = await fixture.end();
+    assert.deepEqual(reply.outcome === "refused" && reply.reason,
+      { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.geminiTrust }, String(stopsUntrusted));
+    assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []], String(stopsUntrusted));
+  }
 });
 
 void test("the switch of a gateway conversation is saved as a gateway one", async (context) => {

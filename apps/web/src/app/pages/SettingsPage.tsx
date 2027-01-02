@@ -1,6 +1,6 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { LocalSignInsSection } from "../LocalSignIns.js";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation, useNavigate, useRouteContext } from "@tanstack/react-router";
 import { confirmPerson } from "../../features/person-check/index.ts";
 
@@ -9,7 +9,6 @@ import {
   DEFAULT_THEME_CHOICE,
   DEFAULT_UI_ZOOM_PERCENT,
   fleetSettingsView,
-  pinnedMachineNames,
   THEME_CHOICES,
   UI_ZOOM_PERCENTS,
   useChatRefreshInterval,
@@ -23,6 +22,7 @@ import {
 import { AskNotificationSettings } from "../../features/settings/AskNotificationSettings.tsx";
 import { GitHubAccessSection } from "../../features/settings/github-access/GitHubAccessSection.tsx";
 import { GitHubAppsSection } from "../../features/settings/github-apps/GitHubAppsSection.tsx";
+import { githubAppReturn } from "../../features/settings/github-apps/githubAppReturn.ts";
 import { LinearAccessSection } from "../../features/settings/linear-access/LinearAccessSection.tsx";
 import { ExternalAppsSection } from "../../features/settings/app-surface/ExternalAppsSection.tsx";
 import { FleetSettingsSection } from "../../features/settings/fleet/FleetSettingsSection.tsx";
@@ -33,39 +33,35 @@ import {
   applyFeeds,
   dropUnreachable,
   FleetCount,
-  FleetRail,
-  TerminalGroup,
-  newGroupMenuItem,
-  useNewGroupClosesWithPage,
   needsYouItems,
   StuckStarts,
-  preSessionNavigator,
-  RailResizeHandle,
   useFleetSnapshot,
-  useFleetUiStore,
-  useRailGroups,
-  useRailWidthControls,
 } from "../../features/fleet/index.ts";
 import { STUCK_STARTS_SECTION_ID } from "@cairn/contract";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import type { MachineFeed } from "../../shared/fleet/model.ts";
 import { NeedsWebAddress } from "../../shared/components/NeedsWebAddress.tsx";
-import { formatTransportNotice } from "../../shared/fleet/transport.js";
+import { formatHostUpdateNotice, formatTransportNotice } from "../../shared/fleet/transport.js";
+import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { isPersonContext, loginRedirectTarget, personNeeded, useOptionalAuth } from "../auth.js";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
 import { Shell } from "../layout/Shell.tsx";
-import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
-import { stuckRailActions } from "./StuckRailActions.tsx";
-import { railRowShell } from "./RailRowShell.tsx";
 import { agentRouteSearch, type AgentSelection } from "../../shared/fleet/selection.js";
 import { TextSizeSettings } from "./TextSizeSettings.tsx";
 import { VersionFooter } from "./VersionFooter.tsx";
+import {
+  categoryForHash, DEFAULT_SETTINGS_CATEGORY, normalizeSettingsHash,
+  resolveInitialSettingsCategory, searchHasGitHubAppCode, SETTINGS_CATEGORIES,
+  type SettingScope, type SettingsCategoryId,
+} from "./settingsCategories.ts";
 
 import { unavailablePublishApproval, type PublishApprovalControl } from "../../features/transport/index.ts";
 import { Button } from "../../shared/ui/button.tsx";
 import { WaitingDocuments } from "../../features/corpus/waiting-documents.tsx";
 import { StartStopsSection } from "../../features/lifted-stops/StartStopsSection.tsx";
-import { formatHostUpdateNotice } from "../../shared/fleet/transport.js";
+import "./SettingsPage.css";
+
+const SETTINGS_RAIL_WIDTH = 224;
 
 const readUnavailableApproval = () => unavailablePublishApproval;
 const subscribeUnavailableApproval = () => () => undefined;
@@ -103,7 +99,10 @@ function PublishApprovalSettings({ control, waiting }: {
   }[reading.kind];
   return (
     <section className="grid gap-3 border border-border-strong p-5 sm:p-7">
-      <h2 className="m-0 text-step-1 font-semibold">Agent documents</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="m-0 text-step-1 font-semibold">Agent documents</h2>
+        <ScopeBadge scope="Fleet-wide" />
+      </div>
       <label className="flex min-h-12 pointer-coarse:min-h-[max(44px,3rem)] items-center gap-3 text-ink has-[:disabled]:text-ink-2">
         <input
           ref={approvalSwitch}
@@ -140,6 +139,78 @@ function PublishApprovalSettings({ control, waiting }: {
   );
 }
 
+function ScopeBadge({ scope }: { readonly scope: SettingScope }): React.JSX.Element {
+  const tone = scope === "Fleet-wide" ? "border-accent bg-surface text-accent"
+    : scope === "This browser" ? "border-border-strong bg-bg-sunk text-ink-2" : "border-border-strong bg-surface text-ink-2";
+  return <span className={`inline-flex shrink-0 items-center rounded-token border px-2 py-0.5 text-step--1 font-medium ${tone}`} data-scope-badge={scope}>{scope}</span>;
+}
+
+function ScopedBlock({ scope, children }: { readonly scope: SettingScope; readonly children: React.ReactNode }): React.JSX.Element {
+  return <div className="grid gap-2 [&:not(:has(section))]:hidden"><div className="flex justify-end"><ScopeBadge scope={scope} /></div>{children}</div>;
+}
+
+function CategorySlot({ active, id, children }: { readonly active: SettingsCategoryId; readonly id: SettingsCategoryId; readonly children: React.ReactNode }): React.JSX.Element {
+  const shown = active === id;
+  return (
+    <div aria-hidden={shown ? undefined : true} className={shown ? "grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6 sm:gap-8" : "hidden"}
+      data-settings-panel={id} hidden={!shown} inert={!shown}>
+      {children}
+    </div>
+  );
+}
+
+function SettingsCategoryNav({ activeCategory, onSelectCategory, variant, versionFooter }: {
+  readonly activeCategory: SettingsCategoryId; readonly onSelectCategory: (id: SettingsCategoryId) => void;
+  readonly variant: "rail" | "phone"; readonly versionFooter?: React.JSX.Element | undefined;
+}): React.JSX.Element {
+  const navRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (variant !== "phone") return;
+    navRef.current?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeCategory, variant]);
+  const itemClass = variant === "rail" ? "settings-rail__item" : "settings-phone-nav__pill";
+  const nav = (
+    <nav ref={navRef} aria-label="Settings categories" className={variant === "rail" ? "settings-rail__list" : "settings-phone-nav"}
+      data-settings-phone-nav={variant === "phone" ? "" : undefined}>
+      {SETTINGS_CATEGORIES.map((category) => (
+        <button key={category.id} aria-current={activeCategory === category.id ? "page" : undefined}
+          className={itemClass} data-settings-category={category.id} type="button"
+          onClick={() => onSelectCategory(category.id)}>{category.label}</button>
+      ))}
+    </nav>
+  );
+  return variant === "phone" ? nav : <div className="settings-rail" data-settings-rail="">{nav}<div className="settings-rail__footer">{versionFooter}</div></div>;
+}
+
+function UnavailableStartStopsSection(): React.JSX.Element {
+  return (
+    <section className="grid min-w-0 gap-3 border border-border-strong p-5 sm:p-7">
+      <h2 className="m-0 text-step-1 font-semibold">Starts that have to wait</h2>
+      <p className="m-0 text-step--1 text-ink-2" role="status">Start stops are unavailable on this connection.</p>
+    </section>
+  );
+}
+
+function MachinesFleetPanel({ isLocalHost, fleetSettings }: { readonly isLocalHost: boolean; readonly fleetSettings: FleetSettingsView | undefined }): React.JSX.Element {
+  const [selectedMachine, setSelectedMachine] = useState<string | null>(null);
+  const fleetScope: SettingScope = selectedMachine === null ? "Fleet-wide" : `Machine: ${selectedMachine}`;
+  return (
+    <>
+      {isLocalHost ? (
+        <section className="grid gap-3 border border-border-strong p-5 sm:p-7" aria-labelledby="phone-heading">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="phone-heading" className="m-0 text-step-1 font-semibold">Phone</h2>
+            <ScopeBadge scope="Host" />
+          </div>
+          <NeedsWebAddress />
+        </section>
+      ) : null}
+      {fleetSettings === undefined ? (isLocalHost ? null : <p className="m-0 text-step--1 text-ink-2" role="status">Fleet settings are loading.</p>)
+        : <ScopedBlock scope={fleetScope}><FleetSettingsSection view={fleetSettings} onScopeChange={setSelectedMachine} /></ScopedBlock>}
+    </>
+  );
+}
+
 const themeLabels: Record<ThemeChoice, string> = { system: "System", light: "Light", dark: "Dark" };
 
 const intervalOptions = CHAT_REFRESH_INTERVALS_MS.map((interval) => ({
@@ -148,6 +219,10 @@ const intervalOptions = CHAT_REFRESH_INTERVALS_MS.map((interval) => ({
 }));
 
 export interface SettingsPageContentProps {
+  readonly activeCategory?: SettingsCategoryId | undefined;
+  readonly initialCategory?: SettingsCategoryId | undefined;
+  readonly onSelectCategory?: ((id: SettingsCategoryId) => void) | undefined;
+  readonly showPhoneNav?: boolean | undefined;
   readonly interval: ChatRefreshInterval;
   readonly publishApproval?: PublishApprovalControl | undefined;
   readonly waitingDocuments?: React.JSX.Element | undefined;
@@ -173,6 +248,10 @@ export interface SettingsPageContentProps {
 }
 
 export function SettingsPageContent({
+  activeCategory: controlledCategory,
+  initialCategory = DEFAULT_SETTINGS_CATEGORY,
+  onSelectCategory,
+  showPhoneNav,
   interval,
   publishApproval,
   waitingDocuments,
@@ -196,15 +275,25 @@ export function SettingsPageContent({
   versionFooter,
 }: SettingsPageContentProps): React.JSX.Element {
   const auth = useOptionalAuth();
+  const layoutRange = useLayoutRange();
+  const [uncontrolledCategory, setUncontrolledCategory] = useState<SettingsCategoryId>(initialCategory);
+  const activeCategory = controlledCategory ?? uncontrolledCategory;
+  const selectCategory = onSelectCategory ?? setUncontrolledCategory;
+  const phoneNavVisible = showPhoneNav ?? layoutRange === "phone";
+  const category = SETTINGS_CATEGORIES.find((entry) => entry.id === activeCategory) ?? SETTINGS_CATEGORIES[0]!;
+  const isLocalHost = auth?.hostMode === "local";
   return (
-    <div className="min-h-full bg-bg px-5 py-8 text-ink sm:px-8 sm:py-12">
-      <div className="mx-auto grid w-full max-w-4xl grid-cols-[minmax(0,1fr)] gap-8">
-        <header className="border-b border-border pb-6">
-          <p className="mb-2 text-step--1 text-ink-2">Preferences</p>
-          <h1 className="m-0 text-step-3 font-semibold tracking-tight">Settings</h1>
+    <div className="min-h-full min-w-0 bg-bg px-5 py-8 text-ink sm:px-8 sm:py-10">
+      <div className="mx-auto grid w-full max-w-4xl min-w-0 grid-cols-[minmax(0,1fr)] gap-6 sm:gap-8">
+        {phoneNavVisible ? <SettingsCategoryNav activeCategory={activeCategory} onSelectCategory={selectCategory} variant="phone" /> : null}
+        <header className="flex flex-wrap items-baseline justify-between gap-3 border-b border-border pb-5">
+          <div className="grid gap-1">
+            <h1 className="m-0 text-step-3 font-semibold tracking-tight">Settings</h1>
+            <p className="m-0 text-step-0 font-medium text-ink-2" data-settings-category-title="">{category.label}</p>
+          </div>
+          {category.scope === undefined ? null : <ScopeBadge scope={category.scope} />}
         </header>
-        <PublishApprovalSettings control={publishApproval} waiting={waitingDocuments} />
-        {startStops}
+        <CategorySlot active={activeCategory} id="appearance">
         <section className="grid grid-cols-[minmax(0,1fr)] gap-6 border border-border-strong p-5 sm:p-7">
           <h2 className="m-0 text-step-1 font-semibold">Theme</h2>
           <fieldset className="m-0 grid gap-3 border-0 p-0">
@@ -236,6 +325,8 @@ export function SettingsPageContent({
             </p>
           )}
         </section>
+        </CategorySlot>
+        <CategorySlot active={activeCategory} id="display-chat">
         <section className="grid grid-cols-[minmax(0,1fr)] gap-6 border border-border-strong p-5 sm:p-7">
           <div className="grid gap-2">
             <h2 className="m-0 text-step-1 font-semibold">Interface zoom</h2>
@@ -312,21 +403,26 @@ export function SettingsPageContent({
         </section>
         <TextSizeSettings />
         <AskNotificationSettings />
-        {providers}
-        {models}
-        <LocalSignInsSection />
-        {githubAccess}
-        {githubApps}
-        {linearAccess}
-        {externalApps}
-        {auth?.hostMode === "local" ? (
-          <section className="grid gap-3 border border-border-strong p-5 sm:p-7" aria-labelledby="phone-heading">
-            <h2 id="phone-heading" className="m-0 text-step-1 font-semibold">Phone</h2>
-            <NeedsWebAddress />
-          </section>
-        ) : null}
-        {fleetSettings === undefined ? null : <FleetSettingsSection view={fleetSettings} />}
-        {stuckStarts}
+        </CategorySlot>
+        <CategorySlot active={activeCategory} id="providers">{providers}</CategorySlot>
+        <CategorySlot active={activeCategory} id="models">
+          {models ?? <p className="m-0 text-step--1 text-ink-2" role="status">Model settings are unavailable on this connection.</p>}
+        </CategorySlot>
+        <CategorySlot active={activeCategory} id="github-linear">
+          {githubAccess}
+          {githubApps}
+          {linearAccess}
+        </CategorySlot>
+        <CategorySlot active={activeCategory} id="external-apps">{externalApps}</CategorySlot>
+        <CategorySlot active={activeCategory} id="machines-fleet">
+          <MachinesFleetPanel isLocalHost={isLocalHost} fleetSettings={fleetSettings} />
+        </CategorySlot>
+        <CategorySlot active={activeCategory} id="safety-access">
+          <PublishApprovalSettings control={publishApproval} waiting={waitingDocuments} />
+          <ScopedBlock scope="Fleet-wide">{startStops ?? <UnavailableStartStopsSection />}</ScopedBlock>
+          <ScopedBlock scope="Host"><LocalSignInsSection /></ScopedBlock>
+          <ScopedBlock scope="Fleet-wide">{stuckStarts}</ScopedBlock>
+        </CategorySlot>
         {versionFooter}
       </div>
     </div>
@@ -339,22 +435,67 @@ export function SettingsPage(): React.JSX.Element {
   const { percent: zoomPercent, storageAvailable: zoomStorageAvailable, setPercent: setZoomPercent } = useUiZoom();
   const { choice: themeChoice, storageAvailable: themeStorageAvailable, setChoice: setThemeChoice } = useThemeChoice();
   const auth = useOptionalAuth();
+  const isPhone = useLayoutRange() === "phone";
   const accessToken = auth?.accessSession ? undefined : auth?.token;
   const operator = isPersonContext(auth);
   const location = useLocation();
   const navigate = useNavigate();
   const fleetQuery = useFleetSnapshot();
-  const expandedGroupIds = useFleetUiStore((state) => state.expandedGroupIds);
-  const toggleGroup = useFleetUiStore((state) => state.toggleGroup);
-  const railGroups = useRailGroups();
-  useNewGroupClosesWithPage();
-  const railWidthControls = useRailWidthControls();
+
+  const routerHash = normalizeSettingsHash(location.hash);
+  const [activeHash, setActiveHash] = useState(routerHash);
+  const hasGitHubReturn = githubAppReturn() !== undefined || searchHasGitHubAppCode(location.searchStr);
+  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(() =>
+    resolveInitialSettingsCategory(location.hash, hasGitHubReturn),
+  );
+  const lastRouterHash = useRef(routerHash);
+
+  useEffect(() => {
+    if (routerHash === lastRouterHash.current) return;
+    lastRouterHash.current = routerHash;
+    setActiveHash(routerHash);
+    const target = categoryForHash(routerHash);
+    if (target !== undefined) setActiveCategory(target);
+  }, [routerHash]);
+
+  useEffect(() => {
+    const onHashChange = (): void => {
+      const next = normalizeSettingsHash(window.location.hash);
+      lastRouterHash.current = next;
+      setActiveHash(next);
+      const target = categoryForHash(next);
+      if (target !== undefined) setActiveCategory(target);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  useEffect(() => {
+    if (activeHash === "" || categoryForHash(activeHash) !== activeCategory) return;
+    document.getElementById(activeHash)?.scrollIntoView();
+  }, [activeCategory, activeHash]);
+
+  const selectCategory = useCallback((next: SettingsCategoryId): void => {
+    setActiveCategory(next);
+    setActiveHash("");
+    if (typeof window !== "undefined" && window.location.hash !== "") {
+      lastRouterHash.current = "";
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    }
+  }, []);
+
+  const versionFooter = <VersionFooter />;
+  const settingsRail = <SettingsCategoryNav activeCategory={activeCategory} onSelectCategory={selectCategory} variant="rail" versionFooter={versionFooter} />;
+
   const settingsContent = (fleetSettings?: FleetSettingsView, feeds: readonly MachineFeed[] = []): React.JSX.Element => (
     <SettingsPageContent
+      activeCategory={activeCategory}
+      onSelectCategory={selectCategory}
+      showPhoneNav={isPhone}
       publishApproval={publishApproval}
       waitingDocuments={<WaitingDocuments />}
       fleetSettings={fleetSettings ?? (auth?.hostMode === "local" ? fleetSettingsView(feeds) : undefined)}
-      stuckStarts={<StuckStarts machines={feeds} atAddress={location.hash === STUCK_STARTS_SECTION_ID} />}
+      stuckStarts={<StuckStarts machines={feeds} atAddress={activeHash === STUCK_STARTS_SECTION_ID && activeCategory === "safety-access"} />}
       githubAccess={<GitHubAccessSection />}
       githubApps={<GitHubAppsSection />}
       linearAccess={<LinearAccessSection />}
@@ -362,7 +503,7 @@ export function SettingsPage(): React.JSX.Element {
       startStops={auth === null ? undefined : <StartStopsSection />}
       providers={<ProviderSettingsSection operator={operator} signInNeeded={operator ? undefined : personNeeded(auth)} usage={usage} fleetLive={fleetQuery.data?.transport.state === "live"} />}
       models={auth === null ? undefined : (<><LaneModelSettingsSection accessToken={accessToken} feeds={feeds} /><ReviewModelSettingsSection accessToken={accessToken} feeds={feeds} /></>)}
-      versionFooter={<VersionFooter />}
+      versionFooter={isPhone ? versionFooter : undefined}
       interval={interval}
       storageAvailable={storageAvailable}
       onIntervalChange={setInterval}
@@ -385,13 +526,15 @@ export function SettingsPage(): React.JSX.Element {
   };
 
   if (fleetQuery.isPending) {
-    return <Shell backToAgents rememberCenterScroll={location.hash === ""} center={settingsContent()} />;
+    return <Shell backToAgents railWidth={SETTINGS_RAIL_WIDTH} rail={settingsRail} rememberCenterScroll={location.hash === ""} center={settingsContent()} />;
   }
 
   if (fleetQuery.isError) {
     return (
       <Shell
         backToAgents
+        railWidth={SETTINGS_RAIL_WIDTH}
+        rail={settingsRail}
         rememberCenterScroll={location.hash === ""}
         center={
           <>
@@ -428,10 +571,8 @@ export function SettingsPage(): React.JSX.Element {
   return (
     <Shell
       backToAgents
+      railWidth={SETTINGS_RAIL_WIDTH}
       rememberCenterScroll={location.hash === ""}
-      railHandle={<RailResizeHandle {...railWidthControls} />}
-      railWidth={railWidthControls.width}
-      menuItems={[newGroupMenuItem(railGroups.snapshot, "rail")]}
       headerContent={
         <>
           <FleetCount rows={snapshot.agents} machineFeeds={snapshot.feeds} />
@@ -449,23 +590,7 @@ export function SettingsPage(): React.JSX.Element {
           onSelect={navigateToAgent}
         />
       }
-      rail={
-        <FleetRail
-          expandedGroupIds={expandedGroupIds}
-          machineFeeds={snapshot.feeds}
-          railWidth={railWidthControls.width}
-          onAgentSelect={navigateToAgent}
-          onPreSessionSelect={preSessionNavigator((target) => void navigate(target))}
-          onGroupToggle={(groupId) => toggleGroup(groupId)}
-          rows={snapshot.agents}
-          renderStuckActions={stuckRailActions(snapshot.feeds)}
-          renderRowShell={railRowShell(snapshot.feeds, snapshot.agents)}
-          terminals={<TerminalGroup feeds={snapshot.feeds} />}
-          railNotices={<RestartNotices rows={snapshot.agents} />}
-          railGroups={railGroups}
-          pinnedMachines={pinnedMachineNames(snapshot.feeds)}
-        />
-      }
+      rail={settingsRail}
       center={settingsContent(fleetSettingsView(snapshot.feeds), snapshot.feeds)}
       bottomStrip={<MachineFeedsStrip feeds={snapshot.feeds} />}
     />

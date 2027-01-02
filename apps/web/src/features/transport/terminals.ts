@@ -66,6 +66,7 @@ export function createTerminalTransport(send: (text: string) => boolean) {
     } else if (message.type === "terminal.opened" && message.terminal.state === "open") open.end(null);
   };
   const client: TerminalClient = {
+    canSend: () => connected && view !== undefined && view.denied !== true,
     recent: { store: recentStore, readRecent },
     subscribe(listener) {
       listeners.add(listener);

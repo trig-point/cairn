@@ -66,7 +66,6 @@ import type {
   OperatorAskRunMessage,
   OperatorAskOutputMessage,
   MachineUpdateRunMessage,
-  MachineUpdateCheckMessage,
   MachineUpdateOutputMessage,
   MachineUpdateSubscribeMessage,
   MachineUpdateResultMessage,
@@ -1708,12 +1707,6 @@ export const machineUpdateRunSchema = zod.object({
   "build": zod.string().min(1),
   "endedRunId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
 }).strip();
-export const machineUpdateCheckSchema = zod.object({
-  "type": zod.literal("machine.update.check"),
-  "requestId": zod.string().min(1),
-  "nodeId": zod.string().min(1),
-  "runId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
-}).strip();
 export const machineUpdateOutputSchema = zod.object({
   "type": zod.literal("machine.update.output"),
   "requestId": zod.string().min(1),
@@ -2033,6 +2026,21 @@ export const trackedWorkMayStartGetSchema = zod.object({
 export const trackedWorkMayStartResultSchema = zod.object({
   "type": zod.literal("tracked-work.may-start.result"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "ticketFacts": zod.object({
+    "key": zod.string().min(1),
+    "project": zod.string().min(1).nullable(),
+    "stateType": zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]),
+    "labels": zod.array(zod.object({
+      "name": zod.string().min(1),
+      "group": zod.string().min(1).nullable(),
+    }).strip()).max(50),
+    "labelsIncomplete": zod.boolean(),
+    "blockers": zod.array(zod.object({
+      "key": zod.string().min(1),
+      "stateType": zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]),
+    }).strip()).max(50),
+    "blockersIncomplete": zod.boolean(),
+  }).strip().optional(),
   "answer": zod.discriminatedUnion("kind", [zod.object({
     "kind": zod.literal("ready"),
     "first": zod.object({
@@ -5734,7 +5742,6 @@ export const wireMessageSchemas = {
   "operator.ask.run": operatorAskRunSchema,
   "operator.ask.output": operatorAskOutputSchema,
   "machine.update.run": machineUpdateRunSchema,
-  "machine.update.check": machineUpdateCheckSchema,
   "machine.update.output": machineUpdateOutputSchema,
   "machine.update.subscribe": machineUpdateSubscribeSchema,
   "machine.update.result": machineUpdateResultSchema,
@@ -5932,7 +5939,6 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   operatorAskRunSchema,
   operatorAskOutputSchema,
   machineUpdateRunSchema,
-  machineUpdateCheckSchema,
   machineUpdateOutputSchema,
   machineUpdateSubscribeSchema,
   usageGetSchema,
@@ -6153,7 +6159,6 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   operatorAskRunSchema,
   operatorAskOutputSchema,
   machineUpdateRunSchema,
-  machineUpdateCheckSchema,
   machineUpdateOutputSchema,
   machineUpdateSubscribeSchema,
   usageGetSchema,
@@ -6449,8 +6454,6 @@ type OperatorAskOutputMessageConformance = AssertMutuallyAssignable<OperatorAskO
 void (true satisfies OperatorAskOutputMessageConformance);
 type MachineUpdateRunMessageConformance = AssertMutuallyAssignable<MachineUpdateRunMessage, zod.infer<typeof machineUpdateRunSchema>>;
 void (true satisfies MachineUpdateRunMessageConformance);
-type MachineUpdateCheckMessageConformance = AssertMutuallyAssignable<MachineUpdateCheckMessage, zod.infer<typeof machineUpdateCheckSchema>>;
-void (true satisfies MachineUpdateCheckMessageConformance);
 type MachineUpdateOutputMessageConformance = AssertMutuallyAssignable<MachineUpdateOutputMessage, zod.infer<typeof machineUpdateOutputSchema>>;
 void (true satisfies MachineUpdateOutputMessageConformance);
 type MachineUpdateSubscribeMessageConformance = AssertMutuallyAssignable<MachineUpdateSubscribeMessage, zod.infer<typeof machineUpdateSubscribeSchema>>;

@@ -613,9 +613,12 @@ void test("gateway startup retries Gemini ingress independently and cancels its 
     const pending = new Set<unknown>();
     const entered = new EventEmitter();
     const schedule = clock.setTimeout.bind(clock);
+    let awaitingRetry = false;
     const logTimer = context.mock.method(clock, "setTimeout", (callback: () => void, delay: number) => {
       const timer = schedule(callback, delay);
-      if (delay >= 250 && delay <= 1_000) {
+      // Test contract corrected because: count only Gemini ingress retry timers, not the pool's 1 s timer.
+      if (awaitingRetry && delay >= 250 && delay <= 1_000) {
+        awaitingRetry = false;
         delays.push(delay);
         pending.add(timer);
         entered.emit("backoff");
@@ -630,9 +633,13 @@ void test("gateway startup retries Gemini ingress independently and cancels its 
       secret: GATEWAY_SECRET, nodeId: "gateway-node", stateRoot, clock, onDiagnostic: () => undefined });
     const signal = new AbortController();
     const open = gateway.route.startGeminiIngress.bind(gateway.route);
-    const attempts = context.mock.method(gateway.route, "startGeminiIngress", open);
+    const attempts = context.mock.method(gateway.route, "startGeminiIngress", async (abort?: AbortSignal) => {
+      try { await open(abort); }
+      finally { awaitingRetry = gateway.route.geminiBaseUrl === undefined && !signal.signal.aborted; }
+    });
     try {
       const { geminiReady } = await gateway.start(signal.signal);
+      void geminiReady.finally(() => { awaitingRetry = false; });
       await Promise.race([once(entered, "backoff"), geminiReady.then(() => assert.fail("startup ended without a retry"))]);
       assert.equal(attempts.mock.callCount(), 1);
       assert.equal(gateway.route.geminiBaseUrl, undefined);
@@ -757,7 +764,7 @@ void test("the gateway pool answers inside the relay's open deadline: silence is
     await until(() => refused !== undefined, context.signal);
     assert.deepEqual(refused, { reachable: false, hop: "balancer", detail: "balancer-unreachable (502)", readsRegistryV2: true });
 
-    await until(() => harness.relay.counts().idlePool === 2);
+    await until(() => harness.relay.counts().idlePool >= 2);
     const admitted = streamProbe("codex");
     await until(() => held !== undefined);
     clock.advance(POOL_BALANCER_PROBE_MILLISECONDS - 1);

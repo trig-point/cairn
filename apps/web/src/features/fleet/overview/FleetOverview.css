@@ -40,11 +40,6 @@
 }
 
 .fleet-overview {
-  --overview-question-tint: color-mix(in srgb, var(--color-caution) 8%, var(--color-surface));
-  --overview-question-edge: color-mix(in srgb, var(--color-caution) 45%, var(--color-border));
-  --overview-blocked-tint: color-mix(in srgb, var(--color-needs-human) 8%, var(--color-surface));
-  --overview-blocked-edge: color-mix(in srgb, var(--color-needs-human) 45%, var(--color-border));
-  --overview-card-bg: color-mix(in srgb, var(--color-surface) 45%, var(--color-bg));
   --overview-column-head: 30px;
 
   min-height: 100%;
@@ -117,14 +112,14 @@
 .fleet-overview__card {
   scroll-margin-top: calc(var(--overview-column-head) + var(--spacing-2));
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-card);
   padding: 2px 10px 0 0;
-  background: var(--overview-card-bg);
+  background: var(--color-surface-sunk);
 }
 
 .fleet-overview__card[data-highlighted="true"] {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--color-accent);
+  box-shadow: var(--shadow-ring-accent);
 }
 
 /* The orchestrator's row stops short of the last column, which holds its New lane link. */
@@ -175,7 +170,7 @@
   min-height: 44px;
   margin: 0;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-control);
   padding: 4px 12px;
   color: var(--color-ink);
   background: var(--color-surface);
@@ -212,19 +207,19 @@ button.fleet-overview__row--head:hover .fleet-overview__name {
 
 .fleet-overview__row--down {
   border-style: dashed;
-  background: color-mix(in srgb, var(--color-surface) 60%, var(--color-bg));
+  background: var(--color-surface-sunk-soft);
 }
 
 .fleet-overview__row[data-lane-status="question"]:not(.fleet-overview__row--head) {
-  border-color: var(--overview-question-edge);
-  background: var(--overview-question-tint);
-  box-shadow: inset 3px 0 0 var(--color-caution);
+  border-color: var(--color-caution-edge);
+  background: var(--color-caution-tint);
+  box-shadow: var(--shadow-inset-bar-caution);
 }
 
 .fleet-overview__row[data-lane-status="blocked"]:not(.fleet-overview__row--head) {
-  border-color: var(--overview-blocked-edge);
-  background: var(--overview-blocked-tint);
-  box-shadow: inset 3px 0 0 var(--color-needs-human);
+  border-color: var(--color-needs-human-edge);
+  background: var(--color-needs-human-tint);
+  box-shadow: var(--shadow-inset-bar-needs-human);
 }
 
 .fleet-overview__cell {
@@ -451,7 +446,7 @@ button.fleet-overview__row--head:hover .fleet-overview__name {
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-card);
   background: var(--color-surface);
 }
 

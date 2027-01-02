@@ -44,7 +44,7 @@ export const MODEL_GATEWAY_IMAGES: Readonly<Record<ModelBalancerId, GatewayImage
  * How many seconds each balancer may take to close its data after a stop. codex-lb waits up to 55 seconds for open
  * requests; the rest is margin. Every wait for a gateway to stop is worked out from this table.
  */
-export const MODEL_GATEWAY_STOP_SECONDS: Readonly<Record<ModelBalancerId, number>> = { claude: 30, codex: 75, gemini: 30 };
+export const MODEL_GATEWAY_STOP_SECONDS: Readonly<Record<ModelBalancerId, number>> = { claude: 30, codex: 75, gemini: 40 };
 
 /**
  * The pin, current or earlier, that a reported or recorded image names. Docker records a run of a pin by tag, repo@digest or

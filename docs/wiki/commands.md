@@ -48,7 +48,7 @@ A command can refuse for other reasons and will say why.
 | `cairn ruling scope` | Changes which crews an active operator ruling applies to. | anyone on this machine | any |
 | `cairn ruling import` | Imports existing operator ruling entries into the host's store, skipping identical ones. | anyone on this machine | any |
 | `cairn ask post` | Posts a question for the operator to answer in the browser, and prints its link. | anyone on this machine. Reuse an ID only from the machine that posted it. | any |
-| `cairn ask get` | Shows an ask's status and answer, or how the answer was delivered. | anyone on this machine. Use the posting machine, or any machine if the ask was posted on the host. | any |
+| `cairn ask get` | Shows an ask's status and answer, or how the answer was delivered. | anyone on this machine. Any paired machine can read an ask; an answer that holds a key is returned only to the posting machine. | any |
 | `cairn ask update` | Replaces the body text of an ask. | anyone on this machine. Use the machine that posted it. | any |
 | `cairn ask withdraw` | Withdraws an ask. | anyone on this machine. Use the machine that posted it. | any |
 | `cairn ask receipt` | Shows this machine's own record of asks sent for a pane, without asking the host. | anyone on this machine | any |

@@ -22,7 +22,7 @@ void test("journey 10: a signed-out browser signs in with a code and reaches the
   await page.waitForURL((location) => location.pathname === "/");
   await page.getByRole("button", { name: "Menu", exact: true }).waitFor();
   if (process.platform === "linux") {
-    await page.goto(`${url}/settings`);
+    await page.goto(`${url}/settings#${LINEAR_ACCESS_SECTION_ID}`);
     await page.locator(`#${LINEAR_ACCESS_SECTION_ID}`).getByText("Read-only on this host", { exact: true }).waitFor();
   }
   // Reload without the code to exercise the saved sign-in.
