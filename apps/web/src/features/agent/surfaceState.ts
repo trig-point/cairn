@@ -193,6 +193,9 @@ export function heldSendOutcome(send: RecentSend | undefined): HeldSendOutcome {
     return { kind: "refused", notice: line !== undefined && HOST_REFUSAL_LINES.has(line) ? line : NOT_SENT_NOTICE,
       ...(send.inputLine === undefined ? {} : { inputLine: send.inputLine }) };
   }
+  if (send.status === "not-seen" && send.deliveryNote === "Prompt not sent") {
+    return { kind: "refused", notice: NOT_SENT_NOTICE };
+  }
   return send.status === "unconfirmed" && send.deliveryOutcome !== "held" && send.deliveryNote !== undefined
     ? { kind: "settled", notice: send.deliveryNote }
     : { kind: "settled" };
@@ -570,6 +573,9 @@ export function latestSendOutcomeLine(sends: readonly RecentSend[]): SendOutcome
   }
   if (latest === undefined || (latest.kind === "input" && latest.status === "seen")) {
     return null;
+  }
+  if (latest.deliveryNote === "Prompt not sent" && (latest.status === "not-seen" || latest.status === "unconfirmed")) {
+    return { text: NOT_SENT_NOTICE, detail: latest.deliveryNote };
   }
   if (latest.deliveryOutcome === "held" && (latest.status === "not-seen" || latest.status === "unconfirmed")) {
     return { text: "Send held", detail: latest.errorMessage ?? latest.unknownReason ?? latest.deliveryNote ?? null };

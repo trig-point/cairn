@@ -48,10 +48,13 @@ const RESULT_MARKER = /^\s*⎿/u;
 // Selection cursors, option lists and their key hints belong to permission prompts, questions and
 // autocomplete lists, where Enter picks an option instead of submitting.
 const MENU_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, /Esc to cancel/u, /Enter to select/u, /Do you want to proceed\?/u];
-/** Claude Code writes some of these hints in lower case. */
-const CLAUDE_MENU_MARKERS = MENU_MARKERS.map((marker) => new RegExp(marker.source, "iu"));
+/** Claude Code writes some of these hints in lower case, and uses close/go back in /mcp, /config and /resume. */
+const CLAUDE_MENU_MARKERS = [...MENU_MARKERS.map((marker) => new RegExp(marker.source, "iu")), /\besc to (?:close|go back)\b/iu];
 const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
+const CLAUDE_ABOVE_LIST_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, LIST_ITEM_ABOVE_COMPOSER];
+const CLAUDE_DIALOG_FOOTER = /^\s+\S.* · esc to (?:cancel|close|go back)\s*$/iu;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
+const MAX_RULED_MENU_LINES = 40;
 /** Claude counts pastes up in one session, so only the first one can be the first brief. */
 const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1 \+(\d+) lines?\]$/u;
 const ANY_PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+(?: \+(\d+) lines?)?\]$/u;
@@ -107,11 +110,13 @@ export function readComposer(screen: string, claudePane = true): ComposerReading
     return bottom.some((line) => markers.some((marker) => marker.test(line))) ? "menu" : "unconfirmed";
   }
   const listBlock = blockAbove(lines, composer.topRuleIndex);
-  const activeLines = [...listBlock, ...lines.slice(composer.topRuleIndex)];
-  if (activeLines.some((line) => markers.some((marker) => marker.test(line)))) {
+  const below = lines.slice(composer.topRuleIndex + composer.contentLines.length + 2);
+  if (listBlock.some((line) => CLAUDE_ABOVE_LIST_MARKERS.some((marker) => marker.test(line)))
+    || below.some((line) => markers.some((marker) => marker.test(line)))
+    || (claudePane && ruledMenuAbove(lines, composer.topRuleIndex))) {
     return "menu";
   }
-  return listBlock.some((line) => LIST_ITEM_ABOVE_COMPOSER.test(line)) ? "menu" : "ready";
+  return "ready";
 }
 
 /**
@@ -302,8 +307,9 @@ export function readDeliveryScreen(kind: PromptDeliveryAgentKind, screen: string
     // Check only outside the composer box so message text inside never reads as a menu.
     const above = blockAbove(lines, composer.topRuleIndex);
     const below = lines.slice(composer.topRuleIndex + composer.contentLines.length + 2);
-    if (above.some((line) => LIST_ITEM_ABOVE_COMPOSER.test(line) || CLAUDE_MENU_MARKERS.some((marker) => marker.test(line)))
-      || below.some((line) => CLAUDE_MENU_MARKERS.some((marker) => marker.test(line)))) {
+    if (above.some((line) => CLAUDE_ABOVE_LIST_MARKERS.some((marker) => marker.test(line)))
+      || below.some((line) => CLAUDE_MENU_MARKERS.some((marker) => marker.test(line)))
+      || ruledMenuAbove(lines, composer.topRuleIndex)) {
       return { state: "blocked" };
     }
     const emptyState = claudeEmptyBoxState(raw, lines, composer);
@@ -486,6 +492,20 @@ function blockAbove(lines: readonly string[], topRuleIndex: number): string[] {
     block.unshift(line);
   }
   return block;
+}
+
+/** Claude Code renders dialogs like /mcp above a working composer, separated by a blank line. */
+function ruledMenuAbove(lines: readonly string[], topRuleIndex: number): boolean {
+  let footerIndex = topRuleIndex - 1;
+  while (footerIndex >= 0 && (lines[footerIndex] ?? "").trim().length === 0) footerIndex -= 1;
+  if (footerIndex < 0 || !CLAUDE_DIALOG_FOOTER.test(lines[footerIndex] ?? "")) return false;
+  const limit = Math.max(0, footerIndex - MAX_RULED_MENU_LINES);
+  for (let index = footerIndex - 1; index >= limit; index -= 1) {
+    const line = lines[index] ?? "";
+    if (RULE_PATTERN.test(line)) return true;
+    if (USER_TURN_LINE.test(line) || /^[●⏺✻]\s/u.test(line)) return false;
+  }
+  return false;
 }
 
 /** herdr 0.9.1's agent kinds (`herdr agent start --help`), less claude. */

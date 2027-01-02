@@ -9718,7 +9718,8 @@ for (const scenario of [
     const agent = { agent: "agy", agent_status: "working", pane_id: "pane-a", terminal_id: "term-a",
       agent_session: { agent: "agy", value: "session-a" } };
     const mode = "mode" in scenario ? scenario.mode : "success";
-    const outcome = "outcome" in scenario ? scenario.outcome : "held";
+    const outcome = "outcome" in scenario ? scenario.outcome
+      : scenario.reason === "screen-empty" ? "not-sent" : "held";
     const budgetMs = mode === "no-poll-budget" ? 1_000 : mode === "last-poll" ? 1_050 : 8_000;
     client.enqueue("pane.process_info", { result: { process_info: { foreground_process_group_id: 101,
       foreground_processes: [{ pid: 101, cwd: home, argv: ["agy"] }] } } });
@@ -9754,3 +9755,64 @@ for (const scenario of [
     for (const sentinel of [promptSentinel, screenSentinel, errorSentinel]) assert.ok(!detail.includes(sentinel));
   });
 }
+
+void test("a marked idle operator send refuses a seen Claude menu without refusing an unclear screen", async () => {
+  const rule = "─".repeat(60);
+  const workingMcp = [
+    rule, "  MCP servers", "  ❯ ✔ demo-server   4 tools", "  ↑/↓ to navigate · enter to view · esc to close",
+    "", rule, "❯\u00a0", rule, "  project │ Ctx: 7%",
+  ].join("\n");
+  const configMenu = [
+    rule, "  Settings  Config", "  ❯ Auto-compact   on",
+    ...Array.from({ length: 24 }, (_, row) => `    Option ${String(row + 1)}   on`),
+    "  ↓ to navigate · ↑ to switch tabs · esc to go back",
+  ].join("\n");
+  for (const [label, screen] of [["working /mcp", workingMcp], ["/config", configMenu], ["permission", ansiFixture("bash-permission-prompt")]] as const) {
+    const client = lineClient({ title: label, screens: [screen] }, "claude", new FakeClock());
+    const world = actionWorld(client);
+    world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello", inputLineCheck: true }, `menu-${label}`), world.link);
+    await flushActionWork(400);
+    assert.deepEqual(refusalReason(world.link), { code: "prompt-menu-open" }, label);
+    assert.equal(client.calls.filter((call) => call.method === "agent.prompt" && call.written).length, 0, label);
+  }
+  // Typed text beside a slash dropdown keeps the draft refusal so Clear line stays available.
+  const slashClient = lineClient({ title: "slash-draft", screens: [ansiFixture("input-line-busy-slash-ansi")] }, "claude", new FakeClock());
+  const slashWorld = actionWorld(slashClient);
+  slashWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello", inputLineCheck: true }, "slash-draft"), slashWorld.link);
+  await flushActionWork(400);
+  assert.deepEqual(refusalReason(slashWorld.link), { code: "prompt-draft-present", inputLine: { rows: ["/mo"] } });
+  // A transiently unreadable screen still lets an idle operator send proceed.
+  const unclearClock = new FakeClock();
+  const unclearClient = lineClient({ title: "unclear", screens: [UNCLEAR_SCREEN], lateMs: 800 }, "claude", unclearClock);
+  const unclearWorld = actionWorld(unclearClient, { clock: unclearClock });
+  unclearWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello", inputLineCheck: true }, "unclear-ok"), unclearWorld.link);
+  await flushActionWork(400);
+  assert.equal(replies(unclearWorld.link)[0]?.outcome, "ok");
+  assert.equal(unclearClient.calls.filter((call) => call.method === "agent.prompt" && call.written).length, 1);
+});
+
+void test("a delivery prompt whose box stays empty before Enter settles as not-sent instead of held", async () => {
+  const rule = "─".repeat(60);
+  const emptyBox = [rule, "❯\u00a0", rule].join("\n");
+  const claudeWorking = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: emptyBox } } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  for (let poll = 0; poll < 25; poll += 1) {
+    client.enqueue("pane.read", { result: { read: { text: emptyBox } } });
+  }
+  const clock = new FakeClock();
+  const world = actionWorld(client, { clock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "lost text", delivery: "queue" }, "claude-empty-abort", 5_000), world.link);
+  while (replies(world.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(world.link)[0]?.outcome, "ok");
+  assert.equal((successfulResult(world.link) as { submission?: string }).submission, "not-sent");
+  assert.equal(client.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 0);
+});

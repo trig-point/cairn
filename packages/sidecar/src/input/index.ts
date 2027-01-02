@@ -53,7 +53,7 @@ import {
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
-import { readAgentInputLine, readComposer, readStrictInputLine } from "@cairn/connector";
+import { readAgentInputLine, readComposer, readDeliveryScreen, readStrictInputLine } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
 import type { DeliveryClaim, DeliveryRecord, SentImageRow, SentImageStore } from "../sent-images.ts";
 import { NO_COMPOSER_TEXT, PANE_UNREAD_TEXT, PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
@@ -2740,8 +2740,8 @@ export class SessionInputHandler {
     let read = false;
     try {
       let menuOpen = false;
-      const claudePane = this.#occupantOf(nodeId, occurrenceId)?.agentKind === "claude";
-      const count = await this.#readBaseline(nodeId, paneId, prompt, true, (screen) => { read = true; menuOpen = readComposer(screen, claudePane) === "menu"; }, timeoutMs);
+      const kind = supportedAgentKindFor(this.#occupantOf(nodeId, occurrenceId)?.agentKind);
+      const count = await this.#readBaseline(nodeId, paneId, prompt, true, (screen) => { read = true; menuOpen = menuOpenOnScreen(kind, screen); }, timeoutMs);
       const menu = { ...(menuOpen ? { menuOpen: true as const } : {}), ...(read ? { read: true as const } : {}) };
       return count === undefined ? { count, note: `could not establish a prompt text baseline in pane ${paneId}`, ...menu } : { count, ...menu };
     } catch (failure: unknown) {
@@ -2870,6 +2870,12 @@ export class SessionInputHandler {
         });
     });
   }
+}
+
+function menuOpenOnScreen(kind: SupportedAgentKind | undefined, screen: string): boolean {
+  if (kind === "gemini" || kind === "codex") return readDeliveryScreen(kind, screen).state === "blocked";
+  if (kind === "muse") return false;
+  return readComposer(screen, kind === "claude") === "menu";
 }
 
 function promptTextBeforeTrailingEnter(data: string): string | undefined {

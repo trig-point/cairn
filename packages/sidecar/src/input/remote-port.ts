@@ -727,6 +727,9 @@ function unsubmittedText(result: unknown, withImages = true): string | undefined
   if (submission === "held") {
     return withImages ? PROMPT_HELD_TEXT : "Prompt not submitted";
   }
+  if (submission === "not-sent") {
+    return withImages ? ATTACHMENT_PASTE_FAILED_TEXT : "Prompt not sent";
+  }
   return submission === "unconfirmed"
     ? withImages ? ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT : "Prompt submission unconfirmed"
     : undefined;

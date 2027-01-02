@@ -347,3 +347,13 @@ void test("a send the machine names as waiting outlives the receipt limit and ke
   pass();
   assert.equal(store.get(requestId)?.status, "sent");
 });
+
+void test("a delivery Prompt not sent shows Not sent and restores composer text without Held", () => {
+  const store = new SendStateStore({ now: () => "2026-09-27T22:00:00.000Z" });
+  store.begin({ requestId: "empty-1", kind: "prompt", nodeId: "machine-a", sessionId, text: "lost text", delivery: "queue" });
+  store.receive({ type: "error", requestId: "empty-1", code: "delivery-unconfirmed", message: "Prompt not sent" });
+  assert.equal(store.get("empty-1")?.deliveryOutcome, undefined);
+  assert.equal(chatSentPrompts([store.get("empty-1")!])[0]?.statusLabel, "Not sent");
+  assert.deepEqual(latestSendOutcomeLine([store.get("empty-1")!]), { text: "Not sent", detail: "Prompt not sent" });
+  assert.deepEqual(heldSendOutcome(store.get("empty-1")), { kind: "refused", notice: "Not sent" });
+});

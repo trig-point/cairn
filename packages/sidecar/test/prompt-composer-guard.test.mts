@@ -47,7 +47,7 @@ void test("Claude readers distinguish highlighted hints from drafts", () => {
 });
 
 type Settlement =
-  | Readonly<{ outcome: "ok"; submission?: "held"; onDispatch?: (() => void) | undefined }>
+  | Readonly<{ outcome: "ok"; submission?: "held" | "not-sent"; onDispatch?: (() => void) | undefined }>
   | Readonly<{ outcome: "refused"; code: string }>
   | Readonly<{ outcome: "unknown" }>;
 
@@ -1004,4 +1004,34 @@ void test("a first brief still reaches an agent without a session whose line is 
     OWNER_ID, undefined, undefined, undefined, "automation", undefined, undefined, undefined, { kickoff: true });
   await drainMicrotasks();
   assert.deepEqual(payloads, [{ paneId: PANE_ID, text: "First brief" }]);
+});
+
+void test("a Gemini or Codex pane quoting menu words above its box is not refused by readOccurrenceBaseline", hang, async () => {
+  const rule = "─".repeat(60);
+  const quoted = [
+    "  • CLAUDE_MENU_MARKERS checks Esc to cancel / Enter to select / Do you want to proceed?.",
+    "",
+  ];
+  const agyScreen = [...quoted, rule, ">", rule, "? for shortcuts   Gemini 4 · high"].join("\n");
+  const codexScreen = [...quoted, CODEX_EMPTY].join("\n");
+  for (const [kind, screen] of [["gemini", agyScreen], ["codex", codexScreen]] as const) {
+    const { remote, payloads } = remotePort({ outcome: "ok" });
+    const pane: Pane = { ...restingPane(kind, screen), recent: stripVTControlCharacters(screen) };
+    const reply = await handlerOver(remote, "waiting", "", undefined, undefined, undefined, pane)
+      .handleClientMessage(promptMessage("occurrence-a"), OWNER_ID, undefined, undefined, undefined, "automation");
+    assert.notEqual(reply.type, "error", kind);
+    assert.equal(payloads.length, 1, kind);
+  }
+  const approval = readPromptFixture("agy-1.5.27-approval-plain.txt");
+  const { remote, payloads } = remotePort({ outcome: "ok" });
+  const blocked = await handlerOver(remote, "waiting", "", undefined, undefined, undefined, { ...restingPane("gemini", approval), recent: approval })
+    .handleClientMessage(promptMessage("occurrence-a"), OWNER_ID, undefined, undefined, undefined, "automation");
+  assert.equal(blocked.type === "error" && blocked.code, "operator-session-required");
+  assert.equal(payloads.length, 0);
+});
+
+void test("submission not-sent maps to delivery-unconfirmed Prompt not sent", hang, async () => {
+  const operator = await sendAs("operator", { outcome: "ok", submission: "not-sent" });
+  assert.equal(operator.reply.type === "error" && operator.reply.code, "delivery-unconfirmed");
+  assert.equal(operator.reply.type === "error" && operator.reply.message, "Prompt not sent");
 });

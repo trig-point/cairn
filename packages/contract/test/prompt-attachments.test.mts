@@ -145,7 +145,7 @@ void test("an agent.prompt reply carries Claude Code's submission outcome, and a
     outcome: "ok",
     result: { accepted: true, attachmentPaths: ["/state/attachments/a.png"], submission: "held" },
   } as const;
-  for (const submission of ["confirmed", "held", "unconfirmed"] as const) {
+  for (const submission of ["confirmed", "held", "not-sent", "unconfirmed"] as const) {
     assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...reply, result: { ...reply.result, submission } })), {
       ...reply,
       result: { ...reply.result, submission },

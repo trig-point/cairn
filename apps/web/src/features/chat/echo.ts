@@ -39,7 +39,7 @@ function toChatEcho(send: SendRecordFields, images: readonly Readonly<{ data: st
   const echo = { sendId: send.id, text: send.text, sentAt: send.sentAt, ...(images === undefined ? {} : { images: images.map(dataUrl) }) };
   if (send.deliveryOutcome === "held") return { ...echo, statusLabel: "Held" };
   if (send.status === "not-seen" || send.status === "unconfirmed" || send.status === "unknown") {
-    return { ...echo, statusLabel: send.deliveryNote === "Prompt not submitted" ? "Not sent" : "Not confirmed" };
+    return { ...echo, statusLabel: send.deliveryNote === "Prompt not submitted" || send.deliveryNote === "Prompt not sent" ? "Not sent" : "Not confirmed" };
   }
   if (send.delivery === "queue" && (send.status === "sent" || send.status === "delivered" || send.status === "pending")) {
     return { ...echo, statusLabel: "Queued" };

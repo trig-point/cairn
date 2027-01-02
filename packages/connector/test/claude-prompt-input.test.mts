@@ -597,3 +597,50 @@ void test("promptStandsInLine and readDeliveryScreen accept agy +lines and chars
   assert.equal(promptStandsInLine("gemini", agyBox("stale [Pasted text #1 +27 lines]"), multiLine28), "unclear");
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1105 chars] extra"), singleLine1105), "unclear");
 });
+
+void test("readDeliveryScreen and readComposer block captured Claude /mcp, /model, /config and working /mcp menus", () => {
+  const dimRule = `\x1b[0m\x1b[38;2;136;136;136m${RULE}\x1b[0m`;
+  const status = ["  project │ Ctx: 7% │ Opus │ low", "  ⏵⏵ auto mode on"];
+  const mcpBody = [
+    RULE, "  MCP servers", "  2 servers", "", "    User MCPs (/path/to/config.json)",
+    "  ❯ ⚠ demo-a   couldn't load tools · connected", "    ✔ demo-b   12 tools", "",
+    "  ↑/↓ to navigate · enter to view · esc to close",
+  ];
+  const workingMcp = [...mcpBody, "", dimRule, "\x1b[0m\x1b[38;2;168;168;168m❯\u00a0\x1b[0m", dimRule, ...status].join("\n");
+  const modelIdle = [
+    RULE, "  Select model", "    1. Default", "  ❯ 2. Opus ✔", "",
+    "  ↑/↓ to navigate · enter to save · esc to cancel",
+  ].join("\n");
+  const configRows = Array.from({ length: 24 }, (_, row) => `    Setting ${String(row + 1)}   on`);
+  const configSearch = [RULE, "  Settings  Status   Config", "  ⌕ Search settings…", "  ❯ Auto-compact   on", ...configRows,
+    "  ↓ to navigate · ↑ to switch tabs · esc to go back"].join("\n");
+  const configList = [RULE, "  Settings  Status   Config", "  ❯ Auto-compact   on", ...configRows,
+    "  ↑/↓ to navigate · space to toggle · / to search · esc to close"].join("\n");
+  const resumePicker = sidecarPromptScreen("claude-2.1.358-windows-resume-picker-ansi");
+
+  for (const [label, capture] of [
+    ["working /mcp", workingMcp], ["idle /mcp", mcpBody.join("\n")], ["idle /model", modelIdle],
+    ["/config search", configSearch], ["/config list", configList], ["/resume", resumePicker],
+  ] as const) {
+    assert.equal(readDeliveryScreen("claude", capture).state, "blocked", label);
+    assert.equal(readIdleEmptyComposer(capture), "menu", label);
+  }
+  const workingEmpty = ["❯ Run sleep 120", "", "✻ Swooping…", "", dimRule, "\x1b[0m\x1b[38;2;168;168;168m❯\u00a0\x1b[0m", dimRule,
+    ...status, "  esc to interrupt"].join("\n");
+  assert.deepEqual([readDeliveryScreen("claude", workingEmpty).state, readIdleEmptyComposer(workingEmpty)], ["empty", "busy"]);
+});
+
+void test("conversation prose quoting menu words directly above a composer reads as empty, not blocked", () => {
+  const prose = [
+    "  • The marker list checks Esc to cancel / Enter to select / Do you want to proceed?.",
+    "  • Another line mentions esc to close and esc to go back in prose.",
+  ];
+  const claudeDirect = [...prose, RULE, "❯\u00a0", RULE, "  project │ Ctx: 6%"].join("\n");
+  const agyQuoted = [...prose, "", AGY_RULE, ">", AGY_RULE, "? for shortcuts   Gemini 4 · high"].join("\n");
+  const codexQuoted = [...prose, "", RULE, " \x1b[1m›\x1b[0m ", RULE, "  tab to queue"].join("\n");
+
+  assert.equal(readDeliveryScreen("claude", claudeDirect).state, "empty");
+  assert.equal(readComposer(claudeDirect, true), "ready");
+  assert.equal(readDeliveryScreen("gemini", agyQuoted).state, "empty");
+  assert.equal(readDeliveryScreen("codex", codexQuoted).state, "empty");
+});

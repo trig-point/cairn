@@ -244,6 +244,7 @@ import {
   readComposer,
   codexComposerRows,
   readDeliveryScreen,
+  type DeliveryScreenReading,
   readMuseScreen,
   readClaudeStopScreen,
   modelSwitchRefusal, type ModelSwitchRefusal, readGeminiSwitchScreen, readIdleEmptyComposer,
@@ -4013,7 +4014,8 @@ export class ActionExecutor {
     // A marked prompt carries its mark out on every way, or its proof has nowhere to read from.
     const mark = transcriptMark === undefined ? {} : { transcriptMark };
     const base = imagesResult ?? { accepted: true };
-    if (prompted.submission === "confirmed" || prompted.submission === "held" || prompted.submission === "unconfirmed") {
+    if (prompted.submission === "confirmed" || prompted.submission === "held"
+      || prompted.submission === "not-sent" || prompted.submission === "unconfirmed") {
       return { ...base, submission: prompted.submission, ...mark };
     }
     return verifyText
@@ -4161,7 +4163,7 @@ export class ActionExecutor {
     delivery: PromptDeliveryTarget,
     text: string,
     imagePrompt?: ClaudeImagePrompt,
-  ): Promise<"ready" | "rest" | "abort"> {
+  ): Promise<"ready" | "rest" | "held" | "not-sent"> {
     const ceilingMs = delivery.kind === "codex"
       ? Math.min(PROMPT_DELIVERY_PASTE_WAIT_MS, Math.max(2_000, stripControlsForPaste(text).length * 4))
       : delivery.kind === "gemini" ? GEMINI_PRE_KEY_WAIT_MS : 2_000;
@@ -4176,7 +4178,7 @@ export class ActionExecutor {
         ?? (deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS ? "deadline-exceeded" : undefined);
       if (check.kind === "abort" || stop !== undefined) {
         this.logDeliveryDraftHold("wait", check, startedAt, waitLimitMs, polls, check.kind === "wait" ? stop : undefined);
-        return "abort";
+        return check.reason === "screen-empty" ? "not-sent" : "held";
       }
       await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
     }
@@ -4260,8 +4262,8 @@ export class ActionExecutor {
         },
       } : windowsCodex ? { ...hooks, onWritten } : hooks);
     const draftState = await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt);
-    if (draftState === "abort") {
-      return { agent: undefined, submission: "held" };
+    if (draftState === "held" || draftState === "not-sent") {
+      return { agent: undefined, submission: draftState };
     }
     const result = await this.sendDeliveryKeys(entry, paneId, delivery, text, imagePrompt, windowsCodex);
     if (result.submission === "confirmed" && this.windowsCodexDrafts.get(paneId) === trackedDraft) {
@@ -4284,7 +4286,7 @@ export class ActionExecutor {
           const check = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, true);
           if ("reason" in check) {
             this.logDeliveryDraftHold("before-write", check, startedAt, waitLimitMs, 1);
-            throw new DeliveryKeyHoldError();
+            throw new DeliveryKeyHoldError(check.reason === "screen-empty");
           }
           const enter = check.kind === "rest" || delivery.spec.submit === "enter";
           // Right flushes Codex's Windows paste burst before Enter can join it.
@@ -4294,7 +4296,7 @@ export class ActionExecutor {
       });
     } catch (error: unknown) {
       if (error instanceof DeliveryKeyHoldError) {
-        return { agent: undefined, submission: "held" };
+        return { agent: undefined, submission: error.boxEmpty ? "not-sent" : "held" };
       }
       // Held only when the key was certainly refused; lost or ambiguous sends may have submitted.
       this.onDiagnostic("Could not send delivery key after typing prompt", safeErrorName(error));
@@ -4392,7 +4394,7 @@ export class ActionExecutor {
     if (guarded && entry.guardedGemini === true) return (await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline)).screen;
     let agy = false;
     let screen: string | undefined;
-    let line: InputLineReading = { state: "unclear" };
+    let reading: DeliveryScreenReading = { state: "unclear" };
     let outcome: string = "failed";
     let lineKind: PromptDeliveryAgentKind | undefined;
     try {
@@ -4404,19 +4406,39 @@ export class ActionExecutor {
       for (;;) {
         screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
         entry.composerReads += 1;
-        line = readAgentInputLine(lineKind, screen);
-        if (line.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
+        reading = readDeliveryScreen(lineKind, screen);
+        if (reading.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
         await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
       }
-      outcome = line.state;
+      outcome = reading.state === "draft" ? "text" : reading.state;
     } catch (error: unknown) {
       if (agy) throw error;
       this.onDiagnostic("Could not read the input line before typing", safeErrorName(error));
     }
     this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
-    if (line.state !== "text") return screen;
+    this.refuseOccupiedInputLine(entry, lineKind, screen, reading);
+    return screen;
+  }
+
+  private refuseOccupiedInputLine(
+    entry: PendingAction,
+    lineKind: PromptDeliveryAgentKind | undefined,
+    screen: string | undefined,
+    reading: DeliveryScreenReading,
+  ): void {
+    if (reading.state === "blocked") {
+      // Typed text beside a slash dropdown still offers Clear line ahead of the menu refusal.
+      const draft = lineKind === "claude" && screen !== undefined ? readInputLine(screen) : undefined;
+      if (draft?.state === "text") {
+        entry.composerReading = "draft";
+        throw new InputLineRefusalError(draft.rows, true);
+      }
+      entry.composerReading = "menu";
+      throw new ActionRefusalError("prompt-menu-open", "a menu or question is open");
+    }
+    if (reading.state !== "draft") return;
     entry.composerReading = "draft";
-    throw new InputLineRefusalError(line.rows, lineKind !== "codex");
+    throw new InputLineRefusalError(reading.rows, lineKind !== "codex");
   }
 
   private async readStrictInputLineBeforeTyping(entry: PendingAction, paneId: string, deadline: Deadline): Promise<string> {
@@ -4537,7 +4559,7 @@ export class ActionExecutor {
     }
     if (deliveryTarget !== undefined) {
       const submission = prompted.submission;
-      return submission === "confirmed" || submission === "held" || submission === "unconfirmed"
+      return submission === "confirmed" || submission === "held" || submission === "not-sent" || submission === "unconfirmed"
         ? { ...result, submission }
         : result;
     }
@@ -11148,7 +11170,7 @@ export class ActionExecutor {
       || request.payload.requireFailedTurn !== undefined ? "not-reached" : "unguarded");
     const submission = reply.outcome === "ok" ? asOptionalRecord(reply.result)?.submission : undefined;
     const submissionLabel = submission === "confirmed" ? "submitted"
-      : submission === "held" ? "still-in-box" : submission === "unconfirmed" ? "unconfirmed" : "not-checked";
+      : submission === "held" ? "still-in-box" : submission === "not-sent" ? "not-sent" : submission === "unconfirmed" ? "unconfirmed" : "not-checked";
     const verdict = `outcome=${reply.outcome}${"reason" in reply ? `:${reply.reason.code}` : ""}`;
     // A failing log sink never stops the reply it describes.
     try {
@@ -12104,7 +12126,13 @@ function requireText(record: Record<string, unknown>, key: string, context: stri
 }
 
 type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?: string }>;
-class DeliveryKeyHoldError extends Error {}
+class DeliveryKeyHoldError extends Error {
+  public readonly boxEmpty: boolean;
+  public constructor(boxEmpty = false) {
+    super();
+    this.boxEmpty = boxEmpty;
+  }
+}
 
 type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; initialAgent: unknown;
   pathImage?: true; geminiSettingChecked?: boolean }>;
@@ -12133,7 +12161,9 @@ function deliveryDraftHold(delivery: PromptDeliveryTarget, screen: string, text:
   imagePrompt: ClaudeImagePrompt | undefined, allowCodexPartialPaste: boolean): DeliveryDraftHold | undefined {
   const { kind, pathImage } = delivery;
   if (kind !== "gemini") {
-    if (readDeliveryScreen(kind, screen).state === "blocked") return { kind: "abort", reason: "screen-blocked" };
+    const reading = readDeliveryScreen(kind, screen);
+    if (reading.state === "blocked") return { kind: "abort", reason: "screen-blocked" };
+    if (reading.state === "empty") return { kind: "wait", reason: "screen-empty" };
     return promptStandsInLine(kind, screen, text, imagePrompt, { pathImage: pathImage === true, allowCodexPartialPaste }) === "held"
       ? undefined : { kind: "wait", reason: "screen-unclear" };
   }
