@@ -14,6 +14,7 @@ import type { ProviderUsageReadings } from "./provider-usage.ts";
 import { ReviewHistoryRouter, type ReviewHistoryControlLeg } from "./review-history.ts";
 import type { ManagedRoutes, HostIdentity } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId, type GatewayHealth, type LaneCredentials, type ReviewCredentials, type MachineLoadSample } from "@cairn/contract/fleet";
+import { buildHostIdentity } from "./lan-hints.ts";
 import { LaneCalibrationReadings, type LaneCalibrationReading } from "./lane-calibration.ts";
 import { disconnectedReviewCapacity, reviewCapacityClock, ReviewCapacityReadings, visibleReviewCalibration, type ReviewCapacityClock, type ReviewCapacityReading } from "./review-capacity.ts";
 import { FleetAgentProfiles, type AgentProfileAuthorizationStore, type ApprovedAgentProfileReader } from "./agent-profile.ts";
@@ -1026,7 +1027,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       if (options.updateHeld?.()) return undefined;
       if (options.hostIdentityFor !== undefined) return options.hostIdentityFor();
       return options.localNodeId !== undefined && options.hostNumber !== undefined
-        ? { hostNodeId: options.localNodeId, hostNumber: options.hostNumber }
+        ? buildHostIdentity({ hostNodeId: options.localNodeId, hostNumber: options.hostNumber })
         : undefined;
     };
     this.updateHeld = options.updateHeld;

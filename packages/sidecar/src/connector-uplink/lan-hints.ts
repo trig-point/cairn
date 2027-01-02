@@ -13,15 +13,15 @@ const EXCLUDED_INTERFACE_NAME = new RegExp(
   "iu",
 );
 
-export type LanHintInterface = Pick<NetworkInterfaceInfo, "address" | "family" | "internal" | "mac">;
-export type CollectLanHintsOptions = Readonly<{ enabled?: boolean; port?: number; interfaces?: NodeJS.Dict<readonly LanHintInterface[]> }>;
-export type BuildHostIdentityOptions = Readonly<{
+type LanHintInterface = Pick<NetworkInterfaceInfo, "address" | "family" | "internal" | "mac">;
+type CollectLanHintsOptions = Readonly<{ enabled?: boolean; port?: number; interfaces?: NodeJS.Dict<readonly LanHintInterface[]> }>;
+type BuildHostIdentityOptions = Readonly<{
   hostNodeId: string; hostNumber: number; lanEnabled?: boolean; lanPort?: number;
   lanCert?: HostLanCertPin; nextLanCert?: HostLanCertPin; interfaces?: NodeJS.Dict<readonly LanHintInterface[]>;
 }>;
 
 /** True when an interface must never be advertised as a direct LAN hint. */
-export function isExcludedLanInterface(name: string, info: LanHintInterface): boolean {
+function isExcludedLanInterface(name: string, info: LanHintInterface): boolean {
   const family = String(info.family);
   if (family !== "IPv4" && family !== "4") return true;
   return info.internal || !isRfc1918Ipv4(info.address) || info.mac === ZERO_MAC || EXCLUDED_INTERFACE_NAME.test(name.trim());
