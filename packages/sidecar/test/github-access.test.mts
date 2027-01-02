@@ -3,21 +3,24 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { GITHUB_API_ORIGIN, GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "@cairn/contract/config";
+import { dirname, join } from "node:path";
+import { configSchema, GITHUB_API_ORIGIN, GITHUB_FINE_GRAINED_TOKEN_PREFIX, resolveFleetStatePath } from "@cairn/contract/config";
 import { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, githubAccessResponseSchema } from "@cairn/contract";
 import { CONNECTOR_PROTOCOL_VERSION, type GitHubTokenResult } from "@cairn/contract/fleet";
-import { GitHubAccessRoutes, readReadyOwners } from "../src/github-access.ts";
+import { nativeHandleIdentity } from "@cairn/host-service";
+import { composeSidecar } from "../src/compose.ts";
+import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "../src/github-access.ts";
 import { FleetConnector } from "@cairn/connector";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { scriptedFeedSource, startUplink, uplinkUrlFor } from "./connector-uplink-harness.mts";
 import { memoryUplink } from "./connector-uplink-memory-transport.mts";
 import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
-import { takeVaultWriteLock } from "../src/credential-vault.ts";
-import { localPageCredentials, ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, UNTRUSTED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
+import { shareVaultReads, takeVaultWriteLock, type CredentialVault, type CredentialVaultOperations } from "../src/credential-vault.ts";
+import { localPageCredentials, ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, UNTRUSTED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN } from "./helpers.mts";
+import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 
 void test("GitHub access only reads repositories and exposes public owner metadata", async () => {
   const insecureOrigin = ALLOWED_ORIGIN.replace("https:", "http:");
@@ -396,3 +399,261 @@ void test("CAI-6013: the ready owners are the vault rows that are neither denied
   saved = undefined;
   assert.deepEqual(await readReadyOwners(vault), []);
 });
+
+void test("twenty concurrent GitHub lookups through readToken, readOwnerAccess, and readReadyOwners share one vault read", async () => {
+  const baseToken = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "Share".repeat(5);
+  const rows = [
+    ...Array.from({ length: 15 }, (_, index) => ({
+      owner: `owner-${index}`, expiresAt: null, status: "readable", generation: randomUUID(), token: `${baseToken}${index}`,
+    })),
+    { owner: "owner-15", expiresAt: null, status: "denied", generation: randomUUID(), token: `${baseToken}15` },
+    { owner: "owner-16", expiresAt: null, status: "unknown", generation: randomUUID(), token: `${baseToken}16` },
+  ];
+  const stored = JSON.stringify(rows);
+  let readCount = 0;
+  const pendingReads: (() => void)[] = [];
+  const vault: CredentialVault = {
+    label: "GitHub",
+    read() {
+      readCount += 1;
+      const snapshot = stored;
+      const gate = Promise.withResolvers<string | undefined>();
+      pendingReads.push(() => gate.resolve(snapshot));
+      return gate.promise;
+    },
+    takeWriteLock: () => Promise.resolve({ release: () => undefined }),
+    write: () => Promise.resolve(),
+  };
+  const shared = shareVaultReads(vault, () => 0);
+  const routes = new GitHubAccessRoutes(sidecarConfig({ authToken: VALID_TOKEN }), shared);
+  const tokenCalls = Array.from({ length: 10 }, (_, index) => routes.readToken(`owner-${index}`));
+  const accessCalls = Array.from({ length: 8 }, (_, index) => readOwnerAccess(shared, `owner-${index + 10}`));
+  const readyCalls = [readReadyOwners(shared), readReadyOwners(shared)];
+  assert.equal(readCount, 1);
+  pendingReads[0]!();
+  const [tokenResults, accessResults, readyResults] = await Promise.all([
+    Promise.all(tokenCalls),
+    Promise.all(accessCalls),
+    Promise.all(readyCalls),
+  ]);
+  assert.equal(readCount, 1);
+  assert.deepEqual(
+    tokenResults,
+    Array.from({ length: 10 }, (_, index) => ({ kind: "available", token: `${baseToken}${index}` })),
+  );
+  assert.deepEqual(accessResults.slice(0, 5), rows.slice(10, 15).map((row) => ({ kind: "ready", token: row.token, generation: row.generation })));
+  assert.deepEqual(accessResults.slice(5), [{ kind: "no-access", reason: "denied" }, { kind: "unchecked" }, { kind: "no-access", reason: "missing" }]);
+  const expectedReady = Array.from({ length: 15 }, (_, index) => `owner-${index}`);
+  assert.deepEqual(readyResults, [expectedReady, expectedReady]);
+});
+
+void test("a Settings change ignores a read running before its write lock, while a busy lock leaves the running read shared", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-github-lock-share-"));
+  const baseToken = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "Lock".repeat(5);
+  const rowOne = { owner: "one", expiresAt: null, status: "readable", generation: randomUUID(), token: `${baseToken}1` };
+  const rowTwo = { owner: "two", expiresAt: null, status: "readable", generation: randomUUID(), token: `${baseToken}2` };
+  let stored = JSON.stringify([rowOne, rowTwo]);
+  let readCount = 0;
+  let lockBusy = false;
+  let pauseReads = false;
+  const pendingReads: (() => void)[] = [];
+  let handle: Awaited<ReturnType<typeof startHandshakeTestSidecar>> | undefined;
+  try {
+    const innerVault: CredentialVault = {
+      label: "GitHub",
+      read() {
+        readCount += 1;
+        const snapshot = stored;
+        if (!pauseReads) return Promise.resolve(snapshot);
+        const gate = Promise.withResolvers<string | undefined>();
+        pendingReads.push(() => gate.resolve(snapshot));
+        return gate.promise;
+      },
+      takeWriteLock: () => Promise.resolve(lockBusy ? undefined : { release: () => undefined }),
+      write(value) {
+        stored = value;
+        return Promise.resolve();
+      },
+    };
+    const shared = shareVaultReads(innerVault, () => 0);
+    const config = sidecarConfig({ authToken: VALID_TOKEN });
+    const routes = new GitHubAccessRoutes(config, shared);
+    handle = await startHandshakeTestSidecar(config, { localSignIns: { path: join(directory, "sign-ins.json") }, githubAccess: routes });
+    const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+    const url = origin + GITHUB_ACCESS_PATH;
+    const authorization = { [LOCAL_SIGN_IN_HEADER]: signIn };
+    const initialRevision = (await fetch(url, { headers: authorization })).headers.get(GITHUB_ACCESS_REVISION_HEADER) ?? "";
+
+    pauseReads = true;
+    stored = JSON.stringify([rowOne]);
+    const staleLookup = routes.readToken("one");
+    assert.equal(pendingReads.length, 1);
+    stored = JSON.stringify([rowOne, rowTwo]);
+    const saving = fetch(url, {
+      method: "POST",
+      headers: { ...authorization, origin, [GITHUB_ACCESS_REVISION_HEADER]: initialRevision, "content-type": "application/json" },
+      body: JSON.stringify({ operation: "remove", owner: "two" }),
+    });
+    await waitForUplinkCondition(() => pendingReads.length === 2, "Settings started a fresh read after holding the write lock", 2_000);
+    pendingReads[1]!();
+    const saveResponse = await saving;
+    assert.equal(saveResponse.status, 200);
+    assert.deepEqual(await saveResponse.json(), { rows: [{ owner: "one", expiresAt: null, status: "readable" }] });
+    pendingReads[0]!();
+    assert.deepEqual(await staleLookup, { kind: "available", token: rowOne.token });
+
+    const runningBeforeBusy = routes.readToken("one");
+    const countBeforeBusy = readCount;
+    lockBusy = true;
+    const busyResponse = await fetch(url, {
+      method: "POST",
+      headers: { ...authorization, origin, [GITHUB_ACCESS_REVISION_HEADER]: initialRevision, "content-type": "application/json" },
+      body: JSON.stringify({ operation: "remove", owner: "one" }),
+    });
+    assert.equal(busyResponse.status, 409);
+    const joinedAfterBusy = routes.readToken("one");
+    assert.equal(readCount, countBeforeBusy);
+    pendingReads[2]!();
+    assert.deepEqual(await Promise.all([runningBeforeBusy, joinedAfterBusy]), [
+      { kind: "available", token: rowOne.token },
+      { kind: "available", token: rowOne.token },
+    ]);
+  } finally {
+    for (const release of pendingReads) release();
+    try {
+      if (handle !== undefined) await closeTestSidecar(handle);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+void test("the composed host shares one Windows file check and decryption across uplink lookups and its own GitHub reader",
+  { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+    const root = await mkdtemp(join(tmpdir(), "cairn-github-compose-share-"));
+    const releaseInspect = Promise.withResolvers<void>();
+    let composed: Awaited<ReturnType<typeof composeSidecar>> | undefined;
+    let connector: FleetConnector | undefined;
+    try {
+      const stateEnvironment = { HOME: root, XDG_STATE_HOME: join(root, "state") };
+      const stateDirectory = dirname(resolveFleetStatePath(undefined, stateEnvironment));
+      const baseToken = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "Compose".repeat(4);
+      const owners = ["first", "second", "third", "fourth"];
+      const rows = [
+        ...owners.map((owner, index) => ({ owner, expiresAt: null, status: "readable", generation: randomUUID(), token: `${baseToken}${index}` })),
+        { owner: "denied-owner", expiresAt: null, status: "denied", generation: randomUUID(), token: `${baseToken}Denied` },
+      ];
+      const vaultFile = join(stateDirectory, "github-access", "tokens.dpapi");
+      await mkdir(dirname(vaultFile), { recursive: true });
+      await writeFile(vaultFile, Buffer.from(JSON.stringify(rows)).toString("base64"));
+
+      let armed = false;
+      let inspectCount = 0;
+      let unprotectCount = 0;
+      const inspectStarted = Promise.withResolvers<void>();
+      const windowsOperations: CredentialVaultOperations = {
+        platform: "win32",
+        keychain: () => Promise.reject(new Error("unexpected Keychain call")),
+        keychainEntryExists: () => Promise.reject(new Error("unexpected Keychain exists call")),
+        userData: (operation, value) => {
+          if (operation === "unprotect") {
+            if (armed) unprotectCount += 1;
+            return Promise.resolve(Buffer.from(value, "base64").toString("utf8"));
+          }
+          return Promise.resolve(Buffer.from(value).toString("base64"));
+        },
+        inspectFile: async (file) => {
+          const identity = nativeHandleIdentity(await stat(file, { bigint: true }));
+          if (armed) {
+            inspectCount += 1;
+            inspectStarted.resolve();
+            await releaseInspect.promise;
+          }
+          return { kind: "read", identity, owner: "S-1-5-21-1000", user: "S-1-5-21-1000", reparse: false, private: true, realPath: file };
+        },
+        createPrivateDirectory: async (directory) => void await mkdir(directory, { recursive: true }),
+        replaceFile: (file, value) => writeFile(file, value),
+      };
+
+      const member = { nodeId: "member-node", secret: "fixture-compose-share-secret" };
+      const credentialPath = join(root, "member-credential.json");
+      await writeFile(credentialPath, JSON.stringify(member));
+      const config = configSchema.parse({
+        sidecar: { ...sidecarConfig(), authToken: null, fleet: { machines: [{ nodeId: member.nodeId, credentialPath }], statePath: join(root, "fleet.json"), uplink: { bindHost: "127.0.0.1", port: 0 } } },
+        daemon: { baseUrl: `http://${[127, 0, 0, 1].join(".")}:4000`, stateFeedUrl: socketFixtureAddress(process.platform, undefined, root).socketUrl, nodeId: "host-node" },
+        lease: { ttlMilliseconds: 10_000 },
+        attach: { maxQueueBytes: 262_144, stalledSendTimeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS, maxFrameRingBytes: 524_288, rebaselineTimeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS },
+        input: { daemonCallDeadlineMilliseconds: TEST_HANG_CEILING_MILLISECONDS, maxReplyFrameBytes: 65_536, deliveryTimeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS, pollIntervalMilliseconds: 10, observationLines: 40 },
+        spawn: { startTimeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS, readinessTimeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS, daemonCallTimeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS },
+        kill: { deadlineMilliseconds: TEST_HANG_CEILING_MILLISECONDS, daemonCallTimeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS },
+        feed: { heartbeatSilenceMilliseconds: TEST_HANG_CEILING_MILLISECONDS, heartbeatIntervalMilliseconds: 1_000 },
+        paths: { sessionRoot: root, corpusRoot: root },
+        tunnel: { name: "cairn" },
+      });
+      const diagnostics: unknown[][] = [];
+      composed = await composeSidecar(config, {
+        stateEnvironment,
+        githubVaultOperations: windowsOperations,
+        localClaudeSessionStatus: "none",
+        onDiagnostic: (message) => diagnostics.push([message]),
+      });
+      await composed.opened;
+      await waitForUplinkCondition(
+        () => diagnostics.some((fields) => typeof fields[0] === "string" && fields[0].includes("agent-config master could not be read")),
+        "startup GitHub poll settled before counting",
+      );
+      assert.ok(composed.connectorUplink);
+      let admitted = false;
+      connector = new FleetConnector({
+        uplinkUrl: uplinkUrlFor(composed.connectorUplink.address().port),
+        credential: member,
+        daemon: { clientSocketPath: "/unused", protocolVersion: 20, forkCommit: "test", helloTimeoutMs: 1_000, maxFrameBytes: 4_194_304 },
+        session: { defaultGeometry: { width: 120, height: 40 }, maxPendingFrames: 8, maxPendingBytes: 1_024,
+          reobserveBudget: 2, reobserveWindowMs: 60_000, baselineTimeoutMs: 1_000 },
+        feedSource: scriptedFeedSource(member.nodeId).source,
+        reconnectInitialDelayMs: 50,
+        reconnectMaxDelayMs: 50,
+        onDiagnostic: (...fields) => {
+          diagnostics.push(fields);
+          if (fields[0] === `connector admitted as node ${member.nodeId}`) admitted = true;
+        },
+      });
+      connector.start();
+      await waitForUplinkCondition(() => admitted && composed!.connectorUplink!.hasControlLeg(member.nodeId), "member admitted on composed uplink");
+
+      armed = true;
+      const hostReaderCall = connector.requestMergedPullRequests("denied-owner/repo", ["agent/check"], new AbortController().signal);
+      await inspectStarted.promise;
+      const lookupCalls = owners.map((owner) => connector!.requestGitHubToken(owner, new AbortController().signal));
+      // A fast frame on the same WebSocket guarantees every preceding token lookup reached the host's vault.
+      await connector.readLaneAttempts(0, new AbortController().signal);
+      releaseInspect.resolve();
+      const [hostReaderResult, lookupResults] = await Promise.all([hostReaderCall, Promise.all(lookupCalls)]);
+      assert.deepEqual(hostReaderResult, { kind: "unread" });
+      assert.deepEqual(lookupResults, owners.map((_, index) => ({ kind: "available", token: `${baseToken}${index}` })));
+      assert.equal(inspectCount, 1);
+      assert.equal(unprotectCount, 1);
+      const text = rendered(diagnostics);
+      const secrets = [baseToken, Buffer.from(baseToken).toString("base64"), ...rows.map((row) => row.token)];
+      assert.deepEqual(secrets.filter((secret) => text.includes(secret)), []);
+    } finally {
+      releaseInspect.resolve();
+      let hostClosed = false;
+      let closedBeforeRemove = false;
+      try {
+        try {
+          await connector?.stop();
+        } finally {
+          try {
+            await composed?.close();
+          } finally {
+            hostClosed = true;
+          }
+        }
+      } finally {
+        closedBeforeRemove = hostClosed;
+        await rm(root, { recursive: true, force: true });
+      }
+      assert.equal(closedBeforeRemove, true);
+    }
+  });

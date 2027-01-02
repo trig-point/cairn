@@ -226,6 +226,55 @@ export const githubAccessVault = (stateDirectory: string, operations?: Credentia
 export const linearConnectionsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.linearConnections, operations);
 export const linearWebhooksVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.linearWebhooks, operations);
 
+const SHARED_READ_JOIN_WINDOW_MS = 3_000;
+
+/**
+ * Shares one running vault read among callers arriving within 3 s, without keeping anything after it settles.
+ * A held write lock or finished write drops the running read, and reads during an active write bypass sharing.
+ */
+export function shareVaultReads(vault: CredentialVault, now?: () => number): CredentialVault;
+export function shareVaultReads(vault: CredentialVault | undefined, now?: () => number): CredentialVault | undefined;
+export function shareVaultReads(
+  vault: CredentialVault | undefined,
+  now: () => number = () => performance.now(),
+): CredentialVault | undefined {
+  if (vault === undefined) return undefined;
+  let current: Readonly<{ startedAt: number; result: Promise<string | undefined> }> | undefined;
+  let activeWrites = 0;
+  return {
+    ...vault,
+    read() {
+      if (activeWrites > 0) return vault.read();
+      const startedAt = now();
+      if (current !== undefined && startedAt - current.startedAt < SHARED_READ_JOIN_WINDOW_MS) {
+        return current.result;
+      }
+      const result = vault.read();
+      const entry = { startedAt, result };
+      current = entry;
+      const clear = () => {
+        if (current === entry) current = undefined;
+      };
+      void result.then(clear, clear);
+      return result;
+    },
+    async takeWriteLock() {
+      const lock = await vault.takeWriteLock();
+      if (lock !== undefined) current = undefined;
+      return lock;
+    },
+    async write(value, check) {
+      activeWrites += 1;
+      try {
+        await vault.write(value, check);
+      } finally {
+        activeWrites -= 1;
+        current = undefined;
+      }
+    },
+  };
+}
+
 export const githubAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.githubApps, operations);
 export const githubAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.githubAppsProbe, operations);
 export const githubWorkflowAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.githubWorkflowApps, operations);
