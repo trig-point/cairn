@@ -214,6 +214,14 @@ void test("Muse full output pages a clipped result to its last line, masked, and
   assert.equal(Buffer.concat(parts).toString("utf8"), `Exit code 2\n${output.replace(key, "‹redacted›")}`);
 
   await assert.rejects(readItem("missing", 0), { code: "not-found" });
+  const at = 1_798_430_000_000_000;
+  const line = (id: string, text: string, recorded_at?: number) => JSON.stringify({ payload_type: "runtime.session", ...(recorded_at === undefined ? {} : { recorded_at }), payload: { kind: "run", event: { kind: "assistant_message_committed", message_id: id, text } } });
+  const boundSession = await home(context, [line("pre", "before-muse", at), line("nt", "untimed-muse"), line("post", "after-muse", at + 60_000_000)]);
+  const boundReader = opened(boundSession.museHome);
+  const bounded = await boundReader.read({ direction: "before", limit: 10, requireExisting: true, recordedAtOrBefore: new Date(at / 1_000).toISOString() });
+  assert.deepEqual([shown(bounded), bounded.reachedEnd], [["agent:before-muse"], true]);
+  await rm(boundSession.file);
+  await assert.rejects(boundReader.read({ direction: "before", limit: 10, cursor: bounded.cursor, requireExisting: true }), { code: "not-found" });
   await assert.rejects(readItem(pending.itemId, 0), { code: "output-unavailable" });
   await writeFile(session.file, (await readFile(session.file, "utf8")).replace("line 5000", "LINE 5000"));
   await assert.rejects(readItem(long.itemId, 0), { code: "output-unavailable" });

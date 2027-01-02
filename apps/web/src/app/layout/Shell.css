@@ -1,5 +1,6 @@
 /* The app bar: the menu, Cairn, and the page's counts. */
 .cairn-app-bar {
+  position: relative;
   display: flex;
   min-width: 0;
   min-height: 60px;
@@ -8,6 +9,20 @@
   border-bottom: 1px solid var(--color-border);
   padding: var(--spacing-2) var(--spacing-4) var(--spacing-2) var(--spacing-2);
 }
+
+.cairn-transport-notice {
+  position: absolute;
+  pointer-events: none;
+  z-index: var(--z-sticky);
+  top: 3.75rem;
+  right: calc(var(--cairn-titlebar-inset-right, 0px) + var(--spacing-2));
+  max-width: calc(100vw - var(--cairn-titlebar-inset-left, 0px) - var(--cairn-titlebar-inset-right, 0px) - var(--spacing-2) - var(--spacing-2));
+  padding: var(--spacing-1) var(--spacing-2);
+  background: var(--color-bg);
+}
+
+[data-layout-range]:not([data-layout-range="phone"]) .cairn-transport-notice { top: var(--spacing-2); }
+[data-shell-fullscreen] .cairn-transport-notice { top: 50%; }
 
 .cairn-app-bar__home {
   display: inline-flex;
@@ -63,23 +78,23 @@
 }
 
 .cairn-app-bar__menu {
-  z-index: 50;
+  z-index: var(--z-dropdown);
   display: flex;
   width: min(220px, calc(100vw - 16px));
   flex-direction: column;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius);
+  border-radius: var(--radius-card);
   padding: var(--spacing-1);
   color: var(--color-ink);
   background: var(--color-surface);
-  box-shadow: 0 2px 8px var(--color-border-strong);
+  box-shadow: var(--shadow-floating);
 }
 
 .cairn-app-bar__menu-item {
   display: flex;
   min-height: 44px;
   align-items: center;
-  border-radius: var(--radius);
+  border-radius: var(--radius-control);
   padding: 0 var(--spacing-3);
   color: var(--color-ink);
   font-size: var(--step-1);

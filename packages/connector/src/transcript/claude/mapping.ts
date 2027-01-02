@@ -35,6 +35,7 @@ import {
   outputSliceOf,
   pageAfter,
   pageBefore,
+  parseTimeBound,
   RecordChain,
   recordedAtOf,
   rereadIndexedRecord,
@@ -43,6 +44,7 @@ import {
   SessionLocks,
   stringField,
   touchLruSession,
+  withinTimeBound,
   type ClippedText,
   type Position,
 } from "../indexed-paging.ts";
@@ -498,8 +500,8 @@ function permissionState(state: SessionState): SessionState {
 }
 
 /** With no mask the records are read for their live readings alone; an API error's text is masked when handed out. */
-function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, mask: TextMask | undefined): ParsedRecord[] {
-  const parsed = records.map((record) => parseClaudeRecord(record, clipBytes, mask));
+function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, mask: TextMask | undefined, boundMs?: number): ParsedRecord[] {
+  const parsed = records.map((record) => parseClaudeRecord(record, clipBytes, mask, boundMs));
   return mask === undefined ? parsed.filter((record) => record.permissionMode !== undefined || record.recordedAt !== null) : parsed;
 }
 
@@ -558,11 +560,13 @@ export class ClaudeTranscriptReader implements TranscriptReader {
 
   public async read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {
     const cursor = CURSOR_CODEC.decode(request.cursor);
+    const boundMs = parseTimeBound(request.recordedAtOrBefore);
     return await this.withSessionLock(request.sessionId, async () => {
       this.evictIdle();
-      const state = await this.refresh(request.sessionId, this.options.openMask());
+      const state = boundMs === undefined ? await this.refresh(request.sessionId, this.options.openMask()) : await this.build(request.sessionId, this.options.openMask(), undefined, boundMs);
       request.signal.throwIfAborted();
       if (state === undefined) {
+        if (request.requireExisting) throw new TranscriptReadRefusal("not-found", "no Claude session file was found");
         if (cursor !== undefined && cursor.kind === "position") {
           throw new TranscriptReadRefusal("cursor-stale", "the Claude session file is gone");
         }
@@ -690,10 +694,10 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     return state;
   }
 
-  private async build(sessionId: string, mask: TextMask | undefined, since?: number): Promise<SessionState | undefined> {
+  private async build(sessionId: string, mask: TextMask | undefined, since?: number, boundMs?: number): Promise<SessionState | undefined> {
     for (let attempt = 1; ; attempt += 1) {
       try {
-        return await this.buildOnce(sessionId, mask, since);
+        return await this.buildOnce(sessionId, mask, since, boundMs);
       } catch (error: unknown) {
         // The file was replaced while it was being indexed; index the new one from its start.
         if (error instanceof ClaudeFileReaderError && error.code === "cursor-stale" && attempt < BUILD_ATTEMPTS) {
@@ -704,7 +708,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     }
   }
 
-  private async buildOnce(sessionId: string, mask: TextMask | undefined, since: number | undefined): Promise<SessionState | undefined> {
+  private async buildOnce(sessionId: string, mask: TextMask | undefined, since: number | undefined, boundMs?: number): Promise<SessionState | undefined> {
     const permissionOnly = mask === undefined;
     const parsed: ParsedRecord[] = [];
     let followCursor: FollowCursor | undefined;
@@ -728,7 +732,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       }
       if (followCursor === undefined) heldBytes = page.heldBytes;
       followCursor ??= page.followCursor;
-      parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, mask));
+      parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, mask, boundMs));
       if (page.reachedStart || (permissionOnly && parsed.some((record) => record.permissionMode !== undefined))) {
         break;
       }
@@ -918,10 +922,10 @@ function appendClipped(base: ClippedText | null, addition: ClippedText, clipByte
 }
 
 /** Maps one raw line to what the index needs. It never throws: a line it cannot use is a counted drop. */
-function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMask | undefined): ParsedRecord {
+function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMask | undefined, boundMs?: number): ParsedRecord {
   const base = {
     startOffset: raw.startOffset, digest: createHash("sha256").update(raw.raw).digest("hex"),
-    ...(mask !== undefined && raw.raw.includes('"queue-operation"') ? { queueLine: raw.raw } : {}),
+    ...(boundMs === undefined && mask !== undefined && raw.raw.includes('"queue-operation"') ? { queueLine: raw.raw } : {}),
   };
   let record: unknown;
   try {
@@ -932,11 +936,15 @@ function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMa
   if (!isRecord(record)) {
     return { ...base, permissionMode: null, turn: null, uuid: undefined, parentKey: undefined, recordedAt: null, body: { kind: "none" }, drops: ["unparseable"], sentIdProblems: [] };
   }
+  const recordedAt = recordedAtOf(record.timestamp);
+  if (boundMs !== undefined && !withinTimeBound(recordedAt, boundMs)) {
+    return { ...base, permissionMode: null, turn: null, uuid: undefined, parentKey: undefined, recordedAt: null, body: { kind: "none" }, drops: [], sentIdProblems: [] };
+  }
   const shared = {
     ...base,
     uuid: stringField(record, "uuid"),
     parentKey: stringField(record, "parentUuid") ?? stringField(record, "logicalParentUuid"),
-    recordedAt: recordedAtOf(record.timestamp),
+    recordedAt,
   };
   const drops: string[] = [];
   const problems: string[] = [];

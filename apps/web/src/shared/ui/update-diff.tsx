@@ -4,9 +4,9 @@ import { cn } from "./cn.ts";
 
 export type DiffRow = Readonly<{ type: "add" | "del" | "ctx"; text: string; unterminated?: boolean }>;
 
-// The corpus palette defines the variables; elsewhere the app's status colours stand in.
-const ADD_BG = "bg-[var(--diff-add-bg,color-mix(in_oklab,var(--color-ok)_16%,transparent))]";
-const DEL_BG = "bg-[var(--diff-remove-bg,color-mix(in_oklab,var(--color-needs-human)_16%,transparent))]";
+// styles.css defines the defaults; the corpus palette overrides them inside .corpus-desktop.
+const ADD_BG = "bg-[var(--diff-add-bg)]";
+const DEL_BG = "bg-[var(--diff-remove-bg)]";
 
 /** Each row's line in its stored text: the old one for a removed row, the new one for the others. */
 function lineNumbers(rows: readonly DiffRow[]): number[] {
@@ -40,8 +40,8 @@ export function UpdateDiff({ rows, render }: Readonly<{ rows: readonly DiffRow[]
             className={cn(
               // Its own column, so no wrapped line can pass for a marker.
               "mr-2 w-[1ch] shrink-0 select-none whitespace-pre",
-              row.type === "add" && "text-[var(--diff-add-fg,var(--color-ok))]",
-              row.type === "del" && "text-[var(--diff-remove-fg,var(--color-needs-human))]",
+              row.type === "add" && "text-[var(--diff-add-fg)]",
+              row.type === "del" && "text-[var(--diff-remove-fg)]",
               row.type === "ctx" && "text-muted-foreground/40",
             )}
           >

@@ -34,6 +34,7 @@ import { RoleMark } from "../../../shared/ui/RoleMark.tsx";
 import { markedRole, type MarkedRole } from "../../../shared/fleet/roleMarks.ts";
 
 export interface FleetDashboardProps {
+  readonly canReadOutput?: (row: AgentRow) => boolean;
   /** The fleet rows with machine feeds already applied, as the rail receives them. */
   readonly rows: readonly AgentRow[];
   readonly machineFeeds: readonly MachineFeed[];
@@ -54,6 +55,7 @@ export interface FleetDashboardProps {
 }
 
 interface CardContext {
+  readonly canReadOutput: ((row: AgentRow) => boolean) | undefined;
   readonly feedFor: (machine: string) => MachineFeed | undefined;
   readonly open: (row: AgentRow) => void;
   /** The board shows harness, model and effort beside the machine; the phone list shows the machine alone. */
@@ -158,7 +160,7 @@ function LaunchLine({ card, context }: { readonly card: DashboardCard; readonly 
 function SummaryLine({ card, context }: { readonly card: DashboardCard; readonly context: CardContext }): React.JSX.Element {
   const { row } = card;
   if (card.needsYou === null) {
-    return <LastOutputLine row={row} machineFeed={context.feedFor(row.machine)} />;
+    return <LastOutputLine row={row} machineFeed={context.feedFor(row.machine)} canRead={() => context.canReadOutput?.(row) ?? true} />;
   }
   return (
     <span className={`fleet-dashboard__waiting fleet-dashboard__waiting--${needsYouTone(card.needsYou)}`} data-card-waiting="">
@@ -374,6 +376,7 @@ function Line({ line, context }: { readonly line: DashboardLine; readonly contex
 
 /** The inner screen's home: every agent as a card, grouped the way the rail groups them. */
 export function FleetDashboard({
+  canReadOutput,
   rows,
   machineFeeds,
   railGroups,
@@ -390,6 +393,7 @@ export function FleetDashboard({
   const boardLines = dashboardLines(rows, machineFeeds, railGroupsDocument(railGroups.snapshot));
   const lines: readonly DashboardLine[] = variant === "list" ? boardLines.flatMap((line) => line.map((box) => [box] as const)) : boardLines;
   const context: CardContext = {
+    canReadOutput,
     feedFor: (machine) => machineFeeds.find((machineFeed) => machineFeed.machine === machine),
     open: (row) => {
       if (row.sessionId !== null) {
