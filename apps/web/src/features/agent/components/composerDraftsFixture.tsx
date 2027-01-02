@@ -188,6 +188,7 @@ function FixtureChat({ sent }: Readonly<{ sent: () => readonly CanceledSend[] }>
       <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }])} type="button">Cancel one waiting</button>
       <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }, { sendId: "two", text: "second waiting", images: [PICTURE] }])} type="button">Cancel two waiting</button>
       <button onClick={() => cancel?.current?.([{ sendId: "five", text: "five pictures", images: Array.from({ length: 5 }, () => PICTURE) }, { sendId: "six", text: "no picture" }])} type="button">Cancel five pictures</button>
+      <button onClick={() => cancel?.current?.([{ sendId: "pic-a", text: "pic A", images: [PICTURE] }, { sendId: "pic-b", text: "pic B", images: [PICTURE] }])} type="button">Cancel two with pictures</button>
     </div>
   );
 }

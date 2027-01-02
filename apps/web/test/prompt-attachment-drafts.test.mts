@@ -1062,7 +1062,54 @@ void test("a lost reply to a Cancel says the line was not read and drops the one
   });
 });
 
-void test("two Edits pressed right after each other run one at a time without losing pictures", async () => {
+void test("two picture Edits pressed right after each other both return when they fit", async () => {
+  await withComposer(async (page, box) => {
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel two with pictures");
+    const editA = page.locator('[data-canceled-edit="pic-a"]');
+    const editB = page.locator('[data-canceled-edit="pic-b"]');
+    await editA.waitFor();
+    await editB.waitFor();
+    await editA.click();
+    await editB.click();
+    await box.holds("pic A\n\npic B");
+    await page.waitForFunction(() => document.querySelectorAll("[data-prompt-attachments] img").length === 2);
+    assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
+  });
+});
+
+void test("when the second concurrent picture Edit does not fit it stays and keeps the first", async () => {
+  await withComposer(async (page, box) => {
+    for (let index = 0; index < 3; index += 1) {
+      await (await openPicker(page)).setFiles(PHOTO);
+    }
+    await page.waitForFunction(() => document.querySelectorAll("[data-prompt-attachments] img").length === 3);
+    await page.evaluate(() => {
+      const read = Object.getOwnPropertyDescriptor(Blob.prototype, "arrayBuffer")!.value as (this: Blob) => Promise<ArrayBuffer>;
+      const gate = new Promise<void>((resolve) => { (window as unknown as { finishRead: () => void }).finishRead = resolve; });
+      Blob.prototype.arrayBuffer = async function (this: Blob) {
+        document.body.dataset.imageReadStarted = "";
+        await gate;
+        return read.call(this);
+      };
+    });
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel two with pictures");
+    const editA = page.locator('[data-canceled-edit="pic-a"]');
+    const editB = page.locator('[data-canceled-edit="pic-b"]');
+    await editA.click();
+    await page.locator("[data-image-read-started]").waitFor({ state: "attached" });
+    await editB.click();
+    await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
+    await box.holds("pic A");
+    await page.getByText("Remove a picture first").waitFor();
+    assert.equal(await page.locator("[data-prompt-attachments] img").count(), 4);
+    assert.equal(await editA.count(), 0);
+    assert.equal(await editB.count(), 1);
+  });
+});
+
+void test("a text-only Edit pressed during a picture Edit works at once", async () => {
   await withComposer(async (page, box) => {
     await page.evaluate(() => {
       const read = Object.getOwnPropertyDescriptor(Blob.prototype, "arrayBuffer")!.value as (this: Blob) => Promise<ArrayBuffer>;
@@ -1077,20 +1124,41 @@ void test("two Edits pressed right after each other run one at a time without lo
     await box.press("Cancel two waiting");
     const editOne = page.locator('[data-canceled-edit="one"]');
     const editTwo = page.locator('[data-canceled-edit="two"]');
-    await editTwo.waitFor();
     await editTwo.click();
     await page.locator("[data-image-read-started]").waitFor({ state: "attached" });
     await editOne.click();
-    assert.equal(await editOne.count(), 1);
+    await box.holds("first waiting");
+    assert.equal(await editOne.count(), 0);
     assert.equal(await editTwo.count(), 1);
     await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
-    await box.holds("second waiting");
+    await box.holds("first waiting\n\nsecond waiting");
     await page.getByRole("img", { name: "canceled-1.png" }).waitFor({ state: "attached" });
     assert.equal(await editTwo.count(), 0);
-    assert.equal(await editOne.count(), 1);
-    await editOne.click();
-    await box.holds("second waiting\n\nfirst waiting");
-    assert.equal(await page.getByRole("img", { name: "canceled-1.png" }).count(), 1);
+  });
+});
+
+void test("an Edit pressed while a picked picture loads keeps the picked picture", async () => {
+  await withComposer(async (page, box) => {
+    await page.evaluate(() => {
+      const read = Object.getOwnPropertyDescriptor(Blob.prototype, "arrayBuffer")!.value as (this: Blob) => Promise<ArrayBuffer>;
+      const gate = new Promise<void>((resolve) => { (window as unknown as { finishRead: () => void }).finishRead = resolve; });
+      Blob.prototype.arrayBuffer = async function (this: Blob) {
+        document.body.dataset.imageReadStarted = "";
+        await gate;
+        return read.call(this);
+      };
+    });
+    await (await openPicker(page)).setFiles(PHOTO);
+    await page.locator("[data-image-read-started]").waitFor({ state: "attached" });
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel two waiting");
+    const editTwo = page.locator('[data-canceled-edit="two"]');
+    await editTwo.click();
+    await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
+    await box.holds("second waiting");
+    await page.getByRole("img", { name: "photo.png" }).waitFor({ state: "attached" });
+    await page.getByRole("img", { name: "canceled-1.png" }).waitFor({ state: "attached" });
+    assert.equal(await editTwo.count(), 0);
   });
 });
 
