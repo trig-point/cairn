@@ -52,10 +52,8 @@ export class WorkflowRunReads {
       } else {
         rollup.workflowRuns = await this.#readWithin(time, head, signal, (limited) => this.#read(owner, token, repository, oid, limited));
       }
-      if (!workflowRunsWereRead(rollup.workflowRuns)) {
-        if (kept !== undefined && this.#now().getTime() < kept.until) rollup.lastWorkflowRuns = kept.answer;
-        continue;
-      }
+      if (kept !== undefined && this.#now().getTime() < kept.until) rollup.lastWorkflowRuns = kept.answer;
+      if (!workflowRunsWereRead(rollup.workflowRuns)) continue;
       if (signal.aborted) continue;
       if (this.#kept.size >= KEPT_COMMITS) this.#kept.clear();
       this.#kept.set(head, { counts, answer: rollup.workflowRuns, until: this.#now().getTime() + WORKFLOW_RUNS_KEPT_MS,

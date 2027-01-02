@@ -844,7 +844,6 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
   if (pull.state === "OPEN" && head === undefined) return failed("malformed-response", readAt);
   const rollup = head?.statusCheckRollup;
   const read = head?.oid === pull.headRefOid ? headChecksOf(rollup, errors.filter(rollupError)) : undefined;
-  const runsUnread = read !== undefined && "runsUnread" in read ? read.runsUnread : record(record(rollup)?.workflowRuns)?.failure;
   const queue = queueStepFromRollup(pull, rollup, read !== undefined && !errors.some(rollupError), !errors.some(queueError), unknownTitle);
   const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
@@ -852,9 +851,14 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
     checksActivity: read?.activity ?? "unknown", wakeResult: read?.wakeResult ?? "unknown",
     ...queue,
     ...typeof pull.baseRefName === "string" && pull.baseRefName.length > 0 ? { baseBranch: pull.baseRefName } : {},
-    ...typeof runsUnread === "string" ? { checksUnread: `workflow runs ${runsUnread}` } : {},
+    ...workflowReadNote(read, rollup),
     ...timeField("openedAt", pull.createdAt), ...timeField("mergedAt", pull.mergedAt) });
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : failed("malformed-response", readAt);
+}
+
+function workflowReadNote(read: ReturnType<typeof headChecksOf> | undefined, rollup: unknown) {
+  const failure = read && "runsUnread" in read ? read.runsUnread : record(record(rollup)?.workflowRuns)?.failure;
+  return typeof failure === "string" ? { checksUnread: `workflow runs ${failure}` } : {};
 }
 
 function queueStepFromRollup(pull: Fields, rollup: unknown, headRead: boolean, queueRead: boolean, unknownTitle: (title: string) => void) {
