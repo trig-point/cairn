@@ -97,6 +97,7 @@ export type ApiErrorRetriesOptions = Readonly<{
   /** Takes no error: its message can carry the saved file's path. */
   log: (line: string) => void;
   now?: () => number;
+  restRetried?: ((node: string, occurrence: string) => void) | undefined;
   notices?: Readonly<{
     parentOf: (row: Row) => { kind: "none" } | { kind: "wait" } | { kind: "found"; target: NoticeTarget; unknownCrew?: boolean };
     reports: Pick<ReportPrompts, "submitNotice">;
@@ -565,6 +566,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
       const current = stops!.get(key);
       if (closing.signal.aborted || !sameAttempt(current, tried)) return;
       save(key, { ...current, continuedAt: now() });
+      options.restRetried?.(nodeId, occurrenceId);
       options.feed.restateApiErrorRetry();
     };
     const answer = await options.input.handleClientMessage(

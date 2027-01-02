@@ -15,6 +15,9 @@ import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { PR_STATUS_INTERVAL_MS } from "../src/tracked-work-limits.ts";
 import { MIGRATIONS, MIRROR_COLUMNS, TrackedWorkStore, type RefreshTicket, type StoredObservation, type TrackedWorkDatabase, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
 import { fleetOf, host } from "./support/tracked-work-board-host.mts";
+import { startAgentRests } from "../src/agent-rests.ts";
+import type { FeedMessageListener } from "../src/feed/types.ts";
+import type { AgentStateMessage } from "@cairn/contract";
 
 const ref = (externalId: string, connectionId = "linear-work"): ExternalRef => ({ connectionId, externalId });
 const at = (minute: number): string => `2026-12-05T10:${String(minute).padStart(2, "0")}:00.000Z`;
@@ -69,7 +72,9 @@ void test("a migrated head is baseline and a later running episode survives rest
   store.close();
   store = undefined;
   const old = new DatabaseSync(path);
-  old.exec(`DROP TABLE pr_check_episodes; DROP TABLE pr_check_wakes; PRAGMA user_version = ${MIGRATIONS.length}`);
+  old.exec(`DROP TABLE agent_rests; DROP TABLE agent_rest_gaps; DROP TABLE agent_rest_sightings;
+    DROP INDEX board_entries_open_ticket; DROP INDEX observations_rest_pull;
+    DROP TABLE pr_check_episodes; DROP TABLE pr_check_wakes; PRAGMA user_version = 22`);
   old.close();
   store = openStore(path);
   assert.deepEqual(checkRead(store, 1, "passed", "idle"), { kind: "accepted" });
@@ -81,6 +86,102 @@ void test("a migrated head is baseline and a later running episode survives rest
   assert.deepEqual(checkRead(store, 9, "passed", "idle"), { kind: "accepted" });
   const accepted = checkRead(store, 9 + PR_STATUS_INTERVAL_MS / 60_000, "passed", "idle", {}, ref("TRIG-POINT/Cairn-former-name#7", "another"));
   assert.equal(accepted.kind === "accepted" && accepted.checkEvent?.kind === "wake" && accepted.checkEvent.result, "passed");
+});
+
+void test("rest recording waits for open work and a finished background run", context => {
+  const store = openStore(scratch(context));
+  const base = Date.parse(at(0));
+  const limit = 15 * 60_000;
+  let now = base;
+  let eligible = false;
+  let listener: FeedMessageListener | undefined;
+  let list: ((node: string) => void) | undefined;
+  const errors: unknown[] = [];
+  const journal = startAgentRests({ store: store.agentRests, now: () => now, limit,
+    feed: { subscribe: callback => { listener = callback; return () => { listener = undefined; }; },
+      onRosterComplete: callback => { list = callback; return () => { list = undefined; }; } },
+    shellExpired: () => false, onError: error => errors.push(error), decide: () => eligible ? "no-reason-known" : undefined });
+  context.after(() => { journal.close(); store.close(); });
+  const message: AgentStateMessage = { type: "agent.state", agentId: "agent", agentKind: "muse", sessionId: "muse-session", name: "test-agent",
+    paneId: "pane", occurrenceId: "agent-occurrence", parentAgentId: null, questionId: null, state: "waiting" };
+  const nodeId = "test-machine";
+  const emit = (changes: Partial<AgentStateMessage>) => { assert.ok(listener); listener({ nodeId, message: { ...message, ...changes } }); };
+  const readRest = (state: "all" | "ended" | "open" = "all") => store.agentRests.read(base, now + 1, state);
+  emit({});
+  assert.ok(list);
+  list(nodeId);
+  now += limit + 1;
+  journal.pass();
+  assert.deepEqual(readRest().rests, []);
+  eligible = true;
+  emit({ activeRun: { label: "background", startedAt: new Date(now).toISOString() } });
+  now += limit * 2;
+  journal.pass();
+  assert.deepEqual(readRest().rests, []);
+  emit({});
+  const start = now;
+  journal.act(nodeId, message.occurrenceId, "notified-parent");
+  now += limit;
+  journal.pass();
+  assert.deepEqual(readRest().rests, []);
+  now += 1;
+  journal.pass();
+  assert.deepEqual(readRest("open").counts, { "no-reason-known": 1 });
+  emit({ state: "unknown", unknownReason: "screen-pending" });
+  assert.equal(readRest("open").rests.length, 1);
+  emit({ state: "running" });
+  const ended = readRest("ended").rests;
+  assert.equal(ended.length, 1);
+  assert.deepEqual(ended.map(rest => [rest.node, rest.name, rest.start, rest.end, rest.actions]), [[nodeId, message.name, start, now, ["notified-parent"]]]);
+  emit({ lastTurn: { id: "turn-one", at: new Date(now).toISOString() } });
+  now += limit + 1;
+  journal.pass();
+  emit({ lastTurn: { id: "turn-two", at: new Date(now).toISOString() } });
+  assert.deepEqual(readRest("ended").rests.map(rest => rest.end), [start + limit + 1, now]);
+  assert.deepEqual(errors, []);
+});
+
+void test("rest recording keeps a continuing rest through restart and marks unseen time", context => {
+  const path = scratch(context);
+  let tracked = openStore(path);
+  context.after(() => tracked.close());
+  const agent = { node: "test-machine", agent: "lane", name: "test-lane", turn: "one" };
+  const present = new Map([[agent.agent, agent.turn]]);
+  const start = Date.parse(at(0));
+  const lastSeen = Date.parse(at(18));
+  const restored = Date.parse(at(24));
+  const id = tracked.agentRests.begin(agent, start);
+  tracked.agentRests.sight(agent.node, lastSeen, true, present);
+  tracked.agentRests.qualify(id, "checks-running");
+  tracked.close();
+  tracked = openStore(path);
+  const record = tracked.agentRests;
+  record.restart();
+  assert.deepEqual(record.read(start, restored).unseen, [{ node: agent.node, start: lastSeen, end: restored }]);
+  record.sight(agent.node, restored, true, new Map([[agent.agent, null]]));
+  record.qualify(id, "checks-finished");
+  assert.deepEqual(record.read(start, restored, "open").rests.map(({ id: restId, reason }) => [restId, reason]), [[id, "checks-running"]]);
+  record.lost(agent.node, restored);
+  assert.equal(record.read(start, restored + 1, "ended").rests[0]?.end, restored);
+  assert.deepEqual(record.read(restored, restored + 1).unseen, [{ node: agent.node, start: restored, end: restored + 1 }]);
+  record.prune(restored + 30 * 24 * 60 * 60_000);
+  assert.deepEqual(record.read(start, restored + 1).rests, []);
+});
+
+void test("rest reasons read only a readable ticket stop and the settled check head", context => {
+  const path = scratch(context);
+  const store = openStore(path);
+  context.after(() => store.close());
+  savePass(store, 1, { answers: [finding("CAI-1", stopOf("CAI-1"), 1), finding("CAI-2", stopOf("CAI-2", "tickets-not-read"), 1)] });
+  assert.deepEqual(["CAI-1", "CAI-2", "CAI-3"].map(ticket => store.agentRests.boardReason(ticket)), ["draft", undefined, undefined]);
+  rawSql(path, "UPDATE board_entries SET answer = '{' WHERE ticket_key = 'CAI-1'");
+  assert.equal(store.agentRests.boardReason("CAI-1"), undefined);
+  checkRead(store, 2, "pending", "running");
+  checkRead(store, 3, "passed", "idle");
+  assert.equal(store.agentRests.checksSettled(checkPull.externalId, checkHead), false);
+  checkRead(store, 5, "passed", "idle");
+  assert.equal(store.agentRests.checksSettled(checkPull.externalId, checkHead), true);
+  assert.equal(store.agentRests.checksSettled(checkPull.externalId, "f".repeat(40)), false);
 });
 
 void test("check readings produce one wake per finished run", context => {

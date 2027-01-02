@@ -190,6 +190,13 @@ function entryOrDamage(row: Row): BoardEntry | UnreadableEntry {
 
 const isRead = (entry: BoardEntry | UnreadableEntry): entry is BoardEntry => "answer" in entry;
 
+export function readTicketBoardAnswer(database: Database, ticket: string): StoredAnswer | undefined {
+  const [row, duplicate] = database.prepare("SELECT * FROM board_entries WHERE kind = 'ticket' AND ended_ms IS NULL AND ticket_key = ? LIMIT 2").all(ticket);
+  if (row === undefined || duplicate !== undefined) return;
+  const entry = entryOrDamage(row);
+  return isRead(entry) ? entry.answer : undefined;
+}
+
 /** The facts of a stop may differ while it stays the same one; its cause names it. */
 export function sameAnswer(left: StoredAnswer, right: StoredAnswer): boolean {
   if (left.kind === "step") return right.kind === "step" && left.step === right.step && isDeepStrictEqual(left.target, right.target);

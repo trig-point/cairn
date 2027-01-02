@@ -33,6 +33,7 @@ type Options = Readonly<{
   diagnostics: RouterDiagnostics;
   departureDeadlineMs: number;
   timer?: FenceReadinessTimer | undefined;
+  restClosed?: ((node: string, occurrence: string) => void) | undefined;
 }>;
 
 type Lane = {
@@ -310,6 +311,7 @@ export class LaneAutoClose {
 
   private departed(lane: Lane, candidate: Candidate, reopen: () => void): void {
     const state = candidate.state;
+    this.options.restClosed?.(candidate.sender.nodeId, candidate.sender.occurrenceId);
     if (state.kind === "awaiting-reply") {
       candidate.state = { kind: "departure-confirmed", releaseLease: state.releaseLease };
       state.stopWatching();
