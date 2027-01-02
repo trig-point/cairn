@@ -236,7 +236,7 @@ void test("a section index button scrolls the canvas to its section and marks it
       const frame = document.querySelector('[role="region"][aria-label="Architecture map"]')?.getBoundingClientRect().top ?? 0;
       return [...document.querySelectorAll("[data-section-head]")].map((heading) => Math.round(heading.getBoundingClientRect().top - frame));
     });
-    const labels = [/^1\. Fleet control/u, /^2\. Browser/u, /^3\. Agent sessions/u, /^4\. Stored state/u, /^5\. Corpus and session moves/u, /^6\. Commands/u, /^7\. Optional services/u];
+    const labels = [/^1\. Fleet control/u, /^2\. Browser/u, /^3\. Agent sessions/u, /^4\. Stored state/u, /^5\. Corpus and session moves/u, /^6\. Commands/u, /^7\. Agent testing/u, /^8\. Optional services/u];
     for (const [position, label] of labels.entries()) {
       await index.getByRole("button", { name: label }).click();
       await index.locator('button[aria-current="location"]').filter({ hasText: label }).waitFor();
