@@ -57,12 +57,14 @@
   --step-2: calc(18px * var(--ui-zoom));
   --step-3: calc(24px * var(--ui-zoom));
 
-  --spacing-1: calc(4px * var(--ui-zoom));
-  --spacing-2: calc(8px * var(--ui-zoom));
-  --spacing-3: calc(12px * var(--ui-zoom));
-  --spacing-4: calc(16px * var(--ui-zoom));
-  --spacing-5: calc(24px * var(--ui-zoom));
-  --spacing-6: calc(32px * var(--ui-zoom));
+  --spacing-scale: 1;
+
+  --spacing-1: calc(4px * var(--ui-zoom) * var(--spacing-scale));
+  --spacing-2: calc(8px * var(--ui-zoom) * var(--spacing-scale));
+  --spacing-3: calc(12px * var(--ui-zoom) * var(--spacing-scale));
+  --spacing-4: calc(16px * var(--ui-zoom) * var(--spacing-scale));
+  --spacing-5: calc(24px * var(--ui-zoom) * var(--spacing-scale));
+  --spacing-6: calc(32px * var(--ui-zoom) * var(--spacing-scale));
 
   --radius: 3px;
 
@@ -80,6 +82,36 @@
   --diagram-chip-success: var(--color-ok);
   --diagram-chip-warning: var(--color-caution);
   --diagram-chip-critical: var(--color-needs-human);
+
+  /* Semantic corner, elevation, layer, diagram radius, and code surface tokens. */
+  --radius-control: var(--radius);
+  --radius-card: var(--radius);
+  --radius-pill: 9999px;
+
+  --diagram-card-radius: 6px;
+  --diagram-action-radius: 4px;
+  --diagram-chip-radius: 8px;
+
+  /* Exact Tailwind v4 defaults so shared UI elevation stays unchanged today. */
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+  --shadow-floating: 0 2px 8px var(--color-border-strong);
+  --shadow-inset-accent: inset 0 0 0 1px var(--color-accent);
+
+  /* Layer order matching the app's existing stacking levels. */
+  --z-sticky: 10;
+  --z-dropdown: 50;
+  --z-overlay: 50;
+  --z-modal: 50;
+  --z-toast: 50;
+  --z-tooltip: 50;
+  --z-progress: 1000;
+
+  --code-bg: var(--color-bg-sunk);
+  --code-fg: var(--color-ink);
+  --code-border: var(--color-border);
 }
 
 @theme inline {
@@ -142,6 +174,15 @@
     --color-ok: #5fbd88;
 
     --diagram-critical: #f0904c;
+
+    --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+    --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+    --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+    --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+
+    --code-bg: var(--color-bg-sunk);
+    --code-fg: var(--color-ink);
+    --code-border: var(--color-border);
   }
 }
 
@@ -168,6 +209,15 @@
   --color-ok: #5fbd88;
 
   --diagram-critical: #f0904c;
+
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+
+  --code-bg: var(--color-bg-sunk);
+  --code-fg: var(--color-ink);
+  --code-border: var(--color-border);
 }
 
 * {
@@ -194,7 +244,7 @@ body {
 
 button {
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius);
+  border-radius: var(--radius-control);
   padding: var(--spacing-1) var(--spacing-3);
   color: var(--color-ink);
   background: var(--color-surface);
@@ -246,7 +296,7 @@ button:hover {
     height: 20px;
     place-items: center;
     border: 1px solid var(--color-border);
-    border-radius: 9999px;
+    border-radius: var(--radius-pill);
     background: var(--color-surface);
   }
 
@@ -306,7 +356,7 @@ button:hover {
 .panel {
   width: min(100%, 42rem);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-card);
   padding: clamp(var(--spacing-5), 5vw, var(--spacing-6));
   background: var(--color-surface);
 }
@@ -388,7 +438,7 @@ h1 {
 .token-proof__group {
   margin: 0;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-card);
   padding: var(--spacing-4);
   background: var(--color-surface);
 }
@@ -411,6 +461,10 @@ h1 {
   gap: var(--spacing-3);
 }
 
+.token-proof__item--radius {
+  grid-template-columns: 5rem minmax(0, 1fr);
+}
+
 .token-proof__label,
 .token-proof__value {
   min-width: 0;
@@ -431,7 +485,7 @@ h1 {
   width: 3rem;
   height: 2rem;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius);
+  border-radius: var(--radius-control);
 }
 
 .token-proof__type-item {
@@ -474,6 +528,50 @@ h1 {
   background: var(--color-bg-sunk);
 }
 
+.token-proof__shadow-sample {
+  width: 3rem;
+  height: 2rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+
+.token-proof__layer-bar {
+  height: var(--spacing-3);
+  border-radius: var(--radius-control);
+  background: var(--color-accent);
+}
+
+.token-proof__code-sample {
+  margin: 0;
+  overflow-x: auto;
+  border: 1px solid var(--code-border);
+  border-radius: var(--radius-control);
+  padding: var(--spacing-2) var(--spacing-3);
+  background: var(--code-bg);
+  color: var(--code-fg);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+}
+
+.token-proof__diagram-preview {
+  display: grid;
+  gap: var(--spacing-2);
+  border: 1px solid var(--diagram-card-border);
+  border-radius: var(--diagram-card-radius);
+  padding: var(--spacing-3);
+  background: var(--diagram-canvas);
+  color: var(--diagram-ink);
+}
+
+.token-proof__diagram-chip {
+  justify-self: start;
+  border: 1px solid currentColor;
+  border-radius: var(--diagram-chip-radius);
+  padding: 0 var(--spacing-2);
+  font-size: var(--step--1);
+}
+
 /* A hover card's invisible frame and the wrapper Radix sizes to it; the card inside takes the pointer. */
 [data-radix-popper-content-wrapper]:has(> [data-hover-frame]) {
   pointer-events: none;
@@ -483,7 +581,7 @@ h1 {
 .route-progress {
   position: fixed;
   inset: 0 0 auto 0;
-  z-index: 1000;
+  z-index: var(--z-progress);
   height: 3px;
   overflow: hidden;
   pointer-events: none;

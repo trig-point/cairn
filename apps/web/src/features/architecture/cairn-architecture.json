@@ -195,7 +195,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector signs in to the sidecar and uses Herdr to run, type into and resume agents. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync uses shared PowerShell for presence locks and checks the starter record before updating Herdr. It checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus, lane starts, gateway traffic and reviews. Gemini readback checks start times. Failed switches can retry the old model. Its app-agent bridge uses private IPC. It leases Claude workers.",
+      "details": "The connector signs in to the sidecar and controls agents in Herdr. It rejects stale writes and closes unused restores. Windows Gemini sync uses shared PowerShell for presence locks and checks the starter record before updating Herdr. It checks for merged work before removing lane copies and records recovery in SQLite. It handles roles, models, transcripts, corpus, lanes, gateways and reviews. Gemini readback checks start times. Switches can retry the old model. Its app-agent bridge uses private IPC. It leases Claude workers. Fast risk replies use Settings.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -245,7 +245,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Fresh setup defaults to this computer. Updates confirm saved answers. After local setup, cairn open requests a one-time sign-in code and opens the browser. Setup can print a five-minute permit to enroll the first device key. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved copy. Admission saves selected seats and their source. New receipts replay before live seat checks. Local gateway unpack holds the install lock through volume flush and stopped container staging.",
+      "details": "Setup defaults to this computer and confirms saved answers. cairn open gets a sign-in code. Setup can print a five-minute device permit. Setup reports built-in reviewers if Settings cannot be read. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. Reviews read Settings once from the host or a saved copy. Full and fast panels report full setup. Unusable pool keys block admission. Admission saves seats and source. Retries replay before Settings. Local gateway unpack locks installation through volume flush and stopped container staging.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -708,7 +708,7 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks roles in sender identity, director and crews in Operator asks, and completes unproven targets from start records. Machine usage requests can ask for Gemini and Muse limits. The host ages each reading and omits Muse if adding it would exceed the snapshot cap. The router sends subscription updates and host update notices, and records transport drops once per outage for OTLP export. It routes fleet_agents_read, inbox reads of urgent reasons, and urgent sends.",
+      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks roles in sender identity, director and crews in Operator asks, and completes unproven targets from start records. Machine usage requests can ask for Gemini and Muse limits; the host ages readings and omits Muse over the cap. The router sends subscription updates and host update notices, records transport drops once per outage for OTLP export, and routes fleet_agents_read, inbox reads, urgent sends, and previous conversation reads.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -2787,6 +2787,10 @@
         },
         {
           "path": "packages/mcp/src/director-tools.ts",
+          "symbol": "registrar.registerTool(\"previous_conversation_read\""
+        },
+        {
+          "path": "packages/mcp/src/director-tools.ts",
           "symbol": "registrar.registerTool(\"review_model_settings_read\""
         },
         {
@@ -2974,7 +2978,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn agent list and inbox: read agents, ack entries",
+      "label": "cairn agent list, inbox and previous-conversation",
       "pointers": [
         {
           "path": "packages/cli/src/agent-inbox.ts",
@@ -2986,11 +2990,19 @@
         },
         {
           "path": "packages/cli/src/agent-inbox.ts",
+          "symbol": "type: \"agent.previous-conversation.request\""
+        },
+        {
+          "path": "packages/cli/src/agent-inbox.ts",
           "symbol": "message.type === \"agent.inbox.result\""
         },
         {
           "path": "packages/sidecar/src/director-inbox.ts",
           "symbol": "function dispatchAgentInbox("
+        },
+        {
+          "path": "packages/sidecar/src/previous-conversation.ts",
+          "symbol": "export function previousConversationDisposition("
         }
       ]
     },
