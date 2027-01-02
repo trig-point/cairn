@@ -1,14 +1,14 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { claudeSignInUrl, PAID_KEY_PREFIX, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable, type ProviderAccountsWrite, type ProviderKeysResult, type ProviderKeysUnavailable } from "@cairn/contract";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { isPaidKeyAccount, isPlaceholderAccount, MAX_PROVIDER_USAGE_ACCOUNTS, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { isPaidKeyAccount, isPlaceholderAccount, MAX_PROVIDER_USAGE_ACCOUNTS } from "@cairn/contract/fleet";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { DockerRunner } from "../model-gateway/docker-exec.ts";
 import { TEAMCLAUDE_ACCOUNTS_SCRIPT } from "../model-gateway/scripts/teamclaude-accounts.ts";
 import type { ProviderAccountsPort } from "./codex-lb-accounts.ts";
 import type { GatewayProviderKeysPort } from "./gateway-provider-keys.ts";
 import type { GoogleAccountsPort } from "./google-accounts.ts";
-import { placeholderAccountRow, teamClaudeAccountRow } from "./teamclaude-usage.ts";
+import { inspectTeamClaudeContainer, parseJsonReply, placeholderAccountRow, teamClaudeAccountRow } from "./teamclaude-usage.ts";
 import { record, sortByDisplayLabel, usageDisplayLabel } from "./usage-source.ts";
 
 type ClaudeAccountsPort = Pick<ProviderAccountsPort, "list" | "write"> & Readonly<{
@@ -44,15 +44,6 @@ function keysFailure(result: ProviderAccountsResult): ProviderKeysResult {
   if (result === stopped) return noKey("container-stopped");
   const reason = result.status === "unavailable" ? result.reason : undefined;
   return noKey(reason === "not-teamclaude" ? "not-configured" : reason === "unsupported" ? "unsupported" : "read-failed");
-}
-
-function parsed(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch (error) {
-    if (error instanceof SyntaxError) return undefined;
-    throw error;
-  }
 }
 
 type Entry = Readonly<{ id: unknown; handle: string; name: string; needsSignIn: boolean; signedIn: boolean; eligible: boolean; paid: boolean; stored: boolean; sole: boolean; identified: boolean; org: unknown; loadable: boolean }>;
@@ -110,25 +101,15 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
 
   /** The running container's ID, or why its accounts cannot be read. Only the current pin takes the script. */
   async function container(signal: AbortSignal, deadline: number): Promise<string | ProviderAccountsResult> {
-    const inspect = async (argumentsList: readonly string[]) =>
-      await docker(argumentsList, undefined, Math.max(1, within(DOCKER_CAP_MILLISECONDS, deadline)), signal);
-    const found = await inspect(["container", "inspect", "--format", "{{.Id}} {{.State.Running}} {{.Image}}", MODEL_GATEWAY_CONTAINER_NAMES.claude]);
-    const [id, running, image] = found.stdout.trim().split(" ");
-    // 124 and 127: Docker was killed at its cap or could not be reached, which says nothing about TeamClaude.
-    if (found.exitCode === 124 || found.exitCode === 127) return unavailable("read-failed");
-    if (found.exitCode === 0 && running === "false") return stopped;
-    if (found.exitCode !== 0 || running !== "true" || !/^[a-f0-9]{64}$/u.test(id ?? "")) return unavailable("not-teamclaude");
-    const digests = await inspect(["image", "inspect", "--format", "{{json .RepoDigests}}", image!]);
-    const list = parsed(digests.stdout);
-    if (digests.exitCode !== 0 || !Array.isArray(list)) return unavailable("read-failed");
-    if (list.includes(MODEL_GATEWAY_IMAGES.claude.repoDigest)) return id!;
-    return unavailable(MODEL_GATEWAY_IMAGES.claude.earlier.some((pin) => list.includes(pin.repoDigest)) ? "unsupported" : "not-teamclaude");
+    const found = await inspectTeamClaudeContainer(docker, signal, () => within(DOCKER_CAP_MILLISECONDS, deadline), false);
+    if (found.kind === "ready") return found.id;
+    return found.kind === "stopped" ? stopped : unavailable(found.kind);
   }
 
   async function script(container: string, input: object, cap: number, signal: AbortSignal) {
     const run = await docker(["exec", "-i", "--user", "1000:1000", container, "node", "--input-type=module", "-"],
       `const INPUT = ${JSON.stringify({ ...SCRIPT_INPUT, ...input })};\n${TEAMCLAUDE_ACCOUNTS_SCRIPT}`, cap, signal);
-    return run.exitCode === 0 ? record(parsed(run.stdout)) : undefined;
+    return run.exitCode === 0 ? record(parseJsonReply(run.stdout)) : undefined;
   }
 
   async function read(signal: AbortSignal, deadline = Infinity): Promise<Inventory | ProviderAccountsResult> {

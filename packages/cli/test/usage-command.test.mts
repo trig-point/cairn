@@ -81,40 +81,47 @@ const geminiRead = (accounts: readonly GeminiAccountUsage["state"][], keys: read
   keys: { status: "read", readAt: "2026-12-28T12:00:00.000Z", stale: oldKeys, rows: keys.map(state => ({ fingerprint: "a".repeat(64), state, counts: null })) } } });
 const weekOnlyLines = [
   "Claude: 1 of 1 accounts can take requests. Week used: 23%. First week resets: Jan 3, 7:12 PM",
-  "  Claude 1  5 hours not reported · week 23%, resets Jan 3, 7:12 PM"] as const;
+  "  plan price: nothing to count (left out: 1 plan unknown)",
+  "  Claude 1  plan unknown · 5 hours not reported · week 23%, resets Jan 3, 7:12 PM"] as const;
 
 void test("the usage summary counts the accounts that can take requests and gives one time", () => {
   for (const [name, accounts, lines, gemini, geminiLines, timeZone] of [
     ["one of three full", [work, spare, weekOnly], [
       "Claude: 2 of 3 accounts can take requests. Week used: 23% to 66%. Next one free: 2:10 PM",
-      "  work      5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
-      "  Claude 2  5 hours 48%, resets 4:00 PM · week 56%, resets 9:00 PM",
-      "  Claude 3  5 hours not reported · week 23%, resets Jan 3, 7:12 PM"]],
+      "  plan price: nothing to count (left out: 3 plan unknown)",
+      "  work      plan unknown · 5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
+      "  Claude 2  plan unknown · 5 hours 48%, resets 4:00 PM · week 56%, resets 9:00 PM",
+      "  Claude 3  plan unknown · 5 hours not reported · week 23%, resets Jan 3, 7:12 PM"]],
     ["all full", [work, account(null, used(100, "2026-12-28T13:00:00.000Z"), used(100, "2027-01-02T08:00:00.000Z"))], [
       "Claude: 0 of 2 accounts can take requests. Week used: 66% to 100%. Next one free: 2:10 PM",
-      "  work      5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
-      "  Claude 2  5 hours 100%, resets 1:00 PM · week 100%, resets Jan 2, 8:00 AM"]],
+      "  plan price: nothing to count (left out: 2 plan unknown)",
+      "  work      plan unknown · 5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
+      "  Claude 2  plan unknown · 5 hours 100%, resets 1:00 PM · week 100%, resets Jan 2, 8:00 AM"]],
     ["all full, one with no reset", [work, account(null, used(100), used(40))], [
       "Claude: 0 of 2 accounts can take requests. Week used: 40% to 66%.",
-      "  work      5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
-      "  Claude 2  5 hours 100% · week 40%"]],
+      "  plan price: nothing to count (left out: 2 plan unknown)",
+      "  work      plan unknown · 5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
+      "  Claude 2  plan unknown · 5 hours 100% · week 40%"]],
     ["missing and old readings", [weekOnly, account(null, unread, unread), account(null, used(3), used(99, null, true))], [
       "Claude: 1 of 3 accounts can take requests. 2 not known. Week used: 23%. First week resets: Jan 3, 7:12 PM",
-      "  Claude 1  5 hours not reported · week 23%, resets Jan 3, 7:12 PM",
-      "  Claude 2  5 hours not reported · week not read",
-      "  Claude 3  5 hours 3% · week old reading"]],
+      "  plan price: nothing to count (left out: 3 plan unknown)",
+      "  Claude 1  plan unknown · 5 hours not reported · week 23%, resets Jan 3, 7:12 PM",
+      "  Claude 2  plan unknown · 5 hours not reported · week not read",
+      "  Claude 3  plan unknown · 5 hours 3% · week old reading"]],
     ["turned off and signed out", [weekOnly, account(null, unread, unread, "off"), account("spare", unread, unread, "sign-in-required")], [
       "Claude: 1 of 1 accounts can take requests. Week used: 23%. First week resets: Jan 3, 7:12 PM",
-      "  Claude 1  5 hours not reported · week 23%, resets Jan 3, 7:12 PM",
-      "  Claude 2  turned off",
-      "  spare     needs a sign-in"]],
+      "  plan price: nothing to count (left out: 1 turned off, 1 without a sign-in, 1 plan unknown)",
+      "  Claude 1  plan unknown · 5 hours not reported · week 23%, resets Jan 3, 7:12 PM",
+      "  Claude 2  plan unknown · turned off",
+      "  spare     plan unknown · needs a sign-in"]],
     ["Gemini with no keys", [weekOnly], weekOnlyLines, geminiRead(["active"]),
       ["Gemini: 1 of 1 accounts active", "  Gemini 1  5 hours not read · week not read"]],
     ["Gemini with no accounts or keys", [weekOnly], weekOnlyLines, geminiRead([]), ["Gemini: no accounts or keys"]],
     ["week full, old 5-hour reading", [account(null, used(100, "2027-01-05T00:00:00.000Z", true), used(100, "2027-01-02T08:00:00.000Z")), weekOnly], [
       "Claude: 1 of 2 accounts can take requests. Week used: 23% to 100%. Next one free: Jan 2, 8:00 AM",
-      "  Claude 1  5 hours old reading · week 100%, resets Jan 2, 8:00 AM",
-      "  Claude 2  5 hours not reported · week 23%, resets Jan 3, 7:12 PM"]],
+      "  plan price: nothing to count (left out: 2 plan unknown)",
+      "  Claude 1  plan unknown · 5 hours old reading · week 100%, resets Jan 2, 8:00 AM",
+      "  Claude 2  plan unknown · 5 hours not reported · week 23%, resets Jan 3, 7:12 PM"]],
     ["Gemini states not known", [weekOnly], weekOnlyLines, geminiRead(["active", "unknown", "off"], [null, null]), [
       "Gemini: 1 of 3 accounts active (1 not known), state of 2 keys not known",
       "  Gemini 1      5 hours not read · week not read",
@@ -124,16 +131,18 @@ void test("the usage summary counts the accounts that can take requests and give
       "  Gemini key 2  state not known · requests not read"]],
     ["one full, one not known", [work, account(null, unread, unread)], [
       "Claude: 0 of 2 accounts can take requests. 1 not known. Week used: 66%.",
-      "  work      5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
-      "  Claude 2  5 hours not reported · week not read"]],
+      "  plan price: nothing to count (left out: 2 plan unknown)",
+      "  work      plan unknown · 5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
+      "  Claude 2  plan unknown · 5 hours not reported · week not read"]],
     ["Gemini with an old reading of no keys", [weekOnly], weekOnlyLines, geminiRead(["active"], [], true),
       ["Gemini: 1 of 1 accounts active, no keys (old reading)", "  Gemini 1  5 hours not read · week not read"]],
-    ["times in the Eastern zone", [weekOnly], [weekOnlyLines[0].replace("7:12 PM", "2:12 PM"), weekOnlyLines[1].replace("7:12 PM", "2:12 PM")],
+    ["times in the Eastern zone", [weekOnly], [weekOnlyLines[0].replace("7:12 PM", "2:12 PM"), weekOnlyLines[1], weekOnlyLines[2].replace("7:12 PM", "2:12 PM")],
       undefined, undefined, "America/New_York"],
     ["first week reset of an account whose room is not known", [account(null, used(3, null, true), used(10, "2026-12-29T19:12:00.000Z")), weekOnly], [
       "Claude: 1 of 2 accounts can take requests. 1 not known. Week used: 10% to 23%. First week resets: Dec 29, 7:12 PM",
-      "  Claude 1  5 hours old reading · week 10%, resets Dec 29, 7:12 PM",
-      "  Claude 2  5 hours not reported · week 23%, resets Jan 3, 7:12 PM"]],
+      "  plan price: nothing to count (left out: 2 plan unknown)",
+      "  Claude 1  plan unknown · 5 hours old reading · week 10%, resets Dec 29, 7:12 PM",
+      "  Claude 2  plan unknown · 5 hours not reported · week 23%, resets Jan 3, 7:12 PM"]],
   ] as const) {
     assert.deepEqual(usageSummary({ ...pool(...accounts), ...gemini }, Date.parse("2026-12-28T12:00:00.000Z"), timeZone ?? "UTC").split("\n"),
       [...lines, "Codex: no shared accounts in use", ...geminiLines ?? ["Gemini: no shared accounts in use"],

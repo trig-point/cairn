@@ -125,6 +125,7 @@ void test("a signed-out account keeps its state while its windows age", () => {
   const window = { status: "available", percentUsed: 10, measuredAt: null,
     resetAt: new Date(Date.parse(observedAt) + 10).toISOString() };
   const account = { displayLabel: null, provider: "claude", observedAt, accountState: "sign-in-required",
+    plan: { kind: "priced", id: "claude-max-20x", name: "Max 20x", monthlyDollars: 200 },
     fiveHour: window, weekly: window };
   receive("claude", grant, 1, "1", JSON.stringify({ ...empty("claude"), accounts: [account] }));
   for (const [delay, stale] of [[0, false], [10, true]] as const) {
@@ -132,7 +133,8 @@ void test("a signed-out account keeps its state while its windows age", () => {
     clock.wallMs = Date.parse(observedAt) + delay;
     const view = read().claude;
     assert.ok(view.status === "fresh");
-    assert.deepEqual([view.accounts[0]?.accountState, view.accounts[0]?.fiveHour], ["sign-in-required", { ...window, stale }]);
+    assert.deepEqual([view.accounts[0]?.accountState, view.accounts[0]?.plan, view.accounts[0]?.fiveHour],
+      ["sign-in-required", account.plan, { ...window, stale }]);
   }
 });
 

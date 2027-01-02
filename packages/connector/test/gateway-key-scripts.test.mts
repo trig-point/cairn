@@ -13,7 +13,7 @@ import { GATEWAY_KEY_PLACEHOLDER_PREFIX, gatewayKeyName, isPlaceholderAccount, m
 import { CODEX_LB_KEYS_SCRIPT } from "../src/model-gateway/scripts/codex-lb-keys.ts";
 import { TEAMCLAUDE_KEYS_SCRIPT } from "../src/model-gateway/scripts/teamclaude-keys.ts";
 import { createClaudeAccounts } from "../src/uplink/claude-accounts.ts";
-import { normalizeTeamClaudeUsage } from "../src/uplink/teamclaude-usage.ts";
+import { normalizeTeamClaudeUsage, TEAMCLAUDE_PLANS_SCRIPT } from "../src/uplink/teamclaude-usage.ts";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
@@ -1062,4 +1062,23 @@ void test("a stopped TeamClaude reads as stopped to the paid key section", async
   const signal = AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS);
   assert.deepEqual(await port.keys.list(signal), { status: "unavailable", reason: "container-stopped" });
   assert.deepEqual(await port.list(signal), { status: "unavailable", reason: "not-teamclaude" });
+});
+
+void test("TeamClaude plans script reads only plan fields and prints no tokens", options, async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-plans-script-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const configPath = join(root, "teamclaude.json");
+  const tokens = ["tok-access-secret", "tok-refresh-secret", "tok-api-secret"];
+  writeFileSync(configPath, JSON.stringify({ accounts: [
+    { name: "Main", accessToken: tokens[0], refreshToken: tokens[1], organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" },
+    { name: `leak-${tokens[2]}`, apiKey: tokens[2], organizationType: "claude_enterprise", rateLimitTier: "default_claude_zero", seatTier: "enterprise_usage_based" },
+    { name: "Other", provider: "codex", organizationType: "ignored" },
+  ] }));
+  const result = await run(process.execPath, ["--input-type=module", "-"], `const INPUT = ${JSON.stringify({ configPath })};\n${TEAMCLAUDE_PLANS_SCRIPT}`, root);
+  assert.equal(result.code, 0, result.stderr);
+  assert.ok(noKeyIn(result, ...tokens));
+  assert.deepEqual(JSON.parse(result.stdout), { rows: [
+    { name: "Main", organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" },
+    { name: "", organizationType: "claude_enterprise", rateLimitTier: "default_claude_zero", seatTier: "enterprise_usage_based" },
+  ] });
 });

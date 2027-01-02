@@ -2,7 +2,7 @@ import { resetAccountIdReader } from "./reset-account-id.ts";
 import type { IncomingHttpHeaders } from "node:http";
 import type { LocalProviderUsage } from "@cairn/contract/config";
 import {
-  MAX_PROVIDER_USAGE_ACCOUNTS, PROVIDER_USAGE_VERSION,
+  classifyCodexPlan, MAX_PROVIDER_USAGE_ACCOUNTS, PROVIDER_USAGE_VERSION,
   type ProviderAccountState, type ProviderUsageAccount, type ProviderUsageUpdate, type ProviderUsageWindow,
 } from "@cairn/contract/fleet";
 import { transportDebugEnabled } from "@cairn/host-service";
@@ -172,6 +172,7 @@ export function codexLbAccountRow(
   const usage = WINDOWED_STATUSES.has(account.status) ? record(account.usage) : undefined;
   return {
     provider: header.provider, observedAt, accountState: accountState(account.status),
+    plan: classifyCodexPlan(account.planType ?? account.plan_type),
     displayLabel: usageDisplayLabel(account.alias, [account.accountId, account.email, ...names], secrets),
     fiveHour: usage === undefined ? unavailableWindow
       : window(usage.primaryRemainingPercent, account.resetAtPrimary, account.windowMinutesPrimary, 300),

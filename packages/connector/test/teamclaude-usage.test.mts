@@ -5,9 +5,11 @@ import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { test, type TestContext } from "node:test";
+import { MODEL_GATEWAY_IMAGES, type AccountPlan } from "@cairn/contract/fleet";
 import { nativeHandleIdentity } from "@cairn/host-service";
+import type { DockerRunner } from "../src/model-gateway/docker-exec.ts";
 import { readPrivateClientKey } from "../src/model-gateway/client-key.ts";
-import { normalizeTeamClaudeUsage, openTeamClaudeUsage } from "../src/uplink/teamclaude-usage.ts";
+import { createTeamClaudePlanCache, normalizeTeamClaudeUsage, openTeamClaudeUsage, readTeamClaudeStoredPlans } from "../src/uplink/teamclaude-usage.ts";
 
 const signal = new AbortController().signal;
 const now = Date.parse("2026-11-22T06:00:00.000Z");
@@ -164,4 +166,77 @@ void test("the Usage page leaves out the switched-off placeholder key and no oth
   const reading = normalizeTeamClaudeUsage({ accounts: [row("apikey", true), row("apikey", false), row("oauth", true)] }, Date.now());
   assert.ok(reading.status === "available");
   assert.equal(reading.accounts.length, 2);
+});
+
+void test("caches stored Claude plans in background, clears on account changes, backs off failures, skips duplicates, and checks pins", async (context) => {
+  let clockNow = now, fallbackCalls = 0;
+  let statusAccounts: unknown[] = [{ ...row, name: "Status Max", organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" }];
+  const { port } = await peer(context, (_request, response) => { response.end(JSON.stringify({ accounts: statusAccounts })); });
+  const max5x = { kind: "priced" as const, id: "claude-max-5x" as const, name: "Max 5x", monthlyDollars: 100 };
+  const team = { kind: "unpriced" as const, name: "Team" as const };
+  const diagnostics: string[] = [];
+  let pending = Promise.withResolvers<ReadonlyMap<string, AccountPlan> | undefined>();
+  const settle = async (value: ReadonlyMap<string, AccountPlan> | undefined, fail?: Error) => {
+    if (fail) pending.reject(fail); else pending.resolve(value);
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+  };
+  const planCache = createTeamClaudePlanCache(() => { fallbackCalls += 1; pending = Promise.withResolvers(); return pending.promise; }, (message) => diagnostics.push(message));
+  const witness = await openTeamClaudeUsage({ port }, signal, () => clockNow, undefined, planCache);
+  assert.ok(witness);
+  assert.equal((await witness.read(signal)).status, "available");
+  assert.equal(fallbackCalls, 0);
+  // Duplicate names over two polls never trigger a background read.
+  statusAccounts = [{ ...row, id: "d1", name: "Dup" }, { ...row, id: "d2", name: "Dup" }];
+  await witness.read(signal);
+  clockNow += 2 * 60_000;
+  await witness.read(signal);
+  assert.equal(fallbackCalls, 0);
+  // Slow plan read: figures arrive immediately while read is still open; next poll shows plan after settle.
+  statusAccounts = [{ ...row, id: "a1", name: "Stored 5x" }];
+  const whileOpen = await witness.read(signal);
+  assert.deepEqual([whileOpen.status, fallbackCalls, whileOpen.status === "available" && whileOpen.accounts[0]?.plan], ["available", 1, { kind: "unknown" }]);
+  await settle(new Map<string, AccountPlan>([["Stored 5x", max5x]]));
+  const loaded = await witness.read(signal);
+  assert.deepEqual([loaded.status, fallbackCalls, loaded.status === "available" && loaded.accounts[0]?.plan], ["available", 1, max5x]);
+  // Reopening within 10 minutes keeps the cache.
+  clockNow += 2 * 60_000;
+  assert.equal((await (await openTeamClaudeUsage({ port }, signal, () => clockNow, undefined, planCache))?.read(signal))?.status, "available");
+  assert.equal(fallbackCalls, 1);
+  // Rename onto stored name clears cache and drops any in-flight read started before the change.
+  clockNow += 11 * 60_000;
+  await witness.read(signal);
+  const staleRead = pending;
+  statusAccounts = [{ ...row, id: "a2", name: "Stored 5x" }];
+  const afterRename = await witness.read(signal);
+  staleRead.resolve(new Map<string, AccountPlan>([["Stored 5x", max5x]]));
+  await new Promise<void>((resolve) => { setImmediate(resolve); });
+  assert.deepEqual([afterRename.status === "available" && afterRename.accounts[0]?.plan, (await witness.read(signal)).status, fallbackCalls], [{ kind: "unknown" }, "available", 3]);
+  await settle(new Map<string, AccountPlan>([["Stored 5x", team]]));
+  // Failed read (undefined or reject) backs off for 10m and emits onDiagnostic once until a success resets it.
+  clockNow += 11 * 60_000;
+  await witness.read(signal);
+  await settle(undefined);
+  clockNow += 2 * 60_000;
+  await witness.read(signal);
+  assert.deepEqual([fallbackCalls, diagnostics.length, diagnostics[0]?.includes("Stored 5x")], [4, 1, false]);
+  clockNow += 11 * 60_000;
+  await witness.read(signal);
+  await settle(undefined, new Error("boom"));
+  assert.equal(diagnostics.length, 1);
+  clockNow += 11 * 60_000;
+  await witness.read(signal);
+  await settle(new Map<string, AccountPlan>([["Stored 5x", max5x]]));
+  clockNow += 11 * 60_000;
+  await witness.read(signal);
+  await settle(undefined);
+  assert.equal(diagnostics.length, 2);
+  const containerId = "a".repeat(64);
+  const dockerFor = (digest: string): DockerRunner => (args) => Promise.resolve({ exitCode: 0, stdout: args[0] === "container" ? `${containerId} true sha256:img`
+    : args[0] === "image" ? JSON.stringify([digest]) : JSON.stringify({ rows: [
+      { name: "Solo", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
+      { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" },
+      { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
+    ] }) });
+  const plans = await readTeamClaudeStoredPlans(dockerFor(MODEL_GATEWAY_IMAGES.claude.repoDigest), signal);
+  assert.deepEqual([plans?.get("Solo"), plans?.has("Same"), await readTeamClaudeStoredPlans(dockerFor(MODEL_GATEWAY_IMAGES.codex.repoDigest), signal)], [max5x, false, undefined]);
 });

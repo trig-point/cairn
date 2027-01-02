@@ -1,3 +1,4 @@
+import { accountPlanText, weightedUsageSentence } from "./account-plan.ts";
 import { RESET_NEWS_SOURCES, resetNewsText } from "./provider-account-usage.ts";
 import { GEMINI_FAMILY_NAMES, type GeminiAccountUsage, type GeminiKeyUsage, type GeminiUsage, type GeminiUsageWindow, type MuseUsage } from "./gemini-usage.ts";
 import type { PlaneUsageWindow, UsageProviderState, UsageSnapshot } from "./provider-account-usage.ts";
@@ -11,8 +12,8 @@ const NOT_SHARING: Record<Exclude<UsageAccount["accountState"], "active" | "unkn
 };
 
 /** What the account has left in percent, or null when it cannot be told. Codex accounts can report a week and no five-hour window. */
-export function accountRoom({ accountState, fiveHour, weekly }: UsageAccount): number | null {
-  if (accountState !== "active" || weekly.status !== "available" || weekly.stale
+export function accountRoom({ accountState, plan, fiveHour, weekly }: UsageAccount): number | null {
+  if (plan?.kind === "billed-per-use" || accountState !== "active" || weekly.status !== "available" || weekly.stale
     || (fiveHour.status === "available" && fiveHour.stale)) return null;
   return 100 - Math.max(fiveHour.status === "available" ? Math.round(fiveHour.percentUsed) : 0, Math.round(weekly.percentUsed));
 }
@@ -56,12 +57,14 @@ function firstAfter(now: number, instants: readonly (number | undefined)[]): num
 function poolSummary(name: string, accounts: readonly UsageAccount[], now: number, format: FormatTime): string {
   const sharing = accounts.filter(({ accountState }) => accountState === "active" || accountState === "unknown");
   if (sharing.length === 0) return `${name}: no account is sharing the work`;
-  const rooms = sharing.map(account => ({ account, room: summaryRoom(account) }));
+  const pooled = sharing.filter(({ plan }) => plan?.kind !== "billed-per-use");
+  if (pooled.length === 0) return `${name}: only billed-per-use accounts are sharing the work`;
+  const rooms = pooled.map(account => ({ account, room: summaryRoom(account) }));
   const free = rooms.filter(({ room }) => room !== null && room > 0).length;
   const unknown = rooms.filter(({ room }) => room === null).length;
-  const parts = [`${name}: ${free} of ${sharing.length} accounts can take requests.`];
+  const parts = [`${name}: ${free} of ${pooled.length} accounts can take requests.`];
   if (unknown > 0) parts.push(`${unknown} not known.`);
-  const readWeeks = sharing.flatMap(({ weekly }) => weekly.status === "available" && !weekly.stale ? [weekly] : []);
+  const readWeeks = pooled.flatMap(({ weekly }) => weekly.status === "available" && !weekly.stale ? [weekly] : []);
   const weeks = readWeeks.map(weekly => Math.round(weekly.percentUsed));
   if (weeks.length > 0) {
     const [least, most] = [Math.min(...weeks), Math.max(...weeks)];
@@ -85,10 +88,11 @@ function windowText(label: string, window: PlaneUsageWindow, missing: string, fo
 }
 
 function accountText(account: UsageAccount, format: FormatTime): string {
-  const { accountState, fiveHour, weekly } = account;
-  if (accountState === "sign-in-required" || accountState === "refused" || accountState === "off") return NOT_SHARING[accountState];
+  const { accountState, plan, fiveHour, weekly } = account;
+  const planLabel = accountPlanText(plan);
+  if (accountState === "sign-in-required" || accountState === "refused" || accountState === "off") return `${planLabel} · ${NOT_SHARING[accountState]}`;
   const windows = `${windowText("5 hours", fiveHour, "not reported", format)} · ${windowText("week", weekly, "not read", format)}`;
-  return accountState === "unknown" ? `state not known · ${windows}` : windows;
+  return accountState === "unknown" ? `${planLabel} · state not known · ${windows}` : `${planLabel} · ${windows}`;
 }
 
 function rows(entries: readonly (readonly [string, string])[]): string[] {
@@ -102,9 +106,10 @@ function providerLines(name: string, state: UsageProviderState, now: number, for
     const last = state.lastObservedAt === null ? "" : `, last read ${format(Date.parse(state.lastObservedAt))}`;
     return [`${name}: ${state.reason === "stale" ? "old reading" : "not read"}${last}`];
   }
+  const weighted = weightedUsageSentence(state.accounts, now, format);
   // The number is the account's place in the list, which the gateway keeps in one order.
-  return [poolSummary(name, state.accounts, now, format), ...rows(state.accounts.map((account, index) =>
-    [account.displayLabel ?? `${name} ${index + 1}`, accountText(account, format)] as const))];
+  return [poolSummary(name, state.accounts, now, format), ...(weighted === undefined ? [] : [`  ${weighted}`]),
+    ...rows(state.accounts.map((account, index) => [account.displayLabel ?? `${name} ${index + 1}`, accountText(account, format)] as const))];
 }
 
 type GeminiRead = Extract<GeminiUsage, { status: "available" }>;
