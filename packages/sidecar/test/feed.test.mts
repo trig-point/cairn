@@ -180,6 +180,92 @@ void test("counts live lanes on their own machine after resolving a same-named p
   assert.deepEqual(counts(), { machines: [{ machine: "node-parent", liveLanes: 1 }, { machine: "node-lane", liveLanes: 2 }], total: 3 });
 });
 
+for (const { title, agents, expected } of [
+  {
+    title: "director, orchestrator, and lane",
+    agents: [
+      rawAgent("director", { name: "boss", role: "director", agent_status: "working" }),
+      rawAgent("lead", { name: "lead", role: "orchestrator", agent_status: "working", parent_name: "boss", parent_node: "node-role" }),
+      rawAgent("worker", { name: "worker", role: "lane", agent_status: "working", parent_name: "lead", parent_node: "node-role" }),
+    ],
+    expected: { total: 1, liveLanes: 1, idleLanes: 0, slotOccupancy: 1 },
+  },
+  {
+    title: "unnamed role under director uses name rule",
+    agents: [
+      rawAgent("director", { name: "boss", role: "director", agent_status: "working" }),
+      rawAgent("crew-orch", { name: "crew-orch", agent_status: "working", parent_name: "boss", parent_node: "node-role" }),
+      rawAgent("worker", { name: "worker", agent_status: "working", parent_name: "crew-orch", parent_node: "node-role" }),
+    ],
+    expected: { total: 1, liveLanes: 1, idleLanes: 0, slotOccupancy: 1 },
+  },
+  {
+    title: "orchestrator under orchestrator",
+    agents: [
+      rawAgent("top", { name: "top", role: "orchestrator", agent_status: "working" }),
+      rawAgent("sub", { name: "sub", role: "orchestrator", agent_status: "working", parent_name: "top", parent_node: "node-role" }),
+      rawAgent("worker", { name: "worker", role: "lane", agent_status: "working", parent_name: "sub", parent_node: "node-role" }),
+    ],
+    expected: { total: 1, liveLanes: 1, idleLanes: 0, slotOccupancy: 1 },
+  },
+  {
+    title: "unparented orchestrator by name",
+    agents: [
+      rawAgent("solo-orch", { name: "solo-orch", agent_status: "working" }),
+    ],
+    expected: { total: 0, liveLanes: 0, idleLanes: 0, slotOccupancy: 0 },
+  },
+  {
+    title: "saved lane role overrides orch name",
+    agents: [
+      rawAgent("director", { name: "boss", role: "director", agent_status: "working" }),
+      rawAgent("worker-orch", { name: "worker-orch", role: "lane", agent_status: "working", parent_name: "boss", parent_node: "node-role" }),
+    ],
+    expected: { total: 1, liveLanes: 1, idleLanes: 0, slotOccupancy: 1 },
+  },
+  {
+    title: "idle orchestrator under director",
+    agents: [
+      rawAgent("director", { name: "boss", role: "director", agent_status: "idle" }),
+      rawAgent("lead", { name: "lead", role: "orchestrator", agent_status: "idle", parent_name: "boss", parent_node: "node-role" }),
+      rawAgent("worker", { name: "worker", role: "lane", agent_status: "idle", parent_name: "lead", parent_node: "node-role" }),
+    ],
+    expected: { total: 0, liveLanes: 0, idleLanes: 1, slotOccupancy: 0 },
+  },
+  {
+    title: "ready sessionless orchestrator under director",
+    agents: [
+      rawAgent("director", { name: "boss", role: "director", agent_status: "idle" }),
+      rawAgent("lead", { name: "lead", role: "orchestrator", agent_status: "idle", agent_session: null, interactive_ready: true, parent_name: "boss", parent_node: "node-role" }),
+      rawAgent("worker", { name: "worker", role: "lane", agent_status: "idle", agent_session: null, interactive_ready: true, parent_name: "lead", parent_node: "node-role" }),
+    ],
+    expected: { total: 0, liveLanes: 0, idleLanes: 1, slotOccupancy: 1 },
+  },
+  {
+    title: "nested lanes under director",
+    agents: [
+      rawAgent("director", { name: "boss", role: "director", agent_status: "working" }),
+      rawAgent("outer", { name: "outer", role: "lane", agent_status: "working", parent_name: "boss", parent_node: "node-role" }),
+      rawAgent("inner", { name: "inner", role: "lane", agent_status: "working", parent_name: "outer", parent_node: "node-role" }),
+    ],
+    expected: { total: 2, liveLanes: 2, idleLanes: 0, slotOccupancy: 2 },
+  },
+]) {
+  void test(`lane counts by role: ${title}`, (context) => {
+    const source = new ScriptedFeedSource("node-role");
+    const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 200 });
+    context.after(() => consumer.close());
+    source.open();
+    source.emit({ event: "agent.list", agents });
+    const counts = countLiveLanes(consumer.laneCountInventory());
+    const occupancy = readFleetOccupancy(consumer.occupancyInventory(), [], performance.now(), Infinity, Infinity).nodes[source.nodeId]!;
+    assert.deepEqual(
+      { total: counts.total, liveLanes: occupancy.liveLanes, idleLanes: occupancy.idleLanes, slotOccupancy: occupancy.slotOccupancy },
+      expected,
+    );
+  });
+}
+
 void test("only the current inventory session can replace a known empty list in source order", (context) => {
   const source = new ScriptedFeedSource("node-ordered");
   const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 200 });

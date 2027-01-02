@@ -6,7 +6,10 @@ import {
   displayedLiveness,
   fleetParentRefFromWire,
   groupFleetAgents,
+  isGroupLeader,
   isReadyWithoutSession,
+  realAgentName,
+  roleForAgentName,
   type AgentStateMessage,
   type FleetParentRef,
 } from "@cairn/contract";
@@ -65,6 +68,10 @@ function parentStub(reference: FleetParentRef): LaneRow {
   };
 }
 
+function isLaneRole(lane: LaneRow): boolean {
+  return !isGroupLeader(lane.role ?? roleForAgentName(realAgentName(lane) ?? ""));
+}
+
 function lanesByMachine(
   rows: readonly LaneRow[],
   include: (lane: LaneRow) => boolean = (lane) => displayedLiveness(lane) === "live",
@@ -73,7 +80,7 @@ function lanesByMachine(
   const reading = new Map<string, Set<LaneRow>>();
   for (const { lanes } of groups) {
     for (const lane of lanes) {
-      if (lane.isParentStub !== true && include(lane)) {
+      if (lane.isParentStub !== true && isLaneRole(lane) && include(lane)) {
         const known = reading.get(lane.machine) ?? new Set<LaneRow>();
         known.add(lane);
         reading.set(lane.machine, known);
