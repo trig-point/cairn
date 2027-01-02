@@ -101,7 +101,7 @@ function PublishApprovalSettings({ control, waiting }: {
     <section className="grid gap-3 border border-border-strong p-5 sm:p-7">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="m-0 text-step-1 font-semibold">Agent documents</h2>
-        <ScopeBadge scope="Host" />
+        <ScopeBadge scope="Fleet-wide" />
       </div>
       <label className="flex min-h-12 pointer-coarse:min-h-[max(44px,3rem)] items-center gap-3 text-ink has-[:disabled]:text-ink-2">
         <input
@@ -419,7 +419,7 @@ export function SettingsPageContent({
         </CategorySlot>
         <CategorySlot active={activeCategory} id="safety-access">
           <PublishApprovalSettings control={publishApproval} waiting={waitingDocuments} />
-          <ScopedBlock scope="Host">{startStops ?? <UnavailableStartStopsSection />}</ScopedBlock>
+          <ScopedBlock scope="Fleet-wide">{startStops ?? <UnavailableStartStopsSection />}</ScopedBlock>
           <ScopedBlock scope="Host"><LocalSignInsSection /></ScopedBlock>
           <ScopedBlock scope="Fleet-wide">{stuckStarts}</ScopedBlock>
         </CategorySlot>

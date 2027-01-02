@@ -4,11 +4,7 @@ import { chromium, type Browser, type Page } from "playwright";
 import { LIFTED_STOPS_API_PATH } from "@cairn/contract/lifted-stops";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { GITHUB_ACCESS_SECTION_ID, GITHUB_APPS_PATH, LINEAR_ACCESS_SECTION_ID, SIDECAR_HEALTHZ_PATH, STUCK_STARTS_SECTION_ID } from "@cairn/contract";
-
-import {
-  categoryForHash, resolveInitialSettingsCategory, searchHasGitHubAppCode,
-  SETTINGS_ANCHOR_TO_CATEGORY, SETTINGS_CATEGORIES,
-} from "../src/app/pages/settingsCategories.ts";
+import { categoryForHash, resolveInitialSettingsCategory, searchHasGitHubAppCode, SETTINGS_ANCHOR_TO_CATEGORY, SETTINGS_CATEGORIES } from "../src/app/pages/settingsCategories.ts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
@@ -51,12 +47,9 @@ async function openSettingsStory(viewport: { width: number; height: number }, en
 }
 
 void test("settings anchor lookup table covers all six anchors and resolves OAuth return", () => {
-  assert.deepEqual(SETTINGS_ANCHOR_TO_CATEGORY, {
-    [GITHUB_ACCESS_SECTION_ID]: "github-linear", [LINEAR_ACCESS_SECTION_ID]: "github-linear",
-    "github-apps": "github-linear", "external-apps": "external-apps", models: "models", [STUCK_STARTS_SECTION_ID]: "safety-access",
-  });
+  assert.deepEqual(SETTINGS_ANCHOR_TO_CATEGORY, { [GITHUB_ACCESS_SECTION_ID]: "github-linear", [LINEAR_ACCESS_SECTION_ID]: "github-linear", "github-apps": "github-linear", "external-apps": "external-apps", models: "models", [STUCK_STARTS_SECTION_ID]: "safety-access" });
   assert.deepEqual(Object.keys(SETTINGS_ANCHOR_TO_CATEGORY).sort(), ["external-apps", "github-access", "github-apps", "linear-access", "models", "stuck-starts"]);
-  assert.deepEqual([categoryForHash("#github-access"), categoryForHash("linear-access"), categoryForHash("#unknown-anchor")], ["github-linear", "github-linear", undefined]);
+  assert.deepEqual([categoryForHash("#github-access"), categoryForHash("linear-access"), categoryForHash("#safety-access"), categoryForHash("#providers"), categoryForHash("#machines-fleet"), categoryForHash("#unknown-anchor")], ["github-linear", "github-linear", "safety-access", "providers", "machines-fleet", undefined]);
   assert.deepEqual([searchHasGitHubAppCode("?code=abc&state=xyz"), searchHasGitHubAppCode("?code=abc"), searchHasGitHubAppCode("")], [true, true, false]);
   assert.deepEqual([resolveInitialSettingsCategory("", true), resolveInitialSettingsCategory("#models", true), resolveInitialSettingsCategory("", false)], ["github-linear", "models", "appearance"]);
   assert.deepEqual(SETTINGS_CATEGORIES.map((entry) => entry.label), EXPECTED_CATEGORY_LABELS);
@@ -73,7 +66,7 @@ void test("Settings flat left rail switches categories, shows accurate scope bad
     assert.equal(await rail.locator("h2, h3, hr").count(), 0);
     for (const [label, scopes] of [
       ["Appearance", ["This browser"]], ["Display & Chat", ["This browser"]], ["Models", ["Fleet-wide"]], ["Providers", ["Fleet-wide"]],
-      ["GitHub & Linear", ["Host"]], ["External Apps", ["Host"]], ["Machines & Fleet", ["Fleet-wide"]], ["Safety & Access", ["Host", "Host", "Fleet-wide"]],
+      ["GitHub & Linear", ["Host"]], ["External Apps", ["Host"]], ["Machines & Fleet", ["Fleet-wide"]], ["Safety & Access", ["Fleet-wide", "Fleet-wide", "Fleet-wide"]],
     ] as const) {
       await rail.getByRole("button", { name: label, exact: true }).click();
       assert.deepEqual(await visibleBadges.allTextContents(), [...scopes], label);
@@ -82,7 +75,6 @@ void test("Settings flat left rail switches categories, shows accurate scope bad
     assert.equal(await page.getByText("Corpus approval unavailable", { exact: true }).isVisible(), true);
     await page.getByRole("heading", { name: "Starts that have to wait", exact: true }).waitFor();
     await page.getByText("Stops can't be read", { exact: true }).waitFor();
-
     await rail.getByRole("button", { name: "Machines & Fleet", exact: true }).click();
     await page.getByRole("heading", { name: "Fleet settings", exact: true }).waitFor();
     assert.equal(await page.getByRole("heading", { name: "Models", exact: true }).isVisible(), true);
@@ -90,14 +82,11 @@ void test("Settings flat left rail switches categories, shows accurate scope bad
     assert.deepEqual(await visibleBadges.allTextContents(), ["Machine: orbit"]);
     await page.getByRole("tab", { name: "Fleet defaults", exact: true }).click();
     assert.deepEqual(await visibleBadges.allTextContents(), ["Fleet-wide"]);
-
     const version = rail.locator("[data-version-stamp]");
     await version.waitFor();
     assert.equal(await version.textContent(), `${PRODUCT_NAME} v0.26.0 (5c040ab4)`);
     const [railBox, versionBox, lastButtonBox] = await Promise.all([rail.boundingBox(), version.boundingBox(), railButtons.last().boundingBox()]);
-    assert.ok(railBox !== null && versionBox !== null && lastButtonBox !== null);
-    assert.ok(versionBox.y > lastButtonBox.y + lastButtonBox.height + 100);
-    assert.ok(Math.abs((railBox.y + railBox.height) - (versionBox.y + versionBox.height)) <= 24);
+    assert.ok(railBox !== null && versionBox !== null && lastButtonBox !== null && versionBox.y > lastButtonBox.y + lastButtonBox.height + 100 && Math.abs((railBox.y + railBox.height) - (versionBox.y + versionBox.height)) <= 24);
   } finally { await close(); }
 });
 
@@ -124,7 +113,8 @@ void test("Settings deep links and OAuth return activate the matching category w
     ["/settings#github-access", "github-linear", "#github-access"], ["/settings#linear-access", "github-linear", "#linear-access"],
     ["/settings#github-apps", "github-linear", "#github-apps"], ["/settings#external-apps", "external-apps", "#external-apps"],
     ["/settings#models", "models", "#models"], ["/settings#stuck-starts", "safety-access", "#stuck-starts"],
-    ["/settings?code=abc&state=xyz", "github-linear", "#github-apps"],
+    ["/settings#safety-access", "safety-access", "#stuck-starts"], ["/settings#providers", "providers", "#providers-heading"],
+    ["/settings#machines-fleet", "machines-fleet", "#fleet-settings-heading"], ["/settings?code=abc&state=xyz", "github-linear", "#github-apps"],
   ] as const;
   const { page, close } = await openSettingsStory({ width: 1440, height: 900 }, "/settings");
   try {
