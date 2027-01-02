@@ -14,6 +14,8 @@ import { createLaneModelSettings } from "./lane-model-settings.ts";
 import { laneModelSettingsDisposition } from "./lane-model-settings-socket.ts";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
+import { EventLoopWatcher } from "./event-loop-watch.ts";
+import { emitEventLoopLag } from "./telemetry.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
@@ -285,6 +287,7 @@ import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
 import { harnessSuccessors, type HarnessSuccessor } from "./harness-successors.ts";
+import { previousConversationDisposition } from "./previous-conversation.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import {
@@ -1360,7 +1363,25 @@ async function composeStartedSidecar(
     revocationStore = injectedStore;
     closeRevocationStore = (): Promise<void> => Promise.resolve();
   }
-  startup.close = () => closeRevocationStore();
+  const telemetryStopping = new AbortController();
+  const eventLoopWatcher = new EventLoopWatcher({
+    onRecord: (record) => {
+      console.error(`cairn-sidecar: ${JSON.stringify(record)}`);
+      void emitEventLoopLag(record, telemetryStopping.signal).catch((error: unknown) => {
+        if (!telemetryStopping.signal.aborted) diagnostics(error);
+      });
+    },
+    onRecordError: (error) => diagnostics(error),
+  });
+  eventLoopWatcher.start();
+  const stopEventLoopWatcher = (): void => {
+    eventLoopWatcher.stop();
+    telemetryStopping.abort();
+  };
+  startup.close = async () => {
+    stopEventLoopWatcher();
+    await closeRevocationStore();
+  };
   await afterOpen(() => deleteOldTextLock(leftOverLockPath, diagnostics));
   // Read before the uplink listens. A document this sidecar cannot read must never become a
   // listening socket, because the reload would then be deciding admission from a revoked set it
@@ -2604,7 +2625,7 @@ async function composeStartedSidecar(
   const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, verificationPackets,
     pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, recipients: crewNotice, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    board: boardReaders,
+    board: boardReaders, checkWakeAgents: () => boardAgents.current?.reader({ readOnly: true }),
     directorSweep: {
       director: () => readDesignatedDirector()?.ref ?? null,
       crews: () => asks.readDirectedCrews(),
@@ -2691,6 +2712,14 @@ async function composeStartedSidecar(
     dispositions: {
       ...controller.createDispositionTable(inbox, inbox.agentInbox),
       "fleet-agents-request": fleetAgentsDisposition({ ...messageFleet, identities: senderIdentity, inbox: inbox.hostInbox, diagnostics }),
+      "agent.previous-conversation.request": previousConversationDisposition({
+        feed: consumer, identities: senderIdentity, directPredecessor: successors.directPredecessor, reader: transcripts.reader, diagnostics,
+        isHiddenNow: (nodeId, sessionId, agentId) => {
+          const rows = terminalRecord.rows(nodeId);
+          return rows === undefined ? undefined : (agentId.length > 0 && rows.some(row => row.terminalId === agentId))
+            || consumer.getRoster().some(entry => entry.nodeId === nodeId && (entry.message.sessionId === sessionId || (agentId.length > 0 && entry.message.agentId === agentId)) && paneProtection.hidesPane(nodeId, entry.message.paneId, entry.message.agentId));
+        },
+      }),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),
@@ -3107,11 +3136,11 @@ async function composeStartedSidecar(
     predecessors: successors.predecessors,
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
-      recipients: () => orchestratorWakeRecipients(messageRouting, senderIdentity),
+      recipients: (roster) => orchestratorWakeRecipients(messageRouting, senderIdentity, roster),
       onChange: listener => inbox.onHostInboxChange(listener),
       requireIdleComposerFor: nodeId => uplink?.requireIdleComposerFor(nodeId) === true,
     } }),
-    director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
+    director: (roster) => directorNoticeTarget(consumer, readDesignatedDirector(), roster),
     authority: machineAuthority, leases, input: inputHandler,
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
@@ -3245,6 +3274,7 @@ async function composeStartedSidecar(
           sessionTickets.close();
           pinnedSizes.close();
           await sentImages?.close();
+          stopEventLoopWatcher();
           // Last, so the lock outlives every other shutdown step: a second sidecar starting the
           // instant this one released would otherwise meet a half-closed uplink.
           await closeRevocationStore();

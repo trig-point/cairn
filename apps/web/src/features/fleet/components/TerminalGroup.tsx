@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 
 import { terminalName, useTerminalClient, useTerminalDisplayView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
 import type { MachineFeed } from "../types.js";
+import { useConnectionMessage } from "./useConnectionMessage.ts";
 
 const buttonClass = "button-quiet pointer-coarse:min-h-[44px] shrink-0 disabled:opacity-50";
 
@@ -16,11 +17,12 @@ function TerminalLink({ id, children }: Readonly<{ id: string; children: React.R
     : <Link className={className} to="/terminals/$terminalId" params={{ terminalId: id }}>{children}</Link>;
 }
 
-function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
+function TerminalRow({ terminal, machineName, confirming, problem, connectionProblem, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
   terminal: Terminal;
   machineName: string;
   confirming: boolean;
   problem: string | undefined;
+  connectionProblem: string | undefined;
   takeFocus?: boolean;
   onAsk: () => void;
   onClose: () => void;
@@ -49,19 +51,20 @@ function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, on
         </div>
       )}
       {problem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{problem}</p>}
+      {connectionProblem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{connectionProblem}</p>}
       {problem === UPDATE_RUNNING_CLOSE ? <button type="button" className={`${buttonClass} justify-self-start`} onClick={onStop}>Stop update</button> : null}
     </li>
   );
 }
 
 /** The operator's plain terminals. They are not agents, so they have no agent row, state or agent page. */
-export function TerminalGroup({ feeds }: Readonly<{ feeds: readonly MachineFeed[] }>): React.JSX.Element | null {
+export function TerminalGroup({ feeds, held: forcedHeld = false }: Readonly<{ feeds: readonly MachineFeed[]; held?: boolean }>): React.JSX.Element | null {
   const client = useTerminalClient();
   const { value: view, held } = useTerminalDisplayView();
   if (client === undefined || view === undefined || (view.terminals.length === 0 && view.problem === undefined)) {
     return null;
   }
-  return <TerminalList client={client} view={view} feeds={feeds} held={held} />;
+  return <TerminalList client={client} view={view} feeds={feeds} held={held || forcedHeld} />;
 }
 
 /** Holds what was asked of the rows, so it goes when they do. */
@@ -74,6 +77,7 @@ function TerminalList({ client, view, feeds, held }: Readonly<{
   const section = useRef<HTMLElement>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [problems, setProblems] = useState<Readonly<Record<string, string>>>({});
+  const { notice, allow } = useConnectionMessage<string>(held, client.canSend);
   const [cancelled, setCancelled] = useState<string | null>(null);
   const close = async (id: string, stopUpdate?: true): Promise<void> => {
     setConfirming(null);
@@ -89,8 +93,9 @@ function TerminalList({ client, view, feeds, held }: Readonly<{
     home.focus({ preventScroll: true });
   };
   const tryClose = (id: string, stopUpdate?: true): void => {
-    if (held) return;
-    leaveGroup(); void close(id, stopUpdate);
+    if (!allow(id)) return;
+    leaveGroup();
+    void close(id, stopUpdate);
   };
   return (
     <section ref={section} className="grid gap-2 py-2" aria-label="Terminals">
@@ -100,8 +105,13 @@ function TerminalList({ client, view, feeds, held }: Readonly<{
           <TerminalRow key={terminal.id} terminal={terminal}
             machineName={feeds.find((feed) => feed.machine === terminal.nodeId)?.machineName ?? terminal.nodeId}
             confirming={confirming === terminal.id} problem={problems[terminal.id]}
+            connectionProblem={notice !== null && notice.key === terminal.id ? notice.text : undefined}
             takeFocus={cancelled === terminal.id}
-            onAsk={() => { if (held) return; setCancelled(null); setConfirming(terminal.id); }}
+            onAsk={() => {
+              if (!allow(terminal.id)) return;
+              setCancelled(null);
+              setConfirming(terminal.id);
+            }}
             onClose={() => tryClose(terminal.id)}
             onStop={() => tryClose(terminal.id, true)}
             onCancel={() => { setCancelled(terminal.id); setConfirming(null); }} />

@@ -223,6 +223,18 @@ declare global {
     terminalWire: PageWire;
     terminalGrace: { drop: () => Promise<void>; reconnect: (rows: unknown[]) => Promise<void>; closes: () => number; refuseClose: () => Promise<void>;
       show: (visible: boolean) => Promise<void>; update: (rows: unknown[]) => Promise<void>; host: (id: string) => Promise<void>; signOut: () => Promise<void>; connect: () => Promise<void> };
+    terminalFeedback: {
+      drop: () => Promise<void>;
+      reconnect: () => Promise<void>;
+      connectPending: () => Promise<void>;
+      connectPendingWithoutHeld: () => Promise<void>;
+      fresh: () => Promise<void>;
+      connecting: () => Promise<void>;
+      pulse: () => Promise<void>;
+      bounce: () => Promise<void>;
+      closes: () => number;
+      refuseClose: () => Promise<void>;
+    };
   }
 }
 
@@ -888,6 +900,151 @@ void test("the agent status popover separates the word and age from its reason",
   } finally {
     await page.close();
   }
+});
+
+void test("terminal actions explain a lost connection without hiding update errors", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const page = await browser.newPage();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`);
+  await page.evaluate(async ({ origin, row, updateClose, protocolMin, protocolMax }) => {
+    const load = async <Module,>(path: string) => await import(`${origin}${path}`) as Module;
+    const { act, createElement, createRoot } = await load<{
+      act: (callback: () => void) => Promise<void>;
+      createElement: (type: unknown, props?: unknown, ...children: unknown[]) => ReactNode;
+      createRoot: (container: HTMLElement) => { render: (children: ReactNode) => void };
+    }>("/sign-out-shell-browser-harness.js");
+    const { LiveFleetSource } = await load<typeof import("../src/shared/fleet/liveSource.ts")>("/src/shared/fleet/liveSource.ts");
+    const { FleetSourceProvider } = await load<typeof import("../src/shared/fleet/source.ts")>("/src/shared/fleet/source.ts");
+    const { TerminalProvider } = await load<typeof import("../src/shared/fleet/terminals.ts")>("/src/shared/fleet/terminals.ts");
+    const { TerminalGroup } = await load<typeof import("../src/features/fleet/components/TerminalGroup.tsx")>("/src/features/fleet/components/TerminalGroup.tsx");
+    const { createLiveFleetSocketBridge } = await load<typeof import("../src/features/transport/useLiveFleetSource.ts")>("/src/features/transport/useLiveFleetSource.ts");
+    await load("/src/styles.css");
+    const feeds = [{ machine: "mac", feed: "live" as const, since: null }];
+    const source = new LiveFleetSource({ initialSnapshot: {
+      agents: [], feeds, departures: [], transport: { state: "live", since: null, reason: null },
+    } });
+    const sent: ClientMessage[] = [];
+    const send = (text: string) => sent.push(JSON.parse(text) as ClientMessage) > 0;
+    const bridge = createLiveFleetSocketBridge(source, { sendRef: { current: send }, closeForReconnectRef: { current: () => undefined } });
+    const receive = (message: object) => bridge.callbacks.onMessage({ data: JSON.stringify(message) } as MessageEvent);
+    const connect = () => {
+      bridge.callbacks.onOpen({} as Event, () => true, () => undefined);
+      const hello = sent.findLast((message) => message.type === "hello");
+      if (hello?.type !== "hello") throw new Error("Missing hello");
+      receive({ type: "hello.ack", requestId: hello.requestId, protocolVersion: protocolMax,
+        protocolVersions: { min: protocolMin, max: protocolMax }, capabilities: [], ownerId: "owner", nodeId: "host-a" });
+    };
+    let held = false;
+    let retain = false;
+    const heldView = { terminals: [row] };
+    const client = { ...bridge.terminals, view: () => bridge.terminals.view() ?? (retain ? heldView : undefined) };
+    const root = createRoot(document.getElementById("root")!);
+    const render = () => root.render(createElement(FleetSourceProvider, { source },
+      createElement(TerminalProvider, { value: client }, createElement(TerminalGroup, { feeds, held }))));
+    const reply = () => {
+      const request = sent.findLast((message) => message.type === "terminal.list.subscribe");
+      if (request?.type !== "terminal.list.subscribe") throw new Error("Missing terminal list request");
+      receive({ type: "terminal.list", requestId: request.requestId, terminals: [row] });
+      held = false;
+      retain = false;
+      render();
+    };
+    connect();
+    await act(() => render());
+    await act(() => reply());
+    window.terminalFeedback = {
+      drop: () => act(() => { held = true; retain = true; bridge.callbacks.onClose({} as CloseEvent); render(); }),
+      reconnect: () => act(() => { connect(); reply(); }),
+      connectPending: () => act(() => { connect(); render(); }),
+      connectPendingWithoutHeld: () => act(() => { held = false; connect(); render(); }),
+      fresh: () => act(() => reply()),
+      connecting: () => act(() => source.setTransportState("connecting")),
+      pulse: () => act(() => receive({ type: "agent.feed.status", nodeId: "mac", status: "feed-available" })),
+      bounce: () => act(() => { connect(); bridge.callbacks.onClose({} as CloseEvent); render(); }),
+      closes: () => sent.filter((message) => message.type === "terminal.close").length,
+      refuseClose: () => act(() => {
+        const close = sent.findLast((message) => message.type === "terminal.close");
+        if (close?.type !== "terminal.close") throw new Error("Missing terminal close request");
+        receive({ type: "error", requestId: close.requestId, code: "validation-failed", message: updateClose });
+      }),
+    };
+  }, { origin: sharedWebTestServerUrl(), row: ROW, updateClose: UPDATE_RUNNING_CLOSE, protocolMin: PROTOCOL_VERSION_MIN, protocolMax: PROTOCOL_VERSION_MAX });
+  try {
+    const group = page.getByRole("region", { name: "Terminals" });
+    const close = group.getByRole("button", { name: "Close build" });
+    await close.waitFor();
+    const closeElement = await close.elementHandle();
+    assert.ok(closeElement !== null);
+    const opacity = await close.evaluate((element) => getComputedStyle(element).opacity);
+    const link = group.getByRole("link", { name: /build/u });
+    const address = await link.getAttribute("href");
+    await page.evaluate(() => window.terminalFeedback.drop());
+    assert.equal(await closeElement.evaluate((element) => element.isConnected), true);
+    assert.equal(await close.evaluate((element) => getComputedStyle(element).opacity), opacity);
+    assert.equal(await close.isDisabled(), false);
+    assert.equal(await link.getAttribute("href"), address);
+    await close.click();
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    await page.evaluate(() => window.terminalFeedback.connecting());
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    await page.evaluate(() => window.terminalFeedback.bounce());
+    assert.equal(await group.getByText("Not connected").count(), 0);
+    await page.evaluate(() => window.terminalFeedback.connectPendingWithoutHeld());
+    await close.click();
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
+    await page.evaluate(() => window.terminalFeedback.pulse());
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    await page.evaluate(() => window.terminalFeedback.fresh());
+    assert.equal(await group.getByText("Not connected").count(), 0);
+    await close.click();
+    const confirm = group.getByRole("group", { name: "Close build" }).getByRole("button", { name: "Close", exact: true });
+    const confirmElement = await confirm.elementHandle();
+    assert.ok(confirmElement !== null);
+    const confirmOpacity = await confirm.evaluate((element) => getComputedStyle(element).opacity);
+    await page.evaluate(() => window.terminalFeedback.drop());
+    assert.equal(await confirmElement.evaluate((element) => element.isConnected), true);
+    assert.equal(await confirm.evaluate((element) => getComputedStyle(element).opacity), confirmOpacity);
+    assert.equal(await confirm.isDisabled(), false);
+    await confirm.click();
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    await page.evaluate(() => window.terminalFeedback.connectPending());
+    assert.equal(await group.getByText("Not connected").count(), 0);
+    await confirm.click();
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
+    await page.evaluate(() => window.terminalFeedback.fresh());
+    assert.equal(await group.getByText("Not connected").count(), 0);
+    await confirm.click();
+    await page.evaluate(() => window.terminalFeedback.refuseClose());
+    const stop = group.getByRole("button", { name: "Stop update" });
+    await stop.waitFor();
+    const stopElement = await stop.elementHandle();
+    assert.ok(stopElement !== null);
+    const stopOpacity = await stop.evaluate((element) => getComputedStyle(element).opacity);
+    await page.evaluate(() => window.terminalFeedback.drop());
+    assert.equal(await stopElement.evaluate((element) => element.isConnected), true);
+    assert.equal(await stop.evaluate((element) => getComputedStyle(element).opacity), stopOpacity);
+    assert.equal(await stop.isDisabled(), false);
+    await stop.click();
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 1);
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    assert.equal(await group.getByText(UPDATE_RUNNING_CLOSE).count(), 1);
+    assert.equal(await stop.count(), 1);
+    await page.evaluate(() => window.terminalFeedback.bounce());
+    assert.equal(await group.getByText("Not connected").count(), 0);
+    assert.equal(await stop.count(), 1);
+    await page.evaluate(() => window.terminalFeedback.connectPending());
+    await stop.click();
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    assert.equal(await group.getByText(UPDATE_RUNNING_CLOSE).count(), 1);
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 1);
+    await page.evaluate(() => window.terminalFeedback.fresh());
+    assert.equal(await group.getByText("Not connected").count(), 0);
+    assert.equal(await stop.count(), 1);
+  } finally { await page.close(); }
 });
 
 void test("terminal links and buttons stay in place during a short browser drop", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {

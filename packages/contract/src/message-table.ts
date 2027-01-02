@@ -24,7 +24,7 @@ import { SUPPORTED_AGENT_KINDS, type SupportedAgentKind } from "./agent-kinds.ts
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
-import { MAY_START_MAX_BLOCKERS } from "./tracked-work-may-start.ts";
+import { MAY_START_MAX_BLOCKERS, MAY_START_MAX_LABELS } from "./tracked-work-may-start.ts";
 import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_PATTERN } from "./fleet/launch-route.ts";
 import { AGENT_MODEL_RESTART_OUTCOMES, AGENT_RESTART_OUTCOMES } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
@@ -506,7 +506,7 @@ const machineUpdateRunFields = {
   ...askRunFields, nodeId: requiredIdentifier, wantedBuild: nonEmptyStringField,
   // What the machine said about itself after the click.
   reportedBuild: { ...nonEmptyStringField, optional: true },
-  // The host's check of the machine once it is on the wanted build.
+  // Service readiness after the click. Older saved runs may still carry a failed fault, code, and reason.
   check: { kind: "object", optional: true, fields: {
     state: { kind: "enum", values: ["checking", "passed", "failed"] },
     fault: { kind: "enum", values: ["build", "outside", "uncertain"], optional: true },
@@ -1887,6 +1887,20 @@ export const wireMessageTable = {
       },
     },
   },
+  "agent.previous-conversation.request": {
+    direction: "client-to-server", unknownKeys: "strict",
+    fields: { type: { kind: "literal", value: "agent.previous-conversation.request" }, requestId: requestIdField, paneId: requiredIdentifier, cursor: { ...nonEmptyStringField, optional: true } },
+  },
+  "agent.previous-conversation.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.previous-conversation.result" }, requestId: requestIdField,
+      result: { kind: "union", discriminator: "kind", variants: {
+        page: { items: { kind: "array", items: transcriptItemField }, cursor: nonEmptyStringField, reachedEnd: { kind: "boolean" } },
+        error: { code: { kind: "enum", values: ["unauthenticated", "caller-not-live", "identity-unproven", "no-predecessor", "record-unreadable", "operator-only", "visibility-unreadable", "machine-not-connected", "not-found", "reader-unavailable"] }, detail: nonEmptyStringField },
+      } },
+    },
+  },
   "workflow-change.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2186,11 +2200,6 @@ export const wireMessageTable = {
       endedRunId: { ...askIdField, optional: true },
     },
   },
-  // The check alone again: no installer runs.
-  "machine.update.check": {
-    direction: "client-to-server",
-    fields: { type: { kind: "literal", value: "machine.update.check" }, requestId: requestIdField, nodeId: nodeIdField, runId: askIdField },
-  },
   "machine.update.output": {
     direction: "client-to-server",
     fields: { type: { kind: "literal", value: "machine.update.output" }, requestId: requestIdField, nodeId: nodeIdField },
@@ -2387,6 +2396,33 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "tracked-work.may-start.result" },
       requestId: usageRequestIdField,
+      ticketFacts: {
+        kind: "object",
+        optional: true,
+        fields: {
+          key: nonEmptyStringField,
+          project: { ...nonEmptyStringField, nullable: true },
+          stateType: { kind: "enum", values: ["triage", "backlog", "unstarted", "started", "completed", "canceled"] },
+          labels: {
+            kind: "array",
+            maxItems: MAY_START_MAX_LABELS,
+            items: { kind: "object", fields: { name: nonEmptyStringField, group: { ...nonEmptyStringField, nullable: true } } },
+          },
+          labelsIncomplete: { kind: "boolean" },
+          blockers: {
+            kind: "array",
+            maxItems: MAY_START_MAX_BLOCKERS,
+            items: {
+              kind: "object",
+              fields: {
+                key: nonEmptyStringField,
+                stateType: { kind: "enum", values: ["triage", "backlog", "unstarted", "started", "completed", "canceled"] },
+              },
+            },
+          },
+          blockersIncomplete: { kind: "boolean" },
+        },
+      },
       answer: {
         kind: "union",
         discriminator: "kind",

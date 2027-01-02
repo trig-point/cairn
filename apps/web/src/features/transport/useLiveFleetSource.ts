@@ -875,7 +875,7 @@ export function createLiveFleetSocketBridge(
       if (corpusMessageReceived || inboxStore.receive(message)) {
         return;
       }
-      if (message.type === "transcript.page") sendStore.receivePage(message);
+      if (message.type === "transcript.page" && chatTranscriptStore.acceptsPage(message)) sendStore.receivePage(message);
       if (receiveRequestReply(message)) {
         return;
       }

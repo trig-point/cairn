@@ -7,6 +7,7 @@ import { parseEnv } from "node:util";
 import type { TransportDropMessage } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { transportDebugEnabled } from "@cairn/host-service";
+import type { EventLoopLagRecord } from "./event-loop-watch.ts";
 
 // Native DNS lookups cannot be cancelled, so delivery runs in a child we can terminate.
 const transportSource = String.raw`
@@ -71,12 +72,15 @@ function parseSettings(endpoint: string, configuredHeaders: string): { url: URL;
   return { url, headers: { ...Object.fromEntries(headers), "content-type": "application/json" } };
 }
 
-/**
- * Resolves once the collector took the event or none is configured, or with the status of a rejection for good.
- * Rejects when a retry could still deliver it.
- */
-export async function emitBrowserTransportDrop(id: string, report: Omit<TransportDropMessage, "type" | "requestId">,
-  cancelled: AbortSignal): Promise<number | undefined> {
+type TelemetryFieldValue = string | number | undefined;
+
+async function emitTelemetryRecord(
+  scope: string,
+  eventName: string,
+  startedAtMs: number,
+  fields: Readonly<Record<string, TelemetryFieldValue>>,
+  cancelled: AbortSignal,
+): Promise<number | undefined> {
   const environment = process.env;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
@@ -94,21 +98,15 @@ export async function emitBrowserTransportDrop(id: string, report: Omit<Transpor
       if (stopped || !OTEL_EXPORTER_OTLP_ENDPOINT?.trim() || !OTEL_EXPORTER_OTLP_HEADERS?.trim()) return;
       if (transportDebugEnabled(environment)) throw new Error("Telemetry export is off while transport debugging would print its headers");
       const { url, headers } = parseSettings(OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_HEADERS);
-      const fields = {
-        "event.name": "cairn.transport_drop", "event.id": id,
-        source: report.source, cause: report.cause, hop: report.hop, started_at_ms: report.startedAtMs,
-        duration_ms: report.durationMs, close_code: report.closeCode, close_reason: report.closeReason,
-        http_status: report.httpStatus,
-      };
       const stringAttribute = (key: string, stringValue: string) => ({ key, value: { stringValue } });
-      const attributes = Object.entries(fields).flatMap(([key, value]) => value === undefined ? []
+      const attributes = Object.entries({ "event.name": eventName, ...fields }).flatMap(([key, value]) => value === undefined ? []
         : [typeof value === "string" ? stringAttribute(key, value) : { key, value: { intValue: String(value) } }]);
       const payload = JSON.stringify({ resourceLogs: [{ resource: { attributes: [
         stringAttribute("service.name", "cairn-telemetry"),
         stringAttribute("machine", hostname().split(".")[0]!),
-      ] }, scopeLogs: [{ scope: { name: "transport" }, logRecords: [{
-        timeUnixNano: String(BigInt(report.startedAtMs) * 1_000_000n), severityNumber: 9,
-        body: { stringValue: "cairn.transport_drop" }, attributes,
+      ] }, scopeLogs: [{ scope: { name: scope }, logRecords: [{
+        timeUnixNano: String(BigInt(startedAtMs) * 1_000_000n), severityNumber: 9,
+        body: { stringValue: eventName }, attributes,
       }] }] }] });
       const status = await new Promise<number>((resolve) => {
         const child = spawn(process.execPath, ["--input-type=module", "--eval", transportSource], {
@@ -138,4 +136,30 @@ export async function emitBrowserTransportDrop(id: string, report: Omit<Transpor
     clearTimeout(deadline);
     stopChild?.();
   }
+}
+
+/**
+ * Resolves once the collector took the event or none is configured, or with the status of a rejection for good.
+ * Rejects when a retry could still deliver it.
+ */
+export function emitBrowserTransportDrop(id: string, report: Omit<TransportDropMessage, "type" | "requestId">,
+  cancelled: AbortSignal): Promise<number | undefined> {
+  return emitTelemetryRecord("transport", "cairn.transport_drop", report.startedAtMs, {
+    "event.id": id,
+    source: report.source, cause: report.cause, hop: report.hop, started_at_ms: report.startedAtMs,
+    duration_ms: report.durationMs, close_code: report.closeCode, close_reason: report.closeReason,
+    http_status: report.httpStatus,
+  }, cancelled);
+}
+
+/** Exports one host event-loop standstill record through the existing OTLP log pipeline. */
+export function emitEventLoopLag(report: EventLoopLagRecord, cancelled: AbortSignal): Promise<number | undefined> {
+  return emitTelemetryRecord("sidecar", "cairn.event_loop_lag", report.startedAtMs, {
+    started_at_ms: report.startedAtMs,
+    duration_ms: report.durationMs,
+    cpu_ms: report.cpuMs,
+    cause: report.cause,
+    section: report.section,
+    suppressed_count: report.suppressedCount,
+  }, cancelled);
 }

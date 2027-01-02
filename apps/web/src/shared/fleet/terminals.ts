@@ -11,6 +11,7 @@ export type TerminalView = Readonly<{ terminals: readonly Terminal[]; problem?: 
 
 /** Both requests answer null when done, and otherwise the words to show. */
 export interface TerminalClient {
+  canSend: () => boolean;
   subscribe: (listener: () => void) => () => void;
   display?: DisplayHold<NonNullable<TerminalView>>;
   view: () => TerminalView;

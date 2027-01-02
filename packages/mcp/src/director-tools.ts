@@ -48,6 +48,7 @@ import {
 	agentCommandToolInputSchema,
 	agentRestartsRequestSchema,
 	agentInboxRequestSchema,
+	agentPreviousConversationRequestSchema,
 	type AgentInboxRequestMessage,
 	agentSendToolInputSchema,
 	askMayStart,
@@ -1206,6 +1207,18 @@ async function pullRequestAgent(options: SessionToolOptions, input: PullRequestA
 
 const [inboxRead, inboxAck] = agentInboxRequestSchema.shape.operation.options;
 
+function readPreviousConversation(options: SessionToolOptions, cursor?: string) {
+	if (isSharedToolServer(options.environment)) {
+		const command = shellCommandLine(process.platform, ["cairn", "agent", "previous-conversation", ...(cursor === undefined ? [] : [`--cursor=${cursor}`])]);
+		return {...line(`[pane-proof-needed] Run ${command} from your pane.`), isError: true as const};
+	}
+	return askAsSession(paneId => ({type: "agent.previous-conversation.request", requestId: randomUUID(), paneId, ...(cursor === undefined ? {} : {cursor})}), reply => {
+		if (reply.type === "error") return reply.code === "unknown-message-type" ? failure("host-too-old") : {...line(`[${reply.code}] ${reply.message}`), isError: true as const};
+		if (reply.type !== "agent.previous-conversation.result") return failure("invalid-reply");
+		return reply.result.kind === "error" ? {...line(`[${reply.result.code}] ${reply.result.detail}`), isError: true as const} : line(JSON.stringify(reply.result));
+	}, "no-answer", {undoable: false}, options, 20_000, reply => reply.type === "error" || reply.type === "agent.previous-conversation.result");
+}
+
 function agentInbox(options: SessionToolOptions, operation: AgentInboxRequestMessage["operation"]) {
 	if (isSharedToolServer(options.environment)) {
 		const args = operation.action === "read" ? [
@@ -1255,6 +1268,11 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "Acknowledges entries in your inbox and returns one status per ID.",
 		inputSchema: inboxAck.omit({action: true}),
 	}, input => agentInbox(options, {action: "ack", ...input}));
+	registrar.registerTool("previous_conversation_read", {
+		roles: CAIRN_TOOLS.previous_conversation_read.listing.roles, title: "Read previous conversation",
+		description: "Reads a page of your direct predecessor's saved conversation, newest first. Pass cursor for the next older page.",
+		annotations: {readOnlyHint: true}, inputSchema: agentPreviousConversationRequestSchema.pick({cursor: true}),
+	}, input => readPreviousConversation(options, input.cursor));
 	registrar.registerTool("lane_model_settings_read", {
 		roles: CAIRN_TOOLS.lane_model_settings_read.listing.roles,
 		title: "Read fleet lane model settings",
@@ -1638,7 +1656,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "Reads the ticket's plan and Linear now and returns JSON, the same as cairn tracked-work may-start --json. " +
 			"kind is ready, already-started, finished, waits-for-task, waits-for-blocker, waits-for-event, design-decision, not-in-plan, no-project, project-not-on-board, project-has-no-plan or not-read. " +
 			"waits-for-blocker lists the open Linear blockers; heldBy on waits-for-event says whether the plan or the ticket's description holds the wait. " +
-			"design-decision gives the cached conflict with an operator decision. not-read says nothing about the ticket. On ready, lifted names the operator's lift and who gave it, and first names a ticket the board would start before this one.",
+			"design-decision gives the cached conflict with an operator decision. not-read says nothing about the ticket. On ready, lifted names the operator's lift and who gave it, and first names a ticket the board would start before this one. " +
+			"When the ticket was read, ticketFacts carries its key, project, stateType, labels with group, blockers with stateType, and incomplete flags.",
 		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
 		annotations: {readOnlyHint: true},
 	}, ({key}) => readMayStart(options, key));

@@ -666,6 +666,7 @@ void test("a refused terminal drop stays in Terminal when a canceled message's i
     });
     await page.getByRole("tab", { name: "Chat" }).click();
     await page.getByRole("button", { name: "Cancel two waiting" }).click();
+    await page.locator('[data-canceled-edit="two"]').click();
     await page.locator("[data-image-read-started]").waitFor({ state: "attached" });
     await page.getByRole("tab", { name: "Terminal" }).click();
     assert.equal(await preview.count(), 0);

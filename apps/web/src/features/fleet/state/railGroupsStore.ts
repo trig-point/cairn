@@ -33,7 +33,7 @@ export function railGroupsStatus(snapshot: RailGroupsSnapshot): keyof typeof RAI
 }
 
 export function railGroupsWritable(snapshot: RailGroupsSnapshot): boolean {
-  return snapshot.writable;
+  return snapshot.writable && snapshot.read.kind === "valid";
 }
 
 export function railGroupsDocument(snapshot: RailGroupsSnapshot): RailGroupsDocument | null {

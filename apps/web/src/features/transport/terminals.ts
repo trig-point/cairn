@@ -70,6 +70,7 @@ export function createTerminalTransport(send: (text: string) => boolean) {
   };
   const client: TerminalClient = {
     display,
+    canSend: () => connected && view !== undefined && view.denied !== true,
     recent: { store: recentStore, readRecent },
     subscribe(listener) {
       listeners.add(listener);

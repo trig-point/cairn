@@ -2,7 +2,7 @@ import { machineUpdateStanding } from "@cairn/contract";
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
 import { machineNamesFromFeeds } from "../../../shared/fleet/derive.ts";
 import { permissionLabel } from "../../../shared/fleet/permissionMode.ts";
-import { cloneElement, Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { cloneElement, Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   formatQuietAge,
@@ -35,7 +35,7 @@ import {
   railGroupsWritable,
 } from "../state/railGroupsStore.ts";
 import { useFleetUiStore } from "../state/useFleetUiStore.ts";
-import type { RailGroupsControls } from "../state/useRailGroups.ts";
+import { RailGroupsContext, type RailGroupsControls } from "../state/useRailGroups.ts";
 import { GroupBox, GroupLanes } from "./GroupBox.tsx";
 import { GroupHeader } from "./GroupHeader.tsx";
 import { RailGroupNameField } from "./RailGroupNameField.tsx";
@@ -667,6 +667,7 @@ function useNamedGroups(
   groups: readonly AgentGroup[],
   railGroups: RailGroupsControls | undefined,
 ): NamedGroupsState {
+  const store = useContext(RailGroupsContext);
   const [unsavedExpansion, setUnsavedExpansion] = useState<ReadonlyMap<string, { stored: boolean; expanded: boolean }>>(new Map());
   const snapshot = railGroups?.snapshot;
   const document = snapshot === undefined ? null : railGroupsDocument(snapshot);
@@ -707,7 +708,7 @@ function useNamedGroups(
       return choice?.stored === stored ? choice.expanded : stored;
     },
     setExpanded: (groupId, expanded) => {
-      if (writable) {
+      if (store === undefined ? writable : railGroupsWritable(store.getSnapshot())) {
         setUnsavedExpansion((current) => {
           const next = new Map(current);
           next.delete(groupId);
@@ -909,6 +910,7 @@ export function FleetRail({
       {railGroups !== undefined && creatingGroup ? (
         <RailGroupNameField
           initialName=""
+          held={!named.writable}
           onCancel={() => setCreatingGroup(false)}
           onSubmit={(name) => {
             setCreatingGroup(false);

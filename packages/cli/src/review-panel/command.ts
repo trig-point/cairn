@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { type ReviewPool, type SeatOutcome, type SeatUsage } from "@cairn/contract/review-panel";
-import { pullRequestAgentRecord, type CompaniesNow, type NoPanelRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
+import { MAX_PANEL_RUN_SEATS, pullRequestAgentRecord, type CompaniesNow, type NoPanelRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, enabledReviewSeats, reviewPanelProfile, museFloorNotice, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
@@ -13,9 +13,11 @@ import {
   type ReviewRequestResult, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type ReviewSnapshotCache, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
 } from "@cairn/critic-harness";
+import { readClientKey } from "@cairn/connector";
 import { AtomicOpenError } from "@cairn/host-service";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
+import { bindInstallProgress, installProgressClock, installWait } from "../install-progress.ts";
 import { companiesLine, readCompaniesNow, sendPanelRun, storeApproachCheck, type CompaniesRead, type HistoryAsk, type PanelSend } from "../review-request.ts";
 import { askRiskQuestion, readRiskAnswer, type RiskAsk } from "./risk-question.ts";
 import { unknownWorkerLine, whoWorks, WHO_WORKS_LIMIT_MILLISECONDS, type WhoWorksAsk } from "./who-works.ts";
@@ -28,11 +30,12 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
-import { parseReviewCallerOptions, parseReviewPanelOptions, quickPanelSeats, requiredPromptFile, REVIEW_PANEL_USAGE, selectReviewPanel, type ReviewCallerOptions } from "./options.ts";
+import { reviewTimeoutRefusal, parseReviewCallerOptions, parseReviewPanelOptions, quickPanelSeats, requiredPromptFile, REVIEW_PANEL_USAGE, selectReviewPanel, type ReviewCallerOptions } from "./options.ts";
 import { decidePanel, fullPanel, noPanelEnvelope, type PanelDecision } from "./panel-choice.ts";
 import { repositoryOf } from "./repository-of.ts";
 import { STANDARD_REVIEW_BRIEF } from "./standard-brief.ts";
-import { DELIVERY_LIMIT_MILLISECONDS, defaultReviewSettingsUsed, deliverPanelRuns, draftPanelRun, nameRecordCommand, panelStopCode, savePanelRun, singleMergeBase, storeSavedRun } from "./stored-run.ts";
+import { DELIVERY_LIMIT_MILLISECONDS, deliverPanelRuns, draftPanelRun, nameRecordCommand, panelStopCode, savePanelRun, singleMergeBase, storeSavedRun } from "./stored-run.ts";
+import { defaultReviewSettingsUsed, readReviewRosterSettings } from "./settings.ts";
 import { recordFindings } from "./record-findings.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
@@ -198,7 +201,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
     return { timedOut: false, outcome: { status: "unavailable", reason: login.refusal } };
   }
   // The operator's shared rules are left off the personal account on purpose.
-  if (seat.kind === "neon") return launchNeonReviewSeat({ ...context, model: seat.model, ...(login.geminiRoute && { geminiRoute: login.geminiRoute }) });
+  if (seat.kind === "neon") return launchNeonReviewSeat({ ...context, model: seat.model, ...(seat.effort && { effort: seat.effort }), ...(login.geminiRoute && { geminiRoute: login.geminiRoute }) });
   if (seat.kind !== "direct" && seat.kind !== "gateway" && seat.kind !== "gemini") {
     const expectedLauncher = profile[seat.kind];
     return launchSignedInReviewSeat({ ...context, kind: seat.kind, model: seat.model, effort: seat.effort, expectedLauncher,
@@ -230,8 +233,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
 }
 
 function askedSeatEffort(seat: Seat): string {
-  if (seat.kind === "neon") return neonReviewEffort;
-  return seat.effort;
+  return seat.effort ?? neonReviewEffort;
 }
 
 function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string): {
@@ -262,6 +264,7 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
 }
 
 export type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; admissionDirectory?: string; calibration?: string; signal?: AbortSignal;
+  readSettings?: Parameters<typeof readReviewRosterSettings>[1];
   artifactRoot?: string; commits?: Commits; profile?: string;
   startWindowsPreparation?: NonNullable<SeatProcessGate["windowsPreparation"]>["start"];
   /** Sends a saved pull request run; the installed route unless given. */
@@ -442,8 +445,9 @@ async function callerHead({ repo, expectedHead }: ReviewCallerOptions, allowMiss
   catch (cause) { if (!allowMissing) throw new Error("Review checkout HEAD could not be read: " + errorWords(cause), { cause }); return null; }
 }
 
-const requestSelection = (seats: readonly Seat[], at: string) =>
-  JSON.stringify({ seats, modelSettings: defaultReviewSettingsUsed(at) });
+const requestSelection = (options: PanelOptions, seats: readonly Seat[], at: string) =>
+  JSON.stringify({ seats, modelSettings: options.settings?.modelSettings ?? defaultReviewSettingsUsed(at),
+    fastSeatIds: options.settings?.fastSeatIds });
 
 function legacyAutomaticFingerprint(options: PanelOptions, prompt: string): string {
   const { repo, targetBranch, baseRemote, expectedHead, timeoutMs, finalDisposition, sidecarDir, codexCommand, leftOutPaths } = options;
@@ -461,9 +465,10 @@ async function requestedCommits(options: PanelOptions): Promise<Commits> {
 const errorWords = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function availableQuickSeats(ids: readonly string[], options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, config: ReviewConfig) {
-  const seats = quickPanelSeats(ids, options.roster);
+  const roster = options.settings?.fastRoster ?? options.roster;
+  const seats = quickPanelSeats(ids, roster, { gatewayHandoff: headerFileState(routes.gateway).present });
   if (typeof seats === "string") return seats;
-  const { unavailable } = panelReadiness({ ...options, seats }, billing, routes, config);
+  const { unavailable } = panelReadiness({ ...options, seats, roster }, billing, routes, config);
   for (const [id, reason] of unavailable) if (reason !== undefined) return `quick reviewer ${id}: ${reason}`;
   return seats;
 }
@@ -499,7 +504,8 @@ async function pickPanel(options: PanelOptions, commits: Commits, { billing, rou
     const scope = options.pr === undefined ? undefined : { pr: options.pr, mergeBase };
     const answer = await readRiskAnswer({ repo: repository, commit: head, base: options.targetBranch, baseCommit: base, ...scope }, signal, execution.askRisk, execution.riskLimit);
     if (scope !== undefined && answer.state !== "calculating" && answer.pr !== scope.pr) return fullPanel("the risk level was read for another pull request");
-    const picked = decidePanel(answer, mergeBase, ids => availableQuickSeats(ids, options, billing, routes, config));
+    const fast = options.settings?.fastRoster === undefined ? undefined : options.settings.fastSeatIds;
+    const picked = decidePanel(fast === undefined ? answer : { ...answer, quickSeats: [...fast] }, mergeBase, ids => availableQuickSeats(ids, options, billing, routes, config));
     if (picked.panel === "full") return picked;
     if (picked.panel === "quick") return await stillClean(options, head) ? picked : fullPanel("the checkout changed while asking for risk", picked.said);
     const { scoreVersion, rulesVersion } = picked.said;
@@ -514,7 +520,7 @@ async function pickPanel(options: PanelOptions, commits: Commits, { billing, rou
 async function recordNoPanel(options: PanelOptions, picked: NoPanel & { change: NoPanelRecord },
   admission: ReviewAdmission, fingerprint: string, { execution, signal, began }: RiskChoice, worker: PullRequestAgentRecord | undefined) {
   const { change, said } = picked;
-  const replay = await acceptRequest(admission, change.runId, null, fingerprint, signal, options.timeoutMs, undefined, requestSelection([], new Date().toISOString()), began);
+  const replay = await acceptRequest(admission, change.runId, null, fingerprint, signal, options.timeoutMs, undefined, requestSelection(options, [], new Date().toISOString()), began);
   if (replay) {
     announceReplay(change.runId);
     return replay;
@@ -626,7 +632,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   let commits = execution.commits;
   // The patch check and the run must measure with the same tools and rules.
   const enabled = execution.calibration === undefined;
-  const setupRoster = enabledReviewSeats(options.roster);
+  const setupRoster = enabledReviewSeats(options.settings?.roster ?? options.roster);
   const reviewerSetup = { setUp: reviewersSetUp(setupRoster, config, options.codexCommand), setUpAt };
   // Decided once, so a seat never set up here neither refuses the patch for the round nor raises its bar.
   const notSetUp = new Map(round.seats.map(seat => [seat.id, seatNotSetUp(seat, login, round.codexCommand)]));
@@ -646,7 +652,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     },
     verifyReplay: undefined,
     store: undefined,
-    selection: requestSelection(round.seats, setUpAt),
+    selection: requestSelection(options, round.seats, setUpAt),
     availabilityRefusal: refusal,
     patchRefusal: (signal: AbortSignal) => patchRefusal(round.seats.filter(seat => unavailable.get(seat.id) === undefined), options.repo, briefContext(options, prompt), commits, profile, seatSetup, signal, exclusion, snapshotCache),
     beforeAccept: options.panelChoice?.panel === "quick" ? async () => {
@@ -801,7 +807,9 @@ async function planAutomatic(options: PanelOptions, admission: ReviewAdmission, 
     picked = saved;
   }
   const round: PanelOptions = { ...options, ...(picked.said && { panelChoice: { panel: picked.panel, ...picked.said } }),
-    ...(picked.panel === "quick" && { seats: picked.seats, aloneSeats: [] }) };
+    ...(picked.panel === "quick" && { seats: picked.seats, aloneSeats: [], roster: options.settings?.fastRoster ?? options.roster }) };
+  const refusal = reviewTimeoutRefusal(round.seats, options.timeoutMs);
+  if (refusal !== undefined) return { refusal };
   const roundCommits = picked.panel === "full" && options.expectedHead === undefined ? await requestedCommits(options) : commits;
   const auto: AutomaticRun = { fingerprint: fingerprint.startsWith(callerFingerprintPrefix)
     ? callerFingerprint(options, prompt, options.expectedHead ?? roundCommits.head) : fingerprint, commits: roundCommits, worker, recordRisk: picked.recordRisk === true,
@@ -991,7 +999,7 @@ async function draftStoredRun(options: PanelOptions, context: { repo: string; he
   try {
     return await draftPanelRun(reviewGit(context.repo), {
       runId: options.requestId, baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: context.head,
-      base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, setUp, setUpAt: reviewerSetup.setUpAt, pullRequestAgent,
+      base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, setUp, setUpAt: reviewerSetup.setUpAt, pullRequestAgent, settings: options.settings,
       ...(options.pr !== undefined && { pullRequest: { number: options.pr, repository: options.prRepo } }),
       ...(options.panelChoice && { panelChoice: options.panelChoice }),
       // The result's own weight: a reviewer that is not set up here lost its vote there.
@@ -1306,9 +1314,16 @@ function panelReadiness(options: PanelOptions, billing: Billing["requested"] | u
     const hint = program === "muse" ? `: ${museFloorNotice}` : "";
     return [seat.id, `${reason ?? `${program} launcher is unavailable`}${hint}`] as const;
   }));
+  const gateway = login.kind === "pool" ? login.connector.modelGateway : login.kind === "own" ? login.gemini?.modelGateway : undefined;
+  const needsKey = gateway !== undefined && options.seats.some(seat => unavailable.get(seat.id) === undefined &&
+    (usesGemini(seat) && gateway.gemini !== undefined || login.kind === "pool" &&
+      (usesCodex(seat) && gateway.codex !== undefined || usesClaude(seat) && gateway.claude !== undefined)));
+  const key = needsKey ? readClientKey(gateway.clientKeyPath) : undefined;
   const reasons = [...unavailable].flatMap(([id, reason]) => reason === undefined ? [] : [`${id}: ${reason}`]);
   return { login, profile, unavailable,
-    refusal: reasons.length === options.seats.length ? "No review seat can run. " + reasons.join("\n") : undefined };
+    refusal: options.seats.length > MAX_PANEL_RUN_SEATS ? `A review can run at most ${MAX_PANEL_RUN_SEATS} reviewers (selected ${options.seats.length})`
+      : key?.kind === "unusable" ? `The pool route is unusable: ${key.reason}`
+      : reasons.length === options.seats.length ? "No review seat can run. " + reasons.join("\n") : undefined };
 }
 
 async function replayCaller(caller: ReviewCallerOptions, prompt: string, execution: ReviewExecution, prior: string) {
@@ -1335,7 +1350,7 @@ async function runPullRequestPanel(caller: ReviewCallerOptions, output: (text: s
   let exitCode: number;
   if (replay?.result) exitCode = emit(replay.result, output);
   else {
-    const options = checkCallerPanel(caller, prior);
+    const options = await checkCallerPanel(caller, prior, execution);
     if (typeof options === "string") {
       prior = await readPriorRequest(caller, execution);
       replay = typeof prior === "string" && prior.startsWith(callerFingerprintPrefix)
@@ -1355,9 +1370,19 @@ async function runPullRequestPanel(caller: ReviewCallerOptions, output: (text: s
   return exitCode;
 }
 
-function checkCallerPanel(caller: ReviewCallerOptions, prior: string | { error: unknown } | undefined): PanelOptions | string {
+async function checkCallerPanel(caller: ReviewCallerOptions, prior: string | { error: unknown } | undefined, execution: ReviewExecution): Promise<PanelOptions | string> {
   let options: PanelOptions;
-  try { options = selectReviewPanel(caller); }
+  try {
+    const legacy = typeof prior === "string" && !prior.startsWith(callerFingerprintPrefix);
+    const read = execution.readSettings;
+    const settings = legacy ? undefined : read ? await readReviewRosterSettings(process.env, read)
+      : await installWait({ progress: bindInstallProgress(), elapsed: true, heartbeat: true }, "reading review model settings", installProgressClock,
+        endLine => readReviewRosterSettings(process.env, undefined, line => { endLine(); process.stderr.write(`${line}\n`); }));
+    const skipped: string[] = [];
+    const gatewayHandoff = process.platform === "win32" && headerFileState(providerRoutes().gateway).present;
+    options = { ...selectReviewPanel(caller, settings?.roster, { gatewayHandoff, onGatewaySkipped: id => skipped.push(id) }), ...(settings && { settings }) };
+    if (skipped.length) process.stderr.write(`Review panel: not run without gateway handoff: ${skipped.join(", ")}\n`);
+  }
   catch (error) { return errorWords(error); }
   if (options.panel !== "auto" && typeof prior !== "string") {
     const config = readReviewConfig();
