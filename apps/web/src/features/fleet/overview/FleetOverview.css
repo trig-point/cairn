@@ -1,7 +1,7 @@
 .status-counts {
   display: inline-flex;
   min-width: 0;
-  gap: 6px;
+  gap: calc(var(--spacing-1) + var(--spacing-1) / 2);
 }
 
 /* Beside the menu, as the design places them; a phone keeps them under the count. */
@@ -11,7 +11,7 @@
 }
 
 .status-counts__badge {
-  height: 24px;
+  height: var(--spacing-5);
   color: var(--color-ink-2);
 }
 
@@ -32,19 +32,14 @@
 }
 
 [data-layout-range="phone"] .status-counts {
-  gap: 4px;
+  gap: var(--spacing-1);
 }
 
 [data-layout-range="phone"] .status-counts__badge {
-  padding-inline: 6px;
+  padding-inline: calc(var(--spacing-1) + var(--spacing-1) / 2);
 }
 
 .fleet-overview {
-  --overview-question-tint: color-mix(in srgb, var(--color-caution) 8%, var(--color-surface));
-  --overview-question-edge: color-mix(in srgb, var(--color-caution) 45%, var(--color-border));
-  --overview-blocked-tint: color-mix(in srgb, var(--color-needs-human) 8%, var(--color-surface));
-  --overview-blocked-edge: color-mix(in srgb, var(--color-needs-human) 45%, var(--color-border));
-  --overview-card-bg: color-mix(in srgb, var(--color-surface) 45%, var(--color-bg));
   --overview-column-head: 30px;
 
   min-height: 100%;
@@ -56,8 +51,8 @@
   display: grid;
   grid-template-columns: minmax(10rem, 240px) 160px 70px 130px 60px 100px minmax(0, 1fr) auto;
   align-content: start;
-  column-gap: 10px;
-  row-gap: 6px;
+  column-gap: calc(var(--spacing-2) + var(--spacing-1) / 2);
+  row-gap: calc(var(--spacing-1) + var(--spacing-1) / 2);
   padding: 0 var(--spacing-5) var(--spacing-4);
 }
 
@@ -80,10 +75,10 @@
   align-items: end;
   margin: 0 calc(-1 * var(--spacing-5));
   border-bottom: 1px solid var(--color-border);
-  padding: 0 calc(var(--spacing-5) + 24px) 6px calc(var(--spacing-5) + 14px);
+  padding: 0 calc(var(--spacing-5) * 2) calc(var(--spacing-1) + var(--spacing-1) / 2) calc(var(--spacing-5) + var(--spacing-3) + var(--spacing-1) / 2);
   color: var(--color-ink-3);
   background: var(--color-bg);
-  font-size: 10.5px;
+  font-size: var(--step--2);
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -92,7 +87,7 @@
 
 /* Rules above and below only: a side border or padding would push the group's cards off the shared columns. */
 .fleet-overview__group {
-  row-gap: 6px;
+  row-gap: calc(var(--spacing-1) + var(--spacing-1) / 2);
   margin-block: var(--spacing-2);
   border-block: 1px solid var(--color-border-strong);
   padding-block: var(--spacing-2);
@@ -117,14 +112,14 @@
 .fleet-overview__card {
   scroll-margin-top: calc(var(--overview-column-head) + var(--spacing-2));
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  padding: 2px 10px 0 0;
-  background: var(--overview-card-bg);
+  border-radius: var(--radius-card);
+  padding: calc(var(--spacing-1) / 2) calc(var(--spacing-2) + var(--spacing-1) / 2) 0 0;
+  background: var(--color-surface-sunk);
 }
 
 .fleet-overview__card[data-highlighted="true"] {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--color-accent);
+  box-shadow: var(--shadow-inset-accent);
 }
 
 /* The orchestrator's row stops short of the last column, which holds its New lane link. */
@@ -163,8 +158,8 @@
 
 /* The lanes hang under the head on GroupBox's guide line. */
 .fleet-overview__lanes {
-  row-gap: 4px;
-  padding: 0 0 4px 28px;
+  row-gap: var(--spacing-1);
+  padding: 0 0 var(--spacing-1) calc(var(--spacing-5) + var(--spacing-1));
   background: linear-gradient(var(--color-border-strong), var(--color-border-strong)) 17px 0 / 1px calc(100% - 28px) no-repeat;
 }
 
@@ -175,8 +170,8 @@
   min-height: 44px;
   margin: 0;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  padding: 4px 12px;
+  border-radius: var(--radius-control);
+  padding: var(--spacing-1) var(--spacing-3);
   color: var(--color-ink);
   background: var(--color-surface);
   font: inherit;
@@ -207,24 +202,24 @@ button.fleet-overview__row--head:hover .fleet-overview__name {
 }
 
 .fleet-overview__row--label {
-  min-height: 36px;
+  min-height: calc(var(--spacing-3) + var(--spacing-5));
 }
 
 .fleet-overview__row--down {
   border-style: dashed;
-  background: color-mix(in srgb, var(--color-surface) 60%, var(--color-bg));
+  background: var(--color-surface-sunk-soft);
 }
 
 .fleet-overview__row[data-lane-status="question"]:not(.fleet-overview__row--head) {
-  border-color: var(--overview-question-edge);
-  background: var(--overview-question-tint);
-  box-shadow: inset 3px 0 0 var(--color-caution);
+  border-color: var(--color-caution-edge);
+  background: var(--color-caution-tint);
+  box-shadow: var(--shadow-inset-bar-caution);
 }
 
 .fleet-overview__row[data-lane-status="blocked"]:not(.fleet-overview__row--head) {
-  border-color: var(--overview-blocked-edge);
-  background: var(--overview-blocked-tint);
-  box-shadow: inset 3px 0 0 var(--color-needs-human);
+  border-color: var(--color-needs-human-edge);
+  background: var(--color-needs-human-tint);
+  box-shadow: var(--shadow-inset-bar-needs-human);
 }
 
 .fleet-overview__cell {
@@ -299,7 +294,7 @@ button.fleet-overview__row--head:hover .fleet-overview__name {
 .fleet-overview__rollup {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(var(--spacing-2) + var(--spacing-1) / 2);
   color: var(--color-ink-2);
   font-family: var(--font-mono);
   font-size: var(--step--1);
@@ -308,7 +303,7 @@ button.fleet-overview__row--head:hover .fleet-overview__name {
 .fleet-overview__rollup-count {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--spacing-1);
 }
 
 .fleet-overview__rollup .overview-dot {
@@ -328,7 +323,7 @@ button.fleet-overview__row--head:hover .fleet-overview__name {
   grid-column: 1 / -1;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px var(--spacing-3);
+  gap: var(--spacing-1) var(--spacing-3);
 }
 
 .fleet-overview__label {
@@ -412,7 +407,7 @@ button.fleet-overview__row--head:hover .fleet-overview__name {
   grid-column: 1 / -2;
   min-width: 0;
   overflow: hidden;
-  padding-left: 16px;
+  padding-left: var(--spacing-4);
   color: var(--color-ink-2);
   font-family: var(--font-mono);
   font-size: var(--step--1);
@@ -451,7 +446,7 @@ button.fleet-overview__row--head:hover .fleet-overview__name {
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-card);
   background: var(--color-surface);
 }
 

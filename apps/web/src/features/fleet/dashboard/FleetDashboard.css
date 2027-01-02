@@ -1,9 +1,5 @@
 .fleet-dashboard {
   --dashboard-touch: 44px;
-  --dashboard-needs-tint: color-mix(in srgb, var(--color-needs-human) 8%, var(--color-surface));
-  --dashboard-needs-edge: color-mix(in srgb, var(--color-needs-human) 45%, var(--color-border));
-  --dashboard-caution-tint: color-mix(in srgb, var(--color-caution) 8%, var(--color-surface));
-  --dashboard-caution-edge: color-mix(in srgb, var(--color-caution) 45%, var(--color-border));
 
   min-height: 100%;
   container-type: inline-size;
@@ -46,11 +42,11 @@
   display: grid;
   width: 100%;
   min-width: 0;
-  min-height: 64px;
+  min-height: calc(var(--spacing-6) * 2);
   align-content: center;
-  gap: 3px;
+  gap: calc(var(--spacing-3) / 4);
   border: 0;
-  border-radius: var(--radius);
+  border-radius: var(--radius-control);
   padding: var(--spacing-3) var(--spacing-4);
   color: var(--color-ink);
   background: transparent;
@@ -63,9 +59,9 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
 }
 
 .fleet-dashboard__head--needs {
-  border: 1px solid var(--dashboard-needs-edge);
-  background: var(--dashboard-needs-tint);
-  box-shadow: inset 3px 0 0 var(--color-needs-human);
+  border: 1px solid var(--color-needs-human-edge);
+  background: var(--color-needs-human-tint);
+  box-shadow: var(--shadow-inset-bar-needs-human);
 }
 
 .fleet-dashboard__head--label .fleet-dashboard__name {
@@ -96,12 +92,12 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
 .fleet-dashboard__card {
   display: grid;
   min-width: 0;
-  min-height: 76px;
+  min-height: calc(var(--spacing-6) * 2 + var(--spacing-3));
   grid-column: span var(--span, 1);
   align-content: center;
-  gap: 6px;
+  gap: calc(var(--spacing-1) + var(--spacing-1) / 2);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-card);
   padding: var(--spacing-3);
   color: var(--color-ink);
   background: var(--color-surface);
@@ -122,18 +118,18 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
 }
 
 .fleet-dashboard__card--needs {
-  min-height: 60px;
-  border-color: var(--dashboard-needs-edge);
-  background: var(--dashboard-needs-tint);
-  box-shadow: inset 3px 0 0 var(--color-needs-human);
+  min-height: calc(var(--spacing-5) * 2 + var(--spacing-3));
+  border-color: var(--color-needs-human-edge);
+  background: var(--color-needs-human-tint);
+  box-shadow: var(--shadow-inset-bar-needs-human);
 }
 
 /* A question waits in yellow; a block or an unread state keeps the red above. */
 .fleet-dashboard__card--caution,
 .fleet-dashboard__head--caution {
-  border-color: var(--dashboard-caution-edge);
-  background: var(--dashboard-caution-tint);
-  box-shadow: inset 3px 0 0 var(--color-caution);
+  border-color: var(--color-caution-edge);
+  background: var(--color-caution-tint);
+  box-shadow: var(--shadow-inset-bar-caution);
 }
 
 .fleet-dashboard__line {
@@ -382,7 +378,7 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
   min-width: 0;
   grid-column: 1 / -1;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-card);
   background: var(--color-surface);
 }
 
