@@ -2605,7 +2605,7 @@ async function composeStartedSidecar(
   const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, verificationPackets,
     pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, recipients: crewNotice, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    board: boardReaders,
+    board: boardReaders, checkWakeAgents: () => boardAgents.current?.reader({ readOnly: true }),
     directorSweep: {
       director: () => readDesignatedDirector()?.ref ?? null,
       crews: () => asks.readDirectedCrews(),
@@ -3116,11 +3116,11 @@ async function composeStartedSidecar(
     predecessors: successors.predecessors,
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
-      recipients: () => orchestratorWakeRecipients(messageRouting, senderIdentity),
+      recipients: (roster) => orchestratorWakeRecipients(messageRouting, senderIdentity, roster),
       onChange: listener => inbox.onHostInboxChange(listener),
       requireIdleComposerFor: nodeId => uplink?.requireIdleComposerFor(nodeId) === true,
     } }),
-    director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
+    director: (roster) => directorNoticeTarget(consumer, readDesignatedDirector(), roster),
     authority: machineAuthority, leases, input: inputHandler,
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),

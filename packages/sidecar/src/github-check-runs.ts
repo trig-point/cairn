@@ -1,5 +1,5 @@
-import type { RequiredCheckAnswer } from "@cairn/contract";
-import type { QueueStep } from "@cairn/contract/tracked-work";
+import { READINESS_CHECK_NAMES, type RequiredCheckAnswer } from "@cairn/contract";
+import type { QueueStep, SourceSnapshot } from "@cairn/contract/tracked-work";
 
 /** Every check run and commit status value GitHub has, and the rollup's own states among them. */
 export const CHECK_VERDICTS = {
@@ -12,13 +12,16 @@ type Verdict = (typeof CHECK_VERDICTS)[keyof typeof CHECK_VERDICTS];
 export type CheckConclusion = keyof typeof CHECK_VERDICTS;
 
 /** The fields both pull request readers select on a commit's `statusCheckRollup`. */
-export const CHECK_ROLLUP_FIELDS = `state contexts(first: 100) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename
+const CHECK_CONTEXT_LIMIT = 100;
+export const CHECK_ROLLUP_FIELDS = `state contexts(first: ${CHECK_CONTEXT_LIMIT}) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename
   ... on CheckRun { databaseId name title status conclusion checkSuite { app { slug databaseId } workflowRun { databaseId runAttempt event workflow { id } } } }
   ... on StatusContext { context state } } }`;
 
-export type HeadChecks =
+type HeadChecks =
   | Readonly<{ state: "none" | "unknown" }>
   | Readonly<{ state: "passed" | "failed" | "running"; counts?: Readonly<Record<Verdict, number>>; runsUnread?: string }>;
+type Activity = NonNullable<SourceSnapshot<"pr-status">["checksActivity"]>;
+type WakeResult = NonNullable<SourceSnapshot<"pr-status">["wakeResult"]>;
 
 type Fields = Readonly<Record<string, unknown>>;
 const fields = (value: unknown): Fields | undefined =>
@@ -168,12 +171,11 @@ const countsFailure = (checks: HeadChecks): boolean =>
 /** True where only the workflow runs can say whether the failure GitHub counts is a replaced run's. */
 export const needsWorkflowRuns = (statusCheckRollup: unknown): boolean => countsFailure(combinedChecks(statusCheckRollup));
 
-/** True while a newest run is still going and no count is: it can end without the counts changing. */
-export function mayChangeUnderTheSameCounts(statusCheckRollup: unknown): boolean {
-  const rollup = fields(statusCheckRollup);
-  const contexts = fields(rollup?.contexts);
-  const runs = workflowRunsOf(rollup?.workflowRuns);
-  if (typeof runs === "string" || verdictsIn(contexts?.checkRunCountsByState).has("running") || verdictsIn(contexts?.statusContextCountsByState).has("running")) return false;
+export const workflowRunsWereRead = (answer: unknown): boolean => typeof workflowRunsOf(answer) !== "string";
+
+export function mayChangeUnderTheSameCounts(answer: unknown): boolean {
+  const runs = workflowRunsOf(answer);
+  if (typeof runs === "string") return false;
   const ids = newestRunIds(runs);
   return runs.some(({ id, verdict }) => ids.has(id) && verdict === "running");
 }
@@ -194,15 +196,17 @@ function refusedChecks(statusCheckRollup: unknown): HeadChecks {
   const statuses = verdictsIn(contexts?.statusContextCountsByState);
   if (statuses.has("failed")) return { state: "failed" };
   const counted = statuses.has("running") || verdictsIn(contexts?.checkRunCountsByState).has("running");
-  const runs = workflowRunsOf(rollup?.workflowRuns);
+  const fresh = workflowRunsOf(rollup?.workflowRuns);
+  const runs = typeof fresh === "string" ? workflowRunsOf(rollup?.lastWorkflowRuns) : fresh;
+  const unread = typeof fresh === "string" ? { runsUnread: fresh } : {};
   const stillFailed: HeadChecks = combined.state === "failed" ? combined : { state: "failed" };
-  if (typeof runs === "string") return { ...counted ? { state: "running" as const } : stillFailed, runsUnread: runs };
+  if (typeof runs === "string") return { ...counted ? { state: "running" as const } : stillFailed, ...unread };
   const ids = newestRunIds(runs);
   const newest = new Set(runs.filter(({ id }) => ids.has(id)).map(({ verdict }) => verdict));
   // A later attempt replaced an earlier one, whose conclusion this answer does not carry.
   const explained = runs.some(({ id, attempt, verdict }) => (ids.has(id) ? attempt > 1 : verdict === "failed"));
-  if (newest.has("failed") || !explained) return stillFailed;
-  return { state: counted || newest.has("running") ? "running" : "passed" };
+  if (newest.has("failed") || !explained) return { ...stillFailed, ...unread };
+  return { state: counted || newest.has("running") ? "running" : "passed", ...unread };
 }
 
 type WorkflowRun = Readonly<{ workflow: string; id: number; attempt: number; verdict: Verdict }>;
@@ -223,29 +227,72 @@ function workflowRunsOf(answer: unknown): readonly WorkflowRun[] | string {
   return runs;
 }
 
-function countedChecks(contexts: readonly Fields[]): HeadChecks {
+const contextVerdict = (context: Fields): Verdict | undefined => verdictOf(context.__typename === "StatusContext"
+  ? context.state : context.status === "COMPLETED" ? context.conclusion : context.status);
+
+function relevantCheck(context: Fields): boolean {
+  const name = context.__typename === "StatusContext" ? context.context : context.name;
+  return typeof name === "string" && !READINESS_CHECK_NAMES.some(own => name === own)
+    && !isQueueCheck(name, fields(fields(context.checkSuite)?.app)?.databaseId);
+}
+
+const unreadWake = { activity: "unknown", wakeResult: "unknown" } as const;
+type WakeChecks = Readonly<{ activity: Activity; wakeResult: WakeResult }>;
+function truncatedActivity(combined: HeadChecks): WakeChecks {
+  if (!("counts" in combined) || combined.counts?.running !== 0) return unreadWake;
+  return { activity: "idle", wakeResult: combined.counts.failed === 0 ? "passed" : "unknown" };
+}
+
+function refusedActivity(rollup: Fields | undefined, combined: HeadChecks): WakeChecks {
+  const contexts = fields(rollup?.contexts);
+  const nodes = contexts?.nodes;
+  const total = contexts?.totalCount;
+  const runs = workflowRunsOf(rollup?.workflowRuns);
+  if (typeof runs === "string") return unreadWake;
+  if (Array.isArray(nodes) && typeof total === "number" && total > CHECK_CONTEXT_LIMIT
+    && !runs.some(({ verdict }) => verdict === "running")) return truncatedActivity(combined);
+  if (!Array.isArray(nodes) || total !== nodes.length) return unreadWake;
+  const newest = newestRunIds(runs);
+  const named = nodes.map(fields).filter(node => node !== undefined);
+  const relevant = countedChecks(newestContexts(named));
+  const active = runs.filter(run => newest.has(run.id));
+  const wakeResult = relevant.wakeResult === "failed" || active.some(run => run.verdict === "failed") ? "failed"
+    : named.length === total ? relevant.wakeResult : "unknown";
+  if (relevant.activity === "running" || active.some(run => run.verdict === "running")) return { activity: "running", wakeResult };
+  return "counts" in combined && combined.counts?.running === 0 && relevant.activity === "idle" ? { activity: "idle", wakeResult } : unreadWake;
+}
+
+function countedChecks(contexts: readonly Fields[]): HeadChecks & WakeChecks {
   const counts = { passed: 0, failed: 0, skipped: 0, running: 0 };
+  const relevant = new Set<Verdict>();
   for (const context of contexts) {
-    const value = context.__typename === "StatusContext" ? context.state : context.status === "COMPLETED" ? context.conclusion : context.status;
-    const verdict = verdictOf(value);
-    if (verdict === undefined) return { state: "unknown" };
+    const verdict = contextVerdict(context);
+    if (verdict === undefined) return { state: "unknown", ...unreadWake };
     counts[verdict] += 1;
+    if (relevantCheck(context)) relevant.add(verdict);
   }
-  return { state: counts.failed > 0 ? "failed" : counts.running > 0 ? "running" : "passed", counts };
+  const board = { state: counts.failed > 0 ? "failed" : counts.running > 0 ? "running" : "passed", counts } as const;
+  if (contexts.some(context => typeof (context.__typename === "StatusContext" ? context.context : context.name) !== "string")) return { ...board, ...unreadWake };
+  return { ...board,
+    activity: relevant.has("running") ? "running" : "idle",
+    wakeResult: relevant.has("failed") ? "failed" : relevant.has("running") ? "unknown" : relevant.size > 0 ? "passed" : "none" };
 }
 
 /** A commit's checks from the newest run of each workflow, since GitHub's combined state also counts the replaced ones. */
-export function headChecksOf(statusCheckRollup: unknown, errors: readonly Fields[] = []): HeadChecks {
-  if (errors.length > 0) return errors.every(isRefusedCheck) ? refusedChecks(statusCheckRollup) : { state: "unknown" };
-  if (statusCheckRollup === null) return { state: "none" };
+export function headChecksOf(statusCheckRollup: unknown, errors: readonly Fields[] = []): HeadChecks & WakeChecks {
   const rollup = fields(statusCheckRollup);
+  if (errors.length > 0) return errors.every(isRefusedCheck)
+    ? { ...refusedChecks(statusCheckRollup), ...refusedActivity(rollup, combinedChecks(statusCheckRollup)) }
+    : { state: "unknown", ...unreadWake };
+  if (statusCheckRollup === null) return { state: "none", activity: "idle", wakeResult: "none" };
   const contexts = fields(rollup?.contexts);
   const nodes = contexts?.nodes;
-  if (!Array.isArray(nodes) || typeof contexts?.totalCount !== "number") return { state: "unknown" };
+  if (!Array.isArray(nodes) || typeof contexts?.totalCount !== "number") return { state: "unknown", ...unreadWake };
   // An unread run may replace a read one. GitHub's combined state counts more runs, never fewer, so only its success is certain.
-  if (contexts.totalCount !== nodes.length) return rollup?.state === "SUCCESS" ? { state: "passed" } : { state: "unknown" };
-  if (nodes.length === 0) return { state: "none" };
+  if (contexts.totalCount !== nodes.length) return { state: rollup?.state === "SUCCESS" ? "passed" : "unknown",
+    ...(contexts.totalCount > CHECK_CONTEXT_LIMIT ? truncatedActivity(combinedChecks(rollup)) : unreadWake) };
+  if (nodes.length === 0) return { state: "none", activity: "idle", wakeResult: "none" };
   const read = nodes.map(fields);
-  if (!read.every((context) => context !== undefined)) return { state: "unknown" };
+  if (!read.every((context) => context !== undefined)) return { state: "unknown", ...unreadWake };
   return countedChecks(newestContexts(read));
 }

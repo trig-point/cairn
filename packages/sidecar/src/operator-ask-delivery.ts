@@ -69,13 +69,15 @@ function directorCandidate(feed: AskFeed, roster: ReturnType<typeof directorRost
   return { ref, occurrenceId, paneId: agent.paneId, name: agentName(agent) ?? null };
 }
 
-function directorStatus(feed: AskFeed, designation: DirectorDesignation | null): {
+function directorStatus(feed: AskFeed, designation: DirectorDesignation | null,
+  roster?: ReturnType<AskFeed["getRoster"]>): {
   state: ReturnType<AskDelivery["directorState"]>; target?: AskTarget; reason?: string;
 } {
   if (designation === null) return { state: "Not set", reason: "No director set" };
   const { ref } = designation;
   if (feed.rosterGenerationFor(ref.node) === undefined) return { state: "Machine unavailable", reason: "Director machine unavailable" };
-  const agent = resolveFleetParentRef(directorRoster(feed), fleetParentRefFromWire(ref));
+  const agents = roster === undefined ? directorRoster(feed) : roster.map(({ nodeId, message }) => ({ ...message, nodeId }));
+  const agent = resolveFleetParentRef(agents, fleetParentRefFromWire(ref));
   if (agent === undefined) return { state: "Gone", reason: "Director is gone" };
   const target = bindTarget(feed, ref.node, agent);
   return target === undefined ? { state: "Pane unavailable", reason: "Director pane unavailable" } : { state: "Live", target };
@@ -313,8 +315,9 @@ export function askAnswerDelivery(
 }
 
 /** The designated director's pane as a notice target, or undefined unless `directorStatus` finds it live. */
-export function directorNoticeTarget(feed: AskFeed, designation: DirectorDesignation | null): Readonly<{ nodeId: string; sessionId: string; occurrenceId: string }> | undefined {
-  const { target } = directorStatus(feed, designation);
+export function directorNoticeTarget(feed: AskFeed, designation: DirectorDesignation | null,
+  roster?: ReturnType<AskFeed["getRoster"]>): Readonly<{ nodeId: string; sessionId: string; occurrenceId: string }> | undefined {
+  const { target } = directorStatus(feed, designation, roster);
   return designation === null || target?.occurrenceId === undefined ? undefined
     : { nodeId: designation.ref.node, sessionId: target.sessionId, occurrenceId: target.occurrenceId };
 }
