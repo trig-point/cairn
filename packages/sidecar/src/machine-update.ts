@@ -66,7 +66,6 @@ const HELD: Readonly<Record<UpdateHold, Failure>> = {
 };
 const NEEDS_PASSWORD: Failure = { code: "validation-failed", message: "Needs the Mac password" };
 
-const NO_CHECK: Failure = { code: "not-found", message: "No check for this machine" };
 const OTHER_BUILD: Failure = { code: "validation-failed", message: "New build. Click Update again" };
 
 const canCheckReadiness = (run: UpdateRun): boolean => run.expectKinds !== undefined && runEnded(run);
@@ -239,15 +238,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     onChange: push => { listeners.add(push); return () => { listeners.delete(push); }; },
   });
 
-  /** The same run's check once more. */
-  function recheck(db: DatabaseSync, nodeId: string, runId: string): UpdateRun | Failure {
-    const run = latestUpdate(db, nodeId);
-    if (run?.runId !== runId) return NO_CHECK;
-    changed(db, nodeId);
-    return latestUpdate(db, nodeId) ?? NO_CHECK;
-  }
-
-  const dispositions: Pick<RouterDispositionTable, "machine.update.check" | "machine.update.run" | "machine.update.output" | "machine.update.subscribe"> = {
+  const dispositions: Pick<RouterDispositionTable, "machine.update.run" | "machine.update.output" | "machine.update.subscribe"> = {
     "machine.update.run": { kind: "handler", handle(message, context) {
       const { requestId, nodeId } = message;
       const fail = ({ code, message: text }: { code: ErrorMessage["code"]; message: string }) =>
@@ -261,12 +252,6 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       withOutputs(outputs => removeUpdateOutput(outputs, nodeId));
       guarded(undefined, db => changed(db, nodeId));
       start(begun.run, { nodeId, folder: ".", text: begun.command }, requestId, context);
-    } },
-    "machine.update.check": { kind: "handler", handle({ requestId, nodeId, runId }, context) {
-      if (!live(context)) return context.send({ type: "error", requestId, ...SIGN_IN });
-      const run = guarded<ReturnType<typeof recheck>>(UNAVAILABLE, db => recheck(db, nodeId, runId));
-      context.send("code" in run ? { type: "error", requestId, ...run }
-        : { type: "machine.update.result", requestId, result: { kind: "run", run: view(run) } });
     } },
     "machine.update.output": { kind: "handler", handle({ requestId, nodeId }, context) {
       if (!live(context)) return context.send({ type: "error", requestId, ...SIGN_IN });

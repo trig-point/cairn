@@ -50,7 +50,7 @@ async function mountPanel(releaseKeepsSlot: boolean): Promise<{ page: Page; pane
     };
     const container = document.createElement("div");
     document.body.append(container);
-    harness.act(() => harness.createRoot(container).render(harness.createPageStory("/settings", "allLive", {
+    harness.act(() => harness.createRoot(container).render(harness.createPageStory("/settings#stuck-starts", "allLive", {
       stuckStarts: (command) => new Promise((resolve) => { resolve(answer(command)); }),
     })));
   }, { harnessOrigin: sharedWebTestServerUrl(), releaseKeepsSlot, message: HELD });

@@ -96,13 +96,20 @@ export function machineUnavailableLabel(state: MachineUnavailableState): string 
   }
 }
 
+/** True when the host reported the machine removed from the fleet registry. */
+export function machineRevoked(feed: Pick<MachineFeed, "feed" | "unavailable">): boolean {
+  return feed.feed === "unreachable" && feed.unavailable === "revoked";
+}
+
 export type FleetTransportState = "connecting" | "live" | "down" | "unauthenticated";
+export type DisplayGrace = Readonly<{ drop: number; active: readonly number[] }>;
 
 export interface FleetTransport {
   state: FleetTransportState;
   since: string | null;
   reason: string | null;
   noticeDelay?: "waiting" | "finished";
+  displayGrace?: DisplayGrace;
   /** Set from the host's notice of an update until it answers again. */
   update?: Readonly<{ usualSeconds?: number; late: boolean }>;
 }

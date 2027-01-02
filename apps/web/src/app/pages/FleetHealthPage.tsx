@@ -93,7 +93,7 @@ function ServiceHelp({ reading }: { reading: ServiceReading }): React.JSX.Elemen
       <summary className="cursor-pointer text-accent">Troubleshoot</summary>
       <p className="my-1">{guidance}</p>
       {corpus ? <Link className={linkClass} to="/corpus" search={{ nodeId: reading.nodeId, relativePath: undefined }}>Open Corpus</Link>
-        : <Link className={linkClass} to="/settings">Open Settings</Link>}
+        : <Link className={linkClass} to="/settings" hash={reading.kind === "inference-gateway" ? "providers" : "machines-fleet"}>Open Settings</Link>}
     </details>
   );
 }

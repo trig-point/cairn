@@ -2,7 +2,7 @@ import { machineUpdateStanding } from "@cairn/contract";
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
 import { machineNamesFromFeeds } from "../../../shared/fleet/derive.ts";
 import { permissionLabel } from "../../../shared/fleet/permissionMode.ts";
-import { cloneElement, Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { cloneElement, Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   formatQuietAge,
@@ -35,7 +35,7 @@ import {
   railGroupsWritable,
 } from "../state/railGroupsStore.ts";
 import { useFleetUiStore } from "../state/useFleetUiStore.ts";
-import type { RailGroupsControls } from "../state/useRailGroups.ts";
+import { RailGroupsContext, type RailGroupsControls } from "../state/useRailGroups.ts";
 import { GroupBox, GroupLanes } from "./GroupBox.tsx";
 import { GroupHeader } from "./GroupHeader.tsx";
 import { RailGroupNameField } from "./RailGroupNameField.tsx";
@@ -667,15 +667,19 @@ function useNamedGroups(
   groups: readonly AgentGroup[],
   railGroups: RailGroupsControls | undefined,
 ): NamedGroupsState {
-  // Local toggles apply only to the snapshot shown when the browser could not save them.
-  const [unsavedExpansion, setUnsavedExpansion] = useState<{
-    readonly snapshot: RailGroupsControls["snapshot"] | undefined;
-    readonly groups: ReadonlyMap<string, boolean>;
-  }>();
+  const store = useContext(RailGroupsContext);
+  const [unsavedExpansion, setUnsavedExpansion] = useState<ReadonlyMap<string, { stored: boolean; expanded: boolean }>>(new Map());
   const snapshot = railGroups?.snapshot;
   const document = snapshot === undefined ? null : railGroupsDocument(snapshot);
   const writable = snapshot !== undefined && railGroupsWritable(snapshot);
-  const localExpansion = unsavedExpansion?.snapshot === snapshot ? unsavedExpansion?.groups : undefined;
+  useEffect(() => {
+    if (document === null) return;
+    setUnsavedExpansion((current) => {
+      const kept = new Map([...current].filter(([id, choice]) =>
+        document.groups.some((group) => group.id === id && group.expanded === choice.stored)));
+      return kept.size === current.size ? current : kept;
+    });
+  }, [document]);
   const placement = useMemo(() => placeRailGroups(groups, document), [groups, document]);
   const answers = useMemo(() => rowsByMemberId(groups.flatMap(groupRows)), [groups]);
   const placedHeads = new Map<AgentRow, PlacedRailGroup>();
@@ -699,16 +703,22 @@ function useNamedGroups(
       return row !== undefined && railGroupMoveReason(row, answers, writable) === null;
     },
     apply,
-    isExpanded: (groupId, stored) => localExpansion?.get(groupId) ?? stored,
+    isExpanded: (groupId, stored) => {
+      const choice = unsavedExpansion.get(groupId);
+      return choice?.stored === stored ? choice.expanded : stored;
+    },
     setExpanded: (groupId, expanded) => {
-      if (writable) {
+      if (store === undefined ? writable : railGroupsWritable(store.getSnapshot())) {
+        setUnsavedExpansion((current) => {
+          const next = new Map(current);
+          next.delete(groupId);
+          return next;
+        });
         apply({ kind: "set-expanded", groupId, expanded });
         return;
       }
-      setUnsavedExpansion((current) => ({
-        snapshot,
-        groups: new Map(current?.snapshot === snapshot ? current?.groups : undefined).set(groupId, expanded),
-      }));
+      const stored = document?.groups.find((group) => group.id === groupId)?.expanded;
+      if (stored !== undefined) setUnsavedExpansion((current) => new Map(current).set(groupId, { stored, expanded }));
     },
     groupItemsFor: (row) => {
       if (railGroups === undefined) {
@@ -900,6 +910,7 @@ export function FleetRail({
       {railGroups !== undefined && creatingGroup ? (
         <RailGroupNameField
           initialName=""
+          held={!named.writable}
           onCancel={() => setCreatingGroup(false)}
           onSubmit={(name) => {
             setCreatingGroup(false);

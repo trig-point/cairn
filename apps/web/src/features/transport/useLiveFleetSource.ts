@@ -17,9 +17,11 @@ import type {
   AgentQuestionAnswerMessage,
   AgentRenameMessage,
   AgentParentSetMessage,
+  AgentModelRestartMessage,
   AgentRestartMessage,
   AgentSpeedRestartMessage,
   CodexSpeed,
+  ModelPair,
   AgentPermissionMode,
   CorpusCancelMessage,
   CorpusDiscardMessage,
@@ -90,6 +92,7 @@ import { createOperatorAskTransport, type OperatorAskClient } from "./operator-a
 import { createTerminalTransport } from "./terminals.ts";
 import { createMachineUpdateTransport } from "./machine-updates.ts";
 import type { TerminalClient } from "../../shared/fleet/terminals.ts";
+import type { DisplayHold } from "../../shared/fleet/displayHold.ts";
 import type { MachineUpdateClient } from "../../shared/fleet/machine-updates.ts";
 import {
   createSidecarSocketProtocols,
@@ -255,7 +258,7 @@ export interface UseLiveFleetSourceResult {
   sendRename: (target: RenameTarget, epoch: number, name: string) => boolean;
   sendPaneSize: SendPaneSize;
   sendParent: (target: ParentTarget, epoch: number, parent: ParentChoice) => boolean;
-  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed) => boolean;
+  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed, modelPair?: ModelPair) => boolean;
   restartAvailable: () => boolean;
   requestCorpusStatus: (nodeId: string) => string | null;
   requestCorpusListing: (nodeId: string, prefix?: string, depth?: number) => string | null;
@@ -284,6 +287,7 @@ export function transportStateForSocketStatus(
 }
 
 interface RailGroupsSocketClient {
+  readonly display: Pick<DisplayHold<unknown>, "update" | "clear">;
   connect(send: (payload: string) => boolean): void;
   disconnect(): void;
   receive(message: ServerMessage): boolean;
@@ -368,7 +372,7 @@ export interface LiveFleetSocketBridge {
   sendRename: (target: RenameTarget, epoch: number, name: string) => boolean;
   sendPaneSize: SendPaneSize;
   sendParent: (target: ParentTarget, epoch: number, parent: ParentChoice) => boolean;
-  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed) => boolean;
+  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed, modelPair?: ModelPair) => boolean;
   restartAvailable: () => boolean;
   requestCorpusStatus: (nodeId: string) => string | null;
   requestCorpusListing: (nodeId: string, prefix?: string, depth?: number) => string | null;
@@ -528,7 +532,12 @@ export function createLiveFleetSocketBridge(
     }
   }
 
-  source.subscribe(() => flushPendingOccurrenceKeys());
+  source.subscribe((snapshot) => {
+    railGroups?.display.update(snapshot.transport);
+    terminals.client.display?.update(snapshot.transport);
+    operatorAsks.client.display.update(snapshot.transport);
+    flushPendingOccurrenceKeys();
+  });
 
   const redactError = (error: unknown): Error => {
     const errorValue = asError(error);
@@ -660,7 +669,11 @@ export function createLiveFleetSocketBridge(
           // A new connection may reach a sidecar restarted with another config, so every corpus answer
           // is asked again: the same host keeps its rows meanwhile, any other clears them (CAI-2060).
           corpusStore.acknowledgeHost(acknowledgement.nodeId);
-          source.acknowledgeHost(acknowledgement.nodeId);
+          if (source.acknowledgeHost(acknowledgement.nodeId)) {
+            railGroups?.display.clear();
+            terminals.client.display?.clear();
+            operatorAsks.client.display.clear();
+          }
           onNodeIdChange(acknowledgement.nodeId);
           authenticatedSocket = true;
           wakeCheck = () => wakeProbe.start(() => closeForReconnect(true));
@@ -1715,16 +1728,18 @@ export function createLiveFleetSocketBridge(
   const restartAvailable = (): boolean =>
     negotiatedProtocolVersion !== undefined;
 
-  const sendRestart = (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed): boolean => {
+  const sendRestart = (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed, modelPair?: ModelPair): boolean => {
     if (!restartAvailable()) {
       restartStore.fail(target, "not-connected");
       return false;
     }
     const requestId = createClientRequestId("restart");
     restartStore.markSending(target, requestId);
-    const message: AgentRestartMessage | AgentSpeedRestartMessage = codexSpeed === undefined
-      ? { type: "agent.restart", requestId, ...target, epoch, permissionMode, ...(forRole === undefined ? {} : { forRole }) }
-      : { type: "agent.speed.restart", requestId, ...target, epoch, codexSpeed };
+    const message: AgentRestartMessage | AgentModelRestartMessage | AgentSpeedRestartMessage = modelPair !== undefined
+      ? { type: "agent.model.restart", requestId, ...target, epoch, model: modelPair.model, effort: modelPair.effort }
+      : codexSpeed === undefined
+        ? { type: "agent.restart", requestId, ...target, epoch, permissionMode, ...(forRole === undefined ? {} : { forRole }) }
+        : { type: "agent.speed.restart", requestId, ...target, epoch, codexSpeed };
     try {
       const sent = refs.sendRef.current(JSON.stringify(message));
       if (!sent) {

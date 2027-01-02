@@ -53,6 +53,7 @@ import type { ReadDecisionStart } from "./design-decision-start.ts";
 import type { ReadinessStartStore, StartFilter } from "./readiness-start-store.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
 import { sameLinearProject } from "./tracked-work-keys.ts";
+import { withStallSection } from "./event-loop-watch.ts";
 import type { DirectorMachine } from "./director-machines.ts";
 
 /** What the routes need from the running tracked-work reads. `store()` is undefined once shutdown begins. */
@@ -574,7 +575,8 @@ export function createTrackedWorkDispositions(
     const answer = await access.mayStart(key, meter);
     if (!mayRead(context)) return denied(requestId);
     if (answer === "busy") return tooSoon(requestId);
-    return { type: "tracked-work.may-start.result", requestId, answer: answer.kind === "ready" ? withFirst(key, answer, meter, context) : answer };
+    const { ticketFacts, ...body } = answer.kind === "ready" ? withFirst(key, answer, meter, context) : answer;
+    return { type: "tracked-work.may-start.result", requestId, answer: body, ...(ticketFacts === undefined ? {} : { ticketFacts }) };
   }
 
   async function readMergeCheck({ requestId, repository, number, headSha }: TrackedWorkPullRequestMergeCheckMessage, context: RouterHandlerContext) {
@@ -760,7 +762,7 @@ export function createTrackedWorkDispositions(
   /** The full page, or the summary without completed history. A selected project whose body is over the limit is sent without it. */
   function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply | Promise<Reply> {
     const decoded = decodeTrackedWorkPageRequest(requestJson);
-    const build = (hasGitHubOwner?: boolean) => read(requestId, decoded, context, (store, request) => store.withObservationRows(() => {
+    const build = (hasGitHubOwner?: boolean) => read(requestId, decoded, context, (store, request) => withStallSection("tracked-work-page", () => store.withObservationRows(() => {
       const input = { ...pageInput(store, request, context), hasGitHubOwner };
       let page: TrackedWorkPage | TrackedWorkSummary;
       if (summary) {
@@ -792,7 +794,7 @@ export function createTrackedWorkDispositions(
       if (encoded.failure === "too-large") return refuse(requestId, "reply-over-cap", "Tracked work reply too large");
       diagnostics(`Tracked work page failed its schema: ${encoded.detail}`);
       return refuse(requestId, "internal", "Tracked work read failed");
-    }));
+    })));
     if (access?.hasGitHubOwner === undefined || !decoded.ok || !mayRead(context) || overLaneBudget(context)) return build();
     return access.hasGitHubOwner().then(build, (error: unknown) => {
       diagnostics(`Tracked work GitHub access read failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -802,15 +804,17 @@ export function createTrackedWorkDispositions(
 
   function readSlice(requestId: string, requestJson: string, context: RouterHandlerContext): Reply {
     return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
-      if (request.list === "review-tokens") return store.withObservationRows(() => readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context)));
+      if (request.list === "review-tokens") return withStallSection("tracked-work-page", () => store.withObservationRows(() => readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context))));
       if (request.list === "board") return readBoard(requestId, store, request.project);
       if (request.list === "starts") throw new Error("starts are answered before the store is read");
-      const item = store.item(request.project);
-      const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
-        reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
-        prStatusOf: storedPrStatus(store), items: store.listItems().map((tracked) => ({ item: tracked, evidence: loadItemEvidence(store, tracked) })),
-        outsideTickets: readOncePerConnection((connectionId) => store.outsideTickets(connectionId)) });
-      return fitSlice(requestId, draft, encodeTrackedWorkSlice);
+      return withStallSection("tracked-work-page", () => {
+        const item = store.item(request.project);
+        const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
+          reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
+          prStatusOf: storedPrStatus(store), items: store.listItems().map((tracked) => ({ item: tracked, evidence: loadItemEvidence(store, tracked) })),
+          outsideTickets: readOncePerConnection((connectionId) => store.outsideTickets(connectionId)) });
+        return fitSlice(requestId, draft, encodeTrackedWorkSlice);
+      });
     }, (request) => request.list === "starts" ? readStarts(requestId, request) : undefined);
   }
 

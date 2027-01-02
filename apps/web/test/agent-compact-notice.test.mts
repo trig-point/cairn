@@ -542,6 +542,127 @@ void test("The live agent page passes Compact from the host to the button", asyn
     await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent === "Compact" && !button.disabled));
     await compact.click();
     await page.getByText("Updating handoff", { exact: true }).waitFor();
+    assert.equal(await page.locator("[data-agent-controls]").evaluate((el) => getComputedStyle(el).flexWrap), "nowrap");
+  } finally {
+    await browser.close();
+  }
+});
+
+void test("The live Gemini agent page switches models via restart, shows route errors, changing state, and switch outcomes", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const feedSender = Promise.withResolvers<(message: ServerMessage) => void>();
+    const acted: Array<Record<string, unknown>> = [];
+    const thirdActed = Promise.withResolvers<void>();
+    const secondPick = Promise.withResolvers<string>();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    const sent: Array<Record<string, unknown>> = [];
+    const baseAgent = {
+      type: "agent.state" as const, nodeId: "machine-a", sessionId: "session-gem", agentId: "agent-gem", occurrenceId: "occ-gem",
+      paneId: "pane-gem", name: "Gemini test agent", agentKind: "gemini" as const, geminiRoute: "gateway" as const,
+      model: "gemini-3.8-flash", modelObservation: { value: "gemini-3.8-flash", source: "live" as const },
+      state: "waiting" as const, parentAgentId: null, questionId: null, idleSeconds: 1,
+      lastMeaningfulOutputAt: null, sidecarNow: "2027-01-02T05:00:00.000Z",
+    };
+    const { nodeId, sessionId } = baseAgent;
+    const launch = { to: { model: "gemini-4-neon", effort: "high" as const }, from: { model: "gemini-3.8-flash", effort: null } };
+    await page.route(`**${LOCAL_SIGN_IN_PATH}`, (route) => route.fulfill({ json: { mode: "access", person: true } }));
+    await page.routeWebSocket("**/ws", (socket) => {
+      const send = (message: ServerMessage): void => socket.send(JSON.stringify(message));
+      socket.onMessage((raw) => {
+        const request = JSON.parse(String(raw)) as Record<string, unknown>;
+        sent.push(request);
+        if (request.type === "hello") {
+          send({ type: "hello.ack", nodeId, ownerId: "operator", requestId: String(request.requestId),
+            protocolVersion: PROTOCOL_VERSION_MAX, protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+            capabilities: ["agent.compact"] });
+        }
+        if (request.type === "agent.feed.subscribe") {
+          feedSender.resolve(send);
+          send({ ...baseAgent, geminiRoute: undefined });
+          send({ type: "agent.feed.status", nodeId, status: "feed-available", actionCapabilities: [],
+            geminiRouteModels: { gateway: ["gemini-helium", "gemini-4-neon-high"], "own-login": ["gemini-4-carbon-high"] } });
+        }
+        if (request.type === "agent.restarts.request" && request.switchStep === "start") {
+          acted.push(request);
+          if (acted.length === 3) thirdActed.resolve();
+          send({ type: "agent.restarts.result", requestId: String(request.requestId), machines: [{ nodeId, state: "listed", entries: [] }] });
+        }
+        if (request.type === "lease.claim") {
+          send({ type: "lease.granted", nodeId, sessionId, requestId: String(request.requestId), ownerId: "operator",
+            epoch: 1, expiresAt: new Date(Date.now() + 60_000).toISOString(), expiresInMilliseconds: 60_000 });
+        }
+        if (request.type === "agent.model.restart") {
+          if (sent.filter((m) => m.type === "agent.model.restart").length === 2) {
+            secondPick.resolve(String(request.requestId));
+            return;
+          }
+          send({ type: "agent.model.restart.result", requestId: String(request.requestId), nodeId,
+            agentId: "agent-gem", occurrenceId: "occ-gem", model: String(request.model),
+            effort: request.effort as "high" | null, outcome: "switching", sessionId, switchId: "sw-1" });
+          send({ ...baseAgent, modelObservation: { value: "gemini-3.8-flash", source: "unconfirmed" },
+            agentSwitch: { id: "sw-1", permissionMode: "default", state: "waiting", launch } });
+        }
+      });
+    });
+    await page.goto(`${sharedWebTestServerUrl()}/agents/${sessionId}?node=${nodeId}&occurrence=occ-gem`);
+    await page.getByRole("heading", { name: "Gemini test agent" }).waitFor();
+    const select = page.getByRole("combobox", { name: "Model" });
+    const notices = page.locator("[data-agent-notices]");
+    assert.equal(await select.isDisabled(), true);
+    assert.equal(await select.getAttribute("title"), "Route unknown");
+    assert.deepEqual(await select.locator("option").allTextContents(), ["Route unknown", "gemini-3.8-flash"]);
+    const send = await feedSender.promise;
+    send(baseAgent);
+    await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("select[aria-label=\"Model\"]")?.disabled === false);
+    assert.equal(await page.getByText("Restarts in the same conversation").isVisible(), true);
+    assert.deepEqual(await select.locator("option").allTextContents(),
+      ["Model unknown", "gemini-3.8-flash", "gemini-helium", "gemini-4-neon-high"]);
+    assert.equal(await select.locator("option[value=\"gemini-3.8-flash\"]").isDisabled(), true);
+    send({ ...baseAgent, agentSwitch: { id: "sw-perm", permissionMode: "bypass", state: "waiting" } });
+    await notices.getByText("Switching to bypass").waitFor();
+    assert.equal(await notices.getByText("gemini-3.8-flash, changing").count(), 0);
+    send(baseAgent);
+    await notices.getByText("Switching to bypass").waitFor({ state: "detached" });
+    await select.selectOption("gemini-4-neon-high");
+    await notices.getByText("gemini-3.8-flash, changing").waitFor();
+    assert.equal(await select.isDisabled(), true);
+    assert.equal(await notices.getByText("Switching to gemini-4-neon").isVisible(), true);
+    const restart = sent.find((message) => message.type === "agent.model.restart");
+    assert.equal(restart?.model, "gemini-4-neon");
+    assert.equal(restart?.effort, "high");
+    send({ ...baseAgent, agentSwitch: undefined, modelObservation: { value: "gemini-3.8-flash", source: "unconfirmed" } });
+    await notices.getByText("Switching to gemini-4-neon").waitFor({ state: "detached" });
+    assert.equal(await notices.getByText("gemini-3.8-flash, changing").isVisible(), true);
+    assert.equal(await notices.getByText("Restart outcome unknown").count(), 0);
+    assert.equal(await notices.getByText("Model not switched").count(), 0);
+    send({ ...baseAgent, model: "gemini-4-neon", effort: "high", modelObservation: { value: "gemini-4-neon", source: "live" } });
+    await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("select[aria-label=\"Model\"]")?.value === "gemini-4-neon-high");
+    assert.equal(await select.isDisabled(), false);
+    assert.equal(await select.locator("option[value=\"gemini-4-neon\"]").count(), 0);
+    await select.selectOption("gemini-helium");
+    const req2 = await secondPick.promise;
+    const swOpen = { id: "sw-open", permissionMode: "default" as const, state: "waiting" as const, launch };
+    send({ ...baseAgent, agentSwitch: swOpen });
+    await notices.getByRole("button", { name: "Cancel", exact: true }).waitFor();
+    send({ type: "error", requestId: req2, code: "spawn-failed", message: "Machine disconnected" });
+    await page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }));
+    assert.equal(await notices.getByRole("button", { name: "Cancel", exact: true }).isVisible(), true);
+    send({ ...baseAgent, agentSwitch: { ...swOpen, state: "closed", reason: "cancelled" } });
+    await notices.getByText("Machine disconnected").waitFor();
+    const checkStop = async (id: string, width: number, height: number): Promise<void> => {
+      await page.setViewportSize({ width, height });
+      send({ ...baseAgent, away: true, agentSwitch: { id, permissionMode: "default", state: "stopped", launch } });
+      await notices.getByText("Did not come back").waitFor();
+      assert.equal(await notices.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+      await notices.getByRole("button", { name: "Start with gemini-3.8-flash", exact: true }).click();
+    };
+    await checkStop("sw-2", 768, 1024);
+    await checkStop("sw-3", 680, 800);
+    await checkStop("sw-4", 390, 844);
+    await thirdActed.promise;
+    assert.deepEqual(acted.map((request) => request.next), ["from", "from", "from"]);
   } finally {
     await browser.close();
   }

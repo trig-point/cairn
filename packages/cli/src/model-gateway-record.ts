@@ -6,7 +6,7 @@ export const CAIRN_CREATED_LABEL = "cairn.created=1";
 export const GATEWAY_MOVE_LABEL = "cairn.move";
 /** The old container's name while the new one has its name. */
 export const previousGatewayName = (name: string) => `${name}-previous`;
-export const GATEWAY_MOVE_OPEN = "A TeamClaude update is not finished. Run: cairn model-gateway update";
+export type UpdatableGatewayKind = "claude" | "gemini";
 /** Signs in on the gateway machine, host or member. */
 export const GATEWAY_LOGIN_COMMAND = "cairn model-gateway login";
 
@@ -16,6 +16,20 @@ export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
 /** In the last line of an install that asked nobody; setup leaves that line out, because it names its own next step. */
 export const ADD_ACCOUNTS_WITH = ". Add accounts with: ";
 export const ADD_GEMINI_KEY_WITH = "Add a Gemini key with: ";
+
+export function geminiSettingWarning(label: string, rerunCommand: string): string {
+  return `Gemini ${label} could not be confirmed. Run again: ${rerunCommand}`;
+}
+
+export function createGeminiSettingWarner(rerunCommand: string, print: (line: string) => void) {
+  const warned = new Set<string>();
+  return (endLine: () => void) => (label: string): void => {
+    if (warned.has(label)) return;
+    warned.add(label);
+    endLine();
+    print(geminiSettingWarning(label, rerunCommand));
+  };
+}
 /** The pause between two asks while the host is still reading the gateway's accounts. */
 export const GEMINI_ACCOUNT_POLL_MILLISECONDS = 1_000;
 
@@ -63,8 +77,10 @@ const GATEWAY_MOVE_STEPS = ["draining", "stopping", "renaming", "creating", "sta
 
 export type GatewayMoveAccount = Readonly<{ name: string; state: string; disabled: boolean }>;
 
-/** A TeamClaude being replaced. An account's name can be an address, so only its SHA-256 is saved. */
+/** A gateway being replaced. An account's name can be an address, so only its SHA-256 is saved. */
 export type GatewayMove = Readonly<{
+  /** Absent means TeamClaude; only "gemini" is written for the second kind. */
+  kind?: Exclude<UpdatableGatewayKind, "claude">;
   step: (typeof GATEWAY_MOVE_STEPS)[number];
   oldId: string;
   oldImage: string;
@@ -77,7 +93,18 @@ export type GatewayMove = Readonly<{
   keyRequired: boolean;
 }>;
 
-/** The move until its new container is accepted; until then nothing else may touch TeamClaude. */
+export function gatewayMoveKind(move: Pick<GatewayMove, "kind">): UpdatableGatewayKind {
+  return move.kind ?? "claude";
+}
+
+/** Text and continuation command for an unfinished update of the saved kind. */
+export function gatewayMoveOpen(move: Pick<GatewayMove, "kind"> | UpdatableGatewayKind): Readonly<{ command: string; message: string }> {
+  const kind = typeof move === "string" ? move : gatewayMoveKind(move);
+  const command = kind === "claude" ? "cairn model-gateway update" : `cairn model-gateway update ${kind}`;
+  return { command, message: `A ${gatewayName(kind)} update is not finished. Run: ${command}` };
+}
+
+/** The move until its new container is accepted; until then nothing else may touch that gateway. */
 export function openGatewayMove(gateway: ModelGatewayInstallRecord | undefined): GatewayMove | undefined {
   return gateway?.move?.step === "accepted" ? undefined : gateway?.move;
 }
@@ -167,7 +194,7 @@ function validMissingImages(value: unknown): boolean {
 }
 
 function validGatewayMove(move: unknown): boolean {
-  if (!isRecord(move) || !GATEWAY_MOVE_STEPS.some((step) => step === move.step)) return false;
+  if (!isRecord(move) || (move.kind !== undefined && move.kind !== "gemini") || !GATEWAY_MOVE_STEPS.some((step) => step === move.step)) return false;
   const ids = [move.oldId, ...(move.newId === undefined ? [] : [move.newId])];
   return ids.every((id) => typeof id === "string" && validContainerId(id))
     && [move.oldImage, move.oldDigest, move.newImage, move.newDigest].every((image) => typeof image === "string" && validImage(image))

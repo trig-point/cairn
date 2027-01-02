@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
@@ -425,4 +426,29 @@ void test("review_query says when more rounds match than its limit returned", (c
   assert.ok(rounds > 1);
   assert.deepEqual(query(rounds), { rounds, meta: undefined });
   assert.deepEqual(query(rounds - 1), { rounds: rounds - 1, meta: { moreRoundsMatch: true } });
+});
+
+void test("openReviewHistory rejects a file replaced with an id differing only past MAX_SAFE_INTEGER", (context) => {
+  const firstId = 6917529027654773621n;
+  const secondId = 6917529027654773622n;
+  const { history, open } = fixture(context);
+  const realHistory = realpathSync(history);
+  const nativeStatSync = fs.statSync;
+  const nativeFstatSync = fs.fstatSync;
+  context.mock.method(fs, "statSync", (...args: Parameters<typeof nativeStatSync>) => {
+    const info = nativeStatSync(...args);
+    if (args[0] !== realHistory || info === undefined) return info;
+    return Object.assign(info, { ino: typeof info.ino === "bigint" ? firstId : Number(firstId) });
+  });
+  context.mock.method(fs, "fstatSync", (...args: Parameters<typeof nativeFstatSync>) => {
+    const info = nativeFstatSync(...args);
+    return Object.assign(info, { ino: typeof info.ino === "bigint" ? secondId : Number(secondId) });
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => open(history), /Review history file changed during open/u);
+  } finally {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });

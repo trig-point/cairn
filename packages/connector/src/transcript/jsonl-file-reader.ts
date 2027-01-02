@@ -13,6 +13,7 @@ import type { UplinkRefusalCode } from "@cairn/contract/fleet";
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const DEFAULT_BLOCK_SIZE = 64 * 1024;
+const MAX_BACKWARD_GROW_BYTES = 1024 * 1024;
 const DEFAULT_PAGE_LIMIT = 200;
 const FOLLOW_ANCHOR_BYTES = 4096;
 const NEWLINE_BYTE = 0x0a;
@@ -135,7 +136,7 @@ export async function readJsonlBackwards(
       validateCursorIdentity(opened, options.cursor, label, makeError);
     }
     const followOffset = await findLastCompleteOffset(opened.fileHandle, opened.size, blockSize, label, makeError);
-    const startOffset = options.cursor?.offset ?? opened.size;
+    const startOffset = options.cursor?.offset ?? followOffset;
     const { boundary, records } = await readBackwardRecords(
       opened.fileHandle,
       startOffset,
@@ -357,37 +358,82 @@ async function readBackwardRecords(
   if (startOffset > snapshotEndOffset) {
     throw makeError("cursor-stale", `${label} session file was replaced`);
   }
-  const records: JsonlRawRecord[] = [];
-  let boundary = startOffset;
-  let initial = isInitialRead;
-  while (records.length < limit && boundary > 0) {
-    const recordEnd = initial
-      ? await findNewestRecordEnd(fileHandle, boundary, blockSize, label, makeError)
-      : await readBackwardBoundary(fileHandle, boundary, label, makeError);
-    initial = false;
-    if (recordEnd === null) {
-      boundary = 0;
-      break;
-    }
-    const record = await readRecordBefore(fileHandle, recordEnd, blockSize, label, makeError);
-    records.push(record);
-    boundary = record.startOffset;
+  if (startOffset === 0) {
+    return { boundary: 0, records: [] };
   }
-  return { boundary, records };
+  // An initial read already starts right after the last complete newline; a cursor verifies its boundary.
+  const firstRecordEnd = isInitialRead
+    ? startOffset - 1
+    : await readBackwardBoundary(fileHandle, startOffset, label, makeError);
+  if (firstRecordEnd === 0) {
+    return { boundary: 0, records: [{ raw: "", startOffset: 0, endOffset: 0 }] };
+  }
+  const records: JsonlRawRecord[] = [];
+  const tailChunks: Buffer[] = [];
+  const maxReadSize = Math.max(blockSize, MAX_BACKWARD_GROW_BYTES);
+  let recordEnd = firstRecordEnd;
+  let cursor = firstRecordEnd;
+  let readSize = blockSize;
+  // Scan each block once backwards, growing the window up to maxReadSize when one record spans blocks.
+  while (records.length < limit && cursor > 0) {
+    const blockStart = Math.max(0, cursor - readSize);
+    const block = await readExactly(fileHandle, cursor - blockStart, blockStart, label, makeError);
+    const step = scanBackwardBlock(block, blockStart, recordEnd, limit, records, tailChunks);
+    recordEnd = step.recordEnd;
+    if (step.reachedStart) {
+      return { boundary: 0, records };
+    }
+    readSize = step.foundNewline ? blockSize : Math.min(maxReadSize, growBlockSize(readSize));
+    cursor = blockStart;
+  }
+  return { boundary: records.at(-1)?.startOffset ?? 0, records };
 }
 
-async function findNewestRecordEnd(
-  fileHandle: Awaited<ReturnType<typeof openFile>>,
-  boundary: number,
-  blockSize: number,
-  label: string,
-  makeError: JsonlErrorFactory,
-): Promise<number | null> {
-  const trailingByte = await readExactly(fileHandle, 1, boundary - 1, label, makeError);
-  if (trailingByte[0] === NEWLINE_BYTE) {
-    return boundary - 1;
+function scanBackwardBlock(
+  block: Buffer,
+  blockStart: number,
+  initialRecordEnd: number,
+  limit: number,
+  records: JsonlRawRecord[],
+  tailChunks: Buffer[],
+): Readonly<{ recordEnd: number; foundNewline: boolean; reachedStart: boolean }> {
+  let recordEnd = initialRecordEnd;
+  let scanEnd = block.length;
+  let foundNewline = false;
+  while (records.length < limit) {
+    const newlineIndex = scanEnd === 0 ? -1 : block.lastIndexOf(NEWLINE_BYTE, scanEnd - 1);
+    if (newlineIndex !== -1) {
+      foundNewline = true;
+      records.push({
+        raw: joinBackwardChunks(block.subarray(newlineIndex + 1, scanEnd), tailChunks),
+        startOffset: blockStart + newlineIndex + 1,
+        endOffset: recordEnd,
+      });
+      recordEnd = blockStart + newlineIndex;
+      scanEnd = newlineIndex;
+      continue;
+    }
+    const leading = block.subarray(0, scanEnd);
+    if (blockStart === 0) {
+      records.push({ raw: joinBackwardChunks(leading, tailChunks), startOffset: 0, endOffset: recordEnd });
+      return { recordEnd: 0, foundNewline, reachedStart: true };
+    }
+    if (leading.length > 0) {
+      // Copy partial prefixes so an earlier line's block is not pinned while scanning a long record.
+      tailChunks.push(scanEnd < block.length ? Buffer.from(leading) : leading);
+    }
+    break;
   }
-  return await findLastNewline(fileHandle, boundary, blockSize, label, makeError);
+  return { recordEnd, foundNewline, reachedStart: false };
+}
+
+function joinBackwardChunks(leading: Buffer, tailChunks: Buffer[]): string {
+  if (tailChunks.length === 0) {
+    return leading.toString("utf8");
+  }
+  const parts = [leading, ...tailChunks.reverse()];
+  tailChunks.length = 0;
+  return Buffer.concat(parts).toString("utf8");
 }
 
 async function findLastCompleteOffset(
@@ -445,31 +491,6 @@ async function readBackwardBoundary(
     throw makeError("cursor-stale", `${label} session file was replaced`);
   }
   return boundary - 1;
-}
-
-async function readRecordBefore(
-  fileHandle: Awaited<ReturnType<typeof openFile>>,
-  recordEnd: number,
-  blockSize: number,
-  label: string,
-  makeError: JsonlErrorFactory,
-): Promise<JsonlRawRecord> {
-  let readSize = blockSize;
-  for (;;) {
-    const blockStart = Math.max(0, recordEnd - readSize);
-    const blockLength = recordEnd - blockStart;
-    const block = await readExactly(fileHandle, blockLength, blockStart, label, makeError);
-    const newlineIndex = block.lastIndexOf(NEWLINE_BYTE);
-    if (newlineIndex !== -1 || blockStart === 0) {
-      const recordStart = newlineIndex === -1 ? 0 : blockStart + newlineIndex + 1;
-      return {
-        raw: block.subarray(recordStart - blockStart).toString("utf8"),
-        startOffset: recordStart,
-        endOffset: recordEnd,
-      };
-    }
-    readSize = growBlockSize(readSize);
-  }
 }
 
 async function readExactly(

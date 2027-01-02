@@ -188,19 +188,20 @@ export class CodexPermissionModeReader {
     if (state === undefined) return undefined;
     const handle = await open(state.path, "r");
     try {
-      const stat = await handle.stat();
+      const stat = await handle.stat({ bigint: true });
       if (!stat.isFile()) return undefined;
+      const size = Number(stat.size);
       const identity = `${stat.dev}:${stat.ino}`;
       const previousAnchor = Buffer.alloc(Math.min(state.offset, 4096));
       const anchorStart = state.offset - previousAnchor.length;
       const anchorRead = await handle.read(previousAnchor, 0, previousAnchor.length, anchorStart);
       const anchor = createHash("sha256").update(previousAnchor.subarray(0, anchorRead.bytesRead)).digest("hex");
-      const reset = state.identity !== identity || stat.size < state.offset || anchor !== state.anchor;
-      const start = reset ? Math.max(0, stat.size - MAX_READ_BYTES) : state.offset;
-      if (stat.size - start > MAX_READ_BYTES) {
+      const reset = state.identity !== identity || size < state.offset || anchor !== state.anchor;
+      const start = reset ? Math.max(0, size - MAX_READ_BYTES) : state.offset;
+      if (size - start > MAX_READ_BYTES) {
         state.mode = undefined;
       }
-      if (reset || stat.size - start > MAX_READ_BYTES) {
+      if (reset || size - start > MAX_READ_BYTES) {
         state.modeAtMs = undefined;
         state.speed = undefined;
         state.launch = undefined;
@@ -210,8 +211,8 @@ export class CodexPermissionModeReader {
         state.lastTurn = undefined;
         state.workedAt = undefined;
       }
-      const boundedStart = Math.max(start, stat.size - MAX_READ_BYTES);
-      const buffer = Buffer.alloc(stat.size - boundedStart);
+      const boundedStart = Math.max(start, size - MAX_READ_BYTES);
+      const buffer = Buffer.alloc(size - boundedStart);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, boundedStart);
       const completeEnd = buffer.subarray(0, bytesRead).lastIndexOf(0x0a);
       let mode = reset ? undefined : state.mode;

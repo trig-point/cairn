@@ -23,7 +23,15 @@ const REPOSITORY = { name: "trig-point/first-day-test", id: 7 };
 const KEY = "not-a-real-key";
 const NUMBER = 41;
 
-type PullRequest = { number: number; state: "open" | "closed"; title: string; body: string; branch: string };
+type PullRequest = {
+  number: number;
+  state: "open" | "closed";
+  title: string;
+  body: string;
+  branch: string;
+  author: string;
+  edits: { editor: string; diff: string }[];
+};
 
 /** Stands for GitHub: a bare repository holds the branches, and `gh` answers from it and a list of pull requests. */
 async function standInGitHub(context: TestContext) {
@@ -64,16 +72,36 @@ async function standInGitHub(context: TestContext) {
     if (args.includes("PATCH")) return void (pull.state = "closed");
     return { ...pull, head: { ref: pull.branch, sha: await tip(pull.branch) }, base: { repo: { id: REPOSITORY.id } }, commits: 1 };
   };
+  const graphqlResponse = (args: string[]): unknown => {
+    const numberArg = args.find(arg => arg.startsWith("number="));
+    const pull = pulls.find(({ number }) => number === Number(numberArg!.slice("number=".length)))!;
+    const oldest = pull.edits.at(-1);
+    return {
+      data: {
+        repository: {
+          pullRequest: {
+            author: { login: pull.author },
+            body: pull.body,
+            userContentEdits: {
+              totalCount: pull.edits.length,
+              nodes: oldest === undefined ? [] : [{ editor: { login: oldest.editor }, diff: oldest.diff }],
+            },
+          },
+        },
+      },
+    };
+  };
   const run: Runner = async (program, args, env) => {
     calls.push([program, ...args]);
     environments.push(env);
     if (program === "git") return git(...args);
     if (args[0] === "repo") return git("clone", bare, args[3]!);
+    if (args[1] === "graphql") return JSON.stringify(graphqlResponse(args.slice(2)));
     const value = await answer(args[1]!, args.slice(2));
     return value === undefined ? "" : JSON.stringify(value);
   };
   const open = (branch: string, body = PULL_REQUEST_BODY) =>
-    void pulls.push({ number: pulls.length + 1, state: "open", title: PULL_REQUEST_TITLE, body, branch });
+    void pulls.push({ number: pulls.length + 1, state: "open", title: PULL_REQUEST_TITLE, body, branch, author: "mhaslinsky", edits: [] });
   return { folder, seed, bare, pulls, branches, open, run, calls, environments, other };
 }
 
@@ -214,6 +242,74 @@ void test("a pull request that differs makes the run fail, and it is still remov
   await assert.rejects(start(github, agent(github, { body: "Opened on planted-machine." })), /differs from the expected one: text$/u);
   assert.deepEqual(github.pulls.map(({ state }) => state), ["closed"]);
   assert.deepEqual(await github.branches(), ["main"]);
+});
+
+void test("an app adding text after the pull request opens leaves the original description check passing", async context => {
+  const github = await standInGitHub(context);
+  const run: Runner = async (program, args, env) => {
+    const out = await github.run(program, args, env);
+    if (program === "gh" && args[0] === "api" && args[1]?.startsWith(`repos/${REPOSITORY.name}/pulls?state=all`)) {
+      const pull = github.pulls[0]!;
+      pull.edits = [{ editor: "mhaslinsky", diff: PULL_REQUEST_BODY }];
+      pull.body = `${PULL_REQUEST_BODY}\n\n<!-- app footer -->`;
+    }
+    return out;
+  };
+  await start({ ...github, run }, agent(github));
+  assert.deepEqual(github.pulls.map(({ state }) => state), ["closed"]);
+  assert.deepEqual(await github.branches(), ["main"]);
+});
+
+void test("the agent's own text differing still fails with text when an app also added text", async context => {
+  const github = await standInGitHub(context);
+  const badBody = "Opened on planted-machine.";
+  const run: Runner = async (program, args, env) => {
+    const out = await github.run(program, args, env);
+    if (program === "gh" && args[0] === "api" && args[1]?.startsWith(`repos/${REPOSITORY.name}/pulls?state=all`)) {
+      const pull = github.pulls[0]!;
+      pull.edits = [{ editor: "mhaslinsky", diff: badBody }];
+      pull.body = `${badBody}\n\n<!-- app footer -->`;
+    }
+    return out;
+  };
+  await assert.rejects(start({ ...github, run }, agent(github, { body: badBody })), error => {
+    assert.match((error as Error).message, /differs from the expected one: text$/u);
+    assert.doesNotMatch((error as Error).message, /planted-machine/u);
+    return true;
+  });
+  assert.deepEqual(github.pulls.map(({ state }) => state), ["closed"]);
+});
+
+void test("an oldest description edit by another editor or a missing GraphQL answer fails", async context => {
+  const otherEditor = await standInGitHub(context);
+  const runOtherEditor: Runner = async (program, args, env) => {
+    const out = await otherEditor.run(program, args, env);
+    if (program === "gh" && args[0] === "api" && args[1]?.startsWith(`repos/${REPOSITORY.name}/pulls?state=all`)) {
+      const pull = otherEditor.pulls[0]!;
+      pull.edits = [{ editor: "some-app[bot]", diff: PULL_REQUEST_BODY }];
+      pull.body = `${PULL_REQUEST_BODY}\n\n<!-- app footer -->`;
+    }
+    return out;
+  };
+  await assert.rejects(
+    start({ ...otherEditor, run: runOtherEditor }, agent(otherEditor)),
+    /oldest description edit was not made by its author/u,
+  );
+  assert.deepEqual(otherEditor.pulls.map(({ state }) => state), ["closed"]);
+
+  const missing = await standInGitHub(context);
+  for (const [name, raw] of [["empty answer", "   "], ["missing pullRequest", JSON.stringify({ data: { repository: {} } })]] as const) {
+    missing.pulls.length = 0;
+    await rm(join(missing.folder, CHECKOUT), { recursive: true, force: true });
+    const runMissing: Runner = (program, args, env) =>
+      program === "gh" && args[1] === "graphql" ? Promise.resolve(raw) : missing.run(program, args, env);
+    await assert.rejects(
+      start({ ...missing, run: runMissing }, agent(missing)),
+      /did not return the pull request's original text/u,
+      name,
+    );
+    assert.deepEqual(missing.pulls.map(({ state }) => state), ["closed"], name);
+  }
 });
 
 void test("a run removes what a killed run left and nothing another author made", async context => {

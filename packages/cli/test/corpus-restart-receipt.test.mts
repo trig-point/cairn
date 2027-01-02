@@ -79,6 +79,12 @@ void test("R8 independent caller truth table checks runner, bytes, version, shap
       else assert.equal(result.reason, entry.reason ?? "Inconsistent corpus receipt");
     });
   }
+  await context.test("accepts exact decimal file ids beyond MAX_SAFE_INTEGER", () => {
+    const exact = { ...base, publication: { ...base.publication!, entryDevice: "1", entryInode: "6917529027654773621" } };
+    const result = validateCorpusRestartReceipt(0, JSON.stringify(exact));
+    assert.equal(result.ok, true);
+    if (result.ok) assert.equal(result.value.publication?.entryInode, "6917529027654773621");
+  });
   assert.equal(validateCorpusRestartReceipt(0, new TextEncoder().encode(JSON.stringify(base))).ok, true);
 });
 

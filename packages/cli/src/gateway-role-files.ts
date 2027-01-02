@@ -12,7 +12,7 @@ import { gatewayClientPorts, memberGatewayBlock } from "./fleet-model-gateway.ts
 import { digest, readInstallRecord } from "./host-install-record.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { parseEffectiveMemberConfigText, renderMemberConfig } from "./member-config-render.ts";
-import { carryingCreated, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_OPEN, mergedResources, resourcesBeyond, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { carryingCreated, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, gatewayMoveKind, gatewayMoveOpen, mergedResources, resourcesBeyond, type ModelGatewayResourceRecord, type UpdatableGatewayKind } from "./model-gateway-record.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { parseSetupAnswers } from "./setup-answer-schema.ts";
@@ -42,9 +42,15 @@ export type GatewayRoleRequest = Readonly<{
 /** A null text is a file that is not there. */
 type GatewayRoleFile = Readonly<{ path: string; before: string | null; after: string | null; mode: number }>;
 export type GatewayRolePlan = Readonly<ReturnType<typeof gatewayRolePlanSchema.parse>>;
-type Refused = Readonly<{ status: "refused"; reason: string }>;
+type Refused = Readonly<{ status: "refused"; reason: string; openUpdate?: UpdatableGatewayKind }>;
 
-export class RoleRefusal extends Error {}
+export class RoleRefusal extends Error {
+  public readonly openUpdate?: UpdatableGatewayKind;
+  public constructor(message: string, options?: ErrorOptions & Readonly<{ openUpdate?: UpdatableGatewayKind }>) {
+    super(message, options);
+    if (options?.openUpdate !== undefined) this.openUpdate = options.openUpdate;
+  }
+}
 
 function need(condition: unknown, reason: string): asserts condition {
   if (!condition) throw new RoleRefusal(reason);
@@ -76,7 +82,7 @@ export async function planGatewayRoleChange(request: GatewayRoleRequest): Promis
     await planCertificates(planning);
     return { status: "planned", plan: { move: request.move, savedPath, files: planning.files } };
   } catch (error) {
-    if (error instanceof RoleRefusal) return { status: "refused", reason: error.message };
+    if (error instanceof RoleRefusal) return { status: "refused", reason: error.message, ...(error.openUpdate === undefined ? {} : { openUpdate: error.openUpdate }) };
     throw error;
   }
 }
@@ -194,7 +200,10 @@ export function needFinished({ modelGateway, keptGatewayRestore }: InstallRecord
   need(unfinished.length === 0, `The sign-in or setup of ${unfinished.join(", ")} is not finished. Run: ${GATEWAY_LOGIN_COMMAND}`);
   need(missing.length === 0, `A gateway container is missing: ${missing.join(", ")}. Run cairn install on this machine first.`);
   // An accepted update still records one when its old container could not be removed.
-  need(modelGateway?.move === undefined, GATEWAY_MOVE_OPEN);
+  if (modelGateway?.move !== undefined) {
+    const kind = gatewayMoveKind(modelGateway.move);
+    throw new RoleRefusal(gatewayMoveOpen(kind).message, { openUpdate: kind });
+  }
   const owed = modelGateway !== undefined && balancers.includes("codex") && modelGateway.codexOnboarding === undefined;
   need(!owed, `${CODEX_SIGN_IN_OWED} Run: ${GATEWAY_LOGIN_COMMAND}`);
   need(modelGateway?.removingGemini !== true, "Gemini's removal is not finished. Run cairn install on this machine first.");
@@ -400,7 +409,7 @@ export async function applyGatewayRoleFiles(plan: GatewayRolePlan, platform: Nod
     }
     return { status: "written" };
   } catch (error) {
-    if (error instanceof RoleRefusal) return { status: "refused", reason: error.message };
+    if (error instanceof RoleRefusal) return { status: "refused", reason: error.message, ...(error.openUpdate === undefined ? {} : { openUpdate: error.openUpdate }) };
     throw error;
   }
 }

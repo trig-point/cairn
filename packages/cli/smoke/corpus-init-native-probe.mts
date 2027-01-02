@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -62,8 +62,8 @@ async function snapshot(directory: string): Promise<string> {
   const entries: unknown[] = [];
   for (const name of (await readdir(directory)).sort()) {
     const path = join(directory, name);
-    const metadata = await lstat(path);
-    entries.push([name, metadata.dev, metadata.ino, metadata.mode,
+    const metadata = await lstat(path, { bigint: true });
+    entries.push([name, metadata.dev.toString(), metadata.ino.toString(), metadata.mode.toString(),
       metadata.isDirectory() ? await snapshot(path) : createHash("sha256").update(await readFile(path)).digest("hex")]);
   }
   return JSON.stringify(entries);
@@ -120,10 +120,10 @@ async function moveControls(): Promise<void> {
   const destination = join(scratch, "move final café");
   await mkdir(source);
   await writeFile(join(source, "sentinel"), "source\n");
-  const sourceIdentity = await lstat(source);
+  const sourceIdentity = await lstat(source, { bigint: true });
   if (process.platform === "darwin") {
     await exclusiveCorpusMove(source, destination);
-    const moved = await lstat(destination);
+    const moved = await lstat(destination, { bigint: true });
     assert.equal(moved.dev, sourceIdentity.dev);
     assert.equal(moved.ino, sourceIdentity.ino);
     assert.equal(await realpath(destination), destination);
@@ -147,11 +147,11 @@ async function moveControls(): Promise<void> {
       await mkdir(retainedDestination);
       if (kind === "nonempty") await writeFile(join(retainedDestination, "sentinel"), "existing\n");
     }
-    const before = await lstat(retainedDestination);
+    const before = await lstat(retainedDestination, { bigint: true });
     const sourceBefore = await snapshot(retainedSource);
     const destinationBefore = kind === "file" ? await readFile(retainedDestination, "utf8") : await snapshot(retainedDestination);
     await assert.rejects(exclusiveCorpusMove(retainedSource, retainedDestination), /CORPUS_PATH_EXISTS/u);
-    assert.equal((await lstat(retainedDestination)).ino, before.ino);
+    assert.equal((await lstat(retainedDestination, { bigint: true })).ino, before.ino);
     assert.equal(await snapshot(retainedSource), sourceBefore);
     if (kind === "file") assert.equal(await readFile(retainedDestination, "utf8"), destinationBefore);
     else assert.equal(await snapshot(retainedDestination), destinationBefore);
@@ -164,10 +164,10 @@ async function moveControls(): Promise<void> {
   await mkdir(symlinkTarget);
   await writeFile(join(symlinkTarget, "sentinel"), "retained\n");
   await symlink(symlinkTarget, symlinkDestination, process.platform === "win32" ? "junction" : "dir");
-  const linkBefore = await lstat(symlinkDestination);
+  const linkBefore = await lstat(symlinkDestination, { bigint: true });
   const targetBefore = await snapshot(symlinkTarget);
   await assert.rejects(exclusiveCorpusMove(symlinkSource, symlinkDestination), /CORPUS_PATH_EXISTS/u);
-  assert.equal((await lstat(symlinkDestination)).ino, linkBefore.ino);
+  assert.equal((await lstat(symlinkDestination, { bigint: true })).ino, linkBefore.ino);
   assert.equal(await snapshot(symlinkTarget), targetBefore);
   assert.equal(await snapshot(symlinkSource), "[]");
   report("no-replacement-symlink", "PASS", "CORPUS_PATH_EXISTS; source, link identity and target retained");
@@ -177,17 +177,17 @@ async function moveControls(): Promise<void> {
     await mkdir(racingSource);
     await writeFile(join(racingSource, "sentinel"), "source retained\n");
     const sourceBefore = await snapshot(racingSource);
-    let competitorIdentity: Awaited<ReturnType<typeof lstat>> | undefined;
+    let competitorIdentity: BigIntStats | undefined;
     const nativeMove = promisify(execFile);
     const racingMove = async (program: string, argumentsList: readonly string[]) => {
       const competitor = await runChild(process.execPath, ["-e", "require('node:fs').mkdirSync(process.argv[1]);", racingDestination], baseEnvironment);
       assert.equal(competitor.code, 0, competitor.stderr);
-      competitorIdentity = await lstat(racingDestination);
+      competitorIdentity = await lstat(racingDestination, { bigint: true });
       return nativeMove(program, argumentsList);
     };
     await assert.rejects(exclusiveCorpusMove(racingSource, racingDestination, process.platform, racingMove as typeof nativeMove), /CORPUS_MOVE_REFUSED/u);
     assert.ok(competitorIdentity);
-    assert.equal((await lstat(racingDestination)).ino, competitorIdentity.ino);
+    assert.equal((await lstat(racingDestination, { bigint: true })).ino, competitorIdentity.ino);
     assert.equal(await snapshot(racingDestination), "[]");
     assert.equal(await snapshot(racingSource), sourceBefore);
     report("exclusive-move-racing-destination", "PASS", "independent child created destination after absence check; native kernel refused replacement; both identities retained");
@@ -214,14 +214,14 @@ async function crossDeviceControl(): Promise<void> {
   const retainedSource = join(scratch, "cross device source");
   await mkdir(retainedSource);
   await writeFile(join(retainedSource, "sentinel"), "retained\n");
-  const sourceIdentityBefore = await lstat(retainedSource);
-  assert.notEqual(sourceIdentityBefore.dev, (await lstat(foreignParent)).dev, "cross-device fixture is on the same device");
+  const sourceIdentityBefore = await lstat(retainedSource, { bigint: true });
+  assert.notEqual(sourceIdentityBefore.dev, (await lstat(foreignParent, { bigint: true })).dev, "cross-device fixture is on the same device");
   const before = await snapshot(retainedSource);
   await assert.rejects(lstat(foreignDestination), { code: "ENOENT" });
   await assert.rejects(exclusiveCorpusMove(retainedSource, foreignDestination), /CORPUS_MOVE_CROSS_DEVICE_OR_UNSAFE/u);
   assert.equal(await snapshot(retainedSource), before);
-  assert.equal((await lstat(retainedSource)).dev, sourceIdentityBefore.dev);
-  assert.equal((await lstat(retainedSource)).ino, sourceIdentityBefore.ino);
+  assert.equal((await lstat(retainedSource, { bigint: true })).dev, sourceIdentityBefore.dev);
+  assert.equal((await lstat(retainedSource, { bigint: true })).ino, sourceIdentityBefore.ino);
   await assert.rejects(lstat(foreignDestination), { code: "ENOENT" });
   report("cross-device-move", "PASS", "CORPUS_MOVE_CROSS_DEVICE_OR_UNSAFE precondition; source device/inode/tree retained; destination absent; native EXDEV syscall not observed");
 }
@@ -236,12 +236,12 @@ async function nativeArgv(): Promise<void> {
 
 function receipt() {
   const home = realpathSync(homedir());
-  const metadata = statSync(home);
+  const metadata = statSync(home, { bigint: true });
   const paths = resolveHostInstallPaths(process.env, "native-n9");
   const configPresent = existsSync(paths.configPath);
   const config = configPresent ? configSchema.parse(JSON.parse(readFileSync(paths.configPath, "utf8"))) : undefined;
   return {
-    HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, home, device: metadata.dev, inode: metadata.ino,
+    HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, home, device: metadata.dev.toString(), inode: metadata.ino.toString(),
     root: paths.authoringRoot, inbox: resolveInboxPath(process.env), state: paths.cairnState, config: paths.configPath,
     lock: resolveCorpusWriteLockPath(process.env), configStatus: configPresent ? "present" : "missing",
     canonicalNodeId: config?.corpus?.canonicalNodeId ?? null,
@@ -308,9 +308,9 @@ async function homeProcesses(): Promise<void> {
       assert.equal(homeReceipt.HOME, await realpath(home));
       assert.equal(homeReceipt.USERPROFILE, await realpath(home));
       assert.equal(homeReceipt.home, await realpath(home));
-      const metadata = await lstat(home);
-      assert.equal(homeReceipt.device, metadata.dev);
-      assert.equal(homeReceipt.inode, metadata.ino);
+      const metadata = await lstat(home, { bigint: true });
+      assert.equal(homeReceipt.device, metadata.dev.toString());
+      assert.equal(homeReceipt.inode, metadata.ino.toString());
       console.log(`RECEIPT ${parentKind} ${JSON.stringify(homeReceipt)}`);
       report(`home-child-${parentKind}`, "PASS", "real preflight ran before os.homedir; equal filesystem identity; parent unchanged");
       for (const entrypoint of entrypoints) {

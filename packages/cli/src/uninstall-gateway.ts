@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_VOLUME_NAMES } from "@cairn/contract/fleet";
-import { GATEWAY_MOVE_LABEL, mergedResources, previousGatewayName, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { GATEWAY_MOVE_LABEL, gatewayMoveKind, gatewayName, mergedResources, previousGatewayName, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { dockerAvailable, teamClaudeCaPath, volumeLabelState } from "./model-gateway-install.ts";
@@ -211,7 +211,7 @@ export async function previewGateway(gateway: ModelGatewayInstallRecord | undefi
     : foreign.has(resource.name) ? foreignContainerLine(resource.name) : resource.created
     ? `Would remove Docker ${resource.kind} ${resource.name}.`
     : `Left Docker ${resource.kind} ${resource.name}: it existed before the install. Remove it with: ${adapter.commandPrefix ?? "docker"} ${resource.kind} rm ${resource.kind === "container" ? "--force " : ""}${resource.name}`);
-  if (gateway.move !== undefined && available && moved === undefined) lines.push(MOVE_UNLISTED);
+  if (gateway.move !== undefined && available && moved === undefined) lines.push(moveUnlisted(gateway.move));
   lines.unshift(...moved?.present.map((id) => `Would remove Docker container ${id.slice(0, 12)}.`) ?? []);
   for (const image of createdImages(gateway)) lines.push(`Would remove Docker image ${image}.`);
   if (ours.length > kept.size) lines.push(BALANCER_SIGN_OUT);
@@ -235,7 +235,7 @@ async function goingVolumes(gateway: ModelGatewayInstallRecord, adapter: ModelGa
 function createdImages(gateway: ModelGatewayInstallRecord): string[] {
   return [...new Set([...gateway.resources.flatMap((resource) => resource.kind === "container" && resource.created
     && findGatewayPin("gemini", resource.image) === undefined ? [resource.image] : []),
-  ...gateway.move === undefined ? [] : [gateway.move.newImage]])];
+  ...gateway.move === undefined || gatewayMoveKind(gateway.move) === "gemini" ? [] : [gateway.move.newImage]])];
 }
 
 function reportUnavailableDocker(gateway: ModelGatewayInstallRecord, probe: DockerCommandResult | undefined, adapter: ModelGatewayDockerAdapter,
@@ -263,7 +263,7 @@ function reportUnavailableDocker(gateway: ModelGatewayInstallRecord, probe: Dock
   for (const line of new Set(leftovers)) { reported.add(line); print(line); }
 }
 
-const MOVE_UNLISTED = "Docker could not list the TeamClaude update's containers";
+const moveUnlisted = (move: GatewayMove) => `Docker could not list the ${gatewayName(gatewayMoveKind(move))} update's containers`;
 
 type MoveContainers = Readonly<{ all: readonly string[]; present: readonly string[] }>;
 
@@ -291,7 +291,7 @@ const ofMove = (resource: ModelGatewayResourceRecord, moved: MoveContainers | un
 /** By ID. One that is already gone is not reported as removed. */
 async function removeMoveContainers(adapter: ModelGatewayDockerAdapter, move: GatewayMove, print: (line: string) => void, problems: string[]): Promise<MoveContainers | undefined> {
   const moved = await moveContainers(adapter, move);
-  if (moved === undefined) problems.push(MOVE_UNLISTED);
+  if (moved === undefined) problems.push(moveUnlisted(move));
   for (const id of moved?.present ?? []) {
     const removed = await adapter.run(["container", "rm", "--force", id]);
     if (removed.exitCode !== 0) problems.push(`Docker container ${id} removal failed`);

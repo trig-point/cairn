@@ -12,7 +12,7 @@ import { draftCondition, type MainCiEvent } from "./guardrails/ci-layout.mts";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { readPackages, selectCiForm, selectPlatforms } from "./ci-package-selection.mts";
+import { NON_WORKSPACE_APPS, readPackages, selectCiForm, selectPlatforms } from "./ci-package-selection.mts";
 import { checkCiResult, checkPlatformResult, QUICK_CHECKS } from "./ci-result.mts";
 import { markShardedRun, requestedParts, REST_PARTS, REST_TEST_SHARDS, turboRuns } from "./ci-test-selection.mts";
 import { parseNightlyEntries, readNightlyEntries, selectTestFiles } from "./ci-nightly-selection.mts";
@@ -753,7 +753,7 @@ void test("every package with tests runs in exactly one Windows leg or one compl
   const testPackages: string[] = [];
   for (const root of ["packages", "apps"]) {
     for (const entry of await readdir(root, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || NON_WORKSPACE_APPS.includes(`${root}/${entry.name}/`)) continue;
       const manifest = JSON.parse(await readFile(join(root, entry.name, "package.json"), "utf8")) as { name: string; scripts?: { test?: string } };
       if (manifest.scripts?.test) testPackages.push(manifest.name);
     }

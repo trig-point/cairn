@@ -13,7 +13,7 @@
  * stdio server whose real adversary is injected content, not a racing process.
  */
 import {createHash, randomBytes} from "node:crypto";
-import {constants, type Stats} from "node:fs";
+import {constants, type BigIntStats} from "node:fs";
 import {lstat, link, mkdir, realpath, open, rename, unlink} from "node:fs/promises";
 import {dirname, join, resolve, sep} from "node:path";
 import {createReplacingCommit} from "@cairn/contract/config-writer";
@@ -128,7 +128,7 @@ export async function stageToInbox(
 	if (!isInside(inboxRoot, parentReal)) {
 		throw new WriteError("ESCAPES_INBOX", "resolved parent escapes _inbox/");
 	}
-	const parentBefore = await lstat(parent);
+	const parentBefore = await lstat(parent, {bigint: true});
 
 	const tempPath = join(parent, `.${randomBytes(8).toString("hex")}.tmp`);
 	let bytesWritten: number;
@@ -154,7 +154,7 @@ export async function stageToInbox(
 		bytesWritten = Buffer.byteLength(content, "utf8");
 
 		const checkParent = async () => {
-			const parentAfter: Stats = await lstat(parent);
+			const parentAfter: BigIntStats = await lstat(parent, {bigint: true});
 			if (parentAfter.ino !== parentBefore.ino || parentAfter.dev !== parentBefore.dev) {
 				throw new WriteError("ESCAPES_INBOX", "parent directory changed during write (possible swap)");
 			}
