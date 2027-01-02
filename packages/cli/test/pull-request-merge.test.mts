@@ -4,7 +4,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_WEB_ORIGIN, MAY_MERGE_RULE_VERSION, type MergeCheckAnswer } from "@cairn/contract";
+import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_WEB_ORIGIN, MAY_MERGE_RULE_VERSION, type ErrorMessage, type MergeCheckAnswer } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { LANE_UPLINK_PATH, machineSubprotocols } from "@cairn/contract/fleet";
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
@@ -46,7 +46,7 @@ async function fixture(context: TestContext, hosted = false) {
   const secret = randomBytes(32).toString("base64url");
   const nodeId = hosted ? "standalone" : REMOTE_NODE;
   let answer: MergeCheckAnswer = verdict;
-  let hostErrorCode: string | undefined;
+  let hostErrorCode: ErrorMessage["code"] | undefined;
   const calls: string[] = [];
   const plane = await startFakePlane({ statuses: [], path: LANE_UPLINK_PATH, protocols: machineSubprotocols(secret),
     trackedWorkReplies: message => {
@@ -74,7 +74,7 @@ async function fixture(context: TestContext, hosted = false) {
   return {
     close,
     async run(this: void, next: MergeCheckAnswer, options: { get?: typeof get; put?: typeof merged | Error; age?: number;
-      readAge?: number; debug?: string; args?: string[]; plain?: boolean; method?: string; hostErrorCode?: string } = {}) {
+      readAge?: number; debug?: string; args?: string[]; plain?: boolean; method?: string; hostErrorCode?: ErrorMessage["code"] } = {}) {
       answer = next;
       hostErrorCode = options.hostErrorCode;
       calls.length = 0;

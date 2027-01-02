@@ -797,7 +797,7 @@ void test("merge-check verifies live rules, plan capability, design decisions an
       : { laneNodeId: "member", laneAskOwner: "lane", laneCredentialCurrent: () => true, revoked: lane.signal };
     const pending = route.handle({ type: "tracked-work.pull-request.merge-check", repository: REPO, number: 1, headSha, requestId: "merge" },
       { ...access, send: (reply: { answer?: MergeCheckAnswer; code?: string }) => sent.resolve(reply.code === "unauthorized"
-        ? { kind: "not-read", reason: "unauthorized" } : mergeCheckAnswerSchema.parse(reply.answer)) } as Parameters<typeof route.handle>[1], 0);
+        ? { kind: "not-read", reason: "unauthorized" } : mergeCheckAnswerSchema.parse(reply.answer)) } as unknown as Parameters<typeof route.handle>[1], 0);
     if (overrides?.holdVerification) { await world.verified.promise; if (lane instanceof AbortController) lane.abort(); world.releaseVerification.resolve(); }
     await pending;
     return sent.promise;
@@ -816,7 +816,7 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   }
   const renamed = fixture(context);
   renamed.put(REVIEWS_SUBJECT, { role: "reviews" }, { pullRequests: [], tickets: [], links: [{ githubId: 42, first: REPO, present: "trig-point/new", names: [REPO, "trig-point/new"] }] });
-  const sources = { fleet: () => ({ roster: [{ message: { githubRepo: REPO } }], stamping: new Set(), notReporting: new Map() }) as ReturnType<Parameters<typeof allowsRepository>[1]["fleet"]>,
+  const sources = { fleet: () => ({ roster: [{ message: { githubRepo: REPO } }], stamping: new Set(), notReporting: new Map() }) as unknown as ReturnType<Parameters<typeof allowsRepository>[1]["fleet"]>,
     tracked: () => ({ store: () => renamed.store, connections: [] }) as unknown as TrackedWorkAccess };
   assert.deepEqual([allowsRepository(REPO, sources), allowsRepository(REPO, sources, true)], [true, false]);
   scope.known = true;
