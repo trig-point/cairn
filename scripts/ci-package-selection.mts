@@ -75,7 +75,7 @@ export function assertQueueDiff(root: string, base: string | undefined, paths: s
 }
 
 export const IGNORED_ROOT_DATA_FILES = ["scripts/lane-allowlist.json"];
-const NON_WORKSPACE_APPS = ["apps/desktop-windows/"];
+export const NON_WORKSPACE_APPS = ["apps/desktop-windows/"];
 export type WorkspacePackage = { name: string; directory: string; dependencies: string[] };
 export function selectPackages(paths: string[] | null, packages: WorkspacePackage[], push = false) {
   const all = packages.map((entry) => entry.name).sort();
