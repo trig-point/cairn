@@ -130,7 +130,7 @@ const DESCRIPTION_BATCH_SHAPE: BatchShape = { name: "IssueDescriptions", fields:
 const DECISION_TICKET_BATCH: BatchShape = { name: "DecisionTicketStates", fields: "trashed state { type }", variables: "", size: LIGHT_BATCH };
 const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${KEEL_LINK_PAGE_SIZE}) { nodes { label url } ${PAGE_INFO} }`, variables: "", size: DETAIL_BATCH, entity: "Project" };
 const PROJECT_LINK_PAGES_QUERY = `query ProjectLinkPages($id: String!, $after: String) {
-  project(id: $id) { externalLinks(first: ${KEEL_LINK_PAGE_SIZE}, after: $after) { nodes { label url } ${PAGE_INFO} } } }`;
+  project(id: $id) { externalLinks(first: ${MAX_PAGE_SIZE}, after: $after) { nodes { label url } ${PAGE_INFO} } } }`;
 const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "", size: DETAIL_BATCH };
 
 function batchQuery(shape: BatchShape, count: number): string {
@@ -201,14 +201,13 @@ function keelFieldsOfLinks(links: unknown): KeelLink {
 type KeelPage = Readonly<{ link: KeelLink; decided: boolean; more: boolean; endCursor: string | null }>;
 
 function keelPageOf(links: unknown): KeelPage {
-  if (links === undefined || links === null) return { link: {}, decided: false, more: false, endCursor: null };
   const connection = fields(links);
   const { nodes } = connection;
-  if (nodes === undefined || nodes === null) return { link: {}, decided: false, more: false, endCursor: null };
   if (!Array.isArray(nodes)) return malformed();
   const link = keelFieldsOfLinks(links);
-  const pageInfo = typeof connection.pageInfo === "object" && connection.pageInfo !== null ? connection.pageInfo as Fields : {};
-  const more = pageInfo.hasNextPage === true;
+  const pageInfo = fields(connection.pageInfo);
+  if (typeof pageInfo.hasNextPage !== "boolean") return malformed();
+  const more = pageInfo.hasNextPage;
   const endCursor = more && typeof pageInfo.endCursor === "string" && pageInfo.endCursor !== "" ? pageInfo.endCursor : null;
   return { link, decided: nodes.some((node) => fields(node).label === KEEL_LINK_LABEL), more, endCursor };
 }
@@ -585,7 +584,7 @@ export class LinearDriver implements TrackerDriver {
         const root = single(await this.#post(session, PROJECT_QUERY, { id: projectId, first: this.#pageSize, after }), "project", "Project");
         if (root === MISSING) throw new RootMissing();
         projectUuid ??= text(root.id);
-        project ??= { outcome: "read", snapshot: { name: text(root.name), url: text(root.url), ...await this.#keelLinkOrUnknown(session, projectUuid, root.externalLinks) }, readAt: this.#readAt(), sourceChangedAt: text(root.updatedAt) };
+        project ??= { outcome: "read", snapshot: { name: text(root.name), url: text(root.url), ...await this.#keelLink(session, projectUuid, root.externalLinks) }, readAt: this.#readAt(), sourceChangedAt: text(root.updatedAt) };
         return root.issues;
       });
       const ids = issues.map((issue) => text(issue.id));
@@ -671,8 +670,8 @@ export class LinearDriver implements TrackerDriver {
   async readTicket(key: string, signal: AbortSignal, withStart: boolean | "text" = false, kind: LinearQuotaKind = "single"): Promise<TicketRead> {
     let opened: Session | undefined;
     try {
-      // The budget also covers the ticket's project link pages, which a missing Keel link may need.
-      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, kind, detail: "ticket" };
+      // One deadline for the ticket request and its project link pages, as the one request had on its own; the budget covers the pages too.
+      const session: Session = { token: await this.#token(), signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]), requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, kind, detail: "ticket" };
       opened = session;
       const issue = single(await this.#post(session, ticketQueryFor(withStart), { id: key }), "issue", "Issue");
       if (issue === MISSING || issue.trashed === true) return { kind: "not-found" };
@@ -683,7 +682,7 @@ export class LinearDriver implements TrackerDriver {
         key: text(issue.identifier), title: text(issue.title), status: { name: text(state.name), category: categoryOf(state.type) },
         project: project === null ? null : text(project.name), updatedAt: text(issue.updatedAt),
       };
-      return { kind: "read", ticket, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: await this.#keelLinkOrUnknown(session, text(project.id), project.externalLinks) }, ...withStart === true ? { start: this.#ticketStart(issue, ticket) } : {},
+      return { kind: "read", ticket, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: await this.#keelLink(session, text(project.id), project.externalLinks) }, ...withStart === true ? { start: this.#ticketStart(issue, ticket) } : {},
         ...withStart ? ticketTextOf(issue) : {} };
     } catch (error) {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
@@ -1184,28 +1183,24 @@ export class LinearDriver implements TrackerDriver {
     return this.#keelLinkPages(session, projectId, keelPageOf(firstLinks));
   }
 
-  /** The Keel link where a failed later page leaves it unread, so no plan is denied from a list that was not read in full. */
-  async #keelLinkOrUnknown(session: Session, projectId: string, firstLinks: unknown): Promise<KeelLink> {
-    const first = keelPageOf(firstLinks);
-    try {
-      return await this.#keelLinkPages(session, projectId, first);
-    } catch (error) {
-      if (session.signal.aborted || !(error instanceof ReadFailure)) throw error;
-      return {};
-    }
-  }
-
   async #keelLinkPages(session: Session, projectId: string, first: KeelPage): Promise<KeelLink> {
     let page = first;
     const cursors = new Set<string>();
-    while (!page.decided && page.more) {
-      if (page.endCursor === null || cursors.has(page.endCursor)) throw new ReadFailure("cursor-stuck");
-      cursors.add(page.endCursor);
-      const root = single(await this.#post(session, PROJECT_LINK_PAGES_QUERY, { id: projectId, after: page.endCursor }), "project", "Project");
-      if (root === MISSING) throw new ReadFailure("source-changed");
-      page = keelPageOf(root.externalLinks);
+    // Every further page shares the one deadline the pages were asked under, not a fresh limit each.
+    const original = session.signal;
+    session.signal = AbortSignal.any([original, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+    try {
+      while (!page.decided && page.more) {
+        if (page.endCursor === null || cursors.has(page.endCursor)) throw new ReadFailure("cursor-stuck");
+        cursors.add(page.endCursor);
+        const root = single(await this.#post(session, PROJECT_LINK_PAGES_QUERY, { id: projectId, after: page.endCursor }), "project", "Project");
+        if (root === MISSING) throw new ReadFailure("source-changed");
+        page = keelPageOf(root.externalLinks);
+      }
+      return page.link;
+    } finally {
+      session.signal = original;
     }
-    return page.link;
   }
 
   async #morePages(session: Session, issueId: string, query: string, field: string, firstPage: unknown): Promise<Fields[]> {

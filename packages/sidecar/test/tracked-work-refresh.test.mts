@@ -214,6 +214,41 @@ void test("a poll that fails mid-read keeps the complete last good membership, t
   }
 });
 
+void test("CAI-8406: a poll whose second page of project links fails keeps the last good project and never reads as no plan", async (context) => {
+  const tenFillers = Array.from({ length: 10 }, () => ({ label: "Spec", url: "https://github.com/trig-point/cairn" }));
+  const goodKeel = { label: "Keel", url: "https://github.com/trig-point/cairn/tree/main/openspec/changes/tracked-work-items" };
+  const brokenKeel = { label: "Keel", url: "https://github.com/trig-point/cairn/tree/main/openspec/changes/Not_A_Change" };
+  const failingPage = (call: Call) => call.name === "ProjectLinkPages" ? { errors: [{ message: "boom" }], data: null } : undefined;
+  await context.test("at the very first reading", async () => {
+    const store = openStore();
+    const itemId = register(store);
+    const { refresher } = linearRefresher(store, () => ({ issues: [issue("a")], externalLinks: [...tenFillers, goodKeel], respond: failingPage }));
+    await refresher.refreshItem(itemId);
+    const project = stored(store.readObservation(projectRef(), { role: "project" }));
+    assert.deepEqual([project.latest.outcome, project.latest.failure], ["failed", "source-error"]);
+    assert.equal(project.confirmed, null, "no confirmed project, so no plan is named absent");
+    const membership = stored(membershipOf(store));
+    assert.deepEqual([membership.latest.outcome, membership.confirmed], ["failed", null]);
+  });
+  await context.test("after an unreadable link was known", async () => {
+    const store = openStore();
+    const itemId = register(store);
+    let failing = false;
+    let links: readonly object[] = [brokenKeel];
+    const { refresher } = linearRefresher(store, () => ({ issues: [issue("a")], externalLinks: links,
+      respond: (call) => failing ? failingPage(call) : undefined }));
+    await refresher.refreshItem(itemId);
+    links = [...tenFillers, brokenKeel];
+    failing = true;
+    await refresher.refreshItem(itemId);
+    const project = stored(store.readObservation(projectRef(), { role: "project" }));
+    assert.deepEqual([project.latest.outcome, project.latest.failure], ["failed", "source-error"]);
+    assert.deepEqual(project.confirmed?.outcome === "read" && project.confirmed.snapshot,
+      { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work", keelSource: null, keelLinkUnreadable: true },
+      "the last good project stands, with its unreadable link still known");
+  });
+});
+
 void test("polls the points budget refuses before any request leave the stored tickets reusable, unless a content failure came before them", async (context) => {
   const rows = [
     { name: "two refusals after a good read", broken: false, next: [] },
@@ -403,7 +438,7 @@ void test("a reply delivered after shutdown commits nothing", async () => {
   const reading = refresher.refreshItem(itemId);
   await requested;
   const stopped = refresher.stop();
-  deliver(Response.json({ data: { project: { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work", updatedAt: NOW.toISOString(), externalLinks: { nodes: [] }, issues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } }));
+  deliver(Response.json({ data: { project: { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work", updatedAt: NOW.toISOString(), externalLinks: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } }, issues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } }));
   await Promise.all([reading, stopped]);
   assert.deepEqual(membershipOf(store), { outcome: "unread" });
   assert.deepEqual(store.readObservation(projectRef(), { role: "project" }), { outcome: "unread" });
@@ -4929,7 +4964,7 @@ function linearWithHeldTickets() {
     counts.tickets += 1;
     sent.resolve();
     await answer.promise;
-    return Response.json({ data: { issue: { identifier: "CAI-1", previousIdentifiers: [], title: "One", updatedAt: NOW.toISOString(), trashed: null, state: { name: "Todo", type: "unstarted" }, project: { id: PROJECT_UUID, slugId: "project-1", name: "Board" } } } });
+    return Response.json({ data: { issue: { identifier: "CAI-1", previousIdentifiers: [], title: "One", updatedAt: NOW.toISOString(), trashed: null, state: { name: "Todo", type: "unstarted" }, project: { id: PROJECT_UUID, slugId: "project-1", name: "Board", externalLinks: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } } });
   }) as typeof fetch;
   return { fetchRequest, answer, sent: sent.promise, counts };
 }
