@@ -108,6 +108,8 @@ the oldest message go first.
   commands. A pick switches the model for this session only. It is off while the agent works or has an open question.
   An agent on a paid key has none.
   Until the next answer the page shows the model and effort as `changing`: a switch can move both.
+  A Gemini agent's **Model** list shows the models of its confirmed route and restarts in the same conversation.
+  While the restart runs or waits for an answer, the page shows `<old>, changing`, keeps the control off, and shows the outcome (including **Start** and **Start with `<old>`** if it did not come back).
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check

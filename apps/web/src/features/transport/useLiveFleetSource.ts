@@ -17,9 +17,11 @@ import type {
   AgentQuestionAnswerMessage,
   AgentRenameMessage,
   AgentParentSetMessage,
+  AgentModelRestartMessage,
   AgentRestartMessage,
   AgentSpeedRestartMessage,
   CodexSpeed,
+  ModelPair,
   AgentPermissionMode,
   CorpusCancelMessage,
   CorpusDiscardMessage,
@@ -255,7 +257,7 @@ export interface UseLiveFleetSourceResult {
   sendRename: (target: RenameTarget, epoch: number, name: string) => boolean;
   sendPaneSize: SendPaneSize;
   sendParent: (target: ParentTarget, epoch: number, parent: ParentChoice) => boolean;
-  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed) => boolean;
+  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed, modelPair?: ModelPair) => boolean;
   restartAvailable: () => boolean;
   requestCorpusStatus: (nodeId: string) => string | null;
   requestCorpusListing: (nodeId: string, prefix?: string, depth?: number) => string | null;
@@ -368,7 +370,7 @@ export interface LiveFleetSocketBridge {
   sendRename: (target: RenameTarget, epoch: number, name: string) => boolean;
   sendPaneSize: SendPaneSize;
   sendParent: (target: ParentTarget, epoch: number, parent: ParentChoice) => boolean;
-  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed) => boolean;
+  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed, modelPair?: ModelPair) => boolean;
   restartAvailable: () => boolean;
   requestCorpusStatus: (nodeId: string) => string | null;
   requestCorpusListing: (nodeId: string, prefix?: string, depth?: number) => string | null;
@@ -1715,16 +1717,18 @@ export function createLiveFleetSocketBridge(
   const restartAvailable = (): boolean =>
     negotiatedProtocolVersion !== undefined;
 
-  const sendRestart = (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed): boolean => {
+  const sendRestart = (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed, modelPair?: ModelPair): boolean => {
     if (!restartAvailable()) {
       restartStore.fail(target, "not-connected");
       return false;
     }
     const requestId = createClientRequestId("restart");
     restartStore.markSending(target, requestId);
-    const message: AgentRestartMessage | AgentSpeedRestartMessage = codexSpeed === undefined
-      ? { type: "agent.restart", requestId, ...target, epoch, permissionMode, ...(forRole === undefined ? {} : { forRole }) }
-      : { type: "agent.speed.restart", requestId, ...target, epoch, codexSpeed };
+    const message: AgentRestartMessage | AgentModelRestartMessage | AgentSpeedRestartMessage = modelPair !== undefined
+      ? { type: "agent.model.restart", requestId, ...target, epoch, model: modelPair.model, effort: modelPair.effort }
+      : codexSpeed === undefined
+        ? { type: "agent.restart", requestId, ...target, epoch, permissionMode, ...(forRole === undefined ? {} : { forRole }) }
+        : { type: "agent.speed.restart", requestId, ...target, epoch, codexSpeed };
     try {
       const sent = refs.sendRef.current(JSON.stringify(message));
       if (!sent) {
