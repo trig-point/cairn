@@ -107,7 +107,7 @@ function compareVerifiedHead(first: VerifiedHead, last: VerifiedHead, background
       (background.review.value.baseTip === current.baseTip && background.review.value.head === head && background.review.value.targetBranch === base)),
   };
 }
-async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number, merge: boolean, decision: boolean): Promise<Fact<HeadReading>> {
+export async function readPullHead(github: Pick<GitHub, "query">, owner: string, name: string, number: number, merge: boolean, decision: boolean): Promise<Fact<HeadReading>> {
   const query = (merge ? READINESS_HEAD_QUERY.replace("nameWithOwner", mergeRepositoryFields).replace("baseRefOid state", "baseRefOid state mergeable isInMergeQueue") : READINESS_HEAD_QUERY)
     .replace("baseRefOid", decision ? "baseRefOid title body" : "baseRefOid");
   const reply = await github.query({ query, variables: { owner, name, number } });
@@ -132,7 +132,7 @@ async function head(github: Pick<GitHub, "query">, owner: string, name: string, 
 }
 
 type LineCount = { kind: "read"; value: number } | NotRead;
-type PullDiff = Readonly<{ mergeBase: string; headFiles?: string[]; lines: LineCount }>;
+type PullDiff = Readonly<{ mergeBase: string; headFiles?: string[]; fileCount?: number; lines: LineCount }>;
 const lineCount = (value: number): LineCount => ({ kind: "read", value });
 const validLineCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -166,7 +166,7 @@ export async function pullDiff(github: Pick<GitHub, "rest">, repository: string,
     if (file.status !== "renamed") return [file.filename];
     return typeof file.previous_filename === "string" && file.previous_filename ? [file.filename, file.previous_filename] : [null];
   });
-  return { mergeBase: base, lines: changedLines(body?.files), ...(files?.every((file) => file !== null) && { headFiles: [...new Set(files)].sort() }) };
+  return { mergeBase: base, lines: changedLines(body?.files), ...(files?.every((file) => file !== null) && { headFiles: [...new Set(files)].sort(), fileCount: rows!.length }) };
 }
 
 export async function readPrLineLimit(github: Pick<GitHub, "rest">, repository: string, baseTip: string): Promise<LineCount> {
@@ -343,7 +343,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
     const share = background === undefined ? "readiness" : "readiness-background";
     const initial = async () => {
       const github = githubReader.freshSource(owner, sourceSignal, share);
-      const first = await within(() => head(github, owner, name, number, merge !== undefined, options.designDecision !== undefined));
+      const first = await within(() => readPullHead(github, owner, name, number, merge !== undefined, options.designDecision !== undefined));
       if (first.kind === "not-read") return first;
       const address = first.value;
       if (merge !== undefined && (address.head !== expectedHead || address.state !== "OPEN")) return notRead("Pull request is closed or its head changed");
@@ -471,7 +471,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const { first, required, ownApp, checks, reviewFact, ticketFact, sizeFact, pullFacts } = facts;
       const address = first.value;
       cancelSources();
-      const verify = (phase = signal) => within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, phase, share) },
+      const verify = (phase = signal) => within(() => readPullHead({ query: (call) => githubReader.verifyPullHead(owner, call, phase, share) },
         owner, name, number, merge !== undefined, options.designDecision !== undefined), phase);
       const last = await verify();
       if (last.kind === "not-read") return last;

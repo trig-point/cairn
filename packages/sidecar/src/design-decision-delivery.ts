@@ -350,36 +350,57 @@ function validDeliveryInputs(repository: string, pull: { head: string; merge: st
  *
  * Returns `true` when verified, `false` only on proven mismatch, or `undefined` when unread or ambiguous.
  */
-export function readDeliveredDecision(
+export type DeliveryVerdict = "verified" | "mismatch" | "temporary" | "unreadable";
+const deliveryErrorKind = (error: unknown, signal: AbortSignal): "temporary" | "unreadable" =>
+  !signal.aborted && (error instanceof SyntaxError || (error instanceof TypeError && (error as NodeJS.ErrnoException).code === "ERR_ENCODING_INVALID_ENCODED_DATA")) ? "unreadable" : "temporary";
+function trackReply(reply: Response, path: string, state: { temporary: boolean; permanent: boolean }): Response {
+  if (!reply.ok) { if (reply.status === 429 || reply.status >= 500) state.temporary = true; else state.permanent = true; }
+  else if (!path.endsWith("per_page=1") && reply.headers.has("link")) state.permanent = true;
+  return reply;
+}
+const finalizeVerdict = (verdict: boolean | undefined, couldBeRebase: boolean, unread: () => DeliveryVerdict): DeliveryVerdict =>
+  verdict === true ? "verified" : verdict === false && !couldBeRebase ? "mismatch" : unread();
+const tokenFailure = (token: RepositoryToken, signal: AbortSignal): DeliveryVerdict | undefined =>
+  signal.aborted || token.kind === "unverified" ? "temporary" : token.kind === "token" ? undefined : "unreadable";
+export function readDeliveredDecisionVerdict(
   tokenFor: (repository: string) => Promise<RepositoryToken>,
   fetchRequest: typeof fetch = fetch,
   diagnostics: (message: string) => void = () => undefined,
 ) {
-  return async (repository: string, pull: { head: string; merge: string }, mergeBase: string, files: number, signal: AbortSignal): Promise<boolean | undefined> => {
-    const repo = signal.aborted ? undefined : validDeliveryInputs(repository, pull, mergeBase, files);
-    if (repo === undefined) return undefined;
+  return async (repository: string, pull: { head: string; merge: string }, mergeBase: string, files: number, signal: AbortSignal): Promise<DeliveryVerdict> => {
+    if (signal.aborted) return "temporary";
+    const repo = validDeliveryInputs(repository, pull, mergeBase, files);
+    if (repo === undefined) return "unreadable";
+    const state = { temporary: false, permanent: false }, unread = (): DeliveryVerdict => state.temporary && !state.permanent ? "temporary" : "unreadable";
     try {
-      const token = await tokenFor(repository);
-      if (signal.aborted || token.kind !== "token") return undefined;
-      const get = (path: string, accept: string) => fetchRequest(new URL(`/repos/${repo}/${path}`, GITHUB_API_ORIGIN),
-        { headers: { accept, authorization: `Bearer ${token.token}` }, signal, redirect: "error" });
+      const token = await tokenFor(repository), denied = tokenFailure(token, signal);
+      if (denied !== undefined || token.kind !== "token") return denied ?? "unreadable";
+      const get = async (path: string, accept: string) => trackReply(await fetchRequest(new URL(`/repos/${repo}/${path}`, GITHUB_API_ORIGIN),
+        { headers: { accept, authorization: `Bearer ${token.token}` }, signal, redirect: "error" }), path, state);
       const meta = await readCommitMeta(await get(`commits/${pull.merge}?per_page=100`, JSON_MEDIA), pull);
-      if (meta.status !== "ok") return meta.status === "mismatch" ? false : undefined;
+      if (meta.status !== "ok") return meta.status === "mismatch" ? "mismatch" : unread();
       const [reviewedCommits, betweenOk] = await Promise.all([
         get(`compare/${mergeBase}...${pull.head}?per_page=1`, JSON_MEDIA).then(reply => readCompareMeta(reply, mergeBase, true)),
         mergeBase === meta.parent ? Promise.resolve(0) : get(`compare/${mergeBase}...${meta.parent}?per_page=1`, JSON_MEDIA).then(reply => readCompareMeta(reply, mergeBase, false)),
       ]);
-      if (reviewedCommits === undefined || betweenOk === undefined) return undefined;
+      if (reviewedCommits === undefined || betweenOk === undefined) return unread();
       const couldBeMultiCommitRebase = meta.parentCount === 1 && reviewedCommits > 1 && meta.parent !== mergeBase;
-      if (meta.commitFiles === 0) return couldBeMultiCommitRebase ? undefined : false;
-      if (couldBeMultiCommitRebase && meta.commitFiles !== files) return undefined;
+      if (meta.commitFiles === 0) return couldBeMultiCommitRebase ? "unreadable" : "mismatch";
+      if (couldBeMultiCommitRebase && meta.commitFiles !== files) return "unreadable";
       const diffs = await fetchDiffs(get, mergeBase, meta.parent, pull, files, meta.commitFiles);
       const verdict = diffs === undefined ? undefined : compareSections(diffs.reviewed, diffs.between, diffs.delivered);
-      return verdict === false && couldBeMultiCommitRebase ? undefined : verdict;
+      return finalizeVerdict(verdict, couldBeMultiCommitRebase, unread);
     } catch (error: unknown) {
       // Name only: a fetch or parse error message can quote token or response data.
       diagnostics(`Design decision delivery read failed: ${error instanceof Error ? error.name : "unknown"}`);
-      return undefined;
+      return deliveryErrorKind(error, signal);
     }
+  };
+}
+export function readDeliveredDecision(tokenFor: (repository: string) => Promise<RepositoryToken>, fetchRequest: typeof fetch = fetch, diagnostics: (message: string) => void = () => undefined) {
+  const read = readDeliveredDecisionVerdict(tokenFor, fetchRequest, diagnostics);
+  return async (repository: string, pull: { head: string; merge: string }, mergeBase: string, files: number, signal: AbortSignal): Promise<boolean | undefined> => {
+    const verdict = await read(repository, pull, mergeBase, files, signal);
+    return verdict === "verified" ? true : verdict === "mismatch" ? false : undefined;
   };
 }

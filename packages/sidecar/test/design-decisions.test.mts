@@ -47,6 +47,7 @@ async function fixture(context: TestContext, imageLimit?: number, realDelivery =
   hostFeed.open();
   hostFeed.emit(agentList([rawAgent("owner")]));
   const world = { tickets: new Map<string, LinearTicketResponse>(), teams: ["CAI"], gate: Promise.resolve(), unreadable: false, lookups: [] as string[],
+    mergeProof: new Map<string, "unread" | "missing" | "mismatch" | "verified">(),
     silent: false, newTeams: [] as string[], afterTeamRead: new Map<string, LinearTicketResponse>(), asked: Promise.withResolvers<void>(),
     timeUp: undefined as (() => void) | undefined, clockMs: undefined as number | undefined,
     projects: new Map<string, { id: string; slugId: string }>(), trackedUnavailable: false };
@@ -92,6 +93,7 @@ async function fixture(context: TestContext, imageLimit?: number, realDelivery =
       return Promise.resolve(world.teams.length > 0 && ![...world.teams, ...world.newTeams].includes(team));
     },
     onError: (error) => { errors.push(error); },
+    mergeProof: (decision, key) => decision.entry.words === "" && !decision.replacement ? "missing" : world.mergeProof.get(key) ?? "unread",
     schedule: (delayMs, callback) => {
       assert.equal(delayMs, DESIGN_DECISION_TICKET_LIMIT_MS);
       world.timeUp = callback;
@@ -395,15 +397,32 @@ void test("ticket states are read each time, and nobody builds it only when ever
   await add({ tickets: ["CAI-1", "CAI-2", "CAI-3"] });
   const now = async () => {
     const [entry] = await listed();
-    return [ticketStates(entry!).join(), entry!.nobodyBuilds];
+    return [ticketStates(entry!).join(), entry!.nobodyBuilds, entry!.built];
   };
   world.tickets.set("CAI-1", read("completed")).set("CAI-2", read("canceled")).set("CAI-3", refused("failed"));
-  assert.deepEqual(await now(), ["CAI-1 done,CAI-2 canceled,CAI-3 unread", false]);
+  assert.deepEqual(await now(), ["CAI-1 done,CAI-2 canceled,CAI-3 unread", false, false]);
   world.tickets.set("CAI-1", read("canceled"));
-  assert.deepEqual(await now(), ["CAI-1 canceled,CAI-2 canceled,CAI-3 unread", false]);
+  assert.deepEqual(await now(), ["CAI-1 canceled,CAI-2 canceled,CAI-3 unread", false, false]);
   world.tickets.set("CAI-3", refused("not-found"));
-  assert.deepEqual(await now(), ["CAI-1 canceled,CAI-2 canceled,CAI-3 not-found", true]);
-  assert.equal((await add({ words: "No ticket yet" })).nobodyBuilds, true);
+  assert.deepEqual(await now(), ["CAI-1 canceled,CAI-2 canceled,CAI-3 not-found", true, false]);
+  const empty = await add({ words: "No ticket yet" });
+  assert.equal(empty.nobodyBuilds, true);
+  assert.equal(empty.built, false);
+  world.tickets.set("CAI-1", read("completed"));
+  world.mergeProof.set("CAI-1", "missing");
+  const done = await add({ words: "A done ticket", tickets: ["CAI-1"] });
+  assert.equal(done.built, false);
+  world.mergeProof.set("CAI-1", "mismatch");
+  const mismatched = (await listed()).find(({ id }) => id === done.id)!;
+  assert.equal(mismatched.built, false);
+  assert.match(designDecisionResultLines({ kind: "saved", decision: mismatched }).join("\n"), /merge proof mismatch \(check by hand: compare the reviewed commit against the merged commit on GitHub or with git diff\)/u);
+  world.mergeProof.set("CAI-1", "verified");
+  const verified = (await listed()).find(({ id }) => id === done.id)!;
+  assert.equal(verified.built, true);
+  assert.deepEqual(verified.tickets, [{ key: "CAI-1", state: "done", mergeProof: "verified" }]);
+  assert.ok(designDecisionResultLines({ kind: "saved", decision: verified }).includes("  Built"));
+  world.tickets.set("CAI-1", read("started"));
+  assert.equal((await listed()).find(({ id }) => id === done.id)?.built, false);
 });
 
 void test("an empty list and a store that cannot be read are different answers", { timeout }, async (context) => {
@@ -603,9 +622,11 @@ void test("words typed with keep are not an entry yet, and become one of their o
 
 for (const typed of ["Call Muse directly, from now on", ""]) {
   void test(`change ends the old entry and puts the new one in force, with ${typed === "" ? "no typed words" : "the typed words"}`, { timeout }, async (context) => {
-    const { id, askId, answer, ask, listed, browser, delivered, question, database, restart } = await asked(context, { tickets: ["CAI-1"] });
+    const { id, askId, answer, ask, listed, browser, delivered, question, database, restart, world } = await asked(context, { tickets: ["CAI-1"] });
     assert.equal(await answer(askId, "Change it", typed), undefined);
     restart();
+    world.tickets.set("CAI-1", read("completed"));
+    world.mergeProof.set("CAI-1", "verified");
     const [entry, ...more] = await listed();
     assert.deepEqual([more.length, entry!.words, entry!.chose, entry!.covers, entry!.tickets.map(({ key }) => key), entry!.receipt],
       [0, typed, "Change it", NEXT.covers, ["CAI-1"], { kind: "ask", id: askId }]);
@@ -618,6 +639,8 @@ for (const typed of ["Call Muse directly, from now on", ""]) {
     assert.deepEqual((await summaries(browser)).map((row) => [row.id, row.ended?.replacedBy]), [[entry!.id, undefined], [id, entry!.id]]);
     const again = await ask({ ...NO_RECEIPT, words: typed || "Change it", ask: askId }, "same");
     assert.equal(again.decision.id, entry!.id);
+    const built = await ask({ action: "build", paneId: "pane-owner", id: entry!.id, tickets: ["CAI-1"] }, "saved");
+    assert.deepEqual([entry!.built, again.decision.built, built.decision.built], [true, true, true]);
     assert.deepEqual([entry!.replaces, entry!.question], [id, askId]);
     const lines = designDecisionResultLines({ kind: "saved", decision: entry! });
     assert.ok(lines.includes(`  Replaces: ${id}`) && lines.includes(`  Question ID: ${askId}`), lines.join("\n"));

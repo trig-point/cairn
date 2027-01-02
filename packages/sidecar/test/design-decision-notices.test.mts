@@ -44,7 +44,7 @@ void test("director notices batch linked tickets and rearm only after confirmed 
         const alias = `issue${index}`;
         if (key === "CAI-3") { problems.push(notFound(alias)); return [alias, null]; }
         const current = key === "CAI-1" ? state : "canceled";
-        return [alias, current === "unread" ? null : { trashed: false, state: { type: current === "done" ? "completed" : current === "open" ? "started" : current } }];
+        return [alias, current === "unread" ? null : { id: key, trashed: false, state: { type: current === "done" ? "completed" : current === "open" ? "started" : current } }];
       }));
       return Promise.resolve(Response.json({ data, ...(problems.length ? { errors: problems } : {}) }));
     },

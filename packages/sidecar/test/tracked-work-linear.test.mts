@@ -41,7 +41,7 @@ function linear(source: Source, options: Options = {}) {
     calls: fake.calls,
     openRound: () => driver.openRound(),
     read: (baseline?: MembershipBaseline, signal = new AbortController().signal) => driver.readMembership("project-1", signal, baseline),
-    links: (ids: readonly string[]) => driver.readLinks(ids, new AbortController().signal),
+    links: (ids: readonly string[], limit?: number) => driver.readLinks(ids, new AbortController().signal, false, limit),
     initiative: () => driver.readInitiative("a1b2c3d4e5f6", new AbortController().signal),
     teamKeys: () => driver.readTeamKeys(new AbortController().signal),
     workflowTeams: (project = "project-1") => driver.readWorkflowTeams(project, new AbortController().signal),
@@ -611,6 +611,10 @@ void test("PR links come from every attachment page, generic ones included, and 
     sourceChangedAt: null,
   });
   assert.deepEqual(calls.map((call) => call.name), ["IssueLinks", "IssueAttachments", "IssueAttachments", "IssueAttachments"]);
+  const capped = linear({ issues: [], details: { a: { attachments } } });
+  const truncated = (await capped.links(["a"], 2)).get("a");
+  assert.deepEqual(capped.calls.map(call => call.name), ["IssueLinks", "IssueAttachments"]);
+  assert.equal(truncated?.outcome === "failed" && truncated.failure, "request-budget");
 });
 
 void test("each member of a link batch gets its own outcome: read, absent when missing, failed on its own error", async () => {
@@ -959,8 +963,8 @@ void test("scheduled decision ticket reads use the poll share", async () => {
     assert.ok("spend" in admission);
     quota.settle(admission.spend, 1);
   }
-  const { driver, calls } = linear({ issues: [], respond: () => ({ data: { issue0: { trashed: false, state: { type: "started" } } } }) }, { quota });
-  assert.deepEqual((await driver.readDecisionTicketStates(["FAKE-17"], new AbortController().signal)).reads.get("FAKE-17"), { kind: "read", state: "started" });
+  const { driver, calls } = linear({ issues: [], respond: () => ({ data: { issue0: { id: "issue-17", trashed: false, state: { type: "started" } } } }) }, { quota });
+  assert.deepEqual((await driver.readDecisionTicketStates(["FAKE-17"], new AbortController().signal)).reads.get("FAKE-17"), { kind: "read", state: "started", issueId: "issue-17" });
   assert.equal(calls.length, 1);
 });
 

@@ -1,7 +1,7 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, CODEX_SPEEDS, SWITCH_MODEL_CHOICES } from "./agent-switch.ts";
 import { PERSON_CHECK_PROOF_MAX } from "./person-check.ts";
 import { ASK_ID_PATTERN, ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
-import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_MAX_WORDS_CHARS, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
+import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_MAX_WORDS_CHARS, DESIGN_DECISION_PROOF_STATES, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
 import { AGENT_CONFIG_REASON_MAX } from "./fleet/harness.ts";
 import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./protocol.ts";
@@ -477,9 +477,11 @@ const designDecisionViewFields: FieldTable = {
   proof: nonEmptyStringField,
   tickets: { kind: "array", items: { kind: "object", fields: {
     key: nonEmptyStringField, state: { kind: "enum", values: DESIGN_DECISION_TICKET_STATES },
+    mergeProof: { kind: "enum", values: DESIGN_DECISION_PROOF_STATES },
   } } },
   check: { kind: "object", fields: { ...receiptCheckFields, at: { ...nonEmptyStringField, optional: true } } },
   nobodyBuilds: { kind: "boolean" },
+  built: { kind: "boolean" },
   writtenBy: { ...nonEmptyStringField, optional: true },
   node: nonEmptyStringField,
   writtenAt: nonEmptyStringField,

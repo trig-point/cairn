@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
-import { DELIVERY_APP_PERMISSIONS, readDeliveredDecision } from "../src/design-decision-delivery.ts";
+import { DELIVERY_APP_PERMISSIONS, readDeliveredDecision, readDeliveredDecisionVerdict } from "../src/design-decision-delivery.ts";
 import type { RepositoryToken } from "../src/github-app.ts";
 
 const REPO = "trig-point/cairn";
@@ -196,4 +196,20 @@ void test("returns undefined for overlapping base edits, binary diffs, oversized
   const failed = createReader({ failFetch: new TypeError("secret-token-value"), reviewed: fileDiff("src/policy.ts", 1), delivered: fileDiff("src/policy.ts", 1) });
   assert.equal(await failed.read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), undefined);
   assert.deepEqual(failed.diagnostics, ["Design decision delivery read failed: TypeError"]);
+});
+
+void test("distinguishes temporary delivery failures from permanent unreadable outcomes", async () => {
+  const signal = new AbortController().signal, token = { kind: "token" as const, token: "app-token", expiresAt: "2027-01-01T00:00:00Z" };
+  const check = (fetchMock: typeof fetch, repoToken: RepositoryToken = token, abort = signal) =>
+    readDeliveredDecisionVerdict(() => Promise.resolve(repoToken), fetchMock)(REPO, { head: HEAD, merge: MERGE }, BASE, 1, abort);
+  for (const status of [429, 500, 503]) assert.equal(await check(() => Promise.resolve(new Response("retry", { status }))), "temporary");
+  const aborted = new AbortController(); aborted.abort();
+  assert.deepEqual([
+    await check(() => Promise.reject(new TypeError("socket closed"))),
+    await check(() => Promise.reject(new Error("unused")), token, aborted.signal),
+    await check(() => Promise.reject(new Error("unused")), { kind: "unverified" }),
+    await check(() => Promise.resolve(new Response("missing", { status: 404 }))),
+    await check(() => Promise.reject(new Error("unused")), { kind: "no-app" }),
+    await check(() => Promise.resolve(new Response("{bad json", { status: 200 }))),
+  ], ["temporary", "temporary", "temporary", "unreadable", "unreadable", "unreadable"]);
 });

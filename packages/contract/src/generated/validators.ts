@@ -865,6 +865,7 @@ export const designDecisionResultSchema = zod.object({
       "tickets": zod.array(zod.object({
         "key": zod.string().min(1),
         "state": zod.enum(["open", "canceled", "done", "not-found", "unread"]),
+        "mergeProof": zod.enum(["unread", "missing", "mismatch", "verified", "canceled"]),
       }).strip()),
       "check": zod.object({
         "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
@@ -877,6 +878,7 @@ export const designDecisionResultSchema = zod.object({
         "at": zod.string().min(1).optional(),
       }).strip(),
       "nobodyBuilds": zod.boolean(),
+      "built": zod.boolean(),
       "writtenBy": zod.string().min(1).optional(),
       "node": zod.string().min(1),
       "writtenAt": zod.string().min(1),
@@ -908,6 +910,7 @@ export const designDecisionResultSchema = zod.object({
       "tickets": zod.array(zod.object({
         "key": zod.string().min(1),
         "state": zod.enum(["open", "canceled", "done", "not-found", "unread"]),
+        "mergeProof": zod.enum(["unread", "missing", "mismatch", "verified", "canceled"]),
       }).strip()),
       "check": zod.object({
         "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
@@ -920,6 +923,7 @@ export const designDecisionResultSchema = zod.object({
         "at": zod.string().min(1).optional(),
       }).strip(),
       "nobodyBuilds": zod.boolean(),
+      "built": zod.boolean(),
       "writtenBy": zod.string().min(1).optional(),
       "node": zod.string().min(1),
       "writtenAt": zod.string().min(1),
@@ -955,6 +959,7 @@ export const designDecisionResultSchema = zod.object({
       "tickets": zod.array(zod.object({
         "key": zod.string().min(1),
         "state": zod.enum(["open", "canceled", "done", "not-found", "unread"]),
+        "mergeProof": zod.enum(["unread", "missing", "mismatch", "verified", "canceled"]),
       }).strip()),
       "check": zod.object({
         "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
@@ -967,6 +972,7 @@ export const designDecisionResultSchema = zod.object({
         "at": zod.string().min(1).optional(),
       }).strip(),
       "nobodyBuilds": zod.boolean(),
+      "built": zod.boolean(),
       "writtenBy": zod.string().min(1).optional(),
       "node": zod.string().min(1),
       "writtenAt": zod.string().min(1),
