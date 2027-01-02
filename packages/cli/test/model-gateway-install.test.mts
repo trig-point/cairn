@@ -7626,6 +7626,31 @@ void test("rollback waits for the old container to stop after Ctrl+C before star
   assert.deepEqual([steps, serving(gateway), (await gateway.saved()).move?.step], [["stop", "down", "start"], oldBack(gateway), undefined], gateway.output.join("\n"));
 });
 
+void test("rollback restores the running old container when Ctrl+C prevents the stop reaching Docker", async (context) => {
+  const gateway = await movable(context);
+  const { adapter, server } = gateway;
+  const clock = gateway.context.clock!;
+  const run = adapter.run.bind(adapter);
+  let stopAttempts = 0;
+  let interruptedAt = 0;
+  const startDelays: number[] = [];
+  adapter.run = (argumentsList, mode) => {
+    if (argumentsList.at(-1) === server.containerId) {
+      if (argumentsList[1] === "stop") {
+        stopAttempts += 1;
+        interruptedAt = clock.now();
+        process.emit("SIGINT");
+        return Promise.resolve({ exitCode: 130, stdout: "" });
+      }
+      if (argumentsList[1] === "start") startDelays.push(clock.now() - interruptedAt);
+    }
+    return run(argumentsList, mode);
+  };
+  await gateway.update();
+  assert.deepEqual([stopAttempts, startDelays, serving(gateway), (await gateway.saved()).move?.step],
+    [1, [MODEL_GATEWAY_STOP_SECONDS.claude * 1000 + 5_000], oldBack(gateway), undefined], gateway.output.join("\n"));
+});
+
 void test("rollback leaves the update open without removing or starting when the new container does not stop in time", async (context) => {
   const gateway = await movable(context);
   const { adapter } = gateway;

@@ -564,13 +564,17 @@ async function containerState(adapter: ModelGatewayDockerAdapter, plan: Containe
   return listed.exitCode === 0 && listed.stdout.trim() === "" ? "gone" : "unread";
 }
 
-async function waitForStop(run: MoveRun, plan: ContainerPlan, id: string, which: "old" | "new"): Promise<"down" | "gone"> {
+async function waitForStop(run: MoveRun, plan: ContainerPlan, id: string, which: "old" | "new"): Promise<"up" | "down" | "gone"> {
   const { adapter } = run.context, { kind } = run;
   const deadline = run.clock.now() + kind.stopGraceSeconds * 1000 + STOP_KILL_MARGIN_MILLISECONDS;
   while (true) {
     const state = await containerState(adapter, plan, id);
     if (state === "gone" || state === "down") return state;
-    if (run.clock.now() >= deadline) throw new MoveProblem(`The ${which} ${kind.name} did not stop in time; the update stays open.`);
+    if (run.clock.now() >= deadline) {
+      // If the old container is still running, the interrupted client may never have sent the stop.
+      if (which === "old" && state === "up") return state;
+      throw new MoveProblem(`The ${which} ${kind.name} did not stop in time; the update stays open.`);
+    }
     await run.clock.wait(STOP_POLL_MILLISECONDS, new AbortController().signal);
   }
 }
