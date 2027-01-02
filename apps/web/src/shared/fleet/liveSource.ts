@@ -54,6 +54,7 @@ export class LiveFleetSource implements FleetSource {
   private noticeDeadline: number | undefined;
   private recoveryDeadline: number | undefined;
   private dropSequence = 0;
+  private nextDropSequence = 0;
   private readonly displayDeadlines = new Map<number, number>();
   private readonly heldPicture = new Map<string, { agents: AgentRow[]; feed: MachineFeed }>();
   private readonly lastReadings = new Map<string, { occurrenceId: string; at: string }>();
@@ -376,7 +377,8 @@ export class LiveFleetSource implements FleetSource {
     if (this.heldPicture.size === 0) this.noticeDeadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
     this.recoveryDeadline = undefined;
     if (picture !== null) {
-      this.displayDeadlines.set(++this.dropSequence, this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS);
+      this.dropSequence = ++this.nextDropSequence;
+      this.displayDeadlines.set(this.dropSequence, this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS);
       this.recordDisplayPicture(picture ?? this.snapshot());
     }
     return { noticeDelay: this.noticeDeadline !== undefined && this.monotonicNow() >= this.noticeDeadline ? "finished" : "waiting" };

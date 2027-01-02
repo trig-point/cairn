@@ -2997,9 +2997,13 @@ void test("a signed-out close clears the list display grace", (context) => {
   context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const source = new LiveFleetSource({ initialSnapshot: new FixtureFleetSource("allLive").snapshot(), monotonicNow: () => Date.now() });
   source.markTransportUnavailable();
-  assert.notEqual(source.snapshot().transport.displayGrace, undefined);
+  const originalDrop = source.snapshot().transport.displayGrace?.drop;
+  assert.notEqual(originalDrop, undefined);
   source.markTransportUnavailable(false);
   assert.equal(source.snapshot().transport.displayGrace, undefined);
+  source.setTransportState("live");
+  source.markTransportUnavailable();
+  assert.notEqual(source.snapshot().transport.displayGrace?.drop, originalDrop);
   source.reset();
   const empty = new LiveFleetSource({ initialSnapshot: { agents: [], feeds: [], departures: [], transport: { state: "live", since: null, reason: null } }, monotonicNow: () => Date.now() });
   empty.markTransportUnavailable();
