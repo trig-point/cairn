@@ -40,11 +40,11 @@ const stoppedReason = { Codex: CODEX_ROUTE_STOPPED, Claude: CLAUDE_ROUTE_STOPPED
  * A child whose end could not be confirmed does not close it: the round has failed, and nobody can end that process.
  */
 export async function withJudgeRoute<Opened extends Readonly<{ release: () => void }>, Result>(gateway: keyof typeof stoppedReason,
-  open: (options: JudgeRouteOptions) => Promise<Opened | Readonly<{ refusal: string }>>,
+  open: (options: JudgeRouteOptions) => Promise<Opened | Readonly<{ refusal: string; retryable?: true }>>,
   window: Pick<PlannedSeatWindow, "now" | "schedule">, signal: AbortSignal, work: (opened: Opened) => Promise<Result>): Promise<Result> {
   const late = new AbortController();
   const cancel = window.schedule(window.now() + judgeRouteLimitMs, () => late.abort());
-  let opened: Opened | Readonly<{ refusal: string }>;
+  let opened: Opened | Readonly<{ refusal: string; retryable?: true }>;
   // The opener's own probe limit is set past this one, so a silent gateway is reported as too slow.
   try { opened = await open({ signal: AbortSignal.any([signal, late.signal]), timeoutMs: judgeRouteLimitMs * 2 }); }
   finally { cancel(); }

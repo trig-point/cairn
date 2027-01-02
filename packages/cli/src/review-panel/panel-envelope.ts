@@ -155,11 +155,16 @@ function serializeSeatResult(result: PanelSeatResult): SeatResultPayload {
   };
 }
 
+/** Whether this many verdicts form a strict majority of the voting seats. */
+export function hasPanelMajority(verdictCount: number, votingCount: number): boolean {
+  return verdictCount > votingCount / 2;
+}
+
 function panelVerdicts(results: readonly PanelSeatResult[], selectedSeatIds: readonly string[]): Pick<PanelEnvelope, "panelStatus" | "verdictSeatCount"> {
   const observerIds = new Set(results.filter(({ seat }) => seat.voteWeight === 0).map(({ seat }) => seat.id));
   const votingSeatIds = selectedSeatIds.filter(id => !observerIds.has(id));
   const verdictSeatCount = countCompleteReviews(results.filter(({ seat }) => votingSeatIds.includes(seat.id)));
-  return { panelStatus: verdictSeatCount > votingSeatIds.length / 2 ? "passed" : "failed", verdictSeatCount };
+  return { panelStatus: hasPanelMajority(verdictSeatCount, votingSeatIds.length) ? "passed" : "failed", verdictSeatCount };
 }
 
 export function buildPanelEnvelope(results: readonly PanelSeatResult[], input: EnvelopeInput): PanelEnvelope {

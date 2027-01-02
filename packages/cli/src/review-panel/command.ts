@@ -4,8 +4,10 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "n
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
+import { systemRetryClock } from "@cairn/contract/connect-retry";
 import { type ReviewPool, type SeatOutcome, type SeatUsage } from "@cairn/contract/review-panel";
 import { MAX_PANEL_RUN_SEATS, pullRequestAgentRecord, type CompaniesNow, type NoPanelRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
+import { countReview } from "@cairn/review-store";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, enabledReviewSeats, reviewPanelProfile, museFloorNotice, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
@@ -21,11 +23,11 @@ import { bindInstallProgress, installProgressClock, installWait } from "../insta
 import { companiesLine, readCompaniesNow, sendPanelRun, storeApproachCheck, type CompaniesRead, type HistoryAsk, type PanelSend } from "../review-request.ts";
 import { askRiskQuestion, readRiskAnswer, type RiskAsk } from "./risk-question.ts";
 import { unknownWorkerLine, whoWorks, WHO_WORKS_LIMIT_MILLISECONDS, type WhoWorksAsk } from "./who-works.ts";
-import { countCompleteReviews, noReviewerVerdict, recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
+import { countCompleteReviews, hasPanelMajority, noReviewerVerdict, recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
-import { reviewersSetUp, openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, seatNotSetUp, companyIsAlone, usesClaude, usesCodex, usesGemini, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "@cairn/connector/review-seat-login";
+import { reviewersSetUp, openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, seatNotSetUp, companyIsAlone, usesClaude, usesCodex, usesGemini, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginGateway, type SeatLoginOptions, type SeatLoginRoute } from "@cairn/connector/review-seat-login";
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, readApproachRun,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
@@ -281,7 +283,9 @@ export type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; 
   /** Gets the line that says why no seat started. */
   onRefusal?: (line: string) => void;
   /** Ends the wait for the risk level of `--panel auto`. */
-  riskLimit?: AbortSignal };
+  riskLimit?: AbortSignal;
+  /** Test seam: controls clock and retry budget for gateway start probes. */
+  gatewayRetry?: SeatLoginOptions };
 type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void; stored?: StoredRunEnd | undefined };
 
 function failure(error: unknown): ReviewRequestResult {
@@ -670,6 +674,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       runReservedPanel(round, prompt, admission, options.requestId, abort, routes, billing, profile,
         { seatSetup, login, notSetUp, unavailable, snapshotCache, reviewerSetup, exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           quickCheckout, startWindowsPreparation: execution.startWindowsPreparation, recordRisk: !options.panel || auto?.recordRisk === true,
+          gatewayRetry: execution.gatewayRetry,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
 }
@@ -1078,12 +1083,119 @@ function signedOutNotSetUp(seat: Seat, login: SeatLogin, outcome: SeatOutcome): 
   return seat.kind === "muse" && outcome.status === "signed_out" && seatNotSetUp({ kind: seat.kind, signedOut: true }, login) !== undefined;
 }
 
+type StartGateDecision = Readonly<{ go: true }> | Readonly<{ go: false; reason: string }>;
+type ReviewMinimumTarget = "full" | "quick" | "subset";
+const gatewayLabel = (seat: Seat): SeatLoginGateway | undefined =>
+  usesClaude(seat) ? "Claude" : usesCodex(seat) ? "Codex" : usesGemini(seat) ? "Gemini" : undefined;
+
+function meetsReviewMinimum(candidates: readonly Seat[], options: PanelOptions,
+  notSetUp: ReadonlyMap<string, string | undefined>, reviewerSetup: ReviewerSetup, target: ReviewMinimumTarget): boolean {
+  const votes = (seat: Seat) => seat.voteWeight !== 0 && notSetUp.get(seat.id) === undefined;
+  const votingSetUpCount = options.seats.filter(votes).length;
+  const majorityMet = votingSetUpCount > 0 ? hasPanelMajority(candidates.filter(votes).length, votingSetUpCount) : candidates.length > 0;
+  if (!majorityMet || target === "subset") return majorityMet;
+  const syntheticKey = { machine: "local", runId: "start-check" } as const;
+  const count = countReview({
+    runs: [{ ...syntheticKey, commit: "0", targetBranch: "main", mergeBase: "0", receivedAt: reviewerSetup.setUpAt,
+      changedFiles: [], filesNotInPatch: [], cleanBefore: true, cleanAfter: true,
+      seats: candidates.map(seat => ({ seatId: seat.id, askedModel: seat.model, votes: votes(seat), status: "reviewed", verdict: "SHIP" })) }],
+    others: [], rounds: [{ runs: [syntheticKey], declinedHolds: [], findings: [] }],
+    setUp: [{ machine: "local", at: reviewerSetup.setUpAt, receivedAt: reviewerSetup.setUpAt, enabledOnly: true, reviewers: reviewerSetup.setUp }],
+    required: [], at: reviewerSetup.setUpAt,
+  });
+  return target === "full" ? count.result === "passed" && count.size === "full" : count.result === "passed";
+}
+
+function startReviewLogins(options: PanelOptions, ready: readonly Seat[], notSetUp: ReadonlyMap<string, string | undefined>,
+  unavailable: ReadonlyMap<string, string | undefined>, reviewerSetup: ReviewerSetup, login: SeatLogin, signal: AbortSignal, retry: SeatLoginOptions | undefined) {
+  const gateAbort = new AbortController(), waitProgressAbort = new AbortController();
+  const clock = retry?.clock ?? systemRetryClock, waitStarted = clock.now();
+  const waitingGateways = new Set<SeatLoginGateway>();
+  const lastWaitCause = new Map<SeatLoginGateway, string>();
+  let lastReportedAt = Number.NEGATIVE_INFINITY;
+  const reportWait = (elapsedMs: number): void => {
+    if (waitingGateways.size === 0 || elapsedMs < 2_000 || elapsedMs - lastReportedAt < 5_000) return;
+    lastReportedAt = elapsedMs;
+    process.stderr.write(`Review panel: waiting for ${[...waitingGateways].join(", ")} gateway, ${Math.floor(elapsedMs / 1_000)}s elapsed\n`);
+  };
+  const logins = openSeatLogins(login, ready, AbortSignal.any([signal, gateAbort.signal]), {
+    ...retry, onWait: (event) => { lastWaitCause.set(event.gateway, event.cause); retry?.onWait?.(event); reportWait(event.elapsedMs); },
+  });
+  const stopWaiting = (): void => { waitProgressAbort.abort(); };
+  signal.addEventListener("abort", stopWaiting, { once: true });
+  const release = async (): Promise<void> => {
+    signal.removeEventListener("abort", stopWaiting); waitProgressAbort.abort(); gateAbort.abort();
+    await logins.release();
+  };
+  if (!logins.listens || ready.length === 0) return { logins, forSeat: (seat: Seat) => logins.for(seat), release };
+  const target: ReviewMinimumTarget = options.panelChoice?.panel === "quick" ? "quick"
+    : options.panelChoice?.panel === "full" || options.includeIds.length === 0 ? "full"
+    : meetsReviewMinimum(ready, options, notSetUp, reviewerSetup, "full") ? "full"
+    : meetsReviewMinimum(ready, options, notSetUp, reviewerSetup, "quick") ? "quick" : "subset";
+  const confirmed = new Set(ready.filter(seat => !logins.waitsFor(seat)));
+  const pending = new Set(ready.filter(seat => logins.waitsFor(seat)));
+  const missing = new Map<string, string>(options.seats.flatMap(seat => {
+    const preBlocked = unavailable.get(seat.id);
+    return preBlocked !== undefined && notSetUp.get(seat.id) === undefined ? [[seat.id, preBlocked] as const] : [];
+  }));
+  for (const seat of pending) { const label = gatewayLabel(seat); if (label !== undefined) waitingGateways.add(label); }
+  void (async () => {
+    for (let delayMs = 2_000; !waitProgressAbort.signal.aborted && waitingGateways.size > 0; delayMs = 10_000) {
+      await clock.wait(delayMs, waitProgressAbort.signal);
+      if (!waitProgressAbort.signal.aborted) reportWait(clock.now() - waitStarted);
+    }
+  })();
+  const gate = Promise.withResolvers<StartGateDecision>();
+  let decided = false;
+  const pendingSettlements: Promise<void>[] = [];
+  const evaluate = (): void => {
+    if (decided) return;
+    if (signal.aborted || meetsReviewMinimum([...confirmed], options, notSetUp, reviewerSetup, target)) {
+      decided = true; if (signal.aborted) waitProgressAbort.abort(); gate.resolve({ go: true }); return;
+    }
+    if (meetsReviewMinimum([...confirmed, ...pending], options, notSetUp, reviewerSetup, target)) return;
+    decided = true; gateAbort.abort(); waitProgressAbort.abort();
+    void Promise.allSettled(pendingSettlements).then(() => {
+      const detail = [...missing].map(([seatId, why]) => `${seatId}: ${why}`).join("; ");
+      process.stderr.write(`Review panel: too few reviewers could start (${detail})\n`);
+      gate.resolve({ go: false, reason: `Round stopped before start: too few reviewers could start (${detail})` });
+    });
+  };
+  const onCallerAbort = (): void => evaluate();
+  signal.addEventListener("abort", onCallerAbort, { once: true });
+  for (const seat of [...pending]) {
+    pendingSettlements.push(logins.for(seat).then(
+      (route) => {
+        pending.delete(seat);
+        if (route.refusal === undefined) { confirmed.add(seat); return; }
+        const label = gatewayLabel(seat);
+        const reason = gateAbort.signal.aborted && !signal.aborted ? (label !== undefined ? lastWaitCause.get(label) : undefined) : route.refusal;
+        if (reason !== undefined) missing.set(seat.id, reason);
+      },
+      (error: unknown) => { pending.delete(seat); missing.set(seat.id, errorWords(error)); },
+    ).finally(() => {
+      const label = gatewayLabel(seat);
+      if (label !== undefined && ![...pending].some(other => gatewayLabel(other) === label)) waitingGateways.delete(label);
+      if (waitingGateways.size === 0) waitProgressAbort.abort();
+      evaluate();
+    }));
+  }
+  evaluate();
+  const decision = gate.promise.finally(() => signal.removeEventListener("abort", onCallerAbort));
+  const forSeat = async (seat: Seat): Promise<SeatLoginRoute> => {
+    const seatLogin = await logins.for(seat);
+    const startDecision = await decision;
+    return startDecision.go ? seatLogin : { refusal: missing.get(seat.id) ?? startDecision.reason };
+  };
+  return { logins, forSeat, release };
+}
+
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
     login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; unavailable: ReadonlyMap<string, string | undefined>; reviewerSetup: ReviewerSetup; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
     evidenceDirectory: string | undefined; snapshotCache: ReviewSnapshotCache; exclusion: PatchExclusion | undefined; pullRequestAgent: PullRequestAgentRecord | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>; askRisk: RiskAsk | undefined;
-    quickCheckout: Checkout | undefined; recordRisk: boolean; startWindowsPreparation: ReviewExecution["startWindowsPreparation"];
+    quickCheckout: Checkout | undefined; recordRisk: boolean; startWindowsPreparation: ReviewExecution["startWindowsPreparation"]; gatewayRetry?: SeatLoginOptions | undefined;
   }): Promise<PanelRun> {
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, notSetUp, unavailable, exclusion } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
@@ -1154,7 +1266,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const listing = sharedStep("Gateway model list", abort, () => listedGatewayModels(context !== null, ready, routes.gateway, signal,
       preparationGate ?? admitPreparation(), words => { unverifiedDrain(); abort.abort(roundStop(words ? `Gateway model list exit unverified: ${words}` : "Gateway model list exit unverified")); }));
     progress();
-    const logins = openSeatLogins(login, ready, signal);
+    const startGate = startReviewLogins(options, ready, notSetUp, unavailable, execution.reviewerSetup, login, signal, execution.gatewayRetry);
+    const { logins } = startGate;
     const pending = new Set(options.seats.map(seat => seat.id));
     const seatStartedOrFailed = (id: string) => {
       if (pending.delete(id) && pending.size === 0) {
@@ -1175,7 +1288,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       try {
         const reason = blocked.get(seat.id);
         const gatewayModels = seat.kind === "gateway" ? await listing : undefined;
-        const seatLogin = readySeats.has(seat) ? await logins.for(seat) : {};
+        const seatLogin = readySeats.has(seat) ? await startGate.forSeat(seat) : {};
         const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
         result = reason !== undefined ? { timedOut: false, outcome: { status: "unavailable", reason } }
           : context === null
@@ -1204,7 +1317,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       catch { sidecarErrors.push({ seatId: seat.id, reason: "Seat sidecar could not be written" }); }
       settled += 1;
       return { seatResult: outcome, counted: unverified ? outcome.outcome : discarded ?? outcome.outcome, unverified };
-    })).finally(logins.release);
+    })).finally(startGate.release);
     const results = finished.map(result => {
       if (result.status === "rejected") throw result.reason;
       return result.value.seatResult;
