@@ -484,6 +484,12 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     }
   }
 
+  function takeJumpToNewest(purpose: ReadPurpose, reachedEnd: boolean): boolean {
+    if (purpose !== "poll" || !jumpToNewest) return false;
+    jumpToNewest = false;
+    return !reachedEnd;
+  }
+
   function settle(
     purpose: ReadPurpose,
     byOperator: boolean,
@@ -517,12 +523,9 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       publish({ status: "ready", failure: null });
     }
     const ordered = placedItems();
-    if (purpose === "poll" && jumpToNewest) {
-      jumpToNewest = false;
-      if (!outcome.reachedEnd) {
-        replace();
-        return;
-      }
+    if (takeJumpToNewest(purpose, outcome.reachedEnd)) {
+      replace();
+      return;
     }
     // An empty newest page gives a cursor with no item behind it, and the history read may have
     // shown items from either side of it, so nothing on the page can be placed against it.
