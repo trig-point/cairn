@@ -35,7 +35,7 @@ export function wslDockerPermissionHint(output: string): string | undefined {
   return undefined;
 }
 
-function wslDockerPrerequisiteHint(result: Result): string | undefined {
+export function wslDockerPrerequisiteHint(result: Result): string | undefined {
   if (result.code === 0) return undefined;
   const output = result.output.replaceAll("\0", "");
   if (result.missing === true

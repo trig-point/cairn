@@ -281,6 +281,10 @@ type GatewayDockerBackend = "native" | "wsl";
 type ContainerSearch = Readonly<{ kind: "found"; backend: GatewayDockerBackend }>
   | Readonly<{ kind: "not-found"; native: "absent" | "unavailable"; wsl: "absent" | "unavailable" }>;
 
+export function recordedGatewayContainerIds(gateway: ModelGatewayInstallRecord | undefined): ReadonlySet<string> {
+  return new Set(gateway?.resources.flatMap(entry => entry.kind === "container" && entry.containerId !== undefined ? [entry.containerId] : []));
+}
+
 export async function findGatewayDocker(runner: DockerProgramRunner, ids: ReadonlySet<string>, clock: AdmissionClock,
   caller?: AbortSignal): Promise<ContainerSearch> {
   const args = ["container", "ls", "--all", "--no-trunc", "--format", "{{.ID}}"];
@@ -321,7 +325,7 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
     let pending: Promise<DockerCommandResult | undefined> | undefined = undefined;
     pending = (async () => {
       const gateway = readGateway === undefined ? undefined : (await readGateway()).gateway;
-      const ids = new Set(gateway?.resources.flatMap(entry => entry.kind === "container" && entry.containerId !== undefined ? [entry.containerId] : []));
+      const ids = recordedGatewayContainerIds(gateway);
       const located = ids.size > 0 ? await findGatewayDocker(runner, ids, clock, signal) : undefined;
       signal?.throwIfAborted();
       if (pending !== undefined && selection !== pending) return undefined;

@@ -446,6 +446,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [ ] 10.29 The connector uses the Docker that holds the gateways, and reports another one instead of missing gateways (CAI-8292)
 - [ ] 10.30 A gateway move keeps each machine's own Docker engine apart (CAI-8293)
 - [ ] 10.31 When another Docker answers than the one that holds the gateways, the CLI stops and says so, and the person can confirm the new one (CAI-6633)
+- [x] 10.32 On Windows, setup keeps WSL awake when the gateways' Docker runs there, also when a second Docker answers (CAI-8329)
 
 ## 11. The gateways stay up through updates, restarts and failures
 
@@ -801,6 +802,7 @@ Their numbers are not used again.
     { "task": "10.29", "ticket": "CAI-8292", "noPr": null, "dependsOn": ["10.23"], "complexity": "judgment", "gate": "none" },
     { "task": "10.30", "ticket": "CAI-8293", "noPr": null, "dependsOn": ["10.31"], "complexity": "judgment", "gate": "none" },
     { "task": "10.31", "ticket": "CAI-6633", "noPr": null, "dependsOn": ["10.23"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.32", "ticket": "CAI-8329", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.1", "ticket": "CAI-5323", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "11.2", "ticket": "CAI-6744", "noPr": null, "dependsOn": ["4.39"], "complexity": "judgment", "gate": "none" },
     { "task": "11.3", "ticket": "CAI-6807", "noPr": null, "dependsOn": ["11.2"], "complexity": "judgment", "gate": "none" },
