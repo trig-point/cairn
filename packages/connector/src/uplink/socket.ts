@@ -108,8 +108,8 @@ export type UplinkTimer = Readonly<{
 export type UplinkKeepaliveOptions = Readonly<{
   keepaliveIntervalMilliseconds: number;
   keepaliveTimeoutMilliseconds: number;
-  /** How long a dial may stay CONNECTING before it is aborted. Defaults to DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS. */
-  dialTimeoutMilliseconds?: number;
+  /** How long a dial may stay CONNECTING before it is aborted; null disables it. Defaults to DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS. */
+  dialTimeoutMilliseconds?: number | null;
   onDiagnostic: (message: string, error?: unknown) => void;
   timer?: UplinkTimer;
   /** The clock the heartbeat is stamped from. Monotonic, so a system clock step cannot skew it. */
@@ -142,7 +142,7 @@ class WebSocketKeepalive {
   private readonly options: UplinkKeepaliveOptions;
   private readonly timer: UplinkTimer;
   private readonly monotonicNowMilliseconds: () => number;
-  private readonly dialTimeoutMilliseconds: number;
+  private readonly dialTimeoutMilliseconds: number | undefined;
   private dialTimer: unknown;
   private pingTimer: unknown;
   private pongTimer: unknown;
@@ -161,8 +161,10 @@ class WebSocketKeepalive {
         "uplink keepalive timeout must be less than its interval",
       );
     }
-    const dialTimeoutMilliseconds = options.dialTimeoutMilliseconds ?? DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS;
-    if (!Number.isFinite(dialTimeoutMilliseconds) || dialTimeoutMilliseconds <= 0) {
+    const dialTimeoutMilliseconds = options.dialTimeoutMilliseconds === null
+      ? undefined
+      : options.dialTimeoutMilliseconds ?? DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS;
+    if (dialTimeoutMilliseconds !== undefined && (!Number.isFinite(dialTimeoutMilliseconds) || dialTimeoutMilliseconds <= 0)) {
       throw new UplinkKeepaliveConfigurationError("uplink dial timeout must be a positive number");
     }
     this.socket = socket;
@@ -179,7 +181,7 @@ class WebSocketKeepalive {
     socket.on("close", () => this.stop());
     if (socket.readyState === socket.OPEN) {
       this.start();
-    } else if (socket.readyState === socket.CONNECTING) {
+    } else if (socket.readyState === socket.CONNECTING && this.dialTimeoutMilliseconds !== undefined) {
       this.dialTimer = this.timer.setTimeout(() => this.handleDialTimeout(), this.dialTimeoutMilliseconds);
     }
   }
@@ -193,7 +195,7 @@ class WebSocketKeepalive {
 
   private handleDialTimeout(): void {
     this.dialTimer = undefined;
-    if (this.socket.readyState !== this.socket.CONNECTING) return;
+    if (this.socket.readyState !== this.socket.CONNECTING || this.dialTimeoutMilliseconds === undefined) return;
     this.options.onDiagnostic(`uplink dial: did not open within ${this.dialTimeoutMilliseconds} ms`);
     this.terminate();
   }

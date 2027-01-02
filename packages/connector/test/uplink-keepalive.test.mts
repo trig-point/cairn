@@ -342,7 +342,6 @@ function connectorForRealUplink(
       reobserveBudget: 4,
       reobserveWindowMs: 60_000,
       baselineTimeoutMs: 1_000,
-      dialTimeoutMs: 4_000,
     },
     feedSource: { nodeId: CREDENTIAL.nodeId, subscribe: () => () => undefined },
     reconnectInitialDelayMs: 5,
@@ -930,13 +929,12 @@ async function scriptedUpgradeServer(actions: readonly UpgradeAction[], openStre
 
 void test("a silent uplink dial times out at 60 s, ignores a late upgrade, and succeeds on the next try", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   assert.equal(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS, 60_000);
-  const peer = await scriptedUpgradeServer(["hold", "upgrade", "hold"], true);
+  const peer = await scriptedUpgradeServer(["hold", "upgrade"]);
   const dialTimer = new ManualTimer();
-  const sessionTimer = new ManualTimer();
   const reconnectTimer = new ManualTimer();
   const diagnostics: string[] = [];
   const connector = connectorForRealUplink(peer.url, diagnostics, {
-    keepaliveTimer: dialTimer, dialDeadlineTimer: sessionTimer, reconnectDelayTimer: reconnectTimer,
+    keepaliveTimer: dialTimer, reconnectDelayTimer: reconnectTimer,
   });
   context.after(() => peer.close());
   context.after(() => connector.stop());
@@ -953,15 +951,41 @@ void test("a silent uplink dial times out at 60 s, ignores a late upgrade, and s
     peer.heldSockets[0].write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
   }
   reconnectTimer.runDelay(5);
-  assert.ok(await waitFor(() => peer.heldSockets.length === 2));
+  assert.ok(await waitFor(() => diagnostics.includes(`connector admitted as node ${CREDENTIAL.nodeId}`)));
+  assert.equal(dialTimer.countDelay(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS), 0);
   assert.equal(peer.received.filter((text) => parseConnectorFrame(text).type === "connector.hello").length, 1);
   assert.equal(peer.clients.size, 1);
+});
 
-  // The terminal stream keeps its shorter 4 s deadline and clears the socket's 60 s timer.
-  assert.equal(dialTimer.countDelay(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS), 1);
-  sessionTimer.runDelay(4_000);
-  assert.ok(await waitFor(() => peer.received.some((text) => parseConnectorFrame(text).type === "connector.observation.failed")));
-  assert.equal(dialTimer.countDelay(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS), 0);
+void test("a terminal stream does not inherit the 60 s control dial deadline", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const peer = await scriptedUpgradeServer(["upgrade", "hold"], true);
+  const socketTimer = new ManualTimer();
+  const sessionTimer = new ManualTimer();
+  const connector = connectorForRealUplink(peer.url, [], {
+    keepaliveTimer: socketTimer,
+    dialDeadlineTimer: sessionTimer,
+    session: {
+      defaultGeometry: { width: 120, height: 40 },
+      maxPendingFrames: 8,
+      maxPendingBytes: 65_536,
+      reobserveBudget: 4,
+      reobserveWindowMs: 60_000,
+      baselineTimeoutMs: 1_000,
+      dialTimeoutMs: 120_000,
+    },
+  });
+  context.after(() => peer.close());
+  context.after(() => connector.stop());
+  connector.start();
+  assert.ok(await waitFor(() => peer.heldSockets.length === 1));
+  assert.equal(socketTimer.countDelay(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS), 0);
+  assert.equal(sessionTimer.countDelay(120_000), 1);
+
+  sessionTimer.runDelay(120_000);
+  assert.ok(await waitFor(() => peer.received.some((text) => {
+    const frame = parseConnectorFrame(text);
+    return frame.type === "connector.observation.failed" && frame.reason === "Pane stream took too long to open";
+  })));
 });
 
 void test("a stalled TLS handshake times out on the socket dial deadline", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
