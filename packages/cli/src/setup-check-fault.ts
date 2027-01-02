@@ -1,8 +1,8 @@
 import { corpusAvailabilityLine, SETUP_CHECK_CORPUS_TOOL, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
 
 /**
- * Whose fault a failed check is. "uncertain" is its own answer, never a guess at the other two. The check names facts:
- * the caller decides by the code, together with what it knows itself, such as whether its own update had finished.
+ * Whose fault a failed check is. "uncertain" is its own answer, never a guess at the other two.
+ * The check names facts and the caller decides by the code.
  */
 export type SetupCheckFault = "build" | "outside" | "uncertain";
 export class SetupCheckFailure extends Error {

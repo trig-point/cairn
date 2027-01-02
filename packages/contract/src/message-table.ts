@@ -506,7 +506,7 @@ const machineUpdateRunFields = {
   ...askRunFields, nodeId: requiredIdentifier, wantedBuild: nonEmptyStringField,
   // What the machine said about itself after the click.
   reportedBuild: { ...nonEmptyStringField, optional: true },
-  // The host's check of the machine once it is on the wanted build.
+  // Service readiness after the click. Older saved runs may still carry a failed fault, code, and reason.
   check: { kind: "object", optional: true, fields: {
     state: { kind: "enum", values: ["checking", "passed", "failed"] },
     fault: { kind: "enum", values: ["build", "outside", "uncertain"], optional: true },
@@ -2199,11 +2199,6 @@ export const wireMessageTable = {
       // As for an ask: only a click that names the latest run can start another.
       endedRunId: { ...askIdField, optional: true },
     },
-  },
-  // The check alone again: no installer runs.
-  "machine.update.check": {
-    direction: "client-to-server",
-    fields: { type: { kind: "literal", value: "machine.update.check" }, requestId: requestIdField, nodeId: nodeIdField, runId: askIdField },
   },
   "machine.update.output": {
     direction: "client-to-server",

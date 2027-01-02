@@ -167,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "The host serves the web build, /healthz, browser WebSockets and connector uplinks. In a host switch the old sidecar can serve just the move record. It checks origin and Access or a token, tracks machines and revocations, routes spawns, input and model retries, owns typing leases and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it afterward. It saves redacted app-agent events before delivery, runs hourly checks and schedules director and guarded orchestrator wakes. Mail and wakes follow harness successors.",
+      "details": "Serves the web build, /healthz, browser WebSockets and connector uplinks; during a host switch the old sidecar can serve just the move record. Checks origin and Access or token, tracks machines and revocations, routes spawns, input and retries, owns leases and relays the corpus. Reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens and closes a terminal. Saves redacted app-agent events, runs hourly checks and wakes directors and orchestrators, following harness successors. Watches for its own 2 s+ standstills, logs and exports them.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
