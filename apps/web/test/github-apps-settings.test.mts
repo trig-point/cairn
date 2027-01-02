@@ -150,6 +150,7 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
   const section = tab.locator("#github-apps");
   const form = (kind: string) => section.getByRole("form", { name: kind });
   const create = async (kind = CHECKS) => {
+    await section.getByRole("button", { name: kind === PUSH ? "Create workflow app" : "Create checks app" }).click();
     await form(kind).getByLabel("Owner").fill("Trig-Point");
     await form(kind).getByRole("button", { name: "Create GitHub app" }).click();
   };
@@ -184,9 +185,9 @@ void test("localhost Settings shows credential controls and saves with the sign-
   assert.deepEqual(tokenWrites, [{ signed: true, authorization: false, origin: LOCAL }]);
 
   await section.getByText(pushApp.name, { exact: true }).waitFor();
-  assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).isEnabled(), true);
-  assert.equal(await form(PUSH).count(), 1);
-  assert.equal(await form(PUSH).getByRole("button", { name: "Create GitHub app" }).isEnabled(), true);
+  assert.equal(await section.getByRole("button", { name: "Create checks app" }).isEnabled(), true);
+  assert.equal(await section.getByRole("button", { name: "Create workflow app" }).isEnabled(), true);
+  assert.equal(await form(CHECKS).count(), 0);
   await remove();
   const linear = tab.locator(`#${LINEAR_ACCESS_SECTION_ID}`);
   await linear.getByRole("button", { name: "Add workspace" }).waitFor();
@@ -223,12 +224,12 @@ void test("Settings asks for a person with only the passphrase", { timeout: WEB_
 });
 
 void test("a localhost person sees refused Settings lists", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { tab, form } = await open(context, { apps: [], local: "refused" });
+  const { tab, section } = await open(context, { apps: [], local: "refused" });
   await tab.goto(`${LOCAL}/settings#github-apps`);
   for (const name of ["GitHub access", "GitHub apps", "Linear access"]) {
     await tab.getByRole("region", { name, exact: true }).getByText("Operator sign-in required", { exact: true }).waitFor();
   }
-  assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).isDisabled(), true);
+  assert.equal(await section.getByRole("button", { name: "Create checks app" }).isDisabled(), true);
   await tab.getByRole("button", { name: "Providers", exact: true }).click();
   await tab.getByRole("region", { name: "Endpoints", exact: true }).getByText("Request refused", { exact: true }).waitFor();
   await tab.getByRole("region", { name: "Gemini accounts", exact: true }).getByText(/request refused/u).waitFor();
@@ -335,13 +336,15 @@ void test("GitHub's way back leaves the address before the router starts, and it
 });
 
 void test("with no app saved, each kind is offered with what it is for, and the workflow app's form starts its own kind", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { tab, section, create, form, posts } = await open(context, { apps: [] });
+  const { tab, section, form, posts } = await open(context, { apps: [] });
   await tab.goto(`${ORIGIN}/settings#github-apps`);
   await section.getByText("No GitHub apps").waitFor();
+  assert.equal(await form(PUSH).count(), 0);
+  await section.getByRole("button", { name: "Create workflow app" }).click();
   await form(PUSH).getByText(HINT).waitFor();
-  assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).count(), 1);
-  assert.equal(await form(CHECKS).getByText(HINT).count(), 0);
-  await create(PUSH);
+  assert.equal(await form(CHECKS).count(), 0);
+  await form(PUSH).getByLabel("Owner").fill("Trig-Point");
+  await form(PUSH).getByRole("button", { name: "Create GitHub app" }).click();
   await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
   assert.deepEqual(posts.map(({ body }) => body), [{ operation: "begin", kind: "workflow-push", owner: "Trig-Point" }]);
 });
@@ -529,14 +532,14 @@ void test("a list read that started before the save does not hide the saved app"
 });
 
 void test("a list with an unreadable vault says so instead of having no apps", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { tab, section, form } = await open(context, { apps: [], unreadable: ["checks"] });
+  const { tab, section } = await open(context, { apps: [], unreadable: ["checks"] });
   await tab.goto(`${ORIGIN}/settings#github-apps`);
   const said = section.getByRole("status").filter({ hasText: "GitHub app credential store unavailable" });
   await said.getByText(CHECKS).waitFor();
   assert.equal(await said.getByText(PUSH).count(), 0);
   assert.equal(await section.getByText("No GitHub apps").count(), 0);
-  assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).isDisabled(), true);
-  assert.equal(await form(PUSH).getByRole("button", { name: "Create GitHub app" }).isEnabled(), true);
+  assert.equal(await section.getByRole("button", { name: "Create checks app" }).isDisabled(), true);
+  assert.equal(await section.getByRole("button", { name: "Create workflow app" }).isEnabled(), true);
 });
 
 

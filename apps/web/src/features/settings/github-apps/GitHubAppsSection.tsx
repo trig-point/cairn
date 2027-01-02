@@ -81,8 +81,8 @@ function ReturnNote({ sending, returned, apps, statuses, onRetry }: Readonly<{
   );
 }
 
-function CreateForm({ kind, disabled, onSubmit }: Readonly<{
-  kind: GitHubApp["kind"]; disabled: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+function CreateForm({ kind, disabled, onSubmit, onCancel }: Readonly<{
+  kind: GitHubApp["kind"]; disabled: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void;
 }>): React.JSX.Element {
   return (
     <form aria-label={kindText[kind]} onSubmit={onSubmit} className="grid gap-3 border-t border-border pt-4">
@@ -91,7 +91,10 @@ function CreateForm({ kind, disabled, onSubmit }: Readonly<{
         {kind === "workflow-push" ? <p className="m-0 text-step--1 text-ink-2">{INSTALL_HINT}</p> : null}
       </div>
       <label className="grid gap-1 text-step--1">Owner <input className={inputClass} name="owner" required maxLength={39} spellCheck={false} autoCapitalize="none" /></label>
-      <Button type="submit" className="justify-self-start" disabled={disabled}>Create GitHub app</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={disabled}>Create GitHub app</Button>
+        <Button type="button" variant="outline" disabled={disabled} onClick={onCancel}>Cancel</Button>
+      </div>
     </form>
   );
 }
@@ -160,6 +163,7 @@ function GitHubAppsEditor(): React.JSX.Element {
     queryKey, known: knownErrors, fallback: "Could not change GitHub apps", reload: "Reload GitHub apps",
   });
   const [starting, setStarting] = useState(false);
+  const [creating, setCreating] = useState<GitHubApp["kind"]>();
   const listNotice = list.isError ? knownErrors.has(list.error.message) ? list.error.message : "Could not load GitHub apps" : undefined;
 
   const canCreate = (kind: GitHubApp["kind"]) => apps !== undefined && !unreadable.includes(kind)
@@ -236,9 +240,14 @@ function GitHubAppsEditor(): React.JSX.Element {
           );
         })}
       </ul>
-      {(["checks", "workflow-push"] as const).map(kind => (
-        <CreateForm key={kind} kind={kind} disabled={!canCreate(kind)} onSubmit={(event) => { void create(kind, event); }} />
-      ))}
+      {creating === undefined ? (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" disabled={!canCreate("checks")} onClick={() => setCreating("checks")}>Create checks app</Button>
+          <Button type="button" variant="outline" disabled={!canCreate("workflow-push")} onClick={() => setCreating("workflow-push")}>Create workflow app</Button>
+        </div>
+      ) : (
+        <CreateForm kind={creating} disabled={!canCreate(creating)} onSubmit={(event) => { void create(creating, event); }} onCancel={() => setCreating(undefined)} />
+      )}
       <p className="m-0 text-step--1 text-ink-2">Sign in to GitHub with an account that may add apps there</p>
       <ChangeNotice notice={saveNotice} listNotice={listNotice} pending={pending} onReload={() => { void reloadListing(() => list.refetch()); }} />
     </CredentialSection>

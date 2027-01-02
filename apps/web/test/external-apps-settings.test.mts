@@ -116,7 +116,8 @@ async function open(context: TestContext, faults: Faults = {}) {
   await tab.goto(`${ORIGIN}/settings#external-apps`);
   const section = tab.locator("#external-apps");
   await section.getByRole("heading", { name: "External Apps" }).waitFor();
-  return { tab, section, writes: state.writes, state, personChecks: () => state.personChecks };
+  const openPane = async (name: string) => { await section.getByRole("tab", { name }).click(); };
+  return { tab, section, writes: state.writes, state, personChecks: () => state.personChecks, openPane };
 }
 void test("External Apps shows photo limits and retention only for opted-in apps", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
   const { tab, section, state } = await open(context);
@@ -141,17 +142,21 @@ void test("External Apps shows photo limits and retention only for opted-in apps
   assert.ok(await failure.isVisible());
 });
 void test("External Apps renders sections, definitions, keys, and conversations with disclosures", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { section, writes } = await open(context);
-  await section.getByText("Docs", { exact: true }).waitFor(); await section.getByText("docs-sec", { exact: true }).waitFor();
-  await section.getByText(/corpus\.protectedPrefixes.*always override/u).waitFor(); await section.getByText("Now App", { exact: true }).waitFor();
+  const { section, writes, openPane } = await open(context);
+  assert.equal(await section.getByRole("form", { name: "Import app definition" }).count(), 0);
+  await openPane("Corpus Sections"); await section.getByText("Docs", { exact: true }).waitFor(); await section.getByText("docs-sec", { exact: true }).waitFor();
+  assert.equal(await section.getByRole("form", { name: "Save corpus section" }).count(), 0);
+  await section.getByText(/corpus\.protectedPrefixes.*always override/u).waitFor(); await openPane("Apps & Keys"); await section.getByText("Now App", { exact: true }).waitFor();
   await section.getByText("Definition version 3", { exact: true }).waitFor(); await section.getByText(/Source hash abc123/u).waitFor();
   await section.getByText(/Claude session transcripts stay in owner-only folders/u).waitFor(); await section.getByText("production", { exact: true }).waitFor();
-  await section.getByText("conv-1", { exact: true }).waitFor(); await section.getByText(/user-1/u).waitFor();
-  await section.getByRole("group", { name: "Keys for nowapp" }).waitFor(); await section.getByRole("button", { name: /Revoke key production key-1/u }).waitFor();
+  await openPane("Conversations"); await section.getByText("conv-1", { exact: true }).waitFor(); await section.getByText(/user-1/u).waitFor();
+  assert.equal(await section.getByRole("form", { name: "Purge conversations" }).count(), 0);
+  await openPane("Apps & Keys"); await section.getByRole("group", { name: "Keys for nowapp" }).waitFor(); await section.getByRole("button", { name: /Revoke key production key-1/u }).waitFor();
   assert.deepEqual(writes, []);
 });
 void test("section save and delete and definition import call the exact app-surface endpoints", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { section, writes } = await open(context);
+  const { section, writes, openPane } = await open(context);
+  await openPane("Corpus Sections"); await section.getByRole("button", { name: "Grant section" }).click();
   const form = section.getByRole("form", { name: "Save corpus section" }); await form.getByLabel("Section ID").fill("newsec");
   await form.getByLabel("Name").fill("New Section"); await form.getByLabel("Allowed prefixes").fill("guides");
   await form.getByRole("button", { name: "Save section" }).click(); await section.getByText("Section saved", { exact: true }).waitFor();
@@ -161,17 +166,18 @@ void test("section save and delete and definition import call the exact app-surf
     systemPrompt: "", tools: [], corpusGrants: [{ sectionId: "newsec", access: "read" }],
     limits: { maxToolCalls: 1, turnTimeoutMs: 1, questionTimeoutMs: 1, idleStopMs: 1, maxConcurrentTurns: 1, maxBodyBytes: 1, maxContextNoteBytes: 1 },
   };
+  await openPane("Apps & Keys"); await section.getByRole("button", { name: "Add app" }).click();
   const importForm = section.getByRole("form", { name: "Import app definition" });
   await importForm.getByLabel("App definition JSON").fill(JSON.stringify(imported));
   await importForm.getByRole("button", { name: "Import app definition" }).click();
   await section.getByText("App definition imported", { exact: true }).waitFor();
   await section.getByText("Imported App", { exact: true }).waitFor();
-  await section.getByRole("button", { name: "Delete section docs-sec" }).click();
+  await openPane("Corpus Sections"); await section.getByRole("button", { name: "Delete section docs-sec" }).click();
   await section.getByText(/purges conversations whose app grant included this section/u).waitFor();
   await section.getByRole("button", { name: "Confirm delete section docs-sec" }).click();
   await section.getByText("Section deleted", { exact: true }).waitFor();
   assert.equal(await section.getByText("Docs", { exact: true }).count(), 0);
-  await section.getByRole("button", { name: "Mint key for nowapp" }).click(); await section.getByRole("button", { name: "Delete app nowapp" }).click();
+  await openPane("Apps & Keys"); await section.getByRole("button", { name: "Mint key for nowapp" }).click(); await section.getByRole("button", { name: "Delete app nowapp" }).click();
   await section.getByText(/revokes its keys and purges its conversations/u).waitFor();
   await section.getByRole("button", { name: "Confirm delete app nowapp" }).click();
   await section.getByText("App definition deleted", { exact: true }).waitFor();
@@ -201,7 +207,7 @@ void test("key mint modal shows the token once with both warnings and clears it 
   assert.deepEqual(writes, [{ method: "POST", path: "/apps/nowapp/keys", body: { label: "laptop" } }]);
 });
 void test("key revoke, conversation stop, and purge call the exact endpoints and refresh", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { section, tab, writes, state } = await open(context);
+  const { section, tab, writes, state, openPane } = await open(context);
   await section.getByText("production", { exact: true }).waitFor();
   const conversationGets: string[] = []; tab.on("request", (request) => { if (request.method() === "GET" && request.url().includes("/conversations")) conversationGets.push(request.url()); });
   await section.getByRole("button", { name: "Revoke key production" }).click();
@@ -209,7 +215,8 @@ void test("key revoke, conversation stop, and purge call the exact endpoints and
   await section.getByRole("button", { name: "Confirm revoke key production" }).click();
   await section.getByText("Key revoked", { exact: true }).waitFor(); assert.ok(conversationGets.length > 0);
   assert.equal(await section.getByRole("button", { name: "Revoke key production" }).count(), 0);
-  await section.getByRole("button", { name: "Stop conversation conv-1" }).click(); await section.getByText("Conversation stopped", { exact: true }).waitFor();
+  await openPane("Conversations"); await section.getByRole("button", { name: "Stop conversation conv-1" }).click(); await section.getByText("Conversation stopped", { exact: true }).waitFor();
+  await section.getByRole("button", { name: "Purge conversations" }).click();
   const purgeForm = section.getByRole("form", { name: "Purge conversations" }); state.faults.personMessage = "Confirm on this device";
   await purgeForm.getByLabel("App ID").fill("nowapp"); await purgeForm.getByLabel("App user ID (optional)").fill("user-1");
   await purgeForm.getByRole("button", { name: "Purge conversations" }).click(); await purgeForm.getByText(/only conversations for user user-1 of nowapp/u).waitFor();
@@ -230,28 +237,32 @@ void test("key revoke, conversation stop, and purge call the exact endpoints and
   await purgeForm.getByText(/ALL users of nowapp/u).waitFor(); await purgeForm.getByRole("button", { name: "Confirm purge" }).click(); await section.getByText(/unexpected format/u).waitFor(); assert.equal(await section.getByText("Purged 0 conversations", { exact: true }).count(), 0);
 });
 void test("failed loads show an error with Reload instead of empty states", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { section, state, tab } = await open(context, { getStatus: { "/sections": 403, "/apps": 503, "/conversations": 503 } });
-  await section.getByText(/Could not load corpus sections: Operator sign-in required/u).waitFor();
-  await section.getByText(/Could not load app definitions/u).waitFor(); await section.getByText(/Could not load active conversations/u).waitFor();
+  const { section, state, tab, openPane } = await open(context, { getStatus: { "/sections": 403, "/apps": 503, "/conversations": 503 } });
+  await openPane("Corpus Sections"); await section.getByText(/Could not load corpus sections: Operator sign-in required/u).waitFor();
+  await openPane("Apps & Keys"); await section.getByText(/Could not load app definitions/u).waitFor();
+  await openPane("Conversations"); await section.getByText(/Could not load active conversations/u).waitFor();
   assert.equal(await section.getByText("No corpus sections", { exact: true }).count(), 0); assert.equal(await section.getByText("No app definitions", { exact: true }).count(), 0);
   assert.equal(await section.getByText("No active conversations", { exact: true }).count(), 0); state.faults.getStatus = {};
-  await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Docs", { exact: true }).waitFor();
-  await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Now App", { exact: true }).waitFor();
-  await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("conv-1", { exact: true }).waitFor();
+  await openPane("Corpus Sections"); await section.getByRole("button", { name: "Reload" }).click(); await section.getByText("Docs", { exact: true }).waitFor();
+  await openPane("Apps & Keys"); await section.getByRole("button", { name: "Reload" }).click(); await section.getByText("Now App", { exact: true }).waitFor();
+  await openPane("Conversations"); await section.getByRole("button", { name: "Reload" }).click(); await section.getByText("conv-1", { exact: true }).waitFor();
+  await openPane("Corpus Sections"); await section.getByRole("button", { name: "Grant section" }).click();
   const form = section.getByRole("form", { name: "Save corpus section" }); state.faults.malformedGet = "/sections";
   await form.getByLabel("Section ID").fill("badsec"); await form.getByLabel("Name").fill("Bad Sec"); await form.getByLabel("Allowed prefixes").fill("guides");
   await form.getByRole("button", { name: "Save section" }).click(); await section.getByText(/Could not load corpus sections/u).waitFor();
   assert.equal(await section.getByText("Docs", { exact: true }).count(), 0); assert.equal(await section.getByText("No corpus sections", { exact: true }).count(), 0);
   state.faults.malformedGet = undefined; state.faults.getStatus = { "/sections": 503 };
+  await section.getByRole("button", { name: "Grant section" }).click();
   await form.getByLabel("Section ID").fill("errsec"); await form.getByLabel("Name").fill("Err Sec"); await form.getByLabel("Allowed prefixes").fill("guides");
   await form.getByRole("button", { name: "Save section" }).click(); await section.getByText(/Could not load corpus sections: Operator sign-in required/u).waitFor();
   assert.equal(await section.getByText("Docs", { exact: true }).count(), 0);
   state.faults.getStatus = {}; state.faults.nullRow = "/sections"; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText(/Could not load corpus sections: Unexpected response format/u).waitFor();
   assert.equal(await section.getByText("No corpus sections", { exact: true }).count(), 0); assert.equal(await section.getByText("Docs", { exact: true }).count(), 0); assert.ok(await section.getByRole("button", { name: "Reload" }).first().isVisible());
-  state.faults.nullRow = undefined; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Docs", { exact: true }).waitFor(); state.faults.nullRow = "/apps"; await tab.reload(); await section.getByText(/Could not load app definitions: Unexpected response format/u).waitFor(); assert.equal(await section.getByText("Now App", { exact: true }).count(), 0); assert.equal(await section.getByText("No app definitions", { exact: true }).count(), 0); assert.ok(await section.getByRole("button", { name: "Reload" }).first().isVisible()); state.faults.nullRow = undefined; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Now App", { exact: true }).waitFor(); state.conversations[0]!.updatedAt = "bad-date"; await tab.reload(); await section.getByRole("heading", { name: "External Apps" }).waitFor(); await section.getByText(/Could not load active conversations: Unexpected response format/u).waitFor(); assert.equal(await section.getByText("conv-1", { exact: true }).count(), 0); assert.equal(await section.getByText("No active conversations", { exact: true }).count(), 0); assert.ok(await section.getByRole("button", { name: "Reload" }).first().isVisible()); state.conversations[0]!.updatedAt = "2026-01-02T00:00:00.000Z"; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("conv-1", { exact: true }).waitFor();
+  state.faults.nullRow = undefined; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Docs", { exact: true }).waitFor(); state.faults.nullRow = "/apps"; await tab.reload(); await section.getByText(/Could not load app definitions: Unexpected response format/u).waitFor(); assert.equal(await section.getByText("Now App", { exact: true }).count(), 0); assert.equal(await section.getByText("No app definitions", { exact: true }).count(), 0); assert.ok(await section.getByRole("button", { name: "Reload" }).first().isVisible()); state.faults.nullRow = undefined; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Now App", { exact: true }).waitFor(); state.conversations[0]!.updatedAt = "bad-date"; await tab.reload(); await section.getByRole("heading", { name: "External Apps" }).waitFor(); await openPane("Conversations"); await section.getByText(/Could not load active conversations: Unexpected response format/u).waitFor(); assert.equal(await section.getByText("conv-1", { exact: true }).count(), 0); assert.equal(await section.getByText("No active conversations", { exact: true }).count(), 0); assert.ok(await section.getByRole("button", { name: "Reload" }).first().isVisible()); state.conversations[0]!.updatedAt = "2026-01-02T00:00:00.000Z"; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("conv-1", { exact: true }).waitFor();
 });
 void test("write refusals show the server message and a cancelled confirmation keeps its message", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { section, state, personChecks } = await open(context, { writeStatus: 400 });
+  const { section, state, personChecks, openPane } = await open(context, { writeStatus: 400 });
+  await openPane("Corpus Sections"); await section.getByRole("button", { name: "Grant section" }).click();
   const form = section.getByRole("form", { name: "Save corpus section" });
   await form.getByLabel("Section ID").fill("newsec"); await form.getByLabel("Name").fill("New Section"); await form.getByLabel("Allowed prefixes").fill("guides");
   for (const [status, message] of [[400, "Invalid request"], [409, "Another app settings change is in progress"], [503, "App settings unavailable"]] as const) { state.faults.writeStatus = status; await form.getByRole("button", { name: "Save section" }).click(); await section.getByText(message, { exact: true }).waitFor(); }
@@ -261,11 +272,13 @@ void test("write refusals show the server message and a cancelled confirmation k
   assert.equal(personChecks(), 5); assert.deepEqual(state.writes.map((write) => write.path), ["/sections/newsec", "/sections/newsec", "/sections/newsec", "/sections/newsec"]);
 });
 void test("invalid section IDs and app definitions are refused before person confirmation", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { section, tab, writes, personChecks } = await open(context); const consoleText: string[] = []; tab.on("console", (message) => consoleText.push(message.text()));
+  const { section, tab, writes, personChecks, openPane } = await open(context); const consoleText: string[] = []; tab.on("console", (message) => consoleText.push(message.text()));
+  await openPane("Corpus Sections"); await section.getByRole("button", { name: "Grant section" }).click();
   const form = section.getByRole("form", { name: "Save corpus section" });
   await form.getByLabel("Section ID").fill("Bad Section!"); await form.getByLabel("Name").fill("Bad"); await form.getByLabel("Allowed prefixes").fill("guides");
   await form.getByRole("button", { name: "Save section" }).click();
   await section.getByText(/Section ID can only use lowercase/u).waitFor();
+  await openPane("Apps & Keys"); await section.getByRole("button", { name: "Add app" }).click();
   const importForm = section.getByRole("form", { name: "Import app definition" });
   await importForm.getByLabel("App definition JSON").fill("{not json " + "hwapp_v1_" + "pastedsecret"); await importForm.getByRole("button", { name: "Import app definition" }).click(); await section.getByText("App definition JSON is not valid JSON", { exact: true }).waitFor();
   await importForm.getByLabel("App definition JSON").fill("{}"); await importForm.getByRole("button", { name: "Import app definition" }).click(); await section.getByText(/App definition is not valid\. Check its fields/u).waitFor();

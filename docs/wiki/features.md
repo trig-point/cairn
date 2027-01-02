@@ -745,6 +745,12 @@ sections cover:
 - **Linear access**: **Add workspace** to connect a Linear workspace. On a host with a webhook hostname,
   **Set up** turns on updates from Linear for that workspace, and each workspace shows whether they are
   on. **Set up** needs a Linear admin's key. Removing a workspace deletes its webhook in Linear.
+- **GitHub apps**: **Create checks app** or **Create workflow app** opens that app's form. Each app
+  shows whether GitHub confirmed it, and removing it leaves the app itself on GitHub.
+- **External Apps**: three tabs, **Apps & Keys**, **Corpus Sections** and **Conversations**. Forms
+  open on a click (**Add app**, **Grant section**, **Purge conversations**, and a **Mint key** button
+  on each app) instead of standing open. The protected prefixes notice stays above the tabs, photo
+  limits and how long photos are kept show on apps that take photos, and a minted key shows once.
 - **Fleet settings**: model defaults for the fleet, or for one machine under **Scope**.
 - **Stuck starts**: [starts that never finished](#spawning-and-reopening-lanes), on each machine, at
   `/settings#stuck-starts`.
