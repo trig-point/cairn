@@ -79,6 +79,8 @@ export function LastOutputLine({
 }): React.JSX.Element {
   const store = useLastOutputStore();
   const anchor = useRef<HTMLSpanElement | null>(null);
+  const canReadRef = useRef(canRead);
+  canReadRef.current = canRead;
   const onScreen = useOnScreen(anchor);
   const target = lastOutputTarget(row, machineFeed);
   const targetKey = target?.key ?? null;
@@ -93,8 +95,8 @@ export function LastOutputLine({
     if (!readingAllowed || !onScreen || targetKey === null || nodeId === undefined || sessionId === undefined || vendor === undefined) {
       return;
     }
-    return store.watch({ key: targetKey, nodeId, sessionId, vendor }, refreshKey, working, canRead);
-  }, [canRead, readingAllowed, onScreen, targetKey, nodeId, sessionId, vendor, refreshKey, working, store]);
+    return store.watch({ key: targetKey, nodeId, sessionId, vendor }, refreshKey, working, () => canReadRef.current());
+  }, [readingAllowed, onScreen, targetKey, nodeId, sessionId, vendor, refreshKey, working, store]);
 
   const reading = useSyncExternalStore(
     store.subscribe,

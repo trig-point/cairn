@@ -88,6 +88,7 @@ declare global {
     /** The page's fleet source, so a test can deliver a later snapshot. */
     storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void>; receive: (message: ServerMessage) => Promise<void>; disconnect: () => Promise<void>; reconnect: () => Promise<void> };
     storyTranscriptReads?: () => number;
+    storyTranscriptCursors?: () => Promise<(string | null)[]>;
     publishStoryHealth?: (readings: FleetHealthSnapshotMessage["readings"], gatewayKeyFailures?: FleetHealthSnapshotMessage["gatewayKeyFailures"], disks?: FleetHealthSnapshotMessage["disks"]) => Promise<void>;
     storyAsks?: StoryAsks;
     /** Present when the page was opened with `hovers`. */
@@ -152,7 +153,7 @@ export interface DashboardPageOptions {
   /** Every machine offers Clear line; a press is kept on `data-cleared` and finds these rows standing. */
   readonly clearLineFinds?: readonly string[];
   readonly route?: string;
-  readonly transcript?: { readonly sessionId: string; readonly page: TranscriptReadOutcome };
+  readonly transcript?: { readonly sessionId: string; readonly page: TranscriptReadOutcome; readonly nextPage?: TranscriptReadOutcome };
   /** The fleet to show; the design's fleet from dashboardStoryFleet.ts when absent. */
   readonly snapshot?: FleetSnapshot;
   readonly context?: BrowserContextOptions;
@@ -218,6 +219,7 @@ export async function openDashboardPage(
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`, { waitUntil: "load" });
+  if (options.transcript?.nextPage !== undefined) { await page.clock.install({ time: 0 }); await page.clock.pauseAt(86_400_000); }
   await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, protocolMax, heldLeases, health, trackedWorkHost, trackedWorkDetail, trackedWorkNumbers, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules, roles, clearLineFinds, usageReading }) => {
     const harness = await import(`${harnessOrigin}/session-replacement-browser-harness.js`) as unknown as PageHarness;
     const fleet = await import(`${harnessOrigin}/src/features/fleet/dashboard/dashboardStoryFleet.ts`) as
@@ -600,12 +602,15 @@ export async function openDashboardPage(
     const transcripts = fleet.dashboardStoryTranscripts();
     let reads = 0;
     window.storyTranscriptReads = () => reads;
+    let readStarted = (): void => {}; const ready = new Promise<void>((resolve) => { readStarted = resolve; });
+    const cursors: (string | null)[] = []; window.storyTranscriptCursors = async () => { await ready; return cursors; };
     const chatTransport: ChatTranscriptTransport = {
       ...transcripts,
       readTranscript: (request, settle) => {
         reads += 1;
         if (transcript?.sessionId !== request.sessionId) return transcripts.readTranscript(request, settle);
-        queueMicrotask(() => settle(transcript.page));
+        cursors.push(request.cursor ?? null); readStarted();
+        queueMicrotask(() => settle(request.cursor === undefined ? transcript.page : transcript.nextPage ?? transcript.page));
         return `fixture-transcript-${String(reads)}`;
       },
     };
