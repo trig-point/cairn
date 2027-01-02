@@ -1118,7 +1118,7 @@ export class TrackedWorkStore {
         this.#cachedObservationRows.delete(evidenceRoleSchema.parse(role));
         drop.run(role, connectionId, externalId);
       }
-        return { kind: "dropped", tickets } as const;
+      return { kind: "dropped", tickets } as const;
     });
   }
 

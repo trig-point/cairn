@@ -169,8 +169,7 @@ const countsFailure = (checks: HeadChecks): boolean =>
   checks.state === "failed" || ("counts" in checks && (checks.counts?.failed ?? 0) > 0);
 
 /** True where only the workflow runs can say whether the failure GitHub counts is a replaced run's. */
-export const needsWorkflowRuns = (statusCheckRollup: unknown, observeActivity: boolean): boolean =>
-  observeActivity || countsFailure(combinedChecks(statusCheckRollup));
+export const needsWorkflowRuns = (statusCheckRollup: unknown): boolean => countsFailure(combinedChecks(statusCheckRollup));
 
 export const workflowRunsWereRead = (answer: unknown): boolean => typeof workflowRunsOf(answer) !== "string";
 

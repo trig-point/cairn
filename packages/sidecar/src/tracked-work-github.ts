@@ -5,7 +5,7 @@ import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_F
 import type { OwnerAccess } from "./github-access.ts";
 import { addContexts, CHECK_ROLLUP_FIELDS, headChecksOf, isQueueCheck, queueStateOf } from "./github-check-runs.ts";
 import { GitHubRest, type GitHubRestReply, type GitHubRestResource } from "./github-rest.ts";
-import { runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
+import { oldestFirst, runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
 import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, readGitHubBody, PR_STATUS_INTERVAL_MS, READINESS_BACKGROUND_POINTS_PERCENT, READINESS_POINTS_PERCENT, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
@@ -357,8 +357,7 @@ export class GitHubMergeReader {
     const sends: SendReport[] = [];
     const fail = (ref: ExternalRef, reason: string, sent = false): void => void reads.set(refKey(ref), { result: failed(reason, this.#now()), terminal: false, sent });
     const lookup = this.#lookup();
-    const deferred = this.#deferredWorkflowReads;
-    const ordered = query.role === "pr-status" ? refs.toSorted((left, right) => Number(deferred.has(refKey(right))) - Number(deferred.has(refKey(left)))) : refs;
+    const ordered = query.role === "pr-status" ? oldestFirst(this.#deferredWorkflowReads, refs, refKey) : refs;
     const queues = await this.#queueTargets(ordered, fail, lookup, signal);
     const owners = new Map<string, OwnerState>();
     const sentToOwner = new Map<string, number>();

@@ -14,6 +14,12 @@ const fields = (value: unknown): Fields | undefined => typeof value === "object"
 export type RunsTime = { leftMs: number };
 export const runsTime = (): RunsTime => ({ leftMs: REQUEST_TIMEOUT_MS });
 
+export function oldestFirst<Entry>(waiting: ReadonlySet<string>, entries: readonly Entry[], key: (entry: Entry) => string): readonly Entry[] {
+  const positions = new Map([...waiting].map((entry, index) => [entry, index]));
+  const position = (entry: Entry) => positions.get(key(entry)) ?? positions.size;
+  return entries.toSorted((left, right) => position(left) - position(right));
+}
+
 export class WorkflowRunReads {
   readonly #rest: GitHubRest;
   readonly #now: () => Date;
@@ -26,6 +32,10 @@ export class WorkflowRunReads {
     this.#now = now;
   }
 
+  /**
+   * Where the key is refused each check and GitHub counts a failure, puts the commit's workflow runs, or why they were not
+   * read, on that rollup as `workflowRuns`.
+   */
   async addTo(owner: string, token: string, data: Fields, errors: readonly Fields[], time: RunsTime, signal: AbortSignal, observeActivity = false): Promise<void> {
     const paths = new Map(errors.filter(isRefusedCheck).map(({ path }) => [String((path as unknown[])[0]), path as unknown[]]));
     const commits = [...paths.values()].flatMap((path) => {
@@ -33,10 +43,11 @@ export class WorkflowRunReads {
       const repository = fields(at(1))?.nameWithOwner;
       const commit = fields(at(6));
       const rollup = fields(commit?.statusCheckRollup);
-      if (typeof repository !== "string" || typeof commit?.oid !== "string" || rollup === undefined || !needsWorkflowRuns(rollup, observeActivity)) return [];
+      if (typeof repository !== "string" || typeof commit?.oid !== "string" || rollup === undefined) return [];
+      if (!observeActivity && !needsWorkflowRuns(rollup)) return [];
       return [{ repository, oid: commit.oid, rollup, head: `${repository}@${commit.oid}` }];
     });
-    for (const { repository, oid, rollup, head } of commits.sort((one, other) => Number(this.#cutOff.has(other.head)) - Number(this.#cutOff.has(one.head)))) {
+    for (const { repository, oid, rollup, head } of oldestFirst(this.#cutOff, commits, commit => commit.head)) {
       const counts = JSON.stringify(rollup.contexts, ["totalCount", "checkRunCountsByState", "statusContextCountsByState", "state", "count"]);
       if (this.#reuse(rollup, head, counts, observeActivity ? time : undefined)) continue;
       rollup.workflowRuns = await this.#readWithin(time, head, signal, (limited) => this.#read(owner, token, repository, oid, limited), this.#rest.held(owner, "actions"));
@@ -49,9 +60,9 @@ export class WorkflowRunReads {
 
   #reuse(rollup: Fields, head: string, counts: string, time: RunsTime | undefined): boolean {
     const kept = this.#kept.get(head);
-    if (kept === undefined || this.#now().getTime() >= kept.until) return false;
+    if (kept === undefined || kept.counts !== counts || this.#now().getTime() >= kept.until) return false;
     rollup.lastWorkflowRuns = kept.answer;
-    if (kept.counts !== counts || mayChangeUnderTheSameCounts(kept.answer) || (time !== undefined && kept.statusRead !== time)) return false;
+    if (mayChangeUnderTheSameCounts(kept.answer) || (time !== undefined && kept.statusRead !== time)) return false;
     rollup.workflowRuns = kept.answer;
     return true;
   }
@@ -73,13 +84,14 @@ export class WorkflowRunReads {
     } finally {
       clearTimeout(timer);
     }
-    this.#cutOff.delete(head);
     if (!limit.signal.aborted || fields(answer)?.failure === undefined) {
+      this.#cutOff.delete(head);
       time.leftMs -= this.#now().getTime() - startedAt;
       return answer;
     }
     time.leftMs = 0;
     if (givenMs < REQUEST_TIMEOUT_MS) this.#cutOff.add(head);
+    else this.#cutOff.delete(head);
     return { failure: "time-limit" };
   }
 

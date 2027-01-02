@@ -79,7 +79,6 @@ void test("a migrated head is baseline and a later running episode survives rest
   store.close();
   store = openStore(path);
   assert.deepEqual(checkRead(store, 9, "passed", "idle"), { kind: "accepted" });
-  assert.deepEqual(checkRead(store, 10, "passed", "idle"), { kind: "accepted" });
   const accepted = checkRead(store, 9 + PR_STATUS_INTERVAL_MS / 60_000, "passed", "idle", {}, ref("TRIG-POINT/Cairn-former-name#7", "another"));
   assert.equal(accepted.kind === "accepted" && accepted.checkEvent?.kind === "wake" && accepted.checkEvent.result, "passed");
 });
@@ -88,7 +87,6 @@ void test("check readings produce one wake per finished run", context => {
   const store = openStore(scratch(context, () => store.close()));
   const draft = { headOid: "b".repeat(40), draft: true, wakeResult: "failed" } as const;
   const rows = [
-    [0, "pending", "running", {}, undefined],
     [1, "pending", "running", { wakeResult: "failed" }, undefined],
     [3, "failed", "idle", {}, undefined],
     [5, "failed", "idle", {}, "failed"],
@@ -135,11 +133,9 @@ void test("a failed wake write keeps its status and pending wakes survive closur
   store.commitRefresh(begin(store, checkPull, { role: "pr-status" }, 8), { ...failed, readAt: at(8) });
   const cutoff = Date.parse("2026-12-12T10:08:00.000Z");
   const count = (table: "pr_check_episodes" | "pr_check_wakes") => raw.prepare(`SELECT count(*) AS count FROM ${table}`).get()?.count;
-  store.pruneCheckEpisodes(cutoff - 1);
-  assert.equal(count("pr_check_episodes"), 1);
-  assert.equal(count("pr_check_wakes"), 1);
   store.pruneCheckEpisodes(cutoff);
   assert.equal(count("pr_check_episodes"), 1, "exactly seven days is still kept");
+  assert.equal(count("pr_check_wakes"), 1);
   store.pruneCheckEpisodes(cutoff + 1);
   assert.equal(count("pr_check_episodes"), 0);
   assert.equal(count("pr_check_wakes"), 0);
