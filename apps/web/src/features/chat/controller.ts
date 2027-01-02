@@ -536,6 +536,10 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     // An empty newest page gives a cursor with no item behind it, and the history read may have
     // shown items from either side of it, so nothing on the page can be placed against it.
     if (purpose === "poll" && sentTailCursor?.anchorId === undefined && ordered.length > 0) {
+      if (takeJumpToNewest(purpose, outcome.reachedEnd)) {
+        replace();
+        return;
+      }
       settleUnjoinedPoll(ordered, outcome);
       return;
     }
