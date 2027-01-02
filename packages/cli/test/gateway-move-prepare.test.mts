@@ -296,6 +296,16 @@ void test("the old machine refuses by name", async (t) => {
   await t.test("a full Docker", async () => assert.deepEqual(codes(await read(oldContainer(), {}, 1)), ["old-engine-disk"]));
 });
 
+void test("source prepare and role refusal report a saved Gemini update by kind without comparing printed text", async () => {
+  const move = { kind: "gemini", step: "creating", oldId: ID, oldImage: "eceasy/cli-proxy-api:v8.1.0", oldDigest: IMAGE,
+    newImage: MODEL_GATEWAY_IMAGES.gemini.reference, newDigest: MODEL_GATEWAY_IMAGES.gemini.repoDigest, accounts: [], keyRequired: true } as const;
+  const source = await read(oldContainer(), { gateway: { ...record, move } });
+  assert.deepEqual(source.refusals, [{ code: "update-unfinished", message: gatewayMoveOpen("gemini").message, details: { gateway: "gemini" } }]);
+  assert.equal(gatewayProbeRefusal(source.refusals).refused, "Finish the gateway update before retrying. Gateway: cliproxyapi.");
+  assert.equal(gatewayRoleRefusal("ignored local text", "gemini").refused, gatewayMoveOpen("gemini").message);
+  assert.notEqual(gatewayRoleRefusal(gatewayMoveOpen("claude").message).refused, gatewayMoveOpen("claude").message);
+});
+
 function source(hostPort: number, changes: Partial<GatewayMoveSource["containers"][number]> = {}): GatewayMoveSource {
   const plan = { kind: "codex-lb", name: "codex-lb", image: "unused", volume: "codex-lb-data", mountPath: "/var/lib/codex-lb", ports: [{ hostPort, containerPort: 2455 }], command: [], restartPolicy: "always" } as const;
   return { engineId: "old-engine", refusals: [], containers: [{ kind: "codex", plan, id: ID, image: HAND_BUILT, imageId: IMAGE, architecture: "arm64", transfer: { stream: true },
@@ -852,16 +862,6 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
       assert.match(gatewayProbeRefusal(checked.refusals).refused, /holds the gateway install lock/u);
     } finally { held.lock.release(); }
   }
-});
-
-void test("source prepare and role refusal report a saved Gemini update by kind without comparing printed text", async () => {
-  const move = { kind: "gemini", step: "creating", oldId: ID, oldImage: "eceasy/cli-proxy-api:v8.1.0", oldDigest: IMAGE,
-    newImage: MODEL_GATEWAY_IMAGES.gemini.reference, newDigest: MODEL_GATEWAY_IMAGES.gemini.repoDigest, accounts: [], keyRequired: true } as const;
-  const source = await read(oldContainer(), { gateway: { ...record, move } });
-  assert.deepEqual(source.refusals, [{ code: "update-unfinished", message: gatewayMoveOpen("gemini").message, details: { gateway: "gemini" } }]);
-  assert.equal(gatewayProbeRefusal(source.refusals).refused, "Finish the gateway update before retrying. Gateway: cliproxyapi.");
-  assert.equal(gatewayRoleRefusal("ignored local text", "gemini").refused, gatewayMoveOpen("gemini").message);
-  assert.notEqual(gatewayRoleRefusal(gatewayMoveOpen("claude").message).refused, gatewayMoveOpen("claude").message);
 });
 
 await finishTests();

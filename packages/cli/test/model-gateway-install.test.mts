@@ -7314,7 +7314,7 @@ void test("a saved Gemini update validates strictly and blocks install, setup, s
   await recordOpenMove(HELD_MOVE, gateway.context.environment);
   assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1);
   assert.deepEqual(gateway.output, [MOVE_LINE, `Then run: ${open.command}`, NOTHING_STOPPED]);
-  const failList: ModelGatewayDockerAdapter = { ...gateway.adapter, run: (args, mode) => args[1] === "ls" ? Promise.resolve({ exitCode: 1, stdout: "" }) : gateway.adapter.run(args, mode) };
+  const failList: ModelGatewayDockerAdapter = { hostPath: (path) => gateway.adapter.hostPath(path), run: (args, mode) => args[1] === "ls" ? Promise.resolve({ exitCode: 1, stdout: "" }) : gateway.adapter.run(args, mode) };
   const preview = await previewGateway(record.modelGateway, failList);
   assert.ok(preview.includes("Docker could not list the cliproxyapi update's containers"), preview.join("\n"));
   assert.equal(preview.some((line) => line.includes(geminiMove.newImage)), false, preview.join("\n"));
