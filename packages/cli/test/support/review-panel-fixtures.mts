@@ -154,7 +154,7 @@ export async function storedRunFixture(context: TestContext) {
   let beforeSend: ((runId: string) => void) | undefined;
   const sent: { operationId?: string; arguments: PanelRunWrite }[] = [];
   const unsentRoot = join(scratch, "cairn", "review-unsent");
-  const execution = { readSettings: async () => ({ status: "no-cairn" as const, revision: "unset" as const, readAt: new Date().toISOString() }),
+  const execution = { readSettings: () => Promise.resolve({ status: "no-cairn" as const, revision: "unset" as const, readAt: new Date().toISOString() }),
     admissionDirectory: directory, openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), isRunStored: () => Promise.resolve(false),
     beforeDelivery: () => { for (const name of beforeSend ? unsent() : []) beforeSend!(name.slice(0, -".json".length)); },
     sendPanelRun: ((operation) => { sent.push(operation as never); return Promise.resolve(answer); }) as PanelSend };

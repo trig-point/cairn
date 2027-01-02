@@ -150,7 +150,7 @@ void test("setup sends the enabled built-in reviewers to the review host", { ski
     const readAt = "2027-01-01T00:00:00.000Z";
     let answer: ReviewModelSettingsAnswer = { status: "not-set", revision: "unset", readAt, previous: null };
     const report = () => oneCompanyAtSetupEnd({ environment, platform: process.platform }, new AbortController().signal, undefined, undefined,
-      async () => answer);
+      () => Promise.resolve(answer));
     await report();
     assert.equal(received.length, 1);
     const operation = received[0] as { name: string; operationId: string; arguments: unknown };

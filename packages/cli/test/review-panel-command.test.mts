@@ -29,8 +29,8 @@ import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-pane
 import { admissionFixture, echoingCodex, fixtureBirth, fixtureHost, gitIn, poolClaude, posix, repoAnswer, requestSandbox, storedRunFixture } from "./support/review-panel-fixtures.mts";
 import { approachArgs, writeGatewayHeader, emptyCommitCheckout, reviewStream } from "./support/review-panel-fixtures.mts";
 
-const unsetSettings = async (): Promise<ReviewModelSettingsAnswer> =>
-  ({ status: "not-set", revision: "unset", readAt: new Date().toISOString(), previous: null });
+const unsetSettings = (): Promise<ReviewModelSettingsAnswer> =>
+  Promise.resolve({ status: "not-set", revision: "unset", readAt: new Date().toISOString(), previous: null });
 const runReviewPanelCommand = (args: string[], output?: (line: string) => void, execution?: ReviewExecution) =>
   runPanelCommand(args, output, { readSettings: unsetSettings, ...execution });
 
@@ -2836,7 +2836,7 @@ void test("saved review settings choose enabled reviewers once and replay withou
   const readAt = "2027-01-01T00:00:00.000Z";
   const reading = { status: "fresh", revision: "a".repeat(64), readAt, savedAt: readAt, savedBy: "fixture",
     document: { ...settings, full: [...full] }, previous: null } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
-  const readSettings = context.mock.fn(async (): Promise<ReviewModelSettingsAnswer> => ({ status: "saved-copy", copy: reading }));
+  const readSettings = context.mock.fn(() => Promise.resolve<ReviewModelSettingsAnswer>({ status: "saved-copy", copy: reading }));
   const run = async (id: string, ...selection: string[]) => {
     const output: string[] = [];
     const code = await runReviewPanelCommand(["--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture",
@@ -2865,7 +2865,7 @@ void test("a settings refusal or read error starts no reviewer", posix, async co
     { status: "unreadable", error: "Saved copy is damaged" }] satisfies ReviewModelSettingsAnswer[]) {
     const id = `settings-${answer.status}`;
     const code = await runReviewPanelCommand(["--request-id", id, "--repo", fixture.repo], () => assert.fail("Review started"), {
-      ...fixture.execution, readSettings: async () => answer, openAdmission: () => assert.fail("Admission opened"),
+      ...fixture.execution, readSettings: () => Promise.resolve(answer), openAdmission: () => assert.fail("Admission opened"),
     });
     assert.equal(code, 2);
     assert.ok(fixture.errors.join("").includes(`Review model settings ${answer.status}: ${answer.error}`));
@@ -2878,7 +2878,7 @@ void test("a review with 40 selected models and conventions is refused before ad
   const readAt = "2027-01-01T00:00:00.000Z";
   const code = await runReviewPanelCommand(["--request-id", "oversized-review", "--repo", fixture.repo], () => assert.fail("Review started"), {
     ...fixture.execution, openAdmission: () => assert.fail("Admission opened"),
-    readSettings: async () => ({ status: "fresh", revision: "a".repeat(64), savedAt: readAt, readAt, savedBy: "fixture", previous: null,
+    readSettings: () => Promise.resolve({ status: "fresh", revision: "a".repeat(64), savedAt: readAt, readAt, savedBy: "fixture", previous: null,
       notOffered: [], document: { ...defaultReviewModelSettings(), full } }),
   });
   assert.equal(code, 2);

@@ -170,7 +170,7 @@ void test("Windows opens admission for a CLI panel", windows, async context => {
   const args = ["--repo", repo, "--prompt-file", prompt, "--request-id", "fixture-round", "--codex-command", codex];
   assert.equal(await runReviewPanelCommand([...args, "--include", "codex-gpt-6.2-sol"], line => output.push(line),
     { openAdmission, artifactRoot: scratch, admissionDirectory: join(scratch, "admission"),
-      readSettings: async () => ({ status: "no-cairn", revision: "unset", readAt: new Date().toISOString() }) }), 2);
+      readSettings: () => Promise.resolve({ status: "no-cairn", revision: "unset", readAt: new Date().toISOString() }) }), 2);
   assert.equal(openAdmission.mock.callCount(), 1);
   assert.deepEqual(messages, ["cairn review-panel: Admission fixture reached\n"]);
   assert.deepEqual(output, []);

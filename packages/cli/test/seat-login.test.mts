@@ -50,7 +50,7 @@ void test("The shared text-only seat passes the task and uses the Windows prepar
   assert.equal(settled, true);
 });
 
-const unsetReviewSettings = async () => ({ status: "no-cairn" as const, revision: "unset" as const, readAt: new Date().toISOString() });
+const unsetReviewSettings = () => Promise.resolve({ status: "no-cairn" as const, revision: "unset" as const, readAt: new Date().toISOString() });
 
 void test("Claude seats take the login the config picks, and the pool listener closes however the round ends", posix, async context => {
   const { scratch, prompt, directory, repo, bin, key, config, configure, state } = await poolFixture(context);

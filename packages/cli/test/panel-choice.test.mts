@@ -430,7 +430,7 @@ void test("automatic review uses the saved fast roster instead of the host's old
   document.fast = document.fast.map(row => row.provider === "codex" ? { ...row, effort: "high" } : row);
   const readAt = "2027-01-01T00:00:00.000Z";
   fixture.says({ quickSeats: ["old-seat"] });
-  const review = await fixture.auto("configured-fast", { readSettings: async () => ({
+  const review = await fixture.auto("configured-fast", { readSettings: () => Promise.resolve({
     status: "fresh", revision: "a".repeat(64), savedAt: readAt, readAt, savedBy: "fixture", previous: null, notOffered: [], document,
   }) });
   const expected = [...document.fast.map(row => reviewSeatIdentity("review", row.provider, row.model, row.effort).id), "conventions"];
