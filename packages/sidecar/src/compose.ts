@@ -2292,7 +2292,7 @@ async function composeStartedSidecar(
   });
   void afterOpen(() => { inbox.open(); });
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
-    successor: successors.successor,
+    successor: successors.successor, replacementStatus: successors.replacementStatus,
     savedCairnRefs: () => senderIdentity.listRoles().map(row => row.ref),
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.

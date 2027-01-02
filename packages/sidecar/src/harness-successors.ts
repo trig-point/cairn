@@ -39,6 +39,7 @@ type LookupRef = FleetParentRefWire | { kind: "legacy-session"; node: string; va
 type SavedLink = SwitchRecord & { id: string; successor: Identity | null };
 type Snapshot = Readonly<{ rows: readonly SavedLink[]; skippedKeys: ReadonlySet<string>; skippedRows: ReadonlyMap<string, string> }>;
 type ChildRefs = StableRef | readonly StableRef[];
+type ReplacementRef = StableRef | string;
 type SuccessorLookup = (reference: LookupRef, child?: ChildRefs) => Identity | undefined;
 
 export function switchRefs(agent: Parameters<typeof stableAgentRef>[0]): StableRef[] {
@@ -210,10 +211,10 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     },
   );
 
-  function statusFor(snapshot: Snapshot | undefined, references: readonly StableRef[]): "current" | "replaced" | "unreadable" {
-    const keys = references.map(refKey);
+  function statusFor(snapshot: Snapshot | undefined, references: readonly ReplacementRef[]): "current" | "replaced" | "unreadable" {
+    const keys = references.map(ref => typeof ref === "string" ? ref : refKey(ref));
     if (snapshot?.rows.some(row => row.successor !== null && keys.some(key => owns(row.predecessor, key)))) return "replaced";
-    return snapshot === undefined || references.some(ref => skippedRef(snapshot, ref)) ? "unreadable" : "current";
+    return snapshot === undefined || references.some(ref => typeof ref === "string" ? snapshot.skippedKeys.has(ref) : skippedRef(snapshot, ref)) ? "unreadable" : "current";
   }
 
   return {
@@ -223,10 +224,10 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
       const failed = snapshot === undefined || skippedRef(snapshot, reference);
       return { value: failed ? undefined : successorFor(snapshot.rows, reference, child), failed };
     },
-    replacementStatus: Object.assign((references: readonly StableRef[]) => statusFor(readLinks(), references), {
+    replacementStatus: Object.assign((references: readonly ReplacementRef[]) => statusFor(readLinks(), references), {
       snapshot: () => {
         const snapshot = readLinks();
-        return (references: readonly StableRef[]) => statusFor(snapshot, references);
+        return (references: readonly ReplacementRef[]) => statusFor(snapshot, references);
       },
     }),
     pending(reference: LookupRef) {

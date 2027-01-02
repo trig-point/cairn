@@ -1091,8 +1091,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
   };
 
   /** Posting goes by the sender's role, never by who the named director is. */
-  function checkPoster(node: string, paneId: string): Refusal | { kind: "poster"; ref: AgentRoleRef; director: AgentRoleRef; crew: string | undefined } {
-    const caller = options.identities.resolvePaneIdentity(node, paneId, options.feed.getRoster({ completedOnly: true }));
+  function checkPoster(node: string, paneId: string, roster: ReturnType<Options["feed"]["getRoster"]>): Refusal | { kind: "poster"; ref: AgentRoleRef; director: AgentRoleRef; crew: string | undefined } {
+    const caller = options.identities.resolvePaneIdentity(node, paneId, roster);
     if (caller === undefined) return directorRefusals["pane-not-found"];
     const role = options.identities.roleForRef(caller.ref, { explicitOnly: true });
     if (role === undefined) return refuse("unauthorized", "Set the agent's role from its menu in the agent list");
@@ -1108,11 +1108,14 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     options.identities.alternateRef(director, options.feed.getRoster({ completedOnly: true })), error => { options.onError(error); });
 
   function dispatch(operation: Operation, context: RouterHandlerContext, node: string, owner: string, paneId: string): Result {
+    const roster = options.feed.getRoster({ completedOnly: true });
+    const blocked = inboxRefusalFor(node, paneId, roster);
+    if (blocked !== undefined) return blocked;
     if (operation.action === "post" || operation.action === "status-put") {
-      const poster = checkPoster(node, paneId);
+      const poster = checkPoster(node, paneId, roster);
       if (poster.kind === "error") return poster;
       const database = store();
-      const keys = keysOf(database, poster.director);
+      const keys = directorKeys(database, poster.director, options.identities.alternateRef(poster.director, roster), error => { options.onError(error); });
       if (operation.action === "post") return inTransaction(database, () => post(database, operation, poster.ref, poster.director, keys, poster.crew, now()));
       const snapshot: Snapshot = { sender: poster.ref, body: operation.body };
       database.prepare(`INSERT INTO snapshots VALUES (?, ?, ?)
@@ -1120,14 +1123,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         .run(refKey(poster.ref), keys[0], JSON.stringify(snapshot));
       return { kind: "status-saved" };
     }
-    const roster = options.feed.getRoster({ completedOnly: true });
     const director = checkNamedDirector(context, paneId, { ...options, feed: { getRoster: () => roster } });
     if ("refused" in director) return directorRefusals[director.refused];
-    if (operation.action === "read" || operation.action === "ack") {
-      const status = paneReplacementStatus(node, paneId, roster);
-      if (status === "replaced") return refuse("unauthorized", "Agent was replaced");
-      if (status === "unreadable") return refuse("unavailable", switchInboxUnavailable);
-    }
     const database = store();
     const keys = directorKeys(database, director.ref, options.identities.alternateRef(director.ref, roster), error => { options.onError(error); });
     if (operation.action === "read") return readUnread(database, keys, now().toISOString(), error => { options.onError(error); });
@@ -1138,10 +1135,16 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     return inTransaction(database, () => updateEntry(database, operation, keys, { node, owner, paneId }, options, now));
   }
 
-  function paneReplacementStatus(node: string, paneId: string, roster: ReturnType<Options["feed"]["getRoster"]>) {
-    if (options.replacementStatus === undefined) return "current";
+  function inboxRefusalFor(node: string, paneId: string, roster: ReturnType<Options["feed"]["getRoster"]>) {
+    if (options.replacementStatus === undefined) return undefined;
     const pane = resolveSenderOnNode(roster, node, { kind: "pane", value: paneId });
-    return pane === undefined ? "unreadable" : options.replacementStatus(switchRefs(pane.groupable));
+    if (pane === undefined) return undefined;
+    const refs = switchRefs(pane.groupable);
+    const database = store();
+    const status = options.replacementStatus([...refs, ...refs.flatMap(ref => aliasKeys(database, refKey(ref)))]);
+    if (status === "replaced") return { kind: "error", code: "unauthorized", detail: "Agent was replaced" } as const;
+    if (status === "unreadable") return { kind: "error", code: "unavailable", detail: switchInboxUnavailable } as const;
+    return undefined;
   }
 
   function dispatchAgentInbox({ paneId, operation }: AgentInboxRequestMessage, context: RouterHandlerContext,
@@ -1152,9 +1155,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     const caller = options.identities.resolvePaneIdentity(node, paneId, roster);
     if (caller === undefined) return { kind: "error", code: "not-found" };
     const alternate = options.identities.alternateRef(caller.ref, roster);
-    const status = paneReplacementStatus(node, paneId, roster);
-    if (status === "replaced") return { kind: "error", code: "unauthorized", detail: "Agent was replaced" };
-    if (status === "unreadable") return { kind: "error", code: "unavailable", detail: switchInboxUnavailable };
+    const blocked = inboxRefusalFor(node, paneId, roster);
+    if (blocked !== undefined) return blocked;
     const database = store();
     return inTransaction(database, () => {
       const keys = directorKeys(database, caller.ref, alternate, error => { options.onError(error); });
