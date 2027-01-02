@@ -73,7 +73,7 @@ void test("a new ask shows one desktop notification while the window is hidden, 
     },
   });
   try {
-    const setting = page.getByRole("switch", { name: "Notify me about new asks in this browser" });
+    const setting = page.getByRole("switch", { name: "Notify me here about new asks" });
     await poll(page, [ask("before", 2), old]);
     assert.deepEqual(await notices(page), [], "nothing shows before the switch is on");
 
@@ -126,7 +126,7 @@ void test("a browser that refuses to show a notification keeps the switch off af
     }); },
   });
   try {
-    await page.getByRole("switch", { name: "Notify me about new asks in this browser" }).click();
+    await page.getByRole("switch", { name: "Notify me here about new asks" }).click();
     await page.getByText("This browser can't show them.").waitFor();
     assert.notEqual(await page.evaluate(() => window.localStorage.getItem("cairn.asks.desktop-notifications")), "on");
   } finally {

@@ -21,7 +21,7 @@ export function AskNotificationSettings(): React.JSX.Element {
           disabled={setting === "blocked" || setting === "unsupported"}
           onChange={(event) => { setAskNotifications(event.currentTarget.checked); }}
         />
-        <span>Notify me about new asks in this browser</span>
+        <span>Notify me here about new asks</span>
       </label>
       {note === undefined ? null : <p className="m-0 text-step--1 text-ink-2" role="status">{note}</p>}
     </section>
