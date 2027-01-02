@@ -84,6 +84,8 @@ function ExternalAppsEditor(): React.JSX.Element {
   const [minted, setMinted] = useState<Readonly<{ key: string; appId: string; label: string }>>();
   const [purgeAppId, setPurgeAppId] = useState(""); const [purgeUserId, setPurgeUserId] = useState("");
   const [confirming, setConfirming] = useState<string>(); const [copyNote, setCopyNote] = useState<string>(); const keyRef = useRef<HTMLTextAreaElement>(null);
+  const [tab, setTab] = useState<"apps" | "sections" | "conversations">("apps");
+  const [showSectionForm, setShowSectionForm] = useState(false); const [showImportForm, setShowImportForm] = useState(false); const [showPurgeForm, setShowPurgeForm] = useState(false);
   useEffect(() => () => setMinted(undefined), []);
   const load = async <Row,>(path: string, signal: AbortSignal, field: string): Promise<Row[]> => { const body = await readJson(await fetch(path, { ...requestBase, signal })) as Record<string, unknown> | null; const rows = body?.[field]; if (!Array.isArray(rows) || !rows.every((row) => rowValid(field, row))) throw new Error("Unexpected response format"); return rows as Row[]; };
   const sections = useQuery({ queryKey: sectionsKey, queryFn: ({ signal }) => load<CorpusSection>(`${BASE}/sections`, signal, "sections"), retry: false, gcTime: 0 });
@@ -120,7 +122,7 @@ function ExternalAppsEditor(): React.JSX.Element {
     const body = { name: draft.name.trim(), allowedPrefixes, includedPaths, excludedPrefixes: splitList(draft.excludedPrefixes) };
     void run(async () => {
       await write("PUT", `${BASE}/sections/${sectionId}`, CHANGE_APP_SECTION, `Confirm saving corpus section ${sectionId}.`, body);
-      setDraft(blankDraft);
+      setDraft(blankDraft); setShowSectionForm(false);
       await refresh(sectionsKey, conversationsKey);
     }, "Section saved");
   }
@@ -137,7 +139,7 @@ function ExternalAppsEditor(): React.JSX.Element {
     const parsed = APP_SURFACE_SCHEMAS.appDefinition.safeParse(definition); if (!parsed.success || !resourceId.test(parsed.data.appId)) { setNotice("App definition is not valid. Check its fields and try again."); return; }
     void run(async () => {
       await write("POST", `${BASE}/apps/import`, IMPORT_APP_DEFINITION, "Confirm importing this app definition.", parsed.data);
-      setImportText("");
+      setImportText(""); setShowImportForm(false);
       await refresh(appsKey, conversationsKey);
     }, "App definition imported");
   }
@@ -185,8 +187,17 @@ function ExternalAppsEditor(): React.JSX.Element {
   return (
     <CredentialSection id={SECTION_ID} title={TITLE}>
       <p className="m-0 text-step--1 text-ink-2" role="status">App corpus reads fail closed until corpus.protectedPrefixes is configured on the host. Protected prefixes (corpus.protectedPrefixes) always override section grants.</p>
+      <div role="tablist" aria-label="External Apps sections" className="flex flex-wrap gap-2">
+        {([["apps", "Apps & Keys"], ["sections", "Corpus Sections"], ["conversations", "Conversations"]] as const).map(([value, label]) => (
+          <Button key={value} type="button" role="tab" aria-selected={tab === value} variant={tab === value ? "default" : "outline"} onClick={() => setTab(value)}>{label}</Button>
+        ))}
+      </div>
+      <TabPane active={tab === "sections"} label="Corpus sections">
       <section aria-label="Corpus sections" className="grid gap-3">
-        <h3 className="m-0 text-step-0 font-semibold">Corpus sections</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="m-0 text-step-0 font-semibold">Corpus sections</h3>
+          <ShowWhen show={!showSectionForm}><Button type="button" variant="outline" disabled={pending} onClick={() => { setDraft(blankDraft); setShowSectionForm(true); }}>Grant section</Button></ShowWhen>
+        </div>
         {sections.isPending ? <p className="m-0 text-ink-2">Loading corpus sections</p> : null}
         <LoadError text="Could not load corpus sections" query={sections} />
         {sectionRows.length === 0 && sections.isSuccess ? <p className="m-0 text-ink-2">No corpus sections</p> : null}
@@ -200,23 +211,33 @@ function ExternalAppsEditor(): React.JSX.Element {
               <p className="m-0 text-step--1 text-ink-2">Excluded: {section.excludedPrefixes.join(", ") || "none"}</p>
               <div className="flex flex-wrap gap-2">
                 {confirming === `section:${section.sectionId}` ? (<><p className="m-0 text-step--1 text-caution">Deleting this section purges conversations whose app grant included this section. This cannot be undone.</p><Button type="button" variant="outline" disabled={pending} aria-label={`Confirm delete section ${section.sectionId}`} onClick={() => deleteSection(section)}>Confirm deletion</Button><Button type="button" variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></>) : (<>
-                  <Button type="button" variant="outline" disabled={pending} aria-label={`Edit section ${section.sectionId}`} onClick={() => setDraft({ sectionId: section.sectionId, name: section.name, allowedPrefixes: section.allowedPrefixes.join(", "), includedPaths: section.includedPaths.join(", "), excludedPrefixes: section.excludedPrefixes.join(", ") })}>Edit</Button><Button type="button" variant="outline" disabled={pending} aria-label={`Delete section ${section.sectionId}`} onClick={() => setConfirming(`section:${section.sectionId}`)}>Delete</Button>
+                  <Button type="button" variant="outline" disabled={pending} aria-label={`Edit section ${section.sectionId}`} onClick={() => { setDraft({ sectionId: section.sectionId, name: section.name, allowedPrefixes: section.allowedPrefixes.join(", "), includedPaths: section.includedPaths.join(", "), excludedPrefixes: section.excludedPrefixes.join(", ") }); setShowSectionForm(true); }}>Edit</Button><Button type="button" variant="outline" disabled={pending} aria-label={`Delete section ${section.sectionId}`} onClick={() => setConfirming(`section:${section.sectionId}`)}>Delete</Button>
                 </>)}
               </div>
             </li>
           ))}
         </ul>
+        <ShowWhen show={showSectionForm}>
         <form onSubmit={saveSection} className="grid gap-3 border-t border-border pt-4" aria-label="Save corpus section">
           {sectionFields.map((field) => (
             <label key={field.key} className="grid gap-1 text-step--1">{field.label}
               <input className={inputClass} value={draft[field.key]} required={field.required} spellCheck={false} placeholder={field.placeholder} onChange={setField(field.key)} />
             </label>
           ))}
-          <Button type="submit" className="justify-self-start" disabled={pending}>Save section</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={pending}>Save section</Button>
+            <Button type="button" variant="outline" disabled={pending} onClick={() => { setDraft(blankDraft); setShowSectionForm(false); }}>Cancel</Button>
+          </div>
         </form>
+        </ShowWhen>
       </section>
+      </TabPane>
+      <TabPane active={tab === "apps"} label="Apps & Keys">
       <section aria-label="App definitions" className="grid gap-3">
-        <h3 className="m-0 text-step-0 font-semibold">App definitions</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="m-0 text-step-0 font-semibold">App definitions</h3>
+          <ShowWhen show={!showImportForm}><Button type="button" variant="outline" disabled={pending} onClick={() => setShowImportForm(true)}>Add app</Button></ShowWhen>
+        </div>
         <p className="m-0 text-step--1 text-ink-2">Claude session transcripts stay in owner-only folders on the worker. Conversations started on text-only definitions never expire automatically.</p>
         {apps.isPending ? <p className="m-0 text-ink-2">Loading app definitions</p> : null}
         <LoadError text="Could not load app definitions" query={apps} />
@@ -244,12 +265,17 @@ function ExternalAppsEditor(): React.JSX.Element {
             </li>
           ))}
         </ul>
+        <ShowWhen show={showImportForm}>
         <form onSubmit={importDefinition} className="grid gap-3 border-t border-border pt-4" aria-label="Import app definition">
           <label className="grid gap-1 text-step--1">App definition JSON
             <textarea className={inputClass} value={importText} required rows={6} spellCheck={false} onChange={(event) => setImportText(event.target.value)} />
           </label>
-          <Button type="submit" className="justify-self-start" disabled={pending}>Import app definition</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={pending}>Import app definition</Button>
+            <Button type="button" variant="outline" disabled={pending} onClick={() => { setImportText(""); setShowImportForm(false); }}>Cancel</Button>
+          </div>
         </form>
+        </ShowWhen>
       </section>
       {mintFor === undefined ? null : (
         <form onSubmit={mintKey} className="grid gap-3 border-t border-border pt-4" aria-label="Mint app key">
@@ -263,6 +289,8 @@ function ExternalAppsEditor(): React.JSX.Element {
           </div>
         </form>
       )}
+      </TabPane>
+      <TabPane active={tab === "conversations"} label="Conversations">
       <section aria-label="Active conversations" className="grid gap-3">
         <h3 className="m-0 text-step-0 font-semibold">Active conversations</h3>
         {conversations.isPending ? <p className="m-0 text-ink-2">Loading active conversations</p> : null}
@@ -280,6 +308,7 @@ function ExternalAppsEditor(): React.JSX.Element {
             </li>
           ))}
         </ul>
+        <ShowWhen show={showPurgeForm}>
         <form onSubmit={purgeConversations} className="grid gap-3 border-t border-border pt-4" aria-label="Purge conversations">
           <label className="grid gap-1 text-step--1">App ID
             <input className={inputClass} value={purgeAppId} required spellCheck={false} onChange={(event) => { setPurgeAppId(event.target.value); setConfirming(undefined); }} />
@@ -289,7 +318,10 @@ function ExternalAppsEditor(): React.JSX.Element {
           </label>
           {confirming?.startsWith("purge:") ? (<div className="grid gap-2"><p className="m-0 text-step--1 text-caution">{purgeUserId.trim() === "" ? `This purges conversations for ALL users of ${purgeAppId.trim()}. This cannot be undone.` : `This purges only conversations for user ${purgeUserId.trim()} of ${purgeAppId.trim()}. This cannot be undone.`}</p><div className="flex flex-wrap gap-2"><Button type="submit" variant="outline" disabled={pending}>Confirm purge</Button><Button type="button" variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></div></div>) : <Button type="submit" variant="outline" className="justify-self-start" disabled={pending}>Purge conversations</Button>}
         </form>
+        </ShowWhen>
+        <ShowWhen show={!showPurgeForm}><Button type="button" variant="outline" className="justify-self-start" disabled={pending} onClick={() => setShowPurgeForm(true)}>Purge conversations</Button></ShowWhen>
       </section>
+      </TabPane>
       {notice === undefined ? null : <p className="m-0 text-step--1 text-ink-2" role="status">{notice}</p>}
       {minted === undefined ? null : (
         <Dialog open onOpenChange={(open) => { if (!open) { setMinted(undefined); setCopyNote(undefined); } }}>
@@ -307,6 +339,12 @@ function ExternalAppsEditor(): React.JSX.Element {
       )}
     </CredentialSection>
   );
+}
+function TabPane({ active, label, children }: Readonly<{ active: boolean; label: string; children: React.ReactNode }>): React.JSX.Element | null {
+  return active ? <div role="tabpanel" aria-label={label}>{children}</div> : null;
+}
+function ShowWhen({ show, children }: Readonly<{ show: boolean; children: React.ReactNode }>): React.JSX.Element | null {
+  return show ? <>{children}</> : null;
 }
 type LoadState = Readonly<{ isError: boolean; error: Error | null; isFetching: boolean; refetch: () => Promise<unknown> }>;
 function LoadError({ text, query }: Readonly<{ text: string; query: LoadState }>): React.JSX.Element | null { if (!query.isError) return null; return <p className="m-0 flex flex-wrap items-center gap-2 text-step--1 text-caution" role="alert">{text}: {query.error?.message ?? "Request refused"} <Button type="button" variant="outline" disabled={query.isFetching} onClick={() => { void query.refetch(); }}>Reload</Button></p>; }
