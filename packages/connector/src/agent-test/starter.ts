@@ -91,7 +91,7 @@ async function runWindowsStarter({ spec, deps, graceMs, signal, stopReason }: Ru
   }
   const exit = await tool.exited;
   const timedOut = (exit.failure instanceof AtomicSessionError && exit.failure.outcome === "deadline")
-    || (exit.failure instanceof AtomicOpenError && (exit.failure.reason === "bounds" || exit.failure.reason === "timeout"));
+    || (exit.failure instanceof AtomicOpenError && exit.failure.reason === "bounds");
   const reason: StarterExitReason = stopReason() ?? (timedOut ? "timeout" : "exited");
   return { reason, exitCode: exit.workerExit ?? null, signal: null };
 }
