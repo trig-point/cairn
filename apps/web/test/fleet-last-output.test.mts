@@ -162,27 +162,17 @@ void test("a reply after the connection drops is not kept for a scrolled-away ro
   assert.equal(sent.length, 2);
 });
 
-void test("a paged read continues after its row leaves the screen", () => {
+void test("a paged read stops offscreen and starts again when the row returns", () => {
   const { clock, sent, store } = harness();
   const agent = row({ assignment: "working", liveness: "live" });
   const unwatch = store.watch(targetOf(agent), "working", true);
   sent[0]?.settle(page([toolItem()], false, "older"));
   unwatch();
   clock.advance(LAST_OUTPUT_READ_FLOOR_MS);
-  assert.equal(sent[1]?.request.cursor, "older");
-  sent[1]?.settle(page([agentItem("Earlier output.")]));
+  assert.equal(sent.length, 1);
   store.watch(targetOf(agent), "working", true);
+  assert.equal(sent[1]?.request.cursor, undefined);
+  sent[1]?.settle(page([agentItem("Earlier output.")]));
   assert.deepEqual(store.reading(targetOf(agent).key), { kind: "line", text: "Earlier output." });
   assert.equal(sent.length, 2);
-});
-
-void test("a scrolled-away paged read sends no next page after the connection drops", () => {
-  const { clock, sent, store } = harness();
-  const agent = row({ assignment: "working", liveness: "live" });
-  let connected = true;
-  const unwatch = store.watch(targetOf(agent), "working", true, () => connected);
-  sent[0]?.settle(page([toolItem()], false, "older"));
-  unwatch(); connected = false;
-  clock.advance(LAST_OUTPUT_READ_FLOOR_MS);
-  assert.equal(sent.length, 1);
 });

@@ -430,15 +430,16 @@ export class LiveFleetSource implements FleetSource {
     if (row !== undefined && row !== oldRow && row.occurrenceId === message.occurrenceId) this.lastReadings.set(key, { occurrenceId: message.occurrenceId, at: observedAt });
   }
 
-  private scheduleTransportNotice(): void {
+  private scheduleTransportNotice(reached = this.monotonicNow()): void {
     this.cancelTransportNotice?.();
-    const now = this.monotonicNow();
+    const now = Math.max(this.monotonicNow(), reached);
     const deadlines = [...this.displayDeadlines.values()];
     if (this.currentSnapshot.transport.state !== "live" && this.noticeDeadline !== undefined && this.noticeDeadline > now) deadlines.push(this.noticeDeadline);
     if (this.recoveryDeadline !== undefined) deadlines.push(this.recoveryDeadline);
     if (deadlines.length === 0) { this.cancelTransportNotice = undefined; return; }
-    this.cancelTransportNotice = this.after(Math.max(0, Math.min(...deadlines) - now), () => {
-      const observed = this.monotonicNow();
+    const due = Math.min(...deadlines);
+    this.cancelTransportNotice = this.after(Math.max(0, due - now), () => {
+      const observed = Math.max(this.monotonicNow(), due);
       for (const [drop, deadline] of this.displayDeadlines) if (deadline <= observed) this.displayDeadlines.delete(drop);
       if (this.currentSnapshot.transport.state !== "live" && this.noticeDeadline !== undefined && this.noticeDeadline <= observed) {
         this.currentSnapshot = { ...this.currentSnapshot, transport: { ...this.currentSnapshot.transport, noticeDelay: "finished" } };
@@ -446,7 +447,7 @@ export class LiveFleetSource implements FleetSource {
       if (this.recoveryDeadline !== undefined && this.recoveryDeadline <= observed) {
         this.heldPicture.clear(); this.noticeDeadline = undefined; this.recoveryDeadline = undefined;
       }
-      this.scheduleTransportNotice();
+      this.scheduleTransportNotice(observed);
       this.publish();
     });
   }

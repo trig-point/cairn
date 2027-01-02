@@ -170,7 +170,7 @@ export interface LastOutputStoreOptions {
 /**
  * Reads each visible agent's last line from its transcript. A row reads when it comes into view
  * with a feed state it has not read under, and again every LAST_OUTPUT_REFRESH_MS while it stays
- * visible and working, or if its last read failed. An in-flight read may finish after its row leaves view.
+ * visible and working, or if its last read failed. Only an in-flight reply may finish after its row leaves view.
  */
 export class LastOutputStore {
   readonly #transport: LastOutputStoreOptions["transport"];
@@ -223,7 +223,10 @@ export class LastOutputStore {
     return () => {
       const watcher = entry.watchers.get(watcherId);
       if (watcher === undefined || !entry.watchers.delete(watcherId)) return;
-      if (entry.watchers.size === 0 && entry.read !== null) entry.read.canRead = watcher.canRead;
+      if (entry.watchers.size === 0 && entry.read !== null) {
+        if (!entry.read.requestPending) { this.#finish(entry, entry.read, { kind: "stopped" }); return; }
+        entry.read.canRead = watcher.canRead;
+      }
       this.#evaluate(entry);
       this.#prune();
     };
@@ -334,7 +337,7 @@ export class LastOutputStore {
   }
 
   #requestPage(entry: Entry, progress: ReadProgress): void {
-    if (!this.#readAllowed(entry, progress) || this.#visibility.hidden()) {
+    if (!this.#canRead(entry) || this.#visibility.hidden()) {
       this.#finish(entry, progress, { kind: "stopped" });
       return;
     }
