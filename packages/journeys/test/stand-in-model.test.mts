@@ -560,7 +560,7 @@ void test("built fake model bundle rejects missing token, ignores env proxy, and
   proxy.on("connect", (_req, socket) => { proxyHits += 1; socket.end("HTTP/1.1 403 Forbidden\r\n\r\n"); });
   await new Promise<void>(resolve => { proxy.listen(0, "127.0.0.1", resolve); });
   context.after(() => { proxy.closeAllConnections(); proxy.close(); });
-  const env = { ...process.env, NODE_USE_ENV_PROXY: "1", HTTP_PROXY: `http://127.0.0.1:${(proxy.address() as { port: number }).port}`, http_proxy: `http://127.0.0.1:${(proxy.address() as { port: number }).port}` };
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_USE_ENV_PROXY: "1", HTTP_PROXY: `http://127.0.0.1:${(proxy.address() as { port: number }).port}`, http_proxy: `http://127.0.0.1:${(proxy.address() as { port: number }).port}` };
   delete env.NO_PROXY; delete env.no_proxy;
   const bundle = new URL("../../connector/dist/stand-in-model.mjs", import.meta.url);
   const child = childProcess.spawn(process.execPath, [fileURLToPath(bundle), "--kind", "claude", "--token", "tok"], { env, stdio: ["pipe", "pipe", "pipe"] });
