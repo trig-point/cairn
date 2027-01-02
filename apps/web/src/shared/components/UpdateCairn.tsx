@@ -219,8 +219,9 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
   if (standing.kind === "updated") {
     if (run === undefined || !isUpdateShown(run, seen, now)) return null;
     return (
-      <span className="inline-flex flex-wrap items-center gap-2 text-ok" data-update-standing="updated">
-        <span role="status">{updatedBuildLabel(run)}</span>
+      <span className="inline-flex flex-wrap items-center gap-2" data-update-standing="updated">
+        <span role="status" className="text-ok">{updatedBuildLabel(run)}</span>
+        {run.check?.reason === undefined ? null : <span>{run.check.reason}</span>}
         <DismissUpdate run={run} name={machine.machineName ?? machine.machine ?? run.nodeId} />
       </span>
     );
