@@ -10,13 +10,22 @@ import test, { type TestContext } from "node:test";
 import { prependPromptSenderLine } from "@cairn/contract";
 import { SETUP_CHECK_CORPUS_TOOL } from "@cairn/contract";
 import { cliSignInFixtures } from "../../../test-support/agent-sign-in-status.fixture.mts";
-import { privateDirectory, waitForInstalledModelRequest, writePrivateNewFile } from "../support/install-access.mts";
+import { installedAgentStartArgs, privateDirectory, waitForInstalledModelRequest, writePrivateNewFile } from "../support/install-access.mts";
 import { publish } from "../support/install-macos-host-guest.mts";
 import { journeySignInEvidence, signInSecrets } from "../support/journey-sign-in-evidence.mts";
 import { deployedSignInOutcome, journeySignIn, readSignInEvidenceHistory } from "../support/journey-sign-in.mts";
 import { captureSignInCommand, journeySignInStatus, SIGN_IN_PROBE_TIMEOUT_MS, type SignInOutput } from "../support/journey-sign-in-status.mts";
 import { claudeSettings, claudeState, codexConfig, pointAgentsAtStandIn, requestCounts, STAND_IN_PORT, STAND_IN_TOKEN, standInAnswer, standInFailures, standInReply, standInServer } from "../support/stand-in-model.mts";
 import { branchName, CHANGED_CONTENT, CHANGED_FILE, CHECKOUT, COMMIT_MESSAGE, COMMIT_STEP, PULL_REQUEST_BODY, PULL_REQUEST_STEP, PULL_REQUEST_TITLE } from "../support/stand-in-work.mts";
+
+void test("installed CLI checks use the cheap model and low effort", async context => {
+  for (const [kind, model] of [["claude", "claude-haiku-5-5"], ["codex", "gpt-6-luna"]] as const) {
+    await context.test(kind, () => {
+      assert.deepEqual(installedAgentStartArgs("check", "m1", kind, "/work", "/work/brief"),
+        ["lane", "start", "check", "--machine", "m1", "--kind", kind, "--cwd", "/work", "--model", model, "--effort", "low", "--brief", "/work/brief"]);
+    });
+  }
+});
 
 void test("the agent config keeps the provisioned Codex line and Claude's other settings, and refuses a Codex config that already names a model", () => {
   assert.equal(codexConfig('cli_auth_credentials_store = "file"\n[mcp_servers.other]\ncommand = "other"\n', 4000), 'model = "stand-in"\nmodel_provider = "standin"\ncli_auth_credentials_store = "file"\n'

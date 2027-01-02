@@ -118,6 +118,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 2.35 CAI-7035 A lane start waits until the pane's shell is back at its prompt after Cairn's setup line
   - On the host Mac a slow prompt hook makes Herdr refuse the start as busy, and each new try types the line again.
 - [x] 2.36 CAI-7049 A lane start on a busy Mac waits until the shell has run Cairn's launch line, instead of giving up at the first look (depends on: 2.35)
+- [ ] 2.37 CAI-8325 A start from the web page survives a busy host: a profile read that runs out of time is not reported as "profile-unverified"
 
 ## 3. Every machine has what agents need, and is proven with them
 
@@ -275,6 +276,18 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [ ] 5.29 CAI-8221 The host ends one exact agent for a harness switch, also in the middle of a turn, and proves that it is gone
 - [ ] 5.30 CAI-8194 The host switches an agent to another harness: it starts the new agent, hands over control and ends the old one, and an interruption leaves exactly one in control (depends on: 5.26, 5.27, 5.28, 5.29)
 - [ ] 5.31 CAI-8195 Right-click an agent and choose "Switch harness": the menu, its progress on the row, and the same action as a tool for the director (depends on: 5.30)
+- [x] 5.32 CAI-7391 A Codex conversation resumed into bypass shows its "Bypass" mark at once, not only after its next turn
+- [x] 5.33 CAI-8265 The connector can keep one exact agent out of every automatic restart
+- [x] 5.34 CAI-8266 The connector can end one exact agent, also in the middle of a turn, and prove that it is gone (depends on: 5.33)
+- [x] 5.35 CAI-8269 The connector can start a waiting agent of another kind in the same folder, and the host can store and recover such a start
+- [x] 5.36 CAI-8284 Lanes show the new agent as their parent after one agent took over from another
+- [x] 5.37 CAI-8285 Waiting messages and the inbox follow to the new agent after one agent took over from another (depends on: 5.36)
+- [x] 5.38 CAI-8290 A waiting start that wasn't confirmed keeps its place until it is really known to be gone (depends on: 5.28)
+- [x] 5.39 CAI-8305 A grayed-out permission switch in the agent list says the real reason: this kind can't be switched yet, no live data, no conversation yet, or not allowed on this machine
+- [ ] 5.40 CAI-8306 A running Codex agent can be switched to bypass permissions and back from its Permissions menu, in the same conversation (depends on: 5.32)
+- [ ] 5.41 CAI-8314 On the host's own machine too, a Codex agent resumed into bypass shows its "Bypass" mark at once (depends on: 5.32)
+- [ ] 5.42 CAI-8315 On a touch screen, a grayed-out entry in the agent list's menu shows why it is off (depends on: 5.39)
+- [ ] 5.43 CAI-8336 When an agent's provider runs out of usage, Cairn switches the agent to another harness by itself, within limits the operator sets (depends on: 5.31)
 
 ## 6. Agents come back after a restart or a resume as they were
 
@@ -525,6 +538,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
   - Split from 12.13, because it changes another repository.
 - [x] 12.15 CAI-6857 `cairn lane parent` starts without loading the whole CLI, so a lane hook on a Windows machine gets its answer in time (depends on: 12.13)
   - Measured: 2.5 to 2.8 s on the Windows member and 1.4 to 1.6 s on the Windows host, only to start; `cairn director`, which has the short start, takes 0.4 s.
+- [ ] 12.16 CAI-8355 An agent can't stop the Herdr server it lives in: "herdr server stop" from an agent's pane is refused unless it names its own test server
 
 ## 13. Agents get the guide, brief, skills and settings for their role
 
@@ -567,6 +581,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
   - Done (cairn #3174 merged, e72cc3b4d).
 - [x] 14.8 CAI-6283 The lanes-on-every-machine keel groups its tickets by workstream, not by the day they were added, and ticks every merged row
   - Standard. Done (cairn #3196 merged, f191a79cd). Linear lists only related links; no edge.
+- [ ] 14.9 CAI-8335 SPIKE (no PR): what one description per agent program would take, so that adding a program to Cairn is mostly one entry
 
 ## Keel
 
@@ -634,6 +649,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "2.34", "ticket": "CAI-6911", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.35", "ticket": "CAI-7035", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.36", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["2.35"], "complexity": "standard", "gate": "none" },
+    { "task": "2.37", "ticket": "CAI-8325", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5756", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-5773", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-5775", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -717,6 +733,18 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "5.29", "ticket": "CAI-8221", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.30", "ticket": "CAI-8194", "noPr": null, "dependsOn": ["5.26", "5.27", "5.28", "5.29"], "complexity": "judgment", "gate": "none" },
     { "task": "5.31", "ticket": "CAI-8195", "noPr": null, "dependsOn": ["5.30"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.32", "ticket": "CAI-7391", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.33", "ticket": "CAI-8265", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.34", "ticket": "CAI-8266", "noPr": null, "dependsOn": ["5.33"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.35", "ticket": "CAI-8269", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.36", "ticket": "CAI-8284", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.37", "ticket": "CAI-8285", "noPr": null, "dependsOn": ["5.36"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.38", "ticket": "CAI-8290", "noPr": null, "dependsOn": ["5.28"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.39", "ticket": "CAI-8305", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.40", "ticket": "CAI-8306", "noPr": null, "dependsOn": ["5.32"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.41", "ticket": "CAI-8314", "noPr": null, "dependsOn": ["5.32"], "complexity": "standard", "gate": "none" },
+    { "task": "5.42", "ticket": "CAI-8315", "noPr": null, "dependsOn": ["5.39"], "complexity": "standard", "gate": "none" },
+    { "task": "5.43", "ticket": "CAI-8336", "noPr": null, "dependsOn": ["5.31"], "complexity": "judgment", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-5825", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-5692", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.3", "ticket": "CAI-5289", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -836,6 +864,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "12.13", "ticket": "CAI-6817", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.14", "ticket": "CAI-6825", "noPr": null, "dependsOn": ["12.13"], "complexity": "standard", "gate": "none" },
     { "task": "12.15", "ticket": "CAI-6857", "noPr": null, "dependsOn": ["12.13"], "complexity": "standard", "gate": "none" },
+    { "task": "12.16", "ticket": "CAI-8355", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "13.1", "ticket": "CAI-5695", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "13.2", "ticket": "CAI-6652", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "13.3", "ticket": "CAI-6144", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -849,7 +878,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "13.11", "ticket": "CAI-2273", "noPr": null, "dependsOn": ["13.10"], "complexity": "standard", "gate": "none" },
     { "task": "13.12", "ticket": "CAI-7853", "noPr": null, "dependsOn": ["13.10"], "complexity": "standard", "gate": "none" },
     { "task": "13.13", "ticket": "CAI-7902", "noPr": null, "dependsOn": ["8.13", "9.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "13.14", "ticket": "CAI-7905", "noPr": "OPS", "dependsOn": ["13.9"], "complexity": null, "gate": "none" },
+    { "task": "13.14", "ticket": "CAI-7905", "noPr": "OPS", "dependsOn": ["13.9"], "waitsFor": "Two sign-ins on a clean Windows computer for runs 2 and 3.", "complexity": null, "gate": "none" },
     { "task": "14.1", "ticket": "CAI-5799", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.2", "ticket": "CAI-5827", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.3", "ticket": "CAI-6196", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -857,7 +886,8 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "14.5", "ticket": "CAI-6252", "noPr": null, "dependsOn": ["14.4"], "complexity": "standard", "gate": "none" },
     { "task": "14.6", "ticket": "CAI-6166", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.7", "ticket": "CAI-6240", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "14.8", "ticket": "CAI-6283", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "14.8", "ticket": "CAI-6283", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "14.9", "ticket": "CAI-8335", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

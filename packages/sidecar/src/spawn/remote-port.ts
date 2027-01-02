@@ -37,6 +37,7 @@ import type {
 } from "../connector-uplink/machine-authority.ts";
 import {
   withCurrentFenceReadiness,
+  waitUntilBeforeDeadline,
   type FenceReadinessTimer,
 } from "../connector-uplink/fence-readiness.ts";
 import {
@@ -262,7 +263,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
             if (requester.isCurrent?.() === false) throw new SpawnAdapterFailure("Source disconnected", { dispatch: "not dispatched" });
             this.requireCapabilities(nodeId);
             const profile = requester.profile;
-            if (this.#readSpawnProfile !== undefined) await requireSpawnProfile(requester, this.#readSpawnProfile);
+            if (readinessDeadline.expired()) return { kind: "timed-out" };
+            const profileDeadline = Deadline.after(Math.min(readinessDeadline.remainingMs(), requester.profileReadTimeLeft?.() ?? Infinity), this.#fenceReadinessClock);
+            if (this.#readSpawnProfile !== undefined) await requireSpawnProfile(requester, this.#readSpawnProfile, profileDeadline, this.#fenceReadinessTimer);
             if (readinessDeadline.expired()) return { kind: "timed-out" };
             if (requester.isCurrent?.() === false) throw new SpawnAdapterFailure("Source disconnected", { dispatch: "not dispatched" });
             const readiness = this.#authority.controlReadiness(nodeId);
@@ -1309,7 +1312,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
 
   private async checkWaitingPane(nodeId: string, launch: LaunchOccupant, caller: AuthorityCaller, refusal?: string): Promise<WaitingStartAnswer> {
     const generation = this.#launchTracking?.target(nodeId)?.generation;
-    const state = await checkWaitingLaunchPane(this.#authority, nodeId, caller, launch, this.callDeadline(), this.#fenceReadinessTimer);
+    const state = await checkWaitingLaunchPane(this.#authority, nodeId, caller, launch, this.callDeadline(), this.#fenceReadinessTimer, "sweep");
     const target = this.#launchTracking?.target(nodeId);
     if (state === "missing" && target != null && target.generation === generation && this.currentRecord(nodeId, launch.terminalId) === undefined) {
       const ended = this.#launchTracking?.reservations?.withLaunchStore(true, launches => launches.endReplacement(target, launch));
@@ -1412,11 +1415,18 @@ function entryKey(entry: RemoteEntry): string {
   return entry.createRequestId;
 }
 
-async function requireSpawnProfile(requester: SpawnRequester, read: ReadSpawnProfile): Promise<void> {
+async function requireSpawnProfile(requester: SpawnRequester, read: ReadSpawnProfile, deadline: Deadline, timer: FenceReadinessTimer): Promise<void> {
   if (requester.profile === undefined) throw new SpawnProfileFailure("profile-missing");
   // An unmanaged mark that arrives with a profile is still checked against the head.
   if (requester.profileException === "unmanaged" ? requester.profile === null : requester.profileException !== undefined) return;
-  const refusal = checkSpawnProfile(requester.profile?.identity ?? null, await read());
+  if (deadline.expired()) throw new SpawnProfileFailure("profile-busy");
+  const stop = new AbortController();
+  const signal = requester.signal === undefined ? stop.signal : AbortSignal.any([requester.signal, stop.signal]);
+  const outcome = await waitUntilBeforeDeadline(read(signal), deadline, timer, signal);
+  stop.abort();
+  if (outcome.kind === "rejected") throw outcome.error;
+  if (outcome.kind === "timed-out") throw new SpawnProfileFailure("profile-busy");
+  const refusal = checkSpawnProfile(requester.profile?.identity ?? null, outcome.value);
   if (refusal !== undefined) throw new SpawnProfileFailure(refusal);
 }
 
@@ -1565,7 +1575,7 @@ function waitingLaunchRefusal(cause: unknown): string | undefined {
 }
 
 export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry, nodeId: string, caller: AuthorityCaller,
-  pane: TerminalPaneRef, deadline: Deadline, timer: FenceReadinessTimer): Promise<"live" | "missing" | "unknown"> {
+  pane: TerminalPaneRef, deadline: Deadline, timer: FenceReadinessTimer, purpose: "sweep" | "release"): Promise<"live" | "missing" | "unknown"> {
   const { leg, daemonGeneration } = authority.controlReadiness(nodeId);
   if (leg === undefined || daemonGeneration === undefined) return "unknown";
   const readTerminal = async () => {
@@ -1580,8 +1590,9 @@ export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry
   };
   const terminal = await readTerminal();
   if (terminal === undefined) return "unknown";
+  if (terminal.movedTo === undefined && (terminal.state === "gone" || terminal.state === "replaced")) return "missing";
+  if (purpose === "sweep") return "unknown";
   const currentPaneId = terminal.movedTo?.paneId ?? pane.paneId;
-  if (terminal.movedTo === undefined && terminal.state === "gone") return "missing";
 
   // An empty shell can still have a start waiting at the daemon.
   authority.flushUnresolvedMutations(nodeId, "launch-recovery");
@@ -1600,8 +1611,7 @@ export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry
   if (occupancy === "occupied") return "live";
   if (occupancy !== "empty") return "unknown";
   const after = await readTerminal();
-  return after === undefined || (after.movedTo?.paneId ?? pane.paneId) !== currentPaneId
-    || (terminal.state === "replaced" && terminal.movedTo === undefined && after.state === "live") ? "unknown" : "missing";
+  return after !== undefined && after.state !== "live" && after.movedTo === undefined ? "missing" : "unknown";
 }
 
 // A member below 61 would drop the field and start in whatever the folder holds.

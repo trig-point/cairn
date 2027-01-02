@@ -10,7 +10,7 @@ type ProfileSelection = Awaited<ReturnType<AgentProfileStore["approved"]>>;
 export type ApprovedAgentProfileReader = Pick<AgentProfileStore, "approved">;
 export type AgentProfileAuthorizationStore = Pick<AgentProfileStore, "withApproved">;
 
-export type SpawnProfileHead = AgentProfileIdentity | null | "unavailable";
+type SpawnProfileHead = AgentProfileIdentity | null | "unavailable" | "busy";
 export type ReadSpawnProfile = (signal?: AbortSignal) => Promise<SpawnProfileHead>;
 
 export function createSpawnProfileReader(
@@ -18,10 +18,10 @@ export function createSpawnProfileReader(
 ): ReadSpawnProfile {
   let pending = 0;
   return async (sourceSignal) => {
+    if (sourceSignal?.aborted === true) return "busy";
     if (reader === null) return null;
-    if (reader === undefined || pending >= MAX_ACTIVE_READS || sourceSignal?.aborted === true) return "unavailable";
-    const timeout = AbortSignal.timeout(2_000);
-    const signal = sourceSignal === undefined ? timeout : AbortSignal.any([sourceSignal, timeout]);
+    if (reader === undefined) return "unavailable";
+    if (pending >= MAX_ACTIVE_READS) return "busy";
     const done = new AbortController();
     pending++;
     const reading = reader.approved().then(({ head, revision }): SpawnProfileHead => {
@@ -33,19 +33,20 @@ export function createSpawnProfileReader(
       return "unavailable";
     }).finally(() => { pending--; });
     try {
+      if (sourceSignal === undefined) return await reading;
       const result = await Promise.race([
         reading,
-        once(signal, "abort", { signal: done.signal }).then((): SpawnProfileHead => "unavailable"),
+        once(sourceSignal, "abort", { signal: done.signal }).then((): SpawnProfileHead => "busy"),
       ]);
-      if (timeout.aborted) diagnose(new Error("Spawn profile read timed out."));
-      return signal.aborted ? "unavailable" : result;
+      return sourceSignal.aborted ? "busy" : result;
     } finally { done.abort(); }
   };
 }
 
 export function checkSpawnProfile(
   expected: AgentProfileIdentity | null, head: SpawnProfileHead,
-): ProfileSpawnRefusal | undefined {
+): ProfileSpawnRefusal | "profile-busy" | undefined {
+  if (head === "busy") return "profile-busy";
   if (head === "unavailable") return "profile-unverified";
   if (expected === null) return head === null ? undefined : "profile-missing";
   return head !== null && sameAgentProfileIdentity(expected, head) ? undefined : "profile-unverified";

@@ -13,7 +13,7 @@ export const OWN_COPY_DEADLINE_MS = SPAWN_RELAY_TIMEOUT_MS - RELAY_REPLY_RESERVE
 /** A start limit near the whole time still leaves the machine this long to make the copy. */
 export const COPY_MAKE_MIN_MS = 30_000;
 /** A removal with less than this left would outlive the answer. */
-const REMOVAL_MIN_MS = 2_000;
+export const REMOVAL_MIN_MS = 2_000;
 
 export type AskForCopy = (payload: LaneCopyActionPayload, budgetMs: number) => Promise<LaneCopyAnswer>;
 

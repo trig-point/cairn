@@ -20,6 +20,7 @@ import {
   type ThemeChoice,
   type UiZoomPercent,
 } from "../../features/settings/index.ts";
+import { AskNotificationSettings } from "../../features/settings/AskNotificationSettings.tsx";
 import { GitHubAccessSection } from "../../features/settings/github-access/GitHubAccessSection.tsx";
 import { GitHubAppsSection } from "../../features/settings/github-apps/GitHubAppsSection.tsx";
 import { LinearAccessSection } from "../../features/settings/linear-access/LinearAccessSection.tsx";
@@ -310,6 +311,7 @@ export function SettingsPageContent({
           )}
         </section>
         <TextSizeSettings />
+        <AskNotificationSettings />
         {providers}
         {models}
         <LocalSignInsSection />

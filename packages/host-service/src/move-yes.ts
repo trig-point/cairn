@@ -1,6 +1,6 @@
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS, movePlanDigest, readHostMove, readMoveYes, readSavedMoveView, removeHostMove, removeMoveView, removeMoveYes, saveMoveView, writeHostMove, type MoveYes } from "@cairn/contract/host-move";
+import { MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS, movePlanDigest, hasTriedCodexImage, readHostGatewaySteps, readHostMove, readMoveYes, readSavedMoveView, removeHostMove, removeMoveView, removeMoveYes, saveMoveView, writeHostMove, type MoveYes } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { isSameMove, readMoveRefusal, readRecordEntries } from "@cairn/contract/host-record";
 import { readProgramRun, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
@@ -148,7 +148,20 @@ export function hostYesPort({ statePath, draft, environment, clock }: Readonly<{
   draft(madeAt: string): Promise<Omit<MovePlan, "notReported">>; clock?: RetryClock }>): YesPort<MovePlan, MoveYes> {
   return {
     async draft(madeAt) {
-      const plan = await draft(madeAt);
+      let plan = await draft(madeAt);
+      if (plan.role === "gateways") {
+        const run = await readProgramRun(ROLE_MOVE_RUN, environment);
+        if (run.kind === "run" && run.run.end === null) {
+          const prepared = (await readHostGatewaySteps(environment))?.steps.findLast(({ machine, request }) =>
+            machine === plan.from.nodeId && request.step === "prepare-source" && request.runStartedAt === run.run.startedAt
+            && `gateways-${request.number}` === run.run.id && request.old === plan.from.nodeId && request.destination === plan.to.nodeId);
+          const facts = prepared?.finished?.prepareFacts?.facts;
+          if (prepared?.action === "dispatch" && facts?.step === "prepare-source") {
+            const id = facts.containers.find(container => container.kind === "codex")?.customImageId;
+            plan = { ...plan, customCodexImage: id };
+          }
+        }
+      }
       return { ...plan, notReported: await askMachines(plan, statePath, environment) };
     },
     keep(shown, current) {
@@ -188,6 +201,14 @@ export async function agreedEntry(number: number, { statePath, environment, now 
   const entry: MoveEntry = { role, number, machine: to.nodeId, previousMachine: from.nodeId, at: yes.at, by: yes.by, how: yes.how };
   if ((await readRecordEntries(environment)).some((recorded) => isSameMove(recorded, entry))) return entry;
   if (isOlder(yes.at, MOVE_PLAN_VALID_MILLISECONDS, now())) throw new Error(YES_TOO_OLD);
+  if (role === "gateways" && shown.plan.customCodexImage !== undefined) {
+    const [view, run] = await Promise.all([readSavedMoveView(environment), readProgramRun(ROLE_MOVE_RUN, environment)]);
+    if (view?.accepted !== true || view.at !== yes.at || movePlanDigest(view.plan) !== yes.digest
+      || run.kind !== "run" || run.run.end !== null || run.run.id !== `gateways-${number}` || view.runId !== run.run.id
+      || !await hasTriedCodexImage(environment, run.run.startedAt, number, view)) {
+      throw new Error("codex-lb's approved image has not passed its trial. Nothing was stopped.");
+    }
+  }
   // By node id: two machines can carry the same name.
   const listed = new Set(shown.plan.notReported.map(({ nodeId }) => nodeId));
   const unseen = (await askMachines(shown.plan, statePath, environment)).filter(({ nodeId }) => !listed.has(nodeId));

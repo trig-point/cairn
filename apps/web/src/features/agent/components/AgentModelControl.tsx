@@ -1,41 +1,69 @@
-import { useState } from "react";
+import { useEffect, useReducer, useRef } from "react";
 import { createPortal } from "react-dom";
 
 import { modelSwitchCommand } from "@cairn/contract";
+import type { AgentRow } from "../../../shared/fleet/model.ts";
 import type { CommandActions } from "../commandRun.ts";
+import { CommandReason } from "./AgentCommandControls.tsx";
+import { modelChangeReducer, reportedModel } from "./modelChange.ts";
 
 /** Picks another model for this session. Key it by the agent's session, so nothing carries over. */
-export function AgentModelControl({ offer, disabled, noticeTarget }: {
-  /** Absent where no switch is offered; a notice already said outlasts that. */
+export function AgentModelControl({ offer, reason, model, modelSource, agent, noticeTarget }: {
+  /** Absent where no switch is offered; a run and its notice outlast that. */
   offer: Readonly<{ send: CommandActions["send"]; models: readonly string[] }> | undefined;
-  disabled: boolean;
+  reason: string | undefined;
+  model: string | undefined;
+  modelSource: AgentRow["modelSource"];
+  agent: Pick<AgentRow, "agentKind" | "assignment" | "liveness" | "questionId" | "background" | "feed">;
   noticeTarget: HTMLElement | null;
 }): React.JSX.Element | null {
-  const [state, setState] = useState<{ notice: string; running: boolean } | null>(null);
+  const [state, dispatch] = useReducer(modelChangeReducer, { lastId: 0, sending: { kind: "idle" }, pending: { kind: "none" }, notice: null,
+    reported: reportedModel(model), source: modelSource, agentKind: agent.agentKind });
+  const nextId = useRef(0);
+  const latestAgent = useRef(agent);
+  latestAgent.current = agent;
+  const activePickId = (): number => state.sending.kind === "sending" ? state.sending.id : state.pending.kind === "pending" ? state.pending.id : state.lastId;
+  const activeId = activePickId();
+  useEffect(() => {
+    dispatch({ kind: "reading", id: activeId, model, source: modelSource, agentKind: agent.agentKind });
+  }, [activeId, model, modelSource, agent.agentKind]);
+  const { assignment, liveness, background, feed, questionId, agentKind } = agent;
+  useEffect(() => {
+    if (assignment === "working") dispatch({ kind: "work", id: activeId, background: background === true, feed });
+    if (assignment === "waiting" && liveness === "idle" && questionId === null && background !== true) {
+      dispatch({ kind: "idle", id: activeId, model, source: modelSource, agentKind, feed });
+    }
+  }, [activeId, assignment, liveness, background, feed, questionId, agentKind, model, modelSource]);
 
-  const pick = (model: string): void => {
+  const pick = (chosen: string): void => {
     if (offer === undefined) return;
-    setState({ notice: "Changing model", running: true });
-    void offer.send(modelSwitchCommand(model)).then((reply) => {
-      // The header's own reading says "changing" from here, so a delivered switch needs no notice.
-      if (reply.outcome === "delivered") setState(null);
-      else if (reply.outcome === "menu-open") setState({ notice: "A menu is open on the agent", running: false });
-      else setState({ notice: reply.outcome === "refused" ? reply.reason : "Model change unknown", running: false });
-    });
+    nextId.current += 1;
+    const id = nextId.current;
+    dispatch({ kind: "picked", id, model: chosen, previous: state.reported, source: modelSource });
+    void offer.send(modelSwitchCommand(chosen)).then((reply) => dispatch({ kind: "answer", id, reply,
+      working: latestAgent.current.feed === "live" && latestAgent.current.assignment === "working" && latestAgent.current.background !== true }));
   };
 
-  if (offer === undefined && state === null) return null;
+  const changing = state.sending.kind === "sending" || state.pending.kind === "pending" || state.source === "unconfirmed";
+  const shownModel = (): string => state.sending.kind === "sending" ? state.sending.model : state.pending.kind === "pending" ? state.pending.model : state.reported ?? "";
+  const shown = shownModel();
+  const offReason = reason ?? (offer === undefined || offer.models.length === 0 ? "Feature unavailable"
+    : state.sending.kind === "sending" ? "Changing model" : undefined);
+  if (offer === undefined && state.notice === null && !changing) return null;
   return (
     <div className="ms-1 flex shrink-0 items-center gap-1 in-data-[agent-header-compact]:hidden">
-      <select aria-label="Model" className="border border-border-strong bg-bg px-2 py-1 text-ink" disabled={disabled || offer === undefined || state?.running === true}
-        value="" onChange={(event) => pick(event.currentTarget.value)}>
-        <option value="" disabled>Model</option>
-        {offer?.models.map((model) => <option key={model} value={model}>{model}</option>)}
-      </select>
-      {noticeTarget === null || state === null ? null : createPortal(
-        <span role="status" data-model-state="" data-outcome="" title={state.notice}>{state.notice}</span>,
-        noticeTarget,
+      {offer === undefined && state.sending.kind === "idle" && state.pending.kind === "none" ? null : (
+        <div className="relative"><select aria-label="Model" aria-description={offReason} title={offReason} className="border border-border-strong bg-bg px-2 py-1 text-ink disabled:opacity-50" disabled={offReason !== undefined}
+          value={shown} onChange={(event) => pick(event.currentTarget.value)}>
+          <option value="" disabled>Model unknown</option>
+          {shown !== "" && offer?.models.includes(shown) !== true ? <option value={shown}>{shown}</option> : null}
+          {offer?.models.map((option) => <option key={option} value={option}>{option}</option>)}
+        </select><CommandReason label="Model" reason={offReason} /></div>
       )}
+      {noticeTarget === null ? null : createPortal(<>
+        {changing ? <span role="status" data-model-state="" data-outcome="" title="Changing model">Changing model</span> : null}
+        {state.notice === null ? null : <span role="status" data-model-state="" data-outcome="" title={state.notice}>{state.notice}</span>}
+      </>, noticeTarget)}
     </div>
   );
 }
