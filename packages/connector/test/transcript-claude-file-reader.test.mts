@@ -352,3 +352,107 @@ void test("Property: repeated backward pages match one forward split and omit an
     { numRuns: 12 },
   );
 });
+
+void test("backward reading scans each block once across borders, long lines, UTF-8, empty lines, partial tails and cursors", async () => {
+  const cases = [
+    {
+      name: "lines ending at block borders",
+      source: Array.from({ length: 12 }, (_unused, lineIndex) => `${String(lineIndex).padStart(2, "0")}:123456789012\n`).join(""),
+      blockSize: 16,
+      pageLimits: [12],
+      maxReads: 16,
+    },
+    {
+      name: "a line over several blocks",
+      source: `first\n${"x".repeat(200)}\nlast\n`,
+      blockSize: 16,
+      pageLimits: [10],
+      maxReads: 10,
+    },
+    {
+      name: "multi-byte characters across block borders",
+      source: `${"a".repeat(14)}😀${"b".repeat(13)}中${"c".repeat(14)}é\n${"d".repeat(15)}😀\n`,
+      blockSize: 16,
+      pageLimits: [10],
+      maxReads: 10,
+    },
+    {
+      name: "empty lines",
+      source: "\n\na\n\nb\n\n",
+      blockSize: 8,
+      pageLimits: [10],
+      maxReads: 6,
+    },
+    {
+      name: "a half-written last line",
+      source: `${Array.from({ length: 12 }, (_unused, lineIndex) => `row-${String(lineIndex)}\n`).join("")}unfinished`,
+      blockSize: 64,
+      pageLimits: [12],
+      maxReads: 8,
+    },
+    {
+      name: "an empty file",
+      source: "",
+      blockSize: 16,
+      pageLimits: [10],
+      maxReads: 2,
+    },
+    {
+      name: "going on with a cursor in the middle",
+      source: Array.from({ length: 24 }, (_unused, lineIndex) => `item-${String(lineIndex).padStart(2, "0")}\n`).join(""),
+      blockSize: 64,
+      pageLimits: [10, 14],
+      maxReads: 12,
+    },
+  ] as const;
+
+  for (const row of cases) {
+    await withClaudeHome(row.source, async ({ claudeHome }) => {
+      const tracked = trackFileReads();
+      const newestFirst: ClaudeRawRecord[] = [];
+      let beforeCursor: Awaited<ReturnType<typeof readClaudeSessionBackwards>>["beforeCursor"] | undefined;
+      let firstHeldBytes = 0;
+      let reachedStart = false;
+      for (const limit of row.pageLimits) {
+        const page = await readClaudeSessionBackwards({
+          claudeHome,
+          sessionId: SESSION_ID,
+          ...(beforeCursor === undefined ? {} : { cursor: beforeCursor }),
+          limit,
+          blockSize: row.blockSize,
+          fileSystem: tracked.fileSystem,
+        });
+        if (beforeCursor === undefined) firstHeldBytes = page.heldBytes;
+        assert.ok(page.records.length <= limit, row.name);
+        newestFirst.push(...page.records);
+        beforeCursor = page.beforeCursor;
+        reachedStart = page.reachedStart;
+      }
+      assert.equal(reachedStart, true, row.name);
+      assert.ok(tracked.readCount() <= row.maxReads, `${row.name}: readCount=${tracked.readCount()} > ${row.maxReads}`);
+
+      const trailingNewline = row.source.lastIndexOf("\n");
+      const expectedHeldBytes = trailingNewline === -1
+        ? Buffer.byteLength(row.source, "utf8")
+        : Buffer.byteLength(row.source.slice(trailingNewline + 1), "utf8");
+      assert.equal(firstHeldBytes, expectedHeldBytes, row.name);
+
+      const expectedLines = trailingNewline === -1 ? [] : row.source.slice(0, trailingNewline).split("\n");
+      const expectedOffsets: Array<readonly [number, number]> = [];
+      let offset = 0;
+      for (const line of expectedLines) {
+        const end = offset + Buffer.byteLength(line, "utf8");
+        expectedOffsets.push([offset, end]);
+        offset = end + 1;
+      }
+      const actual = newestFirst.reverse();
+      assert.deepEqual(actual.map((record) => record.raw), expectedLines, row.name);
+      assert.deepEqual(actual.map((record) => [record.startOffset, record.endOffset]), expectedOffsets, row.name);
+      assert.deepEqual(
+        actual.map((record) => createHash("sha256").update(record.raw).digest("hex")),
+        expectedLines.map((line) => createHash("sha256").update(line).digest("hex")),
+        row.name,
+      );
+    });
+  }
+});
