@@ -210,6 +210,32 @@ void test("openCachedPage clears cookies, storage, IndexedDB, and page routes be
       } finally {
         await second.close();
       }
+
+      const held = await openCachedPage();
+      const heldHolder: { after?: Awaited<ReturnType<typeof openCachedPage>> } = {};
+      try {
+        await held.evaluate(async () => {
+          localStorage.setItem("held-leak", "yes");
+          await new Promise<void>((resolve, reject) => {
+            const opening = indexedDB.open("held-db", 1);
+            opening.onsuccess = () => {
+              (window as unknown as { heldDb?: IDBDatabase }).heldDb = opening.result;
+              resolve();
+            };
+            opening.onerror = () => reject(opening.error ?? new Error("IndexedDB open failed"));
+          });
+        });
+        heldHolder.after = await openCachedPage();
+        const afterState = await heldHolder.after.evaluate(async () => ({
+          local: localStorage.getItem("held-leak"),
+          databases: (await indexedDB.databases()).map(({ name }) => name),
+        }));
+        assert.deepEqual(afterState, { local: null, databases: [] });
+        assert.equal(await held.evaluate(() => localStorage.getItem("held-leak")), "yes");
+      } finally {
+        await heldHolder.after?.close();
+        await held.close();
+      }
     } finally {
       if (previousUrl === undefined) delete process.env.CAIRN_WEB_TEST_SERVER_URL;
       else process.env.CAIRN_WEB_TEST_SERVER_URL = previousUrl;

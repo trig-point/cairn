@@ -26,7 +26,7 @@ export async function openCachedPage(
   const touch = options.touch ?? false;
   const key = touch ? "touch" : "desktop";
   let context = cachedContexts.get(key);
-  if (context === undefined) {
+  if (context === undefined || context.pages().length > 0) {
     context = await browser.newContext({ hasTouch: touch, isMobile: touch });
     cachedContexts.set(key, context);
   }
@@ -39,9 +39,11 @@ export async function openCachedPage(
     sessionStorage.clear();
     if (typeof indexedDB !== "undefined" && typeof indexedDB.databases === "function") {
       const databases = await indexedDB.databases();
-      await Promise.all(databases.map(({ name }) => name === undefined || name === "" ? Promise.resolve() : new Promise<void>((resolve) => {
+      await Promise.all(databases.map(({ name }) => name === undefined || name === "" ? Promise.resolve() : new Promise<void>((resolve, reject) => {
         const request = indexedDB.deleteDatabase(name);
-        request.onsuccess = request.onerror = request.onblocked = () => resolve();
+        request.onsuccess = () => resolve();
+        request.onerror = () => reject(new Error(`Failed to delete IndexedDB database ${name}`, { cause: request.error }));
+        request.onblocked = () => reject(new Error(`Blocked deleting IndexedDB database ${name}`));
       })));
     }
   });
