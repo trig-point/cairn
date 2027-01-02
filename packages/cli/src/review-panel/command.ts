@@ -1316,9 +1316,9 @@ function panelReadiness(options: PanelOptions, billing: Billing["requested"] | u
     return [seat.id, `${reason ?? `${program} launcher is unavailable`}${hint}`] as const;
   }));
   const gateway = login.kind === "pool" ? login.connector.modelGateway : login.kind === "own" ? login.gemini?.modelGateway : undefined;
-  const needsKey = gateway !== undefined && options.seats.some(seat => !seat.unavailableReason &&
-    (usesGemini(seat) && gateway.gemini || login.kind === "pool" &&
-      (usesCodex(seat) && gateway.codex || usesClaude(seat) && gateway.claude)));
+  const needsKey = gateway !== undefined && options.seats.some(seat => seat.unavailableReason === undefined &&
+    (usesGemini(seat) && gateway.gemini !== undefined || login.kind === "pool" &&
+      (usesCodex(seat) && gateway.codex !== undefined || usesClaude(seat) && gateway.claude !== undefined)));
   const key = needsKey ? readClientKey(gateway.clientKeyPath) : undefined;
   const reasons = [...unavailable].flatMap(([id, reason]) => reason === undefined ? [] : [`${id}: ${reason}`]);
   return { login, profile, unavailable,
