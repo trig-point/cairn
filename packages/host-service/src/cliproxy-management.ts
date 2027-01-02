@@ -33,6 +33,9 @@ export const CLIPROXY_LOG_LIMIT_PATH = `${CLIPROXY_LOGS_PATH}/${CLIPROXY_LOG_LIM
 export const CLIPROXY_SERVER_PATH = "/config/server";
 export const CLIPROXY_SHUTDOWN_TIMEOUT_KEY = "shutdown-timeout";
 export const CLIPROXY_SHUTDOWN_TIMEOUT_PATH = `${CLIPROXY_SERVER_PATH}/${CLIPROXY_SHUTDOWN_TIMEOUT_KEY}` as const;
+export const CLIPROXY_KV_STORE_KEY = "kv-store";
+export const CLIPROXY_REFRESH_THRESHOLD_KEY = "ttl-refresh-threshold";
+export const CLIPROXY_REFRESH_THRESHOLD_PATH = `${CLIPROXY_SERVER_PATH}/${CLIPROXY_KV_STORE_KEY}/${CLIPROXY_REFRESH_THRESHOLD_KEY}` as const;
 export const CLIPROXY_HELPER_FAILURE = "CLIProxyAPI management helper failed.";
 export const CLIPROXY_DEBUG_REFUSAL = "Disable NODE_DEBUG for CLIProxyAPI management.";
 
@@ -81,7 +84,7 @@ type ManagementRequest =
   | Readonly<{ method: "PUT"; path: typeof CLIPROXY_GEMINI_POOL_PATH | typeof CLIPROXY_CLIENT_KEYS_PATH
     | typeof CLIPROXY_ENDPOINTS_PATH | typeof CLIPROXY_CODEX_KEYS_PATH
     | typeof CLIPROXY_FORCE_PREFIX_PATH | typeof CLIPROXY_OAUTH_CONFIG_PATH; ifMatch: string; body: unknown }>
-  | Readonly<{ method: "PUT"; path: typeof CLIPROXY_LOG_LIMIT_PATH | typeof CLIPROXY_SHUTDOWN_TIMEOUT_PATH; ifMatch: string; body: number }>
+  | Readonly<{ method: "PUT"; path: typeof CLIPROXY_LOG_LIMIT_PATH | typeof CLIPROXY_SHUTDOWN_TIMEOUT_PATH | typeof CLIPROXY_REFRESH_THRESHOLD_PATH; ifMatch: string; body: number }>
   | Readonly<{ method: "POST"; path: "/oauth/callback"; body: unknown }>
   | Readonly<{ method: "POST"; path: "/requests/api-call"; target: "google-quota"; authIndex: string; project: string; startedAt: string }>
   | Readonly<{ method: "DELETE"; path: `/oauth/session?${string}` | `/credentials?${string}` }>;

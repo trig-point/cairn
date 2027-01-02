@@ -3,7 +3,7 @@ import { compare } from "bcryptjs";
 import { parse } from "yaml";
 import { GATEWAY_KEY_PLACEHOLDER_PREFIX } from "@cairn/contract/fleet";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
-import { CLIPROXY_LOGS_PATH, CLIPROXY_LOG_LIMIT_KEY, CLIPROXY_LOG_LIMIT_PATH, CLIPROXY_PANEL_PATH, CLIPROXY_SERVER_PATH, CLIPROXY_SHUTDOWN_TIMEOUT_KEY, CLIPROXY_SHUTDOWN_TIMEOUT_PATH, CliproxyReadError, assertCliproxyDebugSafe, cliproxyHttpReadFailure, createCliproxyManagement, validCliproxyManagementSecret, cliproxyDeadline, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
+import { CLIPROXY_KV_STORE_KEY, CLIPROXY_LOGS_PATH, CLIPROXY_LOG_LIMIT_KEY, CLIPROXY_LOG_LIMIT_PATH, CLIPROXY_PANEL_PATH, CLIPROXY_REFRESH_THRESHOLD_KEY, CLIPROXY_REFRESH_THRESHOLD_PATH, CLIPROXY_SERVER_PATH, CLIPROXY_SHUTDOWN_TIMEOUT_KEY, CLIPROXY_SHUTDOWN_TIMEOUT_PATH, CliproxyReadError, assertCliproxyDebugSafe, cliproxyHttpReadFailure, createCliproxyManagement, validCliproxyManagementSecret, cliproxyDeadline, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
 import { inspectInstalledGemini } from "./cliproxy-record.ts";
 import { createCliproxyClientKeys } from "./cliproxy-client-keys.ts";
 
@@ -27,12 +27,16 @@ export const CLIPROXY_OWN_STOP_SECONDS = 30;
 export const CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS = CLIPROXY_OWN_STOP_SECONDS - 5;
 export const SHUTDOWN_TIMEOUT_UNCONFIRMED = "CLIProxyAPI did not confirm the shutdown timeout.";
 export const BAD_SERVER_SETTINGS = "Invalid CLIProxyAPI server settings response.";
+// Half of the seven-day signature expiry: only then is an entry extended, instead of on every request.
+export const CLIPROXY_REFRESH_THRESHOLD = 0.5;
+export const REFRESH_THRESHOLD_UNCONFIRMED = "CLIProxyAPI did not confirm the refresh threshold.";
 
 export type CliproxyNumberSetting = Readonly<{
   label: string;
   sectionPath: typeof CLIPROXY_LOGS_PATH | typeof CLIPROXY_SERVER_PATH;
-  settingPath: typeof CLIPROXY_LOG_LIMIT_PATH | typeof CLIPROXY_SHUTDOWN_TIMEOUT_PATH;
-  key: typeof CLIPROXY_LOG_LIMIT_KEY | typeof CLIPROXY_SHUTDOWN_TIMEOUT_KEY;
+  settingPath: typeof CLIPROXY_LOG_LIMIT_PATH | typeof CLIPROXY_SHUTDOWN_TIMEOUT_PATH | typeof CLIPROXY_REFRESH_THRESHOLD_PATH;
+  key: typeof CLIPROXY_LOG_LIMIT_KEY | typeof CLIPROXY_SHUTDOWN_TIMEOUT_KEY | typeof CLIPROXY_REFRESH_THRESHOLD_KEY;
+  containerKey?: typeof CLIPROXY_KV_STORE_KEY;
   defaultValue: number;
   applyOnHealthy: boolean;
   keep: (value: number) => boolean;
@@ -64,13 +68,28 @@ const SHUTDOWN_TIMEOUT_SETTING: CliproxyNumberSetting = {
   badResponse: BAD_SERVER_SETTINGS,
 };
 
+const REFRESH_THRESHOLD_SETTING: CliproxyNumberSetting = {
+  label: "refresh threshold",
+  sectionPath: CLIPROXY_SERVER_PATH,
+  settingPath: CLIPROXY_REFRESH_THRESHOLD_PATH,
+  key: CLIPROXY_REFRESH_THRESHOLD_KEY,
+  containerKey: CLIPROXY_KV_STORE_KEY,
+  defaultValue: CLIPROXY_REFRESH_THRESHOLD,
+  applyOnHealthy: true,
+  keep: value => value > 0,
+  unconfirmed: REFRESH_THRESHOLD_UNCONFIRMED,
+  badResponse: BAD_SERVER_SETTINGS,
+};
+
 // Every managed numeric CLIProxyAPI setting joins here so setup, provisioning, and diagnostics share one list.
 export const CLIPROXY_NUMBER_SETTINGS: readonly CliproxyNumberSetting[] = [
   LOG_LIMIT_SETTING,
   SHUTDOWN_TIMEOUT_SETTING,
+  REFRESH_THRESHOLD_SETTING,
 ];
 
-function readNumberSetting(body: string, key: CliproxyNumberSetting["key"], badResponse: string): number | undefined {
+function readNumberSetting(body: string, key: CliproxyNumberSetting["key"], badResponse: string,
+  containerKey?: CliproxyNumberSetting["containerKey"]): number | undefined {
   let section: unknown;
   try { section = JSON.parse(body) as unknown; }
   catch (error) {
@@ -80,7 +99,17 @@ function readNumberSetting(body: string, key: CliproxyNumberSetting["key"], badR
   if (typeof section !== "object" || section === null || Array.isArray(section)) {
     throw new CliproxyReadError(badResponse, "malformed-response");
   }
-  const value = (section as Record<string, unknown>)[key];
+  // An absent container means the setting was never set; a present one of the wrong shape is malformed.
+  let holder = section as Record<string, unknown>;
+  if (containerKey !== undefined) {
+    const container = holder[containerKey];
+    if (container === undefined) return undefined;
+    if (typeof container !== "object" || container === null || Array.isArray(container)) {
+      throw new CliproxyReadError(badResponse, "malformed-response");
+    }
+    holder = container as Record<string, unknown>;
+  }
+  const value = holder[key];
   if (value === undefined || (typeof value === "number" && Number.isFinite(value))) return value;
   throw new CliproxyReadError(badResponse, "malformed-response");
 }
@@ -93,7 +122,7 @@ async function applyCliproxyNumberSetting(
     const read = await manage({ method: "GET", path: setting.sectionPath }, signal);
     if (read.status !== 200) throw new CliproxyReadError(setting.unconfirmed, cliproxyHttpReadFailure(read.status));
     if (read.etag === undefined) throw new CliproxyReadError(setting.badResponse, "missing-etag");
-    const current = readNumberSetting(read.body, setting.key, setting.badResponse);
+    const current = readNumberSetting(read.body, setting.key, setting.badResponse, setting.containerKey);
     if (current !== undefined && setting.keep(current)) return;
     if (attempt > 2) throw new Error(setting.unconfirmed, { cause: unanswered });
     let status: number | undefined;

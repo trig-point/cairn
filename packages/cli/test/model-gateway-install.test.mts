@@ -2856,13 +2856,20 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi", onLogRea
   }
   function serverRequest(stdin: string, emit: (value: string) => void): boolean {
     const put = stdin.includes('/v8/management/config/server/shutdown-timeout"');
-    if (!put && !stdin.includes('/v8/management/config/server"')) return false;
+    const thresholdPut = stdin.includes('/v8/management/config/server/kv-store/ttl-refresh-threshold"');
+    if (!put && !thresholdPut && !stdin.includes('/v8/management/config/server"')) return false;
     const config = JSON.parse(state.config) as { server: Record<string, unknown> };
-    if (put) {
+    if (put || thresholdPut) {
       const written = stdin.split("\n").find(line => line.startsWith("data-binary = "))!;
-      config.server["shutdown-timeout"] = JSON.parse(JSON.parse(written.slice("data-binary = ".length)) as string) as unknown;
+      const value = JSON.parse(JSON.parse(written.slice("data-binary = ".length)) as string) as unknown;
+      if (put) {
+        config.server["shutdown-timeout"] = value;
+        state.settingWrites.push("shutdown-timeout");
+      } else {
+        config.server["kv-store"] = { "ttl-refresh-threshold": value };
+        state.settingWrites.push("ttl-refresh-threshold");
+      }
       state.config = JSON.stringify(config);
-      state.settingWrites.push("shutdown-timeout");
     }
     emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${JSON.stringify(config.server)}`);
     return true;
@@ -3817,6 +3824,7 @@ void test("setup's host-gateway step writes missing Gemini settings on a healthy
   await writeInstallRecord(paths.recordPath, await saved());
   const parsed = JSON.parse(state.config) as { server: Record<string, unknown>; observability: { logs: Record<string, unknown> } };
   delete parsed.server["shutdown-timeout"];
+  delete parsed.server["kv-store"];
   delete parsed.observability.logs["logs-max-total-size-mb"];
   state.config = JSON.stringify(parsed);
   state.settingWrites.length = 0;
@@ -3839,10 +3847,11 @@ void test("setup's host-gateway step writes missing Gemini settings on a healthy
   const first = await runOnce();
   assert.equal(first.result.exitCode, 0, first.result.reason);
   assert.ok(first.lines.includes("host-gateway: Checked"));
-  assert.deepEqual(state.settingWrites, ["shutdown-timeout"]);
+  assert.deepEqual(state.settingWrites, ["shutdown-timeout", "ttl-refresh-threshold"]);
   const after = JSON.parse(state.config) as { server: Record<string, unknown>; observability: { logs: Record<string, unknown> } };
   assert.equal(after.observability.logs["logs-max-total-size-mb"], undefined);
   assert.equal(after.server["shutdown-timeout"], 25);
+  assert.deepEqual(after.server["kv-store"], { "ttl-refresh-threshold": 0.5 });
   assert.equal(docker.calls.some(({ argumentsList }) => argumentsList[0] === "container" && ["stop", "restart", "rm", "create"].includes(argumentsList[1]!)), false);
   state.settingWrites.length = 0;
   const second = await runOnce();
@@ -3893,6 +3902,7 @@ void test("plain gateway check writes no missing Gemini settings", async () => w
   const { adapter, state, saved } = await geminiGateway(directory, ["gemini"]);
   const parsed = JSON.parse(state.config) as { server: Record<string, unknown>; observability: { logs: Record<string, unknown> } };
   delete parsed.server["shutdown-timeout"];
+  delete parsed.server["kv-store"];
   delete parsed.observability.logs["logs-max-total-size-mb"];
   state.config = JSON.stringify(parsed);
   state.settingWrites.length = 0;
