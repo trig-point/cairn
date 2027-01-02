@@ -39,7 +39,7 @@ export function parseQuickFiles(value: string | undefined): { touched: string[];
     return { touched: parsed, added: [] };
   }
   if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && "touched" in parsed && "added" in parsed) {
-    const { touched, added } = parsed as { touched: unknown; added: unknown };
+    const { touched, added } = parsed;
     if (Array.isArray(touched) && touched.every(file => typeof file === "string")
       && Array.isArray(added) && added.every(file => typeof file === "string")) {
       return { touched, added };
