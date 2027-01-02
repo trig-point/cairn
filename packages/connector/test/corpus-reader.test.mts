@@ -147,10 +147,10 @@ void test("the host uplink serves picked topics with unset protection and refuse
     }
 
     const peer = await edgeShapedPeer();
-    const diagnostics: string[] = [];
+    const diagnostics: [message: string, error?: unknown][] = [];
     const connector = shutdownFixture({ uplinkUrl: peer.url, readCorpusSection: (frame) => CorpusReader.callSection({
       canonicalNodeId: "gateway", nodeId: "gateway", corpusRoot: root, protectedPrefixes: undefined,
-      onDiagnostic: (message) => { diagnostics.push(message); },
+      onDiagnostic: (...diagnostic) => { diagnostics.push(diagnostic); },
     }, frame) }, true);
     try {
       connector.start();
@@ -167,7 +167,8 @@ void test("the host uplink serves picked topics with unset protection and refuse
       }
       const visible = await read(picked);
       assert.equal(visible.outcome === "answered" && APP_SURFACE_SCHEMAS.corpusDocResponse.parse(JSON.parse(visible.text)).path, picked);
-      assert.deepEqual(diagnostics, ["Could not read corpus topic unreadable (NOT_FOUND)"]);
+      assert.deepEqual(diagnostics, [["Could not read corpus topic unreadable (NOT_FOUND)"]]);
+      context.diagnostic(diagnostics[0]![0]);
       const denied = await read(other);
       assert.deepEqual(denied, { outcome: "refused", refusal: "NOT_FOUND", message: "No such corpus document" });
       assert.deepEqual(await read("absent.md"), denied);
