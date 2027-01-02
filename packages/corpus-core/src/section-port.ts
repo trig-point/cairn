@@ -2,14 +2,14 @@ import {createHash} from "node:crypto";
 import {constants, type BigIntStats} from "node:fs";
 import {lstat, open, readdir, realpath} from "node:fs/promises";
 import {join, relative, sep} from "node:path";
-import {detectDocSuffix, extractH1} from "@cairn/core";
-import type {Corpus, CorpusOptions} from "./corpus.ts";
+import {detectDocSuffix, extractH1, isValidSlug, parseTopic} from "@cairn/core";
+import {TOPICS_DIR, type Corpus, type CorpusOptions} from "./corpus.ts";
 import {ReadError} from "./errors.ts";
 import type {SearchEmbedding} from "./hybrid.ts";
 import {searchSectionCorpus, type SearchHit} from "./read.ts";
 import {redactPinnedSecrets} from "./redact.ts";
 import {
-	computeScopeFingerprint, normalizeSectionScope, safeMarkdownPath, sectionAllowsFile, sectionMayContainDocs,
+	computeScopeFingerprint, normalizeSectionScope, normalizeTopicSectionScope, safeMarkdownPath, sectionAllowsFile, sectionMayContainDocs,
 	type CorpusSectionDefinition,
 } from "./section-scope.ts";
 const MAX_QUERY_LENGTH = 512;
@@ -23,13 +23,13 @@ export interface CorpusSectionPort {
 	get(path: string): Promise<CorpusSectionDocument>;
 	list(): Promise<CorpusSectionListEntry[]>;
 }
-export interface FileCorpusSectionOptions {
+export type FileCorpusSectionOptions = {
 	readonly canonicalNodeId: string;
-	readonly definition?: CorpusSectionDefinition;
 	readonly protectedPrefixes?: readonly string[];
 	readonly corpus: CorpusOptions & {aidbRoot: string};
 	readonly embedding?: SearchEmbedding;
-}
+} & ({readonly definition?: CorpusSectionDefinition; readonly kind?: never}
+	| {readonly kind: "topics"; readonly topicSlugs: readonly string[]; readonly pathPrefix?: string});
 export class CorpusSectionValidationError extends Error {
 	readonly code = "validation_failed";
 	constructor() {
@@ -61,22 +61,72 @@ async function readScopedFile(root: string, path: string, allowed: boolean) {
 		await handle.close();
 	}
 }
+
+async function readTopicPaths(root: string, slugs: readonly string[]): Promise<string[]> {
+	const paths: string[] = [];
+	for (const slug of new Set(slugs)) {
+		if (!isValidSlug(slug)) continue;
+		const manifest = `${TOPICS_DIR}/${slug}.md`;
+		try {
+			const file = await readScopedFile(root, manifest, true);
+			if (!file?.body) continue;
+			const topic = parseTopic(manifest, file.body.toString("utf8"), Number(file.mtimeMs));
+			if (topic) for (const path of topic.docs) paths.push(path);
+		} catch (error) {
+			if (!(error instanceof Error)) throw error;
+		}
+	}
+	return paths;
+}
+
+function sectionDocument(path: string, {body, mtimeMs}: {body: Buffer; mtimeMs: bigint}): CorpusSectionDocument {
+	const {text, count} = redactPinnedSecrets(body.toString("utf8"));
+	return {path, h1: extractH1(text), suffix: detectDocSuffix(path), mtimeMs: Number(mtimeMs),
+		content: text, redactions: count, ...(count === 0 && {sha256: createHash("sha256").update(body).digest("hex")})};
+}
+
 export function createFileCorpusSectionPort(options: FileCorpusSectionOptions): CorpusSectionPort {
-	const scope = normalizeSectionScope(options.definition, options.protectedPrefixes, options.canonicalNodeId);
+	const legacyScope = normalizeSectionScope(options.kind === "topics" ? undefined : options.definition,
+		options.protectedPrefixes, options.canonicalNodeId);
 	const {aidbRoot, rootIdentity} = options.corpus;
-	const scopeFingerprint = computeScopeFingerprint(scope);
+
+	async function scopeFor(root: string) {
+		if (options.kind !== "topics") return legacyScope;
+		const paths = await readTopicPaths(root, options.topicSlugs);
+		return normalizeTopicSectionScope(paths, options.protectedPrefixes, options.canonicalNodeId, options.pathPrefix);
+	}
+
+	async function getTopicDocument(clean: string): Promise<CorpusSectionDocument> {
+		if (!aidbRoot) throw notFound();
+		const root = await realpath(aidbRoot);
+		const before = await lstat(root, {bigint: true});
+		if (!before.isDirectory() || (rootIdentity && !sameIdentity(rootIdentity, before))) throw notFound();
+		if (!sectionAllowsFile(await scopeFor(root), clean)) throw notFound();
+		try {
+			const file = await readScopedFile(root, clean, true);
+			if (!file?.body || !sameIdentity(before, await lstat(root, {bigint: true}))) throw notFound();
+			return sectionDocument(clean, {body: file.body, mtimeMs: file.mtimeMs});
+		} catch (error) {
+			if (error instanceof ReadError && error.code === "NOT_FOUND") throw notFound();
+			if (error instanceof Error && "code" in error
+				&& ["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM"].some((code) => error.code === code)) throw notFound();
+			throw incomplete(error);
+		}
+	}
 
 	async function load() {
-		if (scope.kind === "denied" || !aidbRoot) throw notFound();
+		if (!aidbRoot || (options.kind !== "topics" && legacyScope.kind === "denied")) throw notFound();
 		try {
 			const root = await realpath(aidbRoot);
+			const expectedRoot = rootIdentity ?? (options.kind === "topics" ? await lstat(root, {bigint: true}) : undefined);
+			const scope = await scopeFor(root);
 			const docs: Corpus["docs"] = [];
 			const bodies = new Map<string, string>();
 			const metadata = new Map<string, {redactions: number; sha256?: string}>();
 			async function walk(dir: string, prefix: string): Promise<void> {
 				const before = await lstat(dir, {bigint: true});
 				if (!before.isDirectory() || await realpath(dir) !== dir
-					|| (!prefix && rootIdentity && !sameIdentity(rootIdentity, before))) throw incomplete();
+					|| (!prefix && expectedRoot && !sameIdentity(expectedRoot, before))) throw incomplete();
 				for (const entry of await readdir(dir, {withFileTypes: true})) {
 					if (entry.isSymbolicLink()) continue;
 					const path = prefix + entry.name;
@@ -84,17 +134,16 @@ export function createFileCorpusSectionPort(options: FileCorpusSectionOptions): 
 					if (!entry.isFile() || !/\.md$/iu.test(path) || !sectionAllowsFile(scope, path)) continue;
 					const file = await readScopedFile(root, path, typeof safeMarkdownPath(path) === "string");
 					if (!file?.body) continue;
-					const {body, mtimeMs} = file;
-					const {text, count} = redactPinnedSecrets(body.toString("utf8"));
-					metadata.set(path, {redactions: count, ...(count === 0 && {sha256: createHash("sha256").update(body).digest("hex")})});
-					docs.push({path, basename: entry.name, h1: extractH1(text), suffix: detectDocSuffix(path), jiraKeys: [], mtimeMs: Number(mtimeMs)});
-					bodies.set(`${root}/${path}`, text);
+					const {content, redactions, sha256, ...doc} = sectionDocument(path, {body: file.body, mtimeMs: file.mtimeMs});
+					metadata.set(path, {redactions, ...(sha256 !== undefined && {sha256})});
+					docs.push({...doc, basename: entry.name, jiraKeys: []});
+					bodies.set(`${root}/${path}`, content);
 				}
 				if (!unchanged(before, await lstat(dir, {bigint: true})) || await realpath(dir) !== dir) throw incomplete();
 			}
-			await walk(root, "");
+			if (scope.kind === "allowed") await walk(root, "");
 			docs.sort((left, right) => left.path < right.path ? -1 : 1);
-			return {root, docs, bodies, topics: [], coverageFailures: [], scopeFingerprint, metadata};
+			return {root, docs, bodies, topics: [], coverageFailures: [], scopeFingerprint: computeScopeFingerprint(scope), metadata};
 		} catch (error) {
 			throw incomplete(error);
 		}
@@ -110,7 +159,9 @@ export function createFileCorpusSectionPort(options: FileCorpusSectionOptions): 
 		},
 		async get(path) {
 			const clean = safeMarkdownPath(path);
-			if (typeof clean !== "string" || !sectionAllowsFile(scope, clean)) throw notFound();
+			if (typeof clean !== "string") throw notFound();
+			if (options.kind === "topics") return getTopicDocument(clean);
+			if (!sectionAllowsFile(legacyScope, clean)) throw notFound();
 			const corpus = await load();
 			const doc = corpus.docs.find((entry) => entry.path.normalize("NFC") === clean);
 			const content = doc && corpus.bodies.get(`${corpus.root}/${doc.path}`);

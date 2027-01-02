@@ -1258,12 +1258,20 @@ export type ConnectorCorpusServeFrame = Readonly<{
   arguments: Readonly<Record<string, unknown>>;
 }>;
 
-const corpusSectionScopeSchema = z.strictObject({
+const legacyCorpusSectionScopeSchema = z.strictObject({
   canonicalNodeId: z.string().min(1),
   allowedPrefixes: z.array(z.string().min(1)).readonly(),
   includedPaths: z.array(z.string().min(1)).readonly().optional(),
   excludedPrefixes: z.array(z.string().min(1)).readonly().optional(),
 }).refine((scope) => scope.allowedPrefixes.length + (scope.includedPaths?.length ?? 0) > 0);
+const corpusSectionScopeSchema = z.union([
+  legacyCorpusSectionScopeSchema,
+  z.strictObject({
+    kind: z.literal("topics"),
+    canonicalNodeId: z.string().min(1),
+    topicSlugs: z.array(z.string().min(1)).readonly(),
+  }),
+]);
 
 type CorpusSectionReadScope = Readonly<z.infer<typeof corpusSectionScopeSchema>>;
 function parseCorpusSectionReadScope(scope: unknown): CorpusSectionReadScope | null {

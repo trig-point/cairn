@@ -106,6 +106,82 @@ it("returns the same document error for missing, reserved, escaped, HTML, and sy
 	expect(paths(await port.list())).toEqual([docPath]);
 	expect(paths((await port.search(request)).hits)).toEqual([docPath]);
 });
+
+function topicPort(topicSlugs: readonly string[], protectedPrefixes?: readonly string[]) {
+	return createFileCorpusSectionPort({kind: "topics", canonicalNodeId, topicSlugs, corpus: corpus(),
+		...(protectedPrefixes === undefined ? {} : {protectedPrefixes})});
+}
+
+const topicManifest = (...docs: string[]) => `---\ntitle: Clothing\ndocs:\n${docs.map((path) => `  - ${path}\n`).join("")}---\n`;
+
+it("unions picked topic documents and skips malformed entries without granting folders", async () => {
+	await write(wrap);
+	await write("folder.md/nested.md");
+	await write("other.md");
+	await write("_topics/outerwear.md", topicManifest(docPath, "../escape.md", "folder.md", "missing.md"));
+	await write("_topics/layers.md", topicManifest(wrap, docPath, "other.html"));
+	await write("_topics/other.md", topicManifest("other.md"));
+	await write("_topics/broken.md", "# This file has no topic manifest\n");
+	await write("_topics/empty.md", topicManifest());
+	await mkdir(join(root, "_topics", "unreadable.md"));
+	const port = topicPort(["outerwear", "layers", "broken", "empty", "missing", "unreadable"]);
+	expect(paths(await port.list())).toEqual([docPath, wrap]);
+	expect(paths((await port.search(request)).hits).sort()).toEqual([docPath, wrap]);
+	for (const path of ["folder.md/nested.md", "folder.md", "other.md", "missing.md"]) {
+		await expect(port.get(path)).rejects.toMatchObject(missing);
+	}
+});
+
+it("rereads topic membership for every operation and grants nothing after reset", async () => {
+	const manifest = "_topics/outerwear.md";
+	const port = topicPort(["outerwear"]);
+	await expect(port.get(docPath)).rejects.toMatchObject(missing);
+	await write(manifest, topicManifest(docPath));
+	await expect(port.get(docPath)).resolves.toMatchObject({path: docPath});
+	expect(await topicPort([]).list()).toEqual([]);
+	await write(manifest, topicManifest());
+	await expect(port.get(docPath)).rejects.toMatchObject(missing);
+	expect(await port.list()).toEqual([]);
+	expect(await port.search(request)).toEqual({hits: [], searchMode: "keyword-only"});
+});
+
+it("keeps protected and reserved paths and aliases closed in topic scope", async () => {
+	const protectedDoc = `${protectedPrefix}/sample.md`;
+	const reservedDoc = "_agent-profiles/prompt.md";
+	await write(protectedDoc);
+	await write(reservedDoc);
+	await mkdir(join(root, "_topics"));
+	await symlink(join(root, protectedPrefix), join(root, "linked"), "junction");
+	const alias = "linked/sample.md";
+	const hardLink = "hard-link.md";
+	const linkedTopicDoc = "linked-topic-document.md";
+	const hardLinkSource = `${protectedPrefix}/hard-link-source.md`;
+	await write(linkedTopicDoc);
+	await write(hardLinkSource);
+	await write("linked-topic-manifest.md", topicManifest(linkedTopicDoc));
+	await link(join(root, "linked-topic-manifest.md"), join(root, "_topics", "linked.md"));
+	await link(join(root, hardLinkSource), join(root, hardLink));
+	await write("_topics/outerwear.md", topicManifest(docPath, protectedDoc, reservedDoc, alias, hardLink, "_topics/outerwear.md"));
+	const port = topicPort(["outerwear", "linked"], [protectedPrefix.toUpperCase()]);
+	expect(paths(await port.list())).toEqual([docPath]);
+	for (const path of [protectedDoc, reservedDoc, alias, hardLink, linkedTopicDoc, "_topics/outerwear.md"]) {
+		await expect(port.get(path)).rejects.toMatchObject(missing);
+	}
+});
+
+it("reads a picked document without opening unreadable siblings", {skip: process.platform === "win32"}, async () => {
+	await write(wrap);
+	await write("_topics/outerwear.md", topicManifest(docPath, wrap));
+	await chmod(join(root, wrap), 0o000);
+	try {
+		const port = topicPort(["outerwear"], []);
+		await expect(port.get(docPath)).resolves.toMatchObject({path: docPath, content: docContent});
+		await expect(port.get(wrap)).rejects.toMatchObject(missing);
+	} finally {
+		await chmod(join(root, wrap), 0o600);
+	}
+});
+
 it("rejects invalid query input before reading the corpus or embedding", async () => {
 	const port = filePort();
 	for (const request of [{query: ""}, {query: "a".repeat(513)}, {query: "wool", regex: true}, {query: "wool", regex: false}]) {

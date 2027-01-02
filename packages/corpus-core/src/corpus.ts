@@ -45,7 +45,7 @@ import {isKnowledgePath} from "./inbox/knowledge-path.ts";
 // Mirrors aidb-index.ts SKIP_DIRS. `_topics` is handled separately (parsed as
 // topic manifests), so it is also skipped by the doc walk.
 const DOC_SKIP_DIRS = new Set([".obsidian", ".git", ".trash", "node_modules", "_inbox", "_topics"]);
-const TOPICS_DIR = "_topics";
+export const TOPICS_DIR = "_topics";
 
 export function isCorpusIgnoredDirectory(name: string): boolean {
 	const folded = name.normalize("NFC").toLowerCase().replace(/[ .]+$/u, "");
