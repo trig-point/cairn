@@ -1079,27 +1079,144 @@ void test("a start that cannot be read for one read builds nothing anew, and onl
   });
 });
 
-function trackedFs(onRead?: (position: number | null) => Promise<void> | void): Readonly<{ fileSystem: ClaudeFileSystem; positions: number[]; reset: () => void }> {
+function trackedFs(
+  onRead?: (position: number | null) => Promise<void> | void,
+): Readonly<{ fileSystem: ClaudeFileSystem; positions: number[]; reset: () => void }> {
   const positions: number[] = [];
   const fileSystem = {
-    readdir, lstat,
+    readdir,
+    lstat,
     open: async (filePath: string) => {
       const handle = await open(filePath, "r");
-      return { stat: () => handle.stat({ bigint: true }), close: () => handle.close(), read: async (buffer: Buffer, offset: number, length: number, position: number | null) => { if (position !== null) positions.push(position); await onRead?.(position); return await handle.read(buffer, offset, length, position); } };
+      return {
+        stat: () => handle.stat({ bigint: true }),
+        close: () => handle.close(),
+        read: async (buffer: Buffer, offset: number, length: number, position: number | null) => {
+          if (position !== null) {
+            positions.push(position);
+          }
+          await onRead?.(position);
+          return await handle.read(buffer, offset, length, position);
+        },
+      };
     },
   } as unknown as ClaudeFileSystem;
-  return { fileSystem, positions, reset: () => { positions.length = 0; } };
+  return {
+    fileSystem,
+    positions,
+    reset: () => {
+      positions.length = 0;
+    },
+  };
 }
 
 async function paddedTurns(count: number, tag: string): Promise<JsonRecord[]> {
   const pad = "x".repeat(8_000);
   const turns: JsonRecord[] = [];
-  for (let turn = 0; turn < count; turn += 1) turns.push(await prompt(`turn ${turn}`), await reply(`answer ${turn} ${turn < 10 ? pad : ""}`.trimEnd(), `msg_${tag}_${turn}`));
+  for (let turn = 0; turn < count; turn += 1) {
+    const suffix = turn < 10 ? ` ${pad}` : "";
+    turns.push(await prompt(`turn ${turn}`), await reply(`answer ${turn}${suffix}`, `msg_${tag}_${turn}`));
+  }
   return turns;
 }
 
-void test("tail-first reading matches the full index across split tools, concurrent appends, replacements, orphans and stale cursors", async () => {
-  const scenarios = ["parity-and-full-fallback", "split-tool-across-border", "orphan-tool-capped", "waiting-triggers-background-build", "append-and-abort-mid-build", "replace-mid-build", "stale-cursor-digest"] as const;
+void test("stepped full indexing shares one build, isolates aborts and live reads, handles changes and rejects stale digests", async () => {
+  const scenarios = ["shared-abort-and-append", "replace-mid-build", "stale-cursor-digest"] as const;
+  for (const scenario of scenarios) {
+    let paused = false;
+    let releasePause: (() => void) | undefined;
+    let pauseHit: (() => void) | undefined;
+    const hitPause = new Promise<void>((resolve) => {
+      pauseHit = resolve;
+    });
+    const waitGate = new Promise<void>((resolve) => {
+      releasePause = resolve;
+    });
+    const tracked = trackedFs(async (position) => {
+      if (scenario !== "stale-cursor-digest" && position === 0 && !paused) {
+        paused = true;
+        pauseHit?.();
+        await waitGate;
+      }
+    });
+    await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 4, tailMaxRecords: 1 }, async (session) => {
+      const turns = await paddedTurns(14, scenario);
+      turns.push({ type: "permission-mode", permissionMode: "bypassPermissions", timestamp: "2026-12-27T09:55:00.000Z" });
+      const initial = chain(turns);
+      await session.write(initial);
+      if (scenario === "stale-cursor-digest") {
+        const first = await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal });
+        const parts = first.cursor.split(".");
+        parts[6] = "f".repeat(32);
+        await assert.rejects(
+          session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, cursor: parts.join("."), signal }),
+          { code: "cursor-stale" },
+        );
+        return;
+      }
+      const firstBuild = session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal });
+      await hitPause;
+      if (scenario === "shared-abort-and-append") {
+        const aborting = new AbortController();
+        const abortedWaiter = session.reader.read({
+          sessionId: SESSION_ID,
+          direction: "before",
+          limit: 4,
+          signal: aborting.signal,
+        });
+        aborting.abort(new Error("caller gave up"));
+        await assert.rejects(abortedWaiter, /caller gave up/u);
+        const secondWaiter = session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal });
+        assert.equal(tracked.positions.filter((pos) => pos === 0).length, 1);
+        const live = await session.reader.readLive(SESSION_ID);
+        assert.equal(live.permissionMode, "bypass");
+        const tailUuid = (initial.at(-2) as JsonRecord).uuid as string;
+        await session.append(chain([await prompt("added during build"), await reply("live reply", "msg_live")], tailUuid));
+        releasePause?.();
+        const [firstPage, secondPage] = await Promise.all([firstBuild, secondWaiter]);
+        assert.equal(session.diagnostics.filter((line) => line.includes(": indexed ")).length, 1);
+        assert.deepEqual(
+          summary(secondPage.entries.slice(-2).map((entry) => entry.item)),
+          ["you:added during build", "agent:live reply"],
+        );
+        assert.deepEqual(
+          [...firstPage.entries].reverse().map((entry) => entry.item),
+          secondPage.entries.map((entry) => entry.item),
+        );
+        return;
+      }
+      const replacement = `${session.sessionPath}.new`;
+      await writeFile(replacement, `${JSON.stringify(chain([await prompt("replaced session")])[0])}\n`);
+      await rename(replacement, session.sessionPath);
+      releasePause?.();
+      const replaced = await firstBuild;
+      assert.deepEqual(summary(replaced.entries.map((entry) => entry.item)), ["you:replaced session"]);
+    });
+  }
+});
+
+const nextTick = (): Promise<void> => new Promise((resolve) => {
+  setImmediate(resolve);
+});
+
+function enqueueRecord(sessionId: string): JsonRecord {
+  return {
+    type: "queue-operation",
+    operation: "enqueue",
+    timestamp: "2026-12-27T09:55:00.000Z",
+    sessionId,
+    content: `${sentLine(SENT)}\nwait`,
+  };
+}
+
+void test("tail-first reading matches the full index across split tools, orphans, waiting backfill and concurrent polls", async () => {
+  const scenarios = [
+    "parity-and-full-fallback",
+    "split-tool-across-border",
+    "orphan-tool-capped",
+    "waiting-triggers-background-build",
+    "concurrent-poll-mid-build",
+  ] as const;
   for (const scenario of scenarios) {
     let paused = false;
     let releasePause: (() => void) | undefined;
@@ -1107,80 +1224,90 @@ void test("tail-first reading matches the full index across split tools, concurr
     const hitPause = new Promise<void>((resolve) => { pauseHit = resolve; });
     const waitGate = new Promise<void>((resolve) => { releasePause = resolve; });
     const tracked = trackedFs(async (position) => {
-      if ((scenario === "waiting-triggers-background-build" || scenario === "append-and-abort-mid-build" || scenario === "replace-mid-build") && position === 0 && !paused) { paused = true; pauseHit?.(); await waitGate; }
+      if ((scenario === "waiting-triggers-background-build" || scenario === "concurrent-poll-mid-build") && position === 0 && !paused) {
+        paused = true;
+        pauseHit?.();
+        await waitGate;
+      }
     });
     await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 4, tailTargetItems: 4, tailMaxRecords: 16 }, async (session) => {
       const { calls, results } = await toolCallTurn(2);
       const turns = await paddedTurns(14, scenario);
-      const enqueued = { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` };
-      if (scenario === "split-tool-across-border") { turns.splice(22, 0, calls[0] as JsonRecord); turns.splice(27, 0, results[0] as JsonRecord); }
-      else if (scenario === "orphan-tool-capped") turns.push({ ...(results[1] as JsonRecord), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_never_existed", content: "orphan" }] } });
-      else if (scenario === "parity-and-full-fallback") { turns.splice(2, 0, calls[0] as JsonRecord, results[0] as JsonRecord, enqueued); turns.push(calls[1] as JsonRecord, results[1] as JsonRecord); }
+      const enqueued = enqueueRecord(SESSION_ID);
+      if (scenario === "split-tool-across-border") {
+        turns.splice(22, 0, calls[0] as JsonRecord);
+        turns.splice(27, 0, results[0] as JsonRecord);
+      } else if (scenario === "orphan-tool-capped") {
+        turns.push({
+          ...(results[1] as JsonRecord),
+          message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_never_existed", content: "orphan" }] },
+        });
+      } else if (scenario === "parity-and-full-fallback") {
+        turns.splice(2, 0, calls[0] as JsonRecord, results[0] as JsonRecord, enqueued);
+        turns.push(calls[1] as JsonRecord, results[1] as JsonRecord);
+      }
       const initial = chain(turns);
       await session.write(initial);
-      const fullReader = new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: session.claudeHome, inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES, onDiagnostic: () => undefined, processStartedAt: () => Promise.resolve(0) });
+      const fullReader = new ClaudeTranscriptReader({
+        openMask: transcriptMask([]),
+        claudeHome: session.claudeHome,
+        inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES,
+        onDiagnostic: () => undefined,
+        processStartedAt: () => Promise.resolve(0),
+      });
       await fullReader.readQueue(SESSION_ID);
       const newestAfter = await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal });
       const newestBefore = await session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal });
       assert.deepEqual([newestBefore.reachedEnd, newestBefore.waiting, tracked.positions.includes(0)], [false, undefined, false], scenario);
-      if (scenario === "parity-and-full-fallback" || scenario === "split-tool-across-border" || scenario === "orphan-tool-capped") {
-        const [fullAfter, fullBefore] = [await fullReader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal }), await fullReader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal })];
-        assert.deepEqual([newestAfter.entries, newestAfter.cursor, newestBefore.entries, newestBefore.cursor], [fullAfter.entries, fullAfter.cursor, fullBefore.entries, fullBefore.cursor], scenario);
-        if (scenario !== "parity-and-full-fallback") return;
-        const allFull = await readAll(fullReader, 4);
-        assert.equal((await session.reader.readItem({ sessionId: SESSION_ID, itemId: allFull.find((item) => item.kind === "tool")!.itemId, offset: 0, maxBytes: 1024, signal })).bytes.toString("utf8"), "result 0");
-        assert.equal((await session.reader.readQueue(SESSION_ID))?.waiting.length, 1);
-        assert.deepEqual(await readAll(session.reader, 4), allFull);
-        return;
-      }
       if (scenario === "waiting-triggers-background-build") {
         await session.append([enqueued]);
-        assert.equal((await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, cursor: newestAfter.cursor, signal })).waiting, undefined);
-        for (let attempt = 0; attempt < 200 && !paused; attempt += 1) await new Promise<void>((resolve) => { setImmediate(resolve); });
+        const firstPoll = await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, cursor: newestAfter.cursor, signal });
+        assert.equal(firstPoll.waiting, undefined);
+        for (let attempt = 0; attempt < 200 && !paused; attempt += 1) await nextTick();
         assert.equal(paused, true, "waiting message starts background full build");
-        assert.equal((await session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal })).waiting, undefined);
+        const during = await session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal });
+        assert.equal(during.waiting, undefined);
         releasePause?.();
         let ready: readonly (string | undefined)[] | undefined;
         for (let attempt = 0; attempt < 200 && ready === undefined; attempt += 1) {
           ready = (await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, cursor: newestAfter.cursor, signal })).waiting;
-          if (ready === undefined) await new Promise<void>((resolve) => { setImmediate(resolve); });
+          if (ready === undefined) await nextTick();
         }
         assert.deepEqual([ready, tracked.positions.filter((pos) => pos === 0).length], [[SENT], 1]);
         return;
       }
-      if (scenario === "stale-cursor-digest") {
-        const parts = newestAfter.cursor.split(".");
-        parts[6] = "f".repeat(32);
-        const coldReader = new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: session.claudeHome, inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES, onDiagnostic: () => undefined });
-        for (const reader of [session.reader, coldReader]) await assert.rejects(reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, cursor: parts.join("."), signal }), { code: "cursor-stale" });
-        return;
-      }
-      const olderBuild = session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, cursor: newestBefore.cursor, signal });
-      await hitPause;
-      if (scenario === "append-and-abort-mid-build") {
-        const aborting = new AbortController();
-        const abortedWaiter = session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, cursor: newestBefore.cursor, signal: aborting.signal });
-        aborting.abort(new Error("caller gave up"));
-        await assert.rejects(abortedWaiter, /caller gave up/u);
-        await session.append(chain([await prompt("added during build"), await reply("live reply", "msg_live")], (initial.at(-1) as JsonRecord).uuid as string));
-        assert.deepEqual(summary((await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 10, cursor: newestAfter.cursor, signal })).entries.map((entry) => entry.item)), ["you:added during build", "agent:live reply"]);
-        await session.reader.readLive(SESSION_ID);
+      if (scenario === "concurrent-poll-mid-build") {
+        const olderBuild = session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, cursor: newestBefore.cursor, signal });
+        await hitPause;
+        const tailUuid = (initial.at(-1) as JsonRecord).uuid as string;
+        await session.append(chain([await prompt("added during build"), await reply("live reply", "msg_live")], tailUuid));
+        const concurrent = await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 10, cursor: newestAfter.cursor, signal });
+        assert.deepEqual(summary(concurrent.entries.map((entry) => entry.item)), ["you:added during build", "agent:live reply"]);
         releasePause?.();
         assert.equal((await olderBuild).entries.length, 4);
         assert.deepEqual(await readAll(session.reader, 4), await readAll(fullReader, 4));
         return;
       }
-      const replacement = `${session.sessionPath}.new`;
-      await writeFile(replacement, `${JSON.stringify(chain([await prompt("replaced session")])[0])}\n`);
-      await rename(replacement, session.sessionPath);
-      releasePause?.();
-      await assert.rejects(olderBuild, { code: "cursor-stale" });
-      assert.deepEqual(summary(await readAll(session.reader, 4)), ["you:replaced session"]);
+      const fullAfter = await fullReader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal });
+      const fullBefore = await fullReader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal });
+      assert.deepEqual(
+        [newestAfter.entries, newestAfter.cursor, newestBefore.entries, newestBefore.cursor],
+        [fullAfter.entries, fullAfter.cursor, fullBefore.entries, fullBefore.cursor],
+        scenario,
+      );
+      if (scenario === "parity-and-full-fallback") {
+        const allFull = await readAll(fullReader, 4);
+        const olderTool = allFull.find((item) => item.kind === "tool")!;
+        const toolOut = await session.reader.readItem({ sessionId: SESSION_ID, itemId: olderTool.itemId, offset: 0, maxBytes: 1024, signal });
+        assert.equal(toolOut.bytes.toString("utf8"), "result 0");
+        assert.equal((await session.reader.readQueue(SESSION_ID))?.waiting.length, 1);
+        assert.deepEqual(await readAll(session.reader, 4), allFull);
+      }
     });
   }
 });
 
-void test("twenty sessions previewed and nine refreshed past the eight-session limit never trigger a full read", async () => {
+void test("twenty sessions previewed, nine refreshed and a waiting session kept past the eight-session limit", async () => {
   const tracked = trackedFs();
   let clock = 1_000;
   await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 12, tailTargetItems: 20, now: () => clock }, async (session) => {
@@ -1189,11 +1316,17 @@ void test("twenty sessions previewed and nine refreshed past the eight-session l
     const baseRecords = chain(await paddedTurns(25, "twenty"));
     const baseText = baseRecords.map((record) => `${JSON.stringify(record)}\n`).join("");
     for (const sessionId of sessionIds) await writeFile(join(projectDir, `${sessionId}.jsonl`), baseText);
-    for (const sessionId of sessionIds) { const preview = await session.reader.read({ sessionId, direction: "before", limit: 20, signal }); assert.deepEqual([preview.entries.length, preview.reachedEnd], [20, false]); }
+    for (const sessionId of sessionIds) {
+      const preview = await session.reader.read({ sessionId, direction: "before", limit: 20, signal });
+      assert.deepEqual([preview.entries.length, preview.reachedEnd], [20, false]);
+    }
     assert.equal(tracked.positions.includes(0), false, "previewing 20 sessions never reads byte 0");
     const orchestrators = sessionIds.slice(0, 9);
     const cursors = new Map<string, string>();
-    for (const sessionId of orchestrators) cursors.set(sessionId, (await session.reader.read({ sessionId, direction: "after", limit: 20, signal })).cursor);
+    for (const sessionId of orchestrators) {
+      const initial = await session.reader.read({ sessionId, direction: "after", limit: 20, signal });
+      cursors.set(sessionId, initial.cursor);
+    }
     tracked.reset();
     clock += 30_000;
     for (const sessionId of orchestrators) {
@@ -1206,9 +1339,22 @@ void test("twenty sessions previewed and nine refreshed past the eight-session l
     clock += 30_000;
     const tailUuid = (baseRecords.at(-1) as JsonRecord).uuid as string;
     for (const sessionId of orchestrators) {
-      await appendFile(join(projectDir, `${sessionId}.jsonl`), `${JSON.stringify(chain([await prompt(`follow ${sessionId.slice(-2)}`)], tailUuid)[0])}\n`);
-      assert.deepEqual(summary((await session.reader.read({ sessionId, direction: "after", limit: 20, cursor: cursors.get(sessionId)!, signal })).entries.map((entry) => entry.item)), [`you:follow ${sessionId.slice(-2)}`]);
+      const added = chain([await prompt(`follow ${sessionId.slice(-2)}`)], tailUuid)[0];
+      await appendFile(join(projectDir, `${sessionId}.jsonl`), `${JSON.stringify(added)}\n`);
+      const poll = await session.reader.read({ sessionId, direction: "after", limit: 20, cursor: cursors.get(sessionId)!, signal });
+      assert.deepEqual(summary(poll.entries.map((entry) => entry.item)), [`you:follow ${sessionId.slice(-2)}`]);
+      cursors.set(sessionId, poll.cursor);
     }
     assert.equal(tracked.positions.includes(0), false, "active refreshing 9 orchestrators after 30s never reads byte 0");
+    const waitingId = sessionIds[0]!;
+    await appendFile(join(projectDir, `${waitingId}.jsonl`), `${JSON.stringify(enqueueRecord(waitingId))}\n`);
+    await session.reader.readQueue(waitingId);
+    const beforeEviction = await session.reader.read({ sessionId: waitingId, direction: "after", limit: 20, cursor: cursors.get(waitingId)!, signal });
+    assert.deepEqual(beforeEviction.waiting, [SENT]);
+    for (const otherId of sessionIds.slice(1, 11)) {
+      await session.reader.read({ sessionId: otherId, direction: "before", limit: 20, signal });
+    }
+    const afterOthers = await session.reader.read({ sessionId: waitingId, direction: "after", limit: 20, cursor: beforeEviction.cursor, signal });
+    assert.deepEqual(afterOthers.waiting, [SENT], "waiting session survives LRU eviction past eight other sessions");
   });
 });

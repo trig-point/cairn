@@ -74,7 +74,13 @@ export type ReadJsonlAfterResult = Readonly<{
   heldBytes: number;
 }>;
 
-export type ReadJsonlForwardResult = Readonly<{ device: string; inode: string; followCursor: JsonlFollowCursor; snapshotEndOffset: number; heldBytes: number }>;
+export type ReadJsonlForwardResult = Readonly<{
+  device: string;
+  inode: string;
+  followCursor: JsonlFollowCursor;
+  snapshotEndOffset: number;
+  heldBytes: number;
+}>;
 
 export type OpenedJsonlSessionFile = Readonly<{
   filePath: string;
@@ -114,7 +120,10 @@ type ReadJsonlAfterOptions = Readonly<{
   makeError: JsonlErrorFactory;
 }>;
 
-type ReadJsonlForwardOptions = Omit<ReadJsonlBackwardsOptions, "cursor" | "limit"> & Readonly<{ stepRecords?: number; onRecord: (record: JsonlRawRecord, nextOffset: number) => void }>;
+type ReadJsonlForwardOptions = Omit<ReadJsonlBackwardsOptions, "cursor" | "limit"> & Readonly<{
+  stepRecords?: number;
+  onRecord: (record: JsonlRawRecord, nextOffset: number) => void;
+}>;
 
 const DEFAULT_FILE_SYSTEM: JsonlFileSystem = { readdir, open: openFile, lstat };
 
@@ -223,11 +232,18 @@ export async function readJsonlAfter(
 
 /** Streams complete lines from byte 0 in chunks, yielding between steps so other work runs meanwhile. */
 export async function readJsonlForward(options: ReadJsonlForwardOptions): Promise<ReadJsonlForwardResult> {
-  const { label, makeError, fileSystem = DEFAULT_FILE_SYSTEM, blockSize = DEFAULT_FORWARD_BLOCK_SIZE, stepRecords = DEFAULT_FORWARD_STEP_RECORDS } = options;
+  const {
+    label,
+    makeError,
+    fileSystem = DEFAULT_FILE_SYSTEM,
+    blockSize = DEFAULT_FORWARD_BLOCK_SIZE,
+    stepRecords = DEFAULT_FORWARD_STEP_RECORDS,
+  } = options;
   validateSessionId(options.sessionId, label, makeError);
   validateHomePath(options.homePath, label, makeError);
   validatePositiveInteger(blockSize, "block size", label, makeError);
   validatePositiveInteger(stepRecords, "step records", label, makeError);
+
   const opened = await options.openSessionFile(fileSystem, "not-found");
   try {
     const lines = forwardRecords(opened.fileHandle, 0, opened.size, blockSize, label, makeError);
@@ -235,15 +251,30 @@ export async function readJsonlForward(options: ReadJsonlForwardOptions): Promis
     let next = await lines.next();
     for (; next.done !== true; next = await lines.next()) {
       options.onRecord(next.value, next.value.endOffset + 1);
-      if (++processed % stepRecords === 0) await new Promise<void>((resolve) => { setImmediate(resolve); });
+      processed += 1;
+      if (processed % stepRecords === 0) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
     }
     const lineStart = next.value;
     await verifyPathIdentity(fileSystem, opened.filePath, opened.device, opened.inode, label, makeError);
-    return { device: opened.device, inode: opened.inode, snapshotEndOffset: opened.size, heldBytes: opened.size - lineStart, followCursor: await makeFollowCursor(options.sessionId, opened, lineStart, label, makeError) };
+    return {
+      device: opened.device,
+      inode: opened.inode,
+      snapshotEndOffset: opened.size,
+      heldBytes: opened.size - lineStart,
+      followCursor: await makeFollowCursor(options.sessionId, opened, lineStart, label, makeError),
+    };
   } catch (error: unknown) {
-    if (error instanceof JsonlFileReaderError) throw error;
+    if (error instanceof JsonlFileReaderError) {
+      throw error;
+    }
     throw makeError("reader-unavailable", `${label} session file could not be read`);
-  } finally { await opened.fileHandle.close(); }
+  } finally {
+    await opened.fileHandle.close();
+  }
 }
 
 /** Opens a regular file, refusing symlinks and verifying handle-vs-path identity. */
