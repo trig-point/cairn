@@ -109,16 +109,16 @@ void test("buildAgentTestEnvironment isolates every home and temp variable insid
   assert.deepEqual(mcpEnv, expectedMcp);
   assert.deepEqual(buildAgentTestEnvironment({ runDir: posixRunDir, realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", ...POSIX_TOOLS }).mcpEnv, expectedMcp);
 
-  const hostBuilt = buildAgentTestEnvironment({
+  const localBuilt = buildAgentTestEnvironment({
     runDir: join(scratch, "run-1"),
     realEnv: { HOME: process.platform === "win32" ? WIN_FIXTURE_HOME : FIXTURE_HOME },
     platform: process.platform,
     ...(process.platform === "win32" ? WIN_TOOLS : POSIX_TOOLS),
   });
-  await prepareAgentTestDirs(hostBuilt.dirs, process.platform);
-  assert.ok((await stat(join(hostBuilt.dirs.work, ".git"))).isDirectory());
-  assert.ok((await stat(hostBuilt.dirs.codexHome)).isDirectory());
-  const shimPath = join(hostBuilt.dirs.bin, process.platform === "win32" ? "node.cmd" : "node");
+  await prepareAgentTestDirs(localBuilt.dirs, process.platform);
+  assert.ok((await stat(join(localBuilt.dirs.work, ".git"))).isDirectory());
+  assert.ok((await stat(localBuilt.dirs.codexHome)).isDirectory());
+  const shimPath = join(localBuilt.dirs.bin, process.platform === "win32" ? "node.cmd" : "node");
   assert.ok((await readFile(shimPath, "utf8")).includes((process.platform === "win32" ? WIN_TOOLS : POSIX_TOOLS).nodeExecutable));
 
   const win = buildAgentTestEnvironment({
