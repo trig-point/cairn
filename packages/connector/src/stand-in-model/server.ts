@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { buffer } from "node:stream/consumers";
 import { LLMock } from "@copilotkit/aimock";
-import { fakeModelTestAnswer, type AgentTestAnswer, type AgentTestMessage } from "@cairn/contract";
+import { fakeModelTestAnswer, type AgentTestAnswer } from "@cairn/contract";
 
 export type FakeModelKind = "claude" | "codex" | "gemini" | "muse";
 export type FakeModelOptions = { port?: number; host?: string; token: string; passWord: string; server?: string; tool?: string; kind: FakeModelKind };
@@ -66,7 +67,7 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
   mock.on({}, request => {
     requestCount += 1;
     const answer: AgentTestAnswer = fakeModelTestAnswer(
-      request.messages as AgentTestMessage[], request.tools ?? [], serverName, toolName, options.passWord, kind,
+      request.messages, request.tools ?? [], serverName, toolName, options.passWord, kind,
     );
     if ("toolCalls" in answer && answer.toolCalls.some(call => call.name !== "ToolSearch")) sawToolCall = true;
     if ("content" in answer && answer.content === options.passWord && request.messages.some(msg => msg.role === "tool")) passedTool = true;
@@ -74,7 +75,7 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
   });
   await mock.start();
 
-  const proxy = createServer(async (req, res) => {
+  const handleProxy = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const targetPath = req.url ?? "/";
     const pathname = URL.parse(targetPath, "http://127.0.0.1")?.pathname ?? "/";
     if (req.method === "GET" && pathname === "/health") {
@@ -88,10 +89,8 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
       writeJson(res, 200, { data: [{ id: "muse-spark-1.1" }] });
       return;
     }
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     const isGemini = pathname.includes(":generateContent") || pathname.includes(":streamGenerateContent");
-    const rawBody = req.method === "GET" || req.method === "HEAD" ? undefined : Buffer.concat(chunks);
+    const rawBody = req.method === "GET" || req.method === "HEAD" ? undefined : await buffer(req);
     const body = rawBody !== undefined && isGemini ? fixGeminiRequest(rawBody) : rawBody;
     const upstream = await fetch(`${mock.url}${targetPath}`, {
       ...(req.method === undefined ? {} : { method: req.method }),
@@ -105,6 +104,13 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
       : isGemini ? text.replaceAll('"finishReason":"FUNCTION_CALL"', '"finishReason":"STOP"') : text;
     res.writeHead(upstream.status, { "content-type": contentType, "content-length": Buffer.byteLength(out) });
     res.end(out);
+  };
+  const proxy = createServer((req, res) => {
+    void handleProxy(req, res).catch((error: unknown) => {
+      console.error(`stand-in-model proxy error: ${error instanceof Error ? error.message : String(error)}`);
+      if (!res.headersSent) writeJson(res, 502, { error: { message: "Proxy error" } });
+      else res.end();
+    });
   });
 
   await new Promise<void>((resolve, reject) => {

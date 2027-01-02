@@ -19,8 +19,8 @@ after(async () => {
 
 const CONNECTOR_LEVEL = "/architecture?level=connector";
 
-const PROGRAMS_SECTION_BOXES = [12, 4, 12, 6, 12, 12, 12];
-const PROGRAMS_BOXES = 70;
+const PROGRAMS_SECTION_BOXES = [12, 4, 12, 6, 12, 12, 2, 12];
+const PROGRAMS_BOXES = 72;
 
 async function groupsOf(levelId: string): Promise<{ readonly name: string; readonly boxes: readonly string[] }[]> {
   const model = JSON.parse(await readFile(new URL("../src/features/architecture/cairn-architecture.json", import.meta.url), "utf8")) as { levels: { level: string | null; groups: { name: string; boxes: string[] }[] }[] };
@@ -166,7 +166,7 @@ void test("an outside box stands in in each section that connects to it and in n
     // The operator reaches the browser, session moves and commands.
     const operatorIn = await sections.evaluateAll((all) => all.map((section) => section.querySelectorAll('.react-flow__node[data-id="operator"]').length));
     assert.deepEqual(Object.fromEntries(groups.map((group, position) => [group.name, operatorIn[position]])), {
-      "Fleet control": 0, Browser: 1, "Agent sessions": 0, "Stored state": 0, "Corpus and session moves": 1, Commands: 1, "Optional services": 0,
+      "Fleet control": 0, Browser: 1, "Agent sessions": 0, "Stored state": 0, "Corpus and session moves": 1, Commands: 1, "Agent testing": 0, "Optional services": 0,
     });
     const dimmedLine = page.getByText("Dimmed boxes belong to other groups.", { exact: true });
     assert.equal(await dimmedLine.count(), 1);

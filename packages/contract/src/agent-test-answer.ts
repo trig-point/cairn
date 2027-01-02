@@ -68,7 +68,8 @@ export function readToolContent(content: unknown): string {
     const output = (content as { output?: unknown }).output;
     return typeof output === "string" ? output : JSON.stringify(content);
   }
-  return String(content ?? "");
+  if (typeof content === "number" || typeof content === "boolean") return String(content);
+  return "";
 }
 
 /** Picks the next reply for a tool check; emits `marker` only after status lines come back. */
