@@ -162,6 +162,49 @@ void test("the agent page keeps its look through a drop and refuses presses", ce
       assert.equal((await lookOf(kill)).visibility, "hidden");
       await closeDashboardPage(page);
     }
+    // An idle agent's Model and New conversation start enabled, so the drop can be seen to leave them alone.
+    const idleSnapshot = {
+      ...snapshot,
+      agents: agents.map((agent) => agent.name === "claude-cairn-orch" ? { ...agent, assignment: "waiting" as const, liveness: "idle" as const } : agent),
+    };
+    const idlePage = await openDashboardPage(browser, { width: 1280, height: 900 }, {
+      route: "/agents/session-claude-cairn-orch", snapshot: idleSnapshot, wire: "fleet", transcript, sessionCommands: true,
+      heldLeases: [{ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "story-operator" }],
+    });
+    await idlePage.clock.runFor(50);
+    await idlePage.clock.resume();
+    const stateOfIdle = async (locator: Locator): Promise<{ box: number[] | null; disabled: boolean; opacity: string; visibility: string }> => locator.first().evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return { box: rect.width > 0 ? [rect.x, rect.y, rect.width, rect.height] : null, disabled: (element as HTMLButtonElement).disabled, opacity: style.opacity, visibility: style.visibility };
+    });
+    const idleModel = idlePage.locator('select[aria-label="Model"]');
+    const idleNewConversation = idlePage.locator("button", { hasText: "New conversation" });
+    const idleCompact = idlePage.locator("button", { hasText: "Compact" });
+    await idlePage.locator("[data-composer-slot] textarea").first().waitFor();
+    await idlePage.waitForFunction(() => document.querySelector<HTMLSelectElement>('select[aria-label="Model"]')?.disabled === false);
+    const idleModelBefore = await stateOfIdle(idleModel);
+    const idleNewConversationBefore = await stateOfIdle(idleNewConversation);
+    const idleCompactBefore = await stateOfIdle(idleCompact);
+    assert.deepEqual([idleModelBefore.disabled, idleNewConversationBefore.disabled], [false, false]);
+    assert.equal(idleCompactBefore.disabled, true);
+    await idlePage.evaluate(async () => window.storyFleet?.disconnect());
+    assert.deepEqual(await stateOfIdle(idleModel), idleModelBefore);
+    assert.deepEqual(await stateOfIdle(idleNewConversation), idleNewConversationBefore);
+    assert.deepEqual(await stateOfIdle(idleCompact), idleCompactBefore);
+    await idleNewConversation.click();
+    await idlePage.getByRole("button", { name: "Start" }).click();
+    await idlePage.getByText(/New conversation refused/).waitFor();
+    await idleModel.selectOption({ index: 1 });
+    await idlePage.getByText("Keyboard disconnected").first().waitFor();
+    assert.deepEqual(await stateOfIdle(idleModel), idleModelBefore);
+    await idlePage.clock.runFor(5_000);
+    assert.deepEqual((await stateOfIdle(idleModel)).disabled, true);
+    assert.deepEqual((await stateOfIdle(idleNewConversation)).disabled, true);
+    assert.deepEqual((await stateOfIdle(idleCompact)).disabled, true);
+    assert.deepEqual((await stateOfIdle(idleModel)).box, idleModelBefore.box);
+    assert.deepEqual((await stateOfIdle(idleNewConversation)).box, idleNewConversationBefore.box);
+    await closeDashboardPage(idlePage);
   });
 });
 

@@ -310,9 +310,9 @@ function compactFor(agent: SessionAgentRow, machineFeed: MachineFeed, sendTransp
     return { kind: "unavailable", reason: machineFeed.reason };
   }
   if (phase !== "live") {
-    return machineFeed.feed === "live"
+    return machineFeed.feed === "live" && machineFeed.actionCapabilities?.includes("agent.compact.proof") === true
       ? { kind: "available", request: () => Promise.resolve({ outcome: "refused", reason: NOT_CONNECTED_NOTICE }) }
-      : undefined;
+      : compactControl(agent, machineFeed, undefined);
   }
   return compactControl(agent, machineFeed, sendTransport.compact);
 }

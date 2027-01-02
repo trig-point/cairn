@@ -374,7 +374,7 @@ export async function openDashboardPage(
     }
     const liveFleet = liveFleetFixture();
     const fleetSource = liveFleet?.source ?? fixtureSource;
-    const sessionCommandTransport = !sessionCommands ? undefined : { ...storySendTransport(), sessionCommandsAvailable: () => true, sendSessionCommand: () => Promise.resolve({ outcome: "refused" as const, reason: "story" }) };
+    const sessionCommandTransport = !sessionCommands ? undefined : { ...storySendTransport(), sessionCommandsAvailable: () => true, sendSessionCommand: () => Promise.resolve({ outcome: "refused" as const, reason: "story" }), compact: { available: () => true, request: () => Promise.resolve({ outcome: "refused" as const, reason: "story" }) } };
     const clearing = clearLineFinds === null ? undefined : { ...storySendTransport(), clearInputLine: (_key: unknown, _epoch: number, rows: readonly string[]) => {
       document.body.dataset["cleared"] = rows.join("/");
       return Promise.resolve({ rows: clearLineFinds });
