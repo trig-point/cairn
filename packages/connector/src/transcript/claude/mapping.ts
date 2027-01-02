@@ -754,18 +754,13 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     if (page === undefined) throw new TranscriptReadRefusal("cursor-stale", "the Claude session file is gone");
     assertCursorWithin(cursor, page.followCursor.device, page.followCursor.inode, page.followCursor.offset);
     if (page.followCursor.offset > cursor.from.offset) return undefined;
-    const check = page.records[0] === undefined ? EMPTY_CHECK : createHash("sha256").update(page.records[0].raw).digest("hex").slice(0, CHECK_HEX_CHARACTERS);
-    if (check !== cursor.check) throw staleCursorError();
+    if ((page.records[0] === undefined ? EMPTY_CHECK : createHash("sha256").update(page.records[0].raw).digest("hex").slice(0, CHECK_HEX_CHARACTERS)) !== cursor.check) throw staleCursorError();
     return { entries: [], cursor: request.cursor as string, reachedEnd: true };
   }
 
   private async readBackwardsPage(sessionId: string, limit: number, cursor?: Awaited<ReturnType<typeof readClaudeSessionBackwards>>["beforeCursor"]) {
-    try {
-      return await readClaudeSessionBackwards({ claudeHome: this.options.claudeHome, sessionId, limit, ...(cursor === undefined ? {} : { cursor }), ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }) });
-    } catch (error: unknown) {
-      if (cursor === undefined && error instanceof ClaudeFileReaderError && error.code === "not-found") return undefined;
-      throw error;
-    }
+    try { return await readClaudeSessionBackwards({ claudeHome: this.options.claudeHome, sessionId, limit, ...(cursor === undefined ? {} : { cursor }), ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }) }); }
+    catch (error: unknown) { if (cursor === undefined && error instanceof ClaudeFileReaderError && error.code === "not-found") return undefined; throw error; }
   }
 
   private async refreshForRead(request: TranscriptReadRequest, cursor: DecodedCursor | undefined, mask: TextMask, since: number | undefined): Promise<SessionState | "need-full" | undefined> {
@@ -778,7 +773,11 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       const needed = cursorMinOffset(cursor);
       if (needed < state.safeFromOffset && state.index.endOffset - needed <= (this.options.tailMaxBytes ?? DEFAULT_TAIL_MAX_BYTES)) state = await this.build(request.sessionId, mask, since, request, cursor);
     }
-    if (state !== "need-full") this.rememberState(request.sessionId, state, since);
+    if (state !== "need-full") {
+      this.rememberState(request.sessionId, state, since);
+      // Unsettled queue entries in a tail index trigger a background full build so waiting lists appear without blocking reads.
+      if (state !== undefined && !state.complete && since !== undefined && state.index.queue.snapshot().waiting.length > 0 && !this.fullBuilds.has(request.sessionId)) this.startFullIndex(request.sessionId, since);
+    }
     return state;
   }
 
@@ -796,38 +795,47 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     if (state !== undefined && state.complete && this.permissionSessions.has(sessionId)) this.permissionSessions.set(sessionId, permissionState(state));
   }
 
+  private startFullIndex(sessionId: string, since: number | undefined): FullBuildEntry {
+    const existing = this.fullBuilds.get(sessionId);
+    if (existing !== undefined && (since === undefined || existing.since === since)) return existing;
+    const buildToken = Symbol("full-build");
+    const promise = (async (): Promise<FullBuildOutcome> => {
+      try {
+        let fresh = await this.buildFull(sessionId, this.options.openMask(), since);
+        await this.withSessionLock(sessionId, async () => {
+          const current = this.sessions.get(sessionId);
+          // Catch up before replacing so a concurrent follow or file replacement is never regressed.
+          if (fresh !== undefined && current !== undefined && (current.device !== fresh.device || current.inode !== fresh.inode || current.index.endOffset > fresh.index.endOffset)) {
+            fresh = await this.follow(sessionId, fresh, this.options.openMask(), () => this.buildFull(sessionId, this.options.openMask(), since));
+          }
+          this.rememberState(sessionId, fresh, since);
+        });
+        return { ok: true, state: fresh };
+      } catch (error: unknown) { return { ok: false, error }; }
+      finally { if (this.fullBuilds.get(sessionId)?.token === buildToken) this.fullBuilds.delete(sessionId); }
+    })();
+    const entry = { token: buildToken, since, promise };
+    this.fullBuilds.set(sessionId, entry);
+    return entry;
+  }
+
   private async ensureFullIndex(sessionId: string, signal: AbortSignal | undefined, since: number | undefined): Promise<SessionState | undefined> {
-    let entry = this.fullBuilds.get(sessionId);
-    if (entry !== undefined && since !== undefined && entry.since !== since) { await awaitWithAbort(entry.promise, signal); entry = this.fullBuilds.get(sessionId); }
-    if (entry === undefined || (since !== undefined && entry.since !== since)) {
-      const buildToken = Symbol("full-build");
-      const promise = (async (): Promise<FullBuildOutcome> => {
-        try {
-          const state = await this.buildFull(sessionId, this.options.openMask(), since);
-          await this.withSessionLock(sessionId, () => { this.rememberState(sessionId, state, since); return Promise.resolve(); });
-          return { ok: true, state };
-        } catch (error: unknown) { return { ok: false, error }; }
-        finally { if (this.fullBuilds.get(sessionId)?.token === buildToken) this.fullBuilds.delete(sessionId); }
-      })();
-      entry = { token: buildToken, since, promise };
-      this.fullBuilds.set(sessionId, entry);
-    }
-    const outcome = await awaitWithAbort(entry.promise, signal);
+    const existing = this.fullBuilds.get(sessionId);
+    if (existing !== undefined && since !== undefined && existing.since !== since) await awaitWithAbort(existing.promise, signal);
+    const outcome = await awaitWithAbort(this.startFullIndex(sessionId, since).promise, signal);
     if (!outcome.ok) throw outcome.error;
     return outcome.state;
   }
 
   private async retryOnStale<Result>(run: () => Promise<Result>): Promise<Result> {
     for (let attempt = 1; ; attempt += 1) {
-      try { return await run(); } catch (error: unknown) {
-        if (error instanceof ClaudeFileReaderError && error.code === "cursor-stale" && attempt < BUILD_ATTEMPTS) continue;
-        throw refusalFor(error);
-      }
+      try { return await run(); }
+      catch (error: unknown) { if (error instanceof ClaudeFileReaderError && error.code === "cursor-stale" && attempt < BUILD_ATTEMPTS) continue; throw refusalFor(error); }
     }
   }
 
-  private async build(sessionId: string, mask: TextMask | undefined, since?: number, request?: TranscriptReadRequest, cursor?: DecodedCursor): Promise<SessionState | "need-full" | undefined> {
-    return await this.retryOnStale(() => this.buildOnce(sessionId, mask, since, request, cursor));
+  private build(sessionId: string, mask: TextMask | undefined, since?: number, request?: TranscriptReadRequest, cursor?: DecodedCursor): Promise<SessionState | "need-full" | undefined> {
+    return this.retryOnStale(() => this.buildOnce(sessionId, mask, since, request, cursor));
   }
 
   private async buildOnce(sessionId: string, mask: TextMask | undefined, since: number | undefined, request?: TranscriptReadRequest, cursor?: DecodedCursor): Promise<SessionState | "need-full" | undefined> {
@@ -843,15 +851,11 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     for (;;) {
       const page = await this.readBackwardsPage(sessionId, stepLimit, beforeCursor);
       if (page === undefined) return undefined;
-      if (followCursor === undefined) {
-        heldBytes = page.heldBytes;
-        followCursor = page.followCursor;
-        assertInitialTailCursor(permissionOnly, request, cursor, followCursor, minOffset, this.options.tailMaxBytes ?? DEFAULT_TAIL_MAX_BYTES);
-      }
+      if (followCursor === undefined) { heldBytes = page.heldBytes; followCursor = page.followCursor; assertInitialTailCursor(permissionOnly, request, cursor, followCursor, minOffset, this.options.tailMaxBytes ?? DEFAULT_TAIL_MAX_BYTES); }
       parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, mask));
       reachedStart = page.reachedStart;
       if (reachedStart || (permissionOnly && parsed.some((record) => record.permissionMode !== undefined))) break;
-      const step = this.evaluateTailStep(permissionOnly, parsed, followCursor.offset, page.beforeCursor.offset, minOffset, request?.limit ?? 1);
+      const step = this.evaluateTailStep(permissionOnly, parsed, followCursor.offset, page.beforeCursor.offset, minOffset, request?.limit ?? 1, since);
       evaluated = step.evaluated;
       if (step.decision === "ready") break;
       if (step.decision === "need-full") return needFullOrStale(request, cursor);
@@ -876,10 +880,10 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     return state;
   }
 
-  private evaluateTailStep(permissionOnly: boolean, parsed: readonly ParsedRecord[], endOffset: number, beforeOffset: number, minOffset: number, limit: number): Readonly<{ evaluated: TailEvaluation | undefined; decision: "ready" | "more" | "need-full" }> {
+  private evaluateTailStep(permissionOnly: boolean, parsed: readonly ParsedRecord[], endOffset: number, beforeOffset: number, minOffset: number, limit: number, since: number | undefined): Readonly<{ evaluated: TailEvaluation | undefined; decision: "ready" | "more" | "need-full" }> {
     if (permissionOnly) return { evaluated: undefined, decision: "more" };
     const atCap = parsed.length >= (this.options.tailMaxRecords ?? DEFAULT_TAIL_MAX_RECORDS) || endOffset - beforeOffset >= (this.options.tailMaxBytes ?? DEFAULT_TAIL_MAX_BYTES);
-    const evaluated = parsed.length >= 2 ? buildTailIndex(parsed, endOffset, this.options.inlineClipBytes) : undefined;
+    const evaluated = parsed.length >= 2 ? buildTailIndex(parsed, endOffset, this.options.inlineClipBytes, since) : undefined;
     return { evaluated, decision: tailStepDecision(evaluated, minOffset, Math.max(limit, this.options.tailTargetItems ?? DEFAULT_TAIL_TARGET_ITEMS), limit, atCap) };
   }
 
@@ -888,12 +892,8 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       const index = new ClaudeSessionIndex(this.options.inlineClipBytes, false);
       index.queue = new ClaudeQueueTracker(since);
       let result;
-      try {
-        result = await readClaudeSessionForward({ claudeHome: this.options.claudeHome, sessionId, stepRecords: this.options.recordPageLimit ?? FORWARD_STEP_RECORDS, ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }), onRecord: (rawRecord, nextOffset) => { index.apply(parseClaudeRecord(rawRecord, this.options.inlineClipBytes, mask), nextOffset); } });
-      } catch (error: unknown) {
-        if (error instanceof ClaudeFileReaderError && error.code === "not-found") return undefined;
-        throw error;
-      }
+      try { result = await readClaudeSessionForward({ claudeHome: this.options.claudeHome, sessionId, stepRecords: this.options.recordPageLimit ?? FORWARD_STEP_RECORDS, ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }), onRecord: (rawRecord, nextOffset) => { index.apply(parseClaudeRecord(rawRecord, this.options.inlineClipBytes, mask), nextOffset); } }); }
+      catch (error: unknown) { if (error instanceof ClaudeFileReaderError && error.code === "not-found") return undefined; throw error; }
       const state = this.makeState(sessionId, index, result.followCursor, result.heldBytes, since, false, true, 0);
       await this.resolveStoredOutputs(sessionId, state, mask);
       this.reportIndexed(sessionId, index);
@@ -901,16 +901,10 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     });
   }
 
-  private reportIndexed(sessionId: string, index: ClaudeSessionIndex): void {
-    this.options.onDiagnostic(`claude transcript ${sessionId}: indexed ${index.items.length} items; ${describeDrops(index.drops)}`);
-    index.sentIdCounts.report(this.options.onDiagnostic, `claude transcript ${sessionId}`);
-  }
+  private reportIndexed(sessionId: string, index: ClaudeSessionIndex): void { this.options.onDiagnostic(`claude transcript ${sessionId}: indexed ${index.items.length} items; ${describeDrops(index.drops)}`); index.sentIdCounts.report(this.options.onDiagnostic, `claude transcript ${sessionId}`); }
 
   private makeState(sessionId: string, index: ClaudeSessionIndex, followCursor: FollowCursor, heldBytes: number, since: number | undefined, permissionOnly: boolean, complete: boolean, safeFromOffset: number): SessionState {
-    return {
-      queueSince: since, permissionOnly, complete, safeFromOffset, index, device: followCursor.device, inode: followCursor.inode, followCursor, heldBytes, lastReadAt: this.now(),
-      toolResults: new ClaudeToolResults({ claudeHome: this.options.claudeHome, sessionId, ...(this.options.toolResultsFileSystem === undefined ? {} : { fileSystem: this.options.toolResultsFileSystem }) }),
-    };
+    return { queueSince: since, permissionOnly, complete, safeFromOffset, index, device: followCursor.device, inode: followCursor.inode, followCursor, heldBytes, lastReadAt: this.now(), toolResults: new ClaudeToolResults({ claudeHome: this.options.claudeHome, sessionId, ...(this.options.toolResultsFileSystem === undefined ? {} : { fileSystem: this.options.toolResultsFileSystem }) }) };
   }
 
   private async follow<Fallback>(sessionId: string, state: SessionState, mask: TextMask | undefined, onStale: () => Promise<Fallback>): Promise<SessionState | Fallback> {
@@ -962,11 +956,11 @@ export class ClaudeTranscriptReader implements TranscriptReader {
 }
 
 const staleCursorError = (): TranscriptReadRefusal => new TranscriptReadRefusal("cursor-stale", "the Claude session file changed under the cursor");
-const needFullOrStale = (request: TranscriptReadRequest | undefined, cursor: DecodedCursor | undefined): "need-full" => {
-  if (request?.direction === "after" && cursor?.kind === "position") throw staleCursorError();
-  return "need-full";
-};
+const needFullOrStale = (request: TranscriptReadRequest | undefined, cursor: DecodedCursor | undefined): "need-full" => { if (request?.direction === "after" && cursor?.kind === "position") throw staleCursorError(); return "need-full"; };
 const cursorMinOffset = (cursor: PositionCursor): number => Math.min(cursor.from.offset, cursor.watermark, cursor.pass?.next.offset ?? Number.POSITIVE_INFINITY, cursor.pass?.watermark ?? Number.POSITIVE_INFINITY);
+const assertCursorWithin = (cursor: PositionCursor, device: string, inode: string, endOffset: number): void => {
+  if (cursor.device !== device || cursor.inode !== inode || cursor.from.offset > endOffset || cursor.watermark > endOffset || (cursor.pass !== undefined && (cursor.pass.next.offset > endOffset || cursor.pass.watermark > endOffset))) throw staleCursorError();
+};
 
 function assertInitialTailCursor(permissionOnly: boolean, request: TranscriptReadRequest | undefined, cursor: DecodedCursor | undefined, followCursor: FollowCursor, minOffset: number, maxBytes: number): void {
   if (permissionOnly || request === undefined || cursor?.kind !== "position") return;
@@ -984,10 +978,6 @@ function canAnswerFromTail(state: SessionState, request: TranscriptReadRequest, 
   return state.index.unresolvedFollowAt < CURSOR_CODEC.startOf(state, cursor).watermark;
 }
 
-function assertCursorWithin(cursor: PositionCursor, device: string, inode: string, endOffset: number): void {
-  if (cursor.device !== device || cursor.inode !== inode || cursor.from.offset > endOffset || cursor.watermark > endOffset || (cursor.pass !== undefined && (cursor.pass.next.offset > endOffset || cursor.pass.watermark > endOffset))) throw staleCursorError();
-}
-
 // At the cap, unresolved tool results whose call never existed do not force a full-file read.
 function tailStepDecision(evaluated: TailEvaluation | undefined, minOffset: number, targetItems: number, limit: number, atCap: boolean): "ready" | "more" | "need-full" {
   const usable = evaluated !== undefined && evaluated.index.danglingForkOffset === -1 && evaluated.index.unresolvedReconnectParents.size === 0 && evaluated.safeFromOffset <= minOffset;
@@ -996,10 +986,10 @@ function tailStepDecision(evaluated: TailEvaluation | undefined, minOffset: numb
 }
 
 // Keeps the oldest read record as the check and parent anchor so tail cursors match a full index.
-function buildTailIndex(newestFirst: readonly ParsedRecord[], endOffset: number, clipBytes: number): TailEvaluation | undefined {
-  const chronological = [...newestFirst].reverse();
-  const [anchor, ...applied] = chronological;
+function buildTailIndex(newestFirst: readonly ParsedRecord[], endOffset: number, clipBytes: number, since: number | undefined): TailEvaluation | undefined {
+  const [anchor, ...applied] = [...newestFirst].reverse();
   const index = new ClaudeSessionIndex(clipBytes, false, applied[0]!.startOffset, anchor!.digest.slice(0, CHECK_HEX_CHARACTERS));
+  index.queue = new ClaudeQueueTracker(since);
   if (anchor!.uuid !== undefined) index.seenUuids.add(anchor!.uuid);
   applyAll(index, applied, endOffset);
   return index.firstCleanOffset === undefined ? undefined : { index, safeFromOffset: index.firstCleanOffset, safeCount: index.items.length - index.firstIndexAtOrAfter({ offset: index.firstCleanOffset, sub: 0 }) };
@@ -1009,10 +999,7 @@ function awaitWithAbort<Result>(promise: Promise<Result>, signal: AbortSignal | 
   if (signal === undefined) return promise;
   signal.throwIfAborted();
   let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => { reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason))); };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
+  const aborted = new Promise<never>((_resolve, reject) => { onAbort = () => { reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason))); }; signal.addEventListener("abort", onAbort, { once: true }); });
   return Promise.race([promise, aborted]).finally(() => { if (onAbort !== undefined) signal.removeEventListener("abort", onAbort); });
 }
 

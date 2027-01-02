@@ -1085,10 +1085,7 @@ function trackedFs(onRead?: (position: number | null) => Promise<void> | void): 
     readdir, lstat,
     open: async (filePath: string) => {
       const handle = await open(filePath, "r");
-      return {
-        stat: () => handle.stat({ bigint: true }), close: () => handle.close(),
-        read: async (buffer: Buffer, offset: number, length: number, position: number | null) => { if (position !== null) positions.push(position); await onRead?.(position); return await handle.read(buffer, offset, length, position); },
-      };
+      return { stat: () => handle.stat({ bigint: true }), close: () => handle.close(), read: async (buffer: Buffer, offset: number, length: number, position: number | null) => { if (position !== null) positions.push(position); await onRead?.(position); return await handle.read(buffer, offset, length, position); } };
     },
   } as unknown as ClaudeFileSystem;
   return { fileSystem, positions, reset: () => { positions.length = 0; } };
@@ -1102,7 +1099,7 @@ async function paddedTurns(count: number, tag: string): Promise<JsonRecord[]> {
 }
 
 void test("tail-first reading matches the full index across split tools, concurrent appends, replacements, orphans and stale cursors", async () => {
-  const scenarios = ["parity-and-full-fallback", "split-tool-across-border", "orphan-tool-capped", "append-and-abort-mid-build", "replace-mid-build", "stale-cursor-digest"] as const;
+  const scenarios = ["parity-and-full-fallback", "split-tool-across-border", "orphan-tool-capped", "waiting-triggers-background-build", "append-and-abort-mid-build", "replace-mid-build", "stale-cursor-digest"] as const;
   for (const scenario of scenarios) {
     let paused = false;
     let releasePause: (() => void) | undefined;
@@ -1110,7 +1107,7 @@ void test("tail-first reading matches the full index across split tools, concurr
     const hitPause = new Promise<void>((resolve) => { pauseHit = resolve; });
     const waitGate = new Promise<void>((resolve) => { releasePause = resolve; });
     const tracked = trackedFs(async (position) => {
-      if ((scenario === "append-and-abort-mid-build" || scenario === "replace-mid-build") && position === 0 && !paused) { paused = true; pauseHit?.(); await waitGate; }
+      if ((scenario === "waiting-triggers-background-build" || scenario === "append-and-abort-mid-build" || scenario === "replace-mid-build") && position === 0 && !paused) { paused = true; pauseHit?.(); await waitGate; }
     });
     await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 4, tailTargetItems: 4, tailMaxRecords: 16 }, async (session) => {
       const { calls, results } = await toolCallTurn(2);
@@ -1118,7 +1115,7 @@ void test("tail-first reading matches the full index across split tools, concurr
       const enqueued = { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` };
       if (scenario === "split-tool-across-border") { turns.splice(22, 0, calls[0] as JsonRecord); turns.splice(27, 0, results[0] as JsonRecord); }
       else if (scenario === "orphan-tool-capped") turns.push({ ...(results[1] as JsonRecord), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_never_existed", content: "orphan" }] } });
-      else if (scenario === "parity-and-full-fallback") { turns.splice(2, 0, calls[0] as JsonRecord, results[0] as JsonRecord); turns.push(calls[1] as JsonRecord, results[1] as JsonRecord, enqueued); }
+      else if (scenario === "parity-and-full-fallback") { turns.splice(2, 0, calls[0] as JsonRecord, results[0] as JsonRecord, enqueued); turns.push(calls[1] as JsonRecord, results[1] as JsonRecord); }
       const initial = chain(turns);
       await session.write(initial);
       const fullReader = new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: session.claudeHome, inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES, onDiagnostic: () => undefined, processStartedAt: () => Promise.resolve(0) });
@@ -1136,12 +1133,26 @@ void test("tail-first reading matches the full index across split tools, concurr
         assert.deepEqual(await readAll(session.reader, 4), allFull);
         return;
       }
+      if (scenario === "waiting-triggers-background-build") {
+        await session.append([enqueued]);
+        assert.equal((await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, cursor: newestAfter.cursor, signal })).waiting, undefined);
+        for (let attempt = 0; attempt < 200 && !paused; attempt += 1) await new Promise<void>((resolve) => { setImmediate(resolve); });
+        assert.equal(paused, true, "waiting message starts background full build");
+        assert.equal((await session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal })).waiting, undefined);
+        releasePause?.();
+        let ready: readonly (string | undefined)[] | undefined;
+        for (let attempt = 0; attempt < 200 && ready === undefined; attempt += 1) {
+          ready = (await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, cursor: newestAfter.cursor, signal })).waiting;
+          if (ready === undefined) await new Promise<void>((resolve) => { setImmediate(resolve); });
+        }
+        assert.deepEqual([ready, tracked.positions.filter((pos) => pos === 0).length], [[SENT], 1]);
+        return;
+      }
       if (scenario === "stale-cursor-digest") {
         const parts = newestAfter.cursor.split(".");
         parts[6] = "f".repeat(32);
-        const oldFormatCursor = parts.join(".");
         const coldReader = new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: session.claudeHome, inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES, onDiagnostic: () => undefined });
-        for (const reader of [session.reader, coldReader]) await assert.rejects(reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, cursor: oldFormatCursor, signal }), { code: "cursor-stale" });
+        for (const reader of [session.reader, coldReader]) await assert.rejects(reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, cursor: parts.join("."), signal }), { code: "cursor-stale" });
         return;
       }
       const olderBuild = session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, cursor: newestBefore.cursor, signal });
@@ -1178,10 +1189,7 @@ void test("twenty sessions previewed and nine refreshed past the eight-session l
     const baseRecords = chain(await paddedTurns(25, "twenty"));
     const baseText = baseRecords.map((record) => `${JSON.stringify(record)}\n`).join("");
     for (const sessionId of sessionIds) await writeFile(join(projectDir, `${sessionId}.jsonl`), baseText);
-    for (const sessionId of sessionIds) {
-      const preview = await session.reader.read({ sessionId, direction: "before", limit: 20, signal });
-      assert.deepEqual([preview.entries.length, preview.reachedEnd], [20, false]);
-    }
+    for (const sessionId of sessionIds) { const preview = await session.reader.read({ sessionId, direction: "before", limit: 20, signal }); assert.deepEqual([preview.entries.length, preview.reachedEnd], [20, false]); }
     assert.equal(tracked.positions.includes(0), false, "previewing 20 sessions never reads byte 0");
     const orchestrators = sessionIds.slice(0, 9);
     const cursors = new Map<string, string>();
@@ -1199,8 +1207,7 @@ void test("twenty sessions previewed and nine refreshed past the eight-session l
     const tailUuid = (baseRecords.at(-1) as JsonRecord).uuid as string;
     for (const sessionId of orchestrators) {
       await appendFile(join(projectDir, `${sessionId}.jsonl`), `${JSON.stringify(chain([await prompt(`follow ${sessionId.slice(-2)}`)], tailUuid)[0])}\n`);
-      const poll = await session.reader.read({ sessionId, direction: "after", limit: 20, cursor: cursors.get(sessionId)!, signal });
-      assert.deepEqual(summary(poll.entries.map((entry) => entry.item)), [`you:follow ${sessionId.slice(-2)}`]);
+      assert.deepEqual(summary((await session.reader.read({ sessionId, direction: "after", limit: 20, cursor: cursors.get(sessionId)!, signal })).entries.map((entry) => entry.item)), [`you:follow ${sessionId.slice(-2)}`]);
     }
     assert.equal(tracked.positions.includes(0), false, "active refreshing 9 orchestrators after 30s never reads byte 0");
   });

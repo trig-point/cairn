@@ -100,13 +100,7 @@ export async function readClaudeSessionAfter(
 }
 
 export async function readClaudeSessionForward(options: ReadClaudeSessionForwardOptions): Promise<ReadClaudeSessionForwardResult> {
-  return await readJsonlForward({
-    label: CLAUDE_VENDOR_LABEL, homePath: options.claudeHome, sessionId: options.sessionId, onRecord: options.onRecord,
-    ...(options.blockSize === undefined ? {} : { blockSize: options.blockSize }),
-    ...(options.stepRecords === undefined ? {} : { stepRecords: options.stepRecords }),
-    ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
-    openSessionFile: (fileSystem, missingCode) => openSessionFile(options.claudeHome, options.sessionId, fileSystem, missingCode), makeError,
-  });
+  return await readJsonlForward({ label: CLAUDE_VENDOR_LABEL, homePath: options.claudeHome, sessionId: options.sessionId, onRecord: options.onRecord, ...(options.blockSize === undefined ? {} : { blockSize: options.blockSize }), ...(options.stepRecords === undefined ? {} : { stepRecords: options.stepRecords }), ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }), openSessionFile: (fileSystem, missingCode) => openSessionFile(options.claudeHome, options.sessionId, fileSystem, missingCode), makeError });
 }
 
 /**

@@ -223,9 +223,7 @@ export async function readJsonlAfter(
 
 /** Streams complete lines from byte 0 in chunks, yielding between steps so other work runs meanwhile. */
 export async function readJsonlForward(options: ReadJsonlForwardOptions): Promise<ReadJsonlForwardResult> {
-  const { label, makeError, fileSystem = DEFAULT_FILE_SYSTEM } = options;
-  const blockSize = options.blockSize ?? DEFAULT_FORWARD_BLOCK_SIZE;
-  const stepRecords = options.stepRecords ?? DEFAULT_FORWARD_STEP_RECORDS;
+  const { label, makeError, fileSystem = DEFAULT_FILE_SYSTEM, blockSize = DEFAULT_FORWARD_BLOCK_SIZE, stepRecords = DEFAULT_FORWARD_STEP_RECORDS } = options;
   validateSessionId(options.sessionId, label, makeError);
   validateHomePath(options.homePath, label, makeError);
   validatePositiveInteger(blockSize, "block size", label, makeError);
@@ -245,9 +243,7 @@ export async function readJsonlForward(options: ReadJsonlForwardOptions): Promis
   } catch (error: unknown) {
     if (error instanceof JsonlFileReaderError) throw error;
     throw makeError("reader-unavailable", `${label} session file could not be read`);
-  } finally {
-    await opened.fileHandle.close();
-  }
+  } finally { await opened.fileHandle.close(); }
 }
 
 /** Opens a regular file, refusing symlinks and verifying handle-vs-path identity. */
