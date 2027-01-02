@@ -561,6 +561,8 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   Starts after 12.25.
 
+- [x] 12.30 An update of the gateway machine fetches the Muse usage helper image even when the Gemini container is left running, and the usage line names the same retry command (CAI-8339)
+
 ## 13. Uninstall and fresh install keep the gateways and their sign-ins
 
 - [x] 13.1 Revoking a machine's Gemini key works while Gemini is deselected but still running, with fewer helper containers (CAI-6596, cairn #296 merged, 35060e870)
@@ -652,8 +654,6 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [ ] 16.5 Settings signs in the Grok account, shows its state and removes it (CAI-8201)
 
 - [x] 16.6 A Codex agent runs on the Grok account with Grok's own limits, and goes on with it at resume and restart (CAI-8198)
-
-- [x] 16.7 The start form offers Grok models on the Grok account while it is ready, marks untried models, and keeps Grok starts operator-only (CAI-8202)
 
 ## Tasks that left the plan
 
@@ -841,6 +841,7 @@ Their numbers are not used again.
     { "task": "12.27", "ticket": "CAI-8244", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.28", "ticket": "CAI-8268", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.29", "ticket": "CAI-8287", "noPr": null, "dependsOn": ["12.25"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.30", "ticket": "CAI-8339", "noPr": null, "dependsOn": ["12.20"], "complexity": "standard", "gate": "none" },
     { "task": "13.1", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "13.2", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9", "13.1"], "complexity": "judgment", "gate": "none" },
     { "task": "13.3", "ticket": "CAI-7537", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -867,8 +868,7 @@ Their numbers are not used again.
     { "task": "16.3", "ticket": "CAI-8220", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "16.4", "ticket": "CAI-8225", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "16.5", "ticket": "CAI-8201", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "16.6", "ticket": "CAI-8198", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "16.7", "ticket": "CAI-8202", "noPr": null, "dependsOn": ["16.6"], "complexity": "standard", "gate": "none" }
+    { "task": "16.6", "ticket": "CAI-8198", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

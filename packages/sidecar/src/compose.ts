@@ -287,6 +287,7 @@ import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
 import { harnessSuccessors, type HarnessSuccessor } from "./harness-successors.ts";
+import { previousConversationDisposition } from "./previous-conversation.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import {
@@ -1751,6 +1752,7 @@ async function composeStartedSidecar(
     actionCapabilitiesFor: (nodeId: string) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
     corpusApprovalEpochFor,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
+    geminiRouteModelsFor: (nodeId: string) => uplink?.geminiRouteModelsFor(nodeId),
     codexModelEffortsFor: (nodeId: string) => uplink?.codexModelEffortsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId: string) => uplink?.guardedStopFor(nodeId) === true,
@@ -2699,6 +2701,14 @@ async function composeStartedSidecar(
     dispositions: {
       ...controller.createDispositionTable(inbox, inbox.agentInbox),
       "fleet-agents-request": fleetAgentsDisposition({ ...messageFleet, identities: senderIdentity, inbox: inbox.hostInbox, diagnostics }),
+      "agent.previous-conversation.request": previousConversationDisposition({
+        feed: consumer, identities: senderIdentity, directPredecessor: successors.directPredecessor, reader: transcripts.reader, diagnostics,
+        isHiddenNow: (nodeId, sessionId, agentId) => {
+          const rows = terminalRecord.rows(nodeId);
+          return rows === undefined ? undefined : (agentId.length > 0 && rows.some(row => row.terminalId === agentId))
+            || consumer.getRoster().some(entry => entry.nodeId === nodeId && (entry.message.sessionId === sessionId || (agentId.length > 0 && entry.message.agentId === agentId)) && paneProtection.hidesPane(nodeId, entry.message.paneId, entry.message.agentId));
+        },
+      }),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),

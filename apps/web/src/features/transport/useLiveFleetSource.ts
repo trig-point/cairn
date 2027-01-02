@@ -958,13 +958,18 @@ export function createLiveFleetSocketBridge(
     sidecarOffersSessionCommands = false;
     leaseControlsNegotiated = false;
     joinRoleNegotiated = false;
-    source.setNegotiatedVersion(undefined);
+    const markLost = shouldMarkConnectionLost();
+    if (markLost) {
+      leaseStore.endResumeSettling();
+      leaseStore.markConnectionLost();
+    }
+    const signedOut = event?.code === 1008 && event.reason === "signed-out";
+    if (signedOut || (markLost && helloFailure === null)) source.markTransportUnavailable(!signedOut);
+    else source.setNegotiatedVersion(undefined);
     onNodeIdChange(undefined);
-    if (!shouldMarkConnectionLost()) {
+    if (!markLost) {
       return;
     }
-    leaseStore.endResumeSettling();
-    leaseStore.markConnectionLost();
     sendStore.markConnectionLost();
     spawnStore.markConnectionLost();
     killStore.markConnectionLost();
@@ -991,7 +996,6 @@ export function createLiveFleetSocketBridge(
       );
       return;
     }
-    source.markTransportUnavailable();
   };
 
   const handleSocketDispose: NonNullable<AgentSocketCallbacks["onDispose"]> = (): void => {
