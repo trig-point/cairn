@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { test } from "node:test";
+import { isCorpusCheckToolName } from "@cairn/contract";
 import { parseFakeModelArgs } from "../src/stand-in-model/bin.ts";
 import { proxyWithTimeout, startFakeModelServer } from "../src/stand-in-model/server.ts";
 
@@ -94,15 +95,19 @@ void test("Claude ToolSearch and Codex Responses call index_status and pass only
   const codexPass = await post(server.url, "/v1/responses", responsesCallBody({ namespace: "mcp__cairn_corpus", name: "index_status" }));
   assert.match(codexPass.text, new RegExp(PASS_WORD, "u"));
   assert.equal(server.toolPassed(), true);
+  assert.equal(isCorpusCheckToolName("mcp__cairn_corpus.index_status"), true);
+  assert.equal(isCorpusCheckToolName("mcp__other.index_status"), false);
 });
 
 void test("hanging upstream request aborts on a stepped clock and taken port rejects cleanly", async context => {
   let fire: (() => void) | undefined;
+  let onSet: (() => void) | undefined;
+  let notifyHalf: (() => void) | undefined;
   let cleared = false;
-  const clock = { setTimeout: (callback: () => void) => { fire = callback; return 1; }, clearTimeout: () => { cleared = true; } };
+  const clock = { setTimeout: (callback: () => void) => { fire = callback; onSet?.(); return 1; }, clearTimeout: () => { cleared = true; } };
   const upstream = createServer((_req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
-    res.write('{"part":');
+    res.write('{"part":', () => { notifyHalf?.(); });
   });
   await once(upstream.listen(0, "127.0.0.1"), "listening");
   const upPort = (upstream.address() as { port: number }).port;
@@ -113,18 +118,27 @@ void test("hanging upstream request aborts on a stepped clock and taken port rej
   });
   await assert.rejects(() => startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "codex", port: upPort }), /EADDRINUSE/u);
 
-  const origDesc = Object.getOwnPropertyDescriptor(Response.prototype, "text")!;
-  const origText = origDesc.value as (this: Response) => Promise<string>;
-  Object.defineProperty(Response.prototype, "text", {
-    ...origDesc,
-    value(this: Response) {
-      assert.equal(cleared, false, "timeout cleared before body read");
-      fire?.();
-      return origText.call(this);
-    },
+  const proxyPort = (proxy.address() as { port: number }).port;
+  const uploadTimer = new Promise<void>(resolve => { onSet = resolve; });
+  const upload = httpRequest({ hostname: "127.0.0.1", port: proxyPort, method: "POST", path: "/up", headers: { "content-length": "100" } });
+  const uploadStatus = new Promise<number | undefined>((resolve, reject) => {
+    upload.once("response", res => { res.resume(); resolve(res.statusCode); });
+    upload.once("error", reject);
   });
-  try { assert.equal((await fetch(`http://127.0.0.1:${(proxy.address() as { port: number }).port}/half`)).status, 504); }
-  finally { Object.defineProperty(Response.prototype, "text", origDesc); }
+  upload.write("half");
+  await uploadTimer;
+  assert.equal(cleared, false);
+  fire?.();
+  assert.equal(await uploadStatus, 504);
+  upload.destroy();
+
+  cleared = false;
+  const halfSent = new Promise<void>(resolve => { notifyHalf = resolve; });
+  const halfPromise = fetch(`http://127.0.0.1:${proxyPort}/half`);
+  await halfSent;
+  assert.equal(cleared, false);
+  fire?.();
+  assert.equal((await halfPromise).status, 504);
 });
 
 void test("missing, unknown, or deferred kind, missing token, and equals flags fail without leaking values", () => {
@@ -134,5 +148,8 @@ void test("missing, unknown, or deferred kind, missing token, and equals flags f
   assert.throws(() => parseFakeModelArgs(["--kind", "muse", "--token", TOKEN], {}), /not included yet/u);
   assert.throws(() => parseFakeModelArgs(["--kind", "claude"], {}), /--token/u);
   assert.throws(() => parseFakeModelArgs(["--token=topsecret", "--kind", "claude"], {}), error => error instanceof Error && error.message === "Invalid argument: --token");
+  for (const args of [["--port", "--token", "SECRET_B1"], ["SECRET_B2"], ["--kind", "SECRET_B3", "--token", "tok"], ["--kind", "claude", "--token", "tok", "--port", "999999"]]) {
+    assert.throws(() => parseFakeModelArgs(args, {}), error => error instanceof Error && !/SECRET_B|999999/u.test(error.message));
+  }
   assert.equal(parseFakeModelArgs(["--kind", "codex", "--token", TOKEN], {}).kind, "codex");
 });

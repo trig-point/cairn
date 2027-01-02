@@ -1,5 +1,4 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { buffer } from "node:stream/consumers";
+import { Agent, createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { LLMock } from "@copilotkit/aimock";
 import { fakeModelTestAnswer } from "@cairn/contract";
 
@@ -16,38 +15,71 @@ const DEFAULT_CLOCK: TimeoutClock = {
   clearTimeout: handle => { clearTimeout(handle as ReturnType<typeof setTimeout>); },
 };
 
+const DIRECT_AGENT = new Agent({ keepAlive: false });
+
+function readStream(stream: IncomingMessage, signal: AbortSignal): Promise<Buffer> {
+  if (signal.aborted) return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const cleanup = () => {
+      signal.removeEventListener("abort", onAbort);
+      stream.off("data", onData);
+      stream.off("end", onEnd);
+      stream.off("error", onError);
+    };
+    const onAbort = () => { cleanup(); reject(new DOMException("The operation was aborted.", "AbortError")); };
+    const onData = (chunk: Buffer) => { chunks.push(chunk); };
+    const onEnd = () => { cleanup(); resolve(Buffer.concat(chunks)); };
+    const onError = (error: Error) => { cleanup(); reject(error); };
+    signal.addEventListener("abort", onAbort, { once: true });
+    stream.on("data", onData);
+    stream.once("end", onEnd);
+    stream.once("error", onError);
+  });
+}
+
+function sendDirect(parsed: URL, method: string, headers: OutgoingHttpHeaders, body: Buffer | undefined, signal: AbortSignal): Promise<{ status: number; contentType: string; text: string }> {
+  return new Promise((resolve, reject) => {
+    const out = httpRequest({
+      hostname: parsed.hostname, port: parsed.port, path: `${parsed.pathname}${parsed.search}`,
+      method, headers: body === undefined ? headers : { ...headers, "content-length": Buffer.byteLength(body) },
+      agent: DIRECT_AGENT, signal,
+    }, upstream => {
+      const contentType = upstream.headers["content-type"] ?? "application/json";
+      readStream(upstream, signal).then(data => { resolve({ status: upstream.statusCode ?? 502, contentType, text: data.toString("utf8") }); }, reject);
+    });
+    out.once("error", reject);
+    if (body !== undefined) out.write(body);
+    out.end();
+  });
+}
+
 export async function proxyWithTimeout(
   url: string, req: IncomingMessage, res: ServerResponse, timeoutMs: number, clock: TimeoutClock = DEFAULT_CLOCK,
 ): Promise<void> {
   const controller = new AbortController();
   const timer = clock.setTimeout(() => { controller.abort(); }, timeoutMs);
   try {
-    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await buffer(req);
-    const upstream = await fetch(url, {
-      ...(req.method === undefined ? {} : { method: req.method }),
-      headers: forwardHeaders(req),
-      ...(body === undefined ? {} : { body }),
-      signal: controller.signal,
-    });
-    const contentType = upstream.headers.get("content-type") ?? "application/json";
-    const text = await upstream.text();
-    res.writeHead(upstream.status, { "content-type": contentType, "content-length": Buffer.byteLength(text) });
-    res.end(text);
+    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readStream(req, controller.signal);
+    const upstream = await sendDirect(new URL(url), req.method ?? "GET", forwardHeaders(req), body, controller.signal);
+    res.writeHead(upstream.status, { "content-type": upstream.contentType, "content-length": Buffer.byteLength(upstream.text) });
+    res.end(upstream.text);
   } catch (error) {
     console.error(`stand-in-model proxy error: ${error instanceof Error ? error.message : String(error)}`);
     if (res.headersSent) { res.end(); return; }
     const timedOut = error instanceof Error && error.name === "AbortError";
+    res.setHeader("connection", "close");
     writeJson(res, timedOut ? 504 : 502, { error: { message: timedOut ? "Upstream request timed out" : "Proxy error" } });
   } finally {
     clock.clearTimeout(timer);
   }
 }
 
-function forwardHeaders(req: IncomingMessage): Headers {
-  const headers = new Headers();
+function forwardHeaders(req: IncomingMessage): OutgoingHttpHeaders {
+  const headers: OutgoingHttpHeaders = {};
   for (const [key, value] of Object.entries(req.headers)) {
     if (key === "host" || key === "content-length" || value === undefined) continue;
-    headers.set(key, Array.isArray(value) ? value.join(", ") : value);
+    headers[key] = value;
   }
   return headers;
 }

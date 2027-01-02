@@ -2,11 +2,13 @@
 import assert from "node:assert/strict";
 import childProcess, { spawnSync } from "node:child_process";
 import { appendFile, link, mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { prependPromptSenderLine } from "@cairn/contract";
 import { SETUP_CHECK_CORPUS_TOOL } from "@cairn/contract";
 import { cliSignInFixtures } from "../../../test-support/agent-sign-in-status.fixture.mts";
@@ -502,3 +504,27 @@ void test("CAI-6081 a timed-out Windows sign-in probe stops the program cmd.exe 
 function processRunning(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
+
+void test("built fake model bundle rejects missing token, ignores env proxy, and stops when stdin closes", async context => {
+  let proxyHits = 0;
+  const proxy = createServer((req, res) => { proxyHits += 1; req.resume(); res.writeHead(403, { connection: "close" }); res.end(); });
+  proxy.on("connect", (_req, socket) => { proxyHits += 1; socket.end("HTTP/1.1 403 Forbidden\r\n\r\n"); });
+  await new Promise<void>(resolve => { proxy.listen(0, "127.0.0.1", resolve); });
+  context.after(() => { proxy.closeAllConnections(); proxy.close(); });
+  const env = { ...process.env, NODE_USE_ENV_PROXY: "1", HTTP_PROXY: `http://127.0.0.1:${(proxy.address() as { port: number }).port}`, http_proxy: `http://127.0.0.1:${(proxy.address() as { port: number }).port}` };
+  delete env.NO_PROXY; delete env.no_proxy;
+  const bundle = new URL("../../connector/dist/stand-in-model.mjs", import.meta.url);
+  const child = childProcess.spawn(process.execPath, [fileURLToPath(bundle), "--kind", "codex", "--token", "tok"], { env, stdio: ["pipe", "pipe", "pipe"] });
+  context.after(() => { if (child.exitCode === null) child.kill("SIGKILL"); });
+  const ready = await new Promise<{ url: string }>((resolve, reject) => {
+    let text = "";
+    child.stdout.on("data", chunk => { text += String(chunk); if (text.includes("\n")) resolve(JSON.parse(text.split("\n")[0]!) as { url: string }); });
+    child.once("exit", code => reject(new Error(`early exit ${String(code)}`)));
+  });
+  const unauth = await fetch(`${ready.url}/v1/responses`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "stand-in", input: [], tools: [] }) });
+  assert.equal(unauth.status, 401);
+  assert.equal(proxyHits, 0);
+  const exited = new Promise<number | null>(resolve => { child.once("exit", resolve); });
+  child.stdin.end();
+  assert.equal(await exited, 0);
+});

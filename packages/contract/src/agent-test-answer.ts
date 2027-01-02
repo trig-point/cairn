@@ -10,9 +10,20 @@ export function hasCorpusStatusLines(text: string): boolean {
   return ENGINE_LINE.test(text) && DOCS_LINE.test(text);
 }
 
-/** Claude names the tool `mcp__server__tool`; Codex, Gemini and Muse use dot or underscore forms. */
+/** Accepted tool names for one MCP server and tool across Claude and Codex forms. */
+function targetToolNames(server: string, tool: string): readonly string[] {
+  const underscored = server.replaceAll("-", "_");
+  return [
+    `mcp__${server}__${tool}`,
+    `mcp__${underscored}.${tool}`,
+    `mcp__${underscored}__${tool}`,
+    `${server}.${tool}`,
+    `${server}__${tool}`,
+  ];
+}
+
 export function isCorpusCheckToolName(toolName: string): boolean {
-  return new RegExp(`(?:^|__)cairn-corpus(?:__|[._])${SETUP_CHECK_CORPUS_TOOL}$`, "u").test(toolName);
+  return targetToolNames("cairn-corpus", SETUP_CHECK_CORPUS_TOOL).includes(toolName);
 }
 
 type AgentTestMessage = {
@@ -27,13 +38,7 @@ type AgentTestAnswer =
   | { toolCalls: { name: string; arguments: string; namespace?: string }[] };
 
 function isTargetToolName(name: string | undefined, tool: string, server: string): boolean {
-  if (name === undefined) return false;
-  const underscored = server.replaceAll("-", "_");
-  return name === `mcp__${server}__${tool}`
-    || name === `mcp__${underscored}.${tool}`
-    || name === `mcp__${underscored}__${tool}`
-    || name === `${server}.${tool}`
-    || name === `${server}__${tool}`;
+  return name !== undefined && targetToolNames(server, tool).includes(name);
 }
 
 function userText(content: unknown): string {
