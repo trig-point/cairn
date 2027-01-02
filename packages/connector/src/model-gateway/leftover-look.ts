@@ -8,7 +8,7 @@ import { resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import type { GatewayDockerSearch, GatewayDockerTargets } from "@cairn/host-service";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
-import { recordedGatewayContainers, systemDockerRunner, type DockerRunner, type RecordedContainer } from "./docker-exec.ts";
+import { recordedGatewayContainers, recordedGatewayTargets, systemDockerRunner, type DockerRunner, type RecordedContainer } from "./docker-exec.ts";
 
 const DOCKER_MILLISECONDS = 30_000;
 const REPEAT_MILLISECONDS = 5 * 60_000;
@@ -141,11 +141,7 @@ export class GatewayLeftoverLook {
       throw error;
     });
     const recorded = text === undefined ? [] : recordedContainers(text, route?.mode === "gateway" ? route.dockerHost : undefined);
-    const local = recorded.filter((container) => container.dockerHost === undefined);
-    this.localTargets = {
-      ids: new Set(local.flatMap((container) => container.id === undefined ? [] : [container.id])),
-      names: new Set(local.flatMap((container) => container.name === undefined ? [] : [container.name])),
-    };
+    this.localTargets = recordedGatewayTargets(recorded.filter((container) => container.dockerHost === undefined));
     this.none = recorded.length === 0;
     if (this.none) this.containers = [];
     return recorded;

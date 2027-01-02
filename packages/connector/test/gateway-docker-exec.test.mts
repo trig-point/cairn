@@ -148,11 +148,13 @@ void test("Windows connector uses the Docker holding a recorded gateway containe
   const containerId = "a".repeat(64);
   const { directory, recordPath, text } = await tempRecord({ version: 1, modelGateway: { resources: [{ kind: "container", name: "teamclaude", containerId, created: true }] } });
   let now = 1_000;
-  let nativeReply: FakeReply = { exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" };
-  let wslListReply: FakeReply = { exitCode: 0, stdout: `${containerId}\tteamclaude\n` };
-  let wslCommandReply: FakeReply = { exitCode: 0, stdout: "ok" };
+  let replies: { native: FakeReply; wslList: FakeReply; wslCommand: FakeReply } = {
+    native: { exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" },
+    wslList: { exitCode: 0, stdout: `${containerId}\tteamclaude\n` },
+    wslCommand: { exitCode: 0, stdout: "ok" },
+  };
   const diagnostics: string[] = [];
-  const stub = stubDocker(context, (program, args) => program === "docker" ? nativeReply : args.includes("ls") ? wslListReply : wslCommandReply);
+  const stub = stubDocker(context, (program, args) => program === "docker" ? replies.native : args.includes("ls") ? replies.wslList : replies.wslCommand);
   try {
     const runner = systemDockerRunner("win32", undefined, { recordPath, onDiagnostic: (line) => diagnostics.push(line), now: () => now });
     assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 0, stdout: "ok" });
@@ -160,21 +162,19 @@ void test("Windows connector uses the Docker holding a recorded gateway containe
     now += 5_000;
     assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 0, stdout: "ok" });
     assert.deepEqual(stub.calls.map(([program]) => program), ["docker", "wsl.exe", "wsl.exe", "wsl.exe"]);
-    nativeReply = { exitCode: 0, stdout: "" };
+    replies.native = { exitCode: 0, stdout: "" };
     now += GATEWAY_DOCKER_MATCH_CACHE_MILLISECONDS;
     assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 0, stdout: "ok" });
     assert.equal(stub.calls.at(-1)?.[0], "wsl.exe");
-    wslListReply = { exitCode: 0, stdout: "" };
-    wslCommandReply = { exitCode: 1, stdout: "" };
+    replies = { ...replies, wslList: { exitCode: 0, stdout: "" }, wslCommand: { exitCode: 1, stdout: "" } };
     now += 1_000;
     assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 1, stdout: "" });
     assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 127, stdout: "" });
     assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 127, stdout: "" });
     assert.deepEqual(diagnostics, [ANOTHER_DOCKER_DIAGNOSTIC]);
-    wslListReply = { exitCode: 0, stdout: `${containerId}\tteamclaude\n` };
-    wslCommandReply = { exitCode: 0, stdout: "back" };
+    replies = { ...replies, wslList: { exitCode: 0, stdout: `${containerId}\tteamclaude\n` }, wslCommand: { exitCode: 0, stdout: "back" } };
     assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 0, stdout: "back" });
-    wslListReply = { exitCode: 0, stdout: "" };
+    replies.wslList = { exitCode: 0, stdout: "" };
     now += GATEWAY_DOCKER_MATCH_CACHE_MILLISECONDS + 1_000;
     assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 5_000), { exitCode: 127, stdout: "" });
     assert.deepEqual(diagnostics, [ANOTHER_DOCKER_DIAGNOSTIC, ANOTHER_DOCKER_DIAGNOSTIC]);
@@ -216,11 +216,7 @@ void test("Windows leftover look reports another Docker as unchecked instead of 
   const { recordPath } = resolveHostInstallPaths(environment, "member");
   await mkdir(dirname(recordPath), { recursive: true });
   const cairnId = "c".repeat(64);
-  const ownedId = "e".repeat(64);
-  await writeFile(recordPath, JSON.stringify({ version: 1, movedGateways: [{ resources: [
-    { kind: "container", name: "teamclaude", containerId: cairnId, created: true },
-    { kind: "container", name: "owned", containerId: ownedId, created: false },
-  ] }] }));
+  await writeFile(recordPath, JSON.stringify({ version: 1, movedGateways: [{ resources: [{ kind: "container", name: "teamclaude", containerId: cairnId, created: true }, { kind: "container", name: "owned", containerId: "e".repeat(64), created: false }] }] }));
   let nativeReply: FakeReply = { exitCode: 0, stdout: "" };
   let wslState: "running-by-name" | "absent" | "unavailable" | "exited" = "running-by-name";
   const stub = stubDocker(context, (program, args) => {
@@ -228,24 +224,28 @@ void test("Windows leftover look reports another Docker as unchecked instead of 
     if (args.includes("sh")) return { exitCode: 0, stdout: "installed\n" };
     if (wslState === "unavailable") return { exitCode: 1, stdout: "" };
     if (wslState === "absent") return { exitCode: 0, stdout: "" };
-    const line = wslState === "running-by-name"
-      ? (args.includes("{{.ID}}\t{{.Names}}") ? "replaced-id\towned\n" : "replaced-id\towned\trunning\n")
-      : (args.includes("{{.ID}}\t{{.Names}}") ? `${cairnId}\tteamclaude\n` : `${cairnId}\tteamclaude\texited\n`);
-    return { exitCode: 0, stdout: line };
+    const isSearch = args.includes("{{.ID}}\t{{.Names}}");
+    return { exitCode: 0, stdout: wslState === "running-by-name" ? (isSearch ? "replaced-id\towned\n" : "replaced-id\towned\trunning\n") : (isSearch ? `${cairnId}\tteamclaude\n` : `${cairnId}\tteamclaude\texited\n`) };
   });
   try {
     const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, platform: "win32", onDiagnostic: () => undefined, serves: () => false });
-    await look.look(); assert.deepEqual(look.runs(), { containers: ["owned"] });
-    wslState = "absent";
-    await look.look(); assert.deepEqual(look.runs(), { containers: [] });
-    nativeReply = { exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" };
-    await look.look(); assert.deepEqual(look.runs(), { containers: [] });
-    nativeReply = { exitCode: 127, stdout: "" };
-    await look.look(); assert.deepEqual(look.runs(), {});
-    nativeReply = { exitCode: 0, stdout: "" }; wslState = "unavailable";
-    await look.look(); assert.deepEqual(look.runs(), {});
-    wslState = "exited";
-    await look.look(); assert.deepEqual(look.runs(), { containers: [] });
+    for (const [native, wsl, expected, noCommand] of [
+      [{ exitCode: 0, stdout: "" }, "running-by-name", { containers: ["owned"] }, false],
+      [{ exitCode: 0, stdout: "" }, "absent", { containers: [] }, true],
+      [{ exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" }, "absent", { containers: [] }, true],
+      [{ exitCode: 127, stdout: "" }, "absent", {}, true],
+      [{ exitCode: 0, stdout: "other\towned\n" }, "running-by-name", {}, true],
+      [{ exitCode: 1, stdout: "" }, "running-by-name", {}, true],
+      [{ exitCode: 0, stdout: "" }, "unavailable", {}, true],
+      [{ exitCode: 0, stdout: "" }, "exited", { containers: [] }, false],
+    ] as const) {
+      nativeReply = native;
+      wslState = wsl;
+      stub.calls.length = 0;
+      await look.look();
+      assert.deepEqual(look.runs(), expected);
+      if (noCommand) assert.equal(stub.calls.some(([, args]) => args.includes("{{.ID}}\t{{.Names}}\t{{.State}}")), false);
+    }
     look.stop();
   } finally { stub.restore(); await rm(directory, { recursive: true, force: true }); }
 });
@@ -274,19 +274,31 @@ void test("Windows connector sends a failing writing command once and keeps its 
   } finally { stub.restore(); await rm(directory, { recursive: true, force: true }); }
 });
 
-void test("Windows connector caps each container listing at half the remaining budget so a hanging Docker leaves time for the other and the command", async (context) => {
+void test("Windows connector caps native Docker listings at half the budget and gives WSL listings the rest minus a command reserve", async (context) => {
   const containerId = "f".repeat(64);
   const { directory, recordPath } = await tempRecord({ version: 1, modelGateway: { resources: [{ kind: "container", name: "teamclaude", containerId, created: true }] } });
   let now = 0;
+  let wslCost = 0;
+  let nativeReply: (timeout: number) => FakeReply = () => ({ exitCode: 0, stdout: "" });
   const stub = stubDocker(context, (program, args, timeout) => {
-    if (program === "docker") { now += timeout; return { exitCode: 124, stdout: "" }; }
-    if (args.includes("ls")) { now += 50; return { exitCode: 0, stdout: `${containerId}\tteamclaude\n` }; }
-    return { exitCode: 0, stdout: "ok" };
+    if (program === "docker") return nativeReply(timeout);
+    if (!args.includes("ls")) return { exitCode: 0, stdout: "ok" };
+    now += Math.min(timeout, wslCost);
+    return timeout < wslCost ? { exitCode: 124, stdout: "" } : { exitCode: 0, stdout: `${containerId}\tteamclaude\n` };
   });
   try {
-    const runner = systemDockerRunner("win32", undefined, { recordPath, now: () => now });
-    assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 1_000), { exitCode: 0, stdout: "ok" });
-    assert.deepEqual(stub.calls.map(([program, , timeout]) => [program, timeout]), [["docker", 500], ["wsl.exe", 250], ["wsl.exe", 450]]);
+    for (const [reply, cost, expected] of [
+      [(timeout: number) => { now += timeout; return { exitCode: 124, stdout: "" }; }, 50, [["docker", 5_000], ["wsl.exe", 4_000], ["wsl.exe", 4_950]]],
+      [() => ({ exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" }), 6_000, [["docker", 5_000], ["wsl.exe", 9_000], ["wsl.exe", 4_000]]],
+    ] as const) {
+      nativeReply = reply;
+      wslCost = cost;
+      now = 0;
+      stub.calls.length = 0;
+      const runner = systemDockerRunner("win32", undefined, { recordPath, now: () => now });
+      assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 10_000), { exitCode: 0, stdout: "ok" });
+      assert.deepEqual(stub.calls.map(([program, , timeout]) => [program, timeout]), expected);
+    }
   } finally { stub.restore(); await rm(directory, { recursive: true, force: true }); }
 });
 

@@ -1198,7 +1198,6 @@ export function createModelGateway(config: CairnConfig, secret: string, nodeId: 
       ...(overrides.clock === undefined ? {} : { clock: overrides.clock }),
     }) }),
     ...(connectorConfig.codexGatewayImage === undefined ? {} : { codexImage: connectorConfig.codexGatewayImage }),
-    installRecordPath: resolveHostInstallPaths(withSystemHome(environment), nodeId).recordPath,
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     secret,
     nodeId,

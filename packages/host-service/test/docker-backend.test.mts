@@ -41,21 +41,27 @@ void test("findGatewayDockerBackend selects native before WSL by recorded contai
   assert.deepEqual(asked, ["docker container ls --all --no-trunc --format {{.ID}}\t{{.Names}}"]);
   // Recorded ID on WSL beats a recorded name on native.
   assert.deepEqual(await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: 0, stdout: program === "docker" ? "other\towned\n" : `${id}\tteamclaude\n` }), targets), { kind: "found", backend: "wsl", matchedBy: "id" });
-  // Recorded name wins only when neither Docker has a recorded ID.
-  assert.deepEqual(await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: 0, stdout: program === "docker" ? "other\towned\n" : "" }), targets), { kind: "found", backend: "native", matchedBy: "name" });
-  assert.deepEqual((await findGatewayDockerBackend(() => Promise.resolve({ exitCode: 0, stdout: "\n" }), targets)).kind, "absent");
-  assert.deepEqual((await findGatewayDockerBackend((program) => Promise.resolve(program === "docker" ? { exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" } : { exitCode: 0, stdout: "" }), targets)).kind, "absent");
-  // Exit 127 without ENOENT means Docker ran and failed, not that it is missing.
-  assert.deepEqual((await findGatewayDockerBackend((program) => Promise.resolve(program === "docker" ? { exitCode: 127, stdout: "" } : { exitCode: 0, stdout: "" }), targets)).kind, "unavailable");
-  // WSL listing failure asks sh -c whether docker is installed; only "missing" counts as not installed.
-  for (const [shReply, expected] of [
-    [{ exitCode: 0, stdout: "missing\n" }, "absent"],
-    [{ exitCode: 0, stdout: "installed\n" }, "unavailable"],
-    [{ exitCode: 1, stdout: "" }, "unavailable"],
+  // Name matches require a definite non-match on the other Docker; WSL failures probe sh -c where only "missing" is not installed.
+  for (const [nativeReply, wslReply, shReply, expected] of [
+    [{ exitCode: 0, stdout: "other\towned\n" }, { exitCode: 0, stdout: "" }, undefined, "found:native"],
+    [{ exitCode: 0, stdout: "other\towned\n" }, { exitCode: 1, stdout: "" }, { exitCode: 0, stdout: "missing\n" }, "found:native"],
+    [{ exitCode: 0, stdout: "other\towned\n" }, { exitCode: 1, stdout: "" }, { exitCode: 0, stdout: "installed\n" }, "unavailable"],
+    [{ exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" }, { exitCode: 0, stdout: "other\towned\n" }, undefined, "found:wsl"],
+    [{ exitCode: 1, stdout: "" }, { exitCode: 0, stdout: "other\towned\n" }, undefined, "unavailable"],
+    [{ exitCode: 0, stdout: "other\towned\n" }, { exitCode: 0, stdout: "other\towned\n" }, undefined, "unavailable"],
+    [{ exitCode: 0, stdout: "\n" }, { exitCode: 0, stdout: "\n" }, undefined, "absent"],
+    [{ exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" }, { exitCode: 0, stdout: "" }, undefined, "absent"],
+    [{ exitCode: 127, stdout: "" }, { exitCode: 0, stdout: "" }, undefined, "unavailable"],
+    [{ exitCode: 0, stdout: "" }, { exitCode: 1, stdout: "" }, { exitCode: 0, stdout: "missing\n" }, "absent"],
+    [{ exitCode: 0, stdout: "" }, { exitCode: 1, stdout: "" }, { exitCode: 0, stdout: "installed\n" }, "unavailable"],
+    [{ exitCode: 0, stdout: "" }, { exitCode: 1, stdout: "" }, { exitCode: 1, stdout: "" }, "unavailable"],
   ] as const) {
     const result = await findGatewayDockerBackend((program, args) => Promise.resolve(
-      program === "docker" ? { exitCode: 0, stdout: "" } : args.includes("sh") ? shReply : { exitCode: 1, stdout: "" }), targets);
-    assert.equal(result.kind, expected);
+      program === "docker" ? nativeReply : args.includes("sh") ? (shReply ?? { exitCode: 1, stdout: "" }) : wslReply), targets);
+    assert.equal(result.kind === "found" ? `found:${result.backend}` : result.kind, expected);
+    if (expected === "unavailable" && (nativeReply.stdout.includes("owned") || wslReply.stdout.includes("owned"))) {
+      assert.ok("reason" in result && typeof result.reason === "string" && result.reason.length > 0);
+    }
   }
   const wslMissingCalls: string[] = [];
   const wslMissing = await findGatewayDockerBackend((program, args) => {
