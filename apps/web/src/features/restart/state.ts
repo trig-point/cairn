@@ -329,7 +329,7 @@ export class RestartStateStore {
       && message.type !== "agent.speed.restart.result" && message.type !== "error") {
       return false;
     }
-    const record = this.findSending(message.requestId, message.type === "agent.model.restart.result");
+    const record = this.findSending(message.requestId, message.type === "agent.model.restart.result" || message.type === "error");
     if (record === undefined) {
       return false;
     }
@@ -509,9 +509,7 @@ export class RestartStateStore {
 
   private set(record: RestartRecord): void {
     const key = recordKey(record);
-    if (record.modelPair === undefined ? (record.status !== "switching" || record.shown === true) : record.status !== "sending") {
-      this.clearModeWait(key);
-    }
+    if (record.status !== (record.modelPair === undefined ? "switching" : "sending")) this.clearModeWait(key);
     this.records.set(key, record);
     this.publish();
   }

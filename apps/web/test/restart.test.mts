@@ -310,7 +310,13 @@ void test("a model restart hands control to the host on acceptance or a newer ro
   assert.equal(restartNotice(timed.get(target)), "Restart outcome unknown");
   assert.equal(timed.settleSwitch(target, modelRow({ agentSwitch: newer })), undefined);
   assert.equal(timed.get(target), undefined);
-  // A late "switching" acceptance after unknown clears the record.
+  // A late "switching" acceptance or error after unknown replaces unknown.
+  startModel(timed, "model-late-err");
+  timed.markConnectionLost();
+  context.mock.timers.tick(15_000);
+  assert.equal(restartNotice(timed.get(target)), "Restart outcome unknown");
+  assert.equal(timed.receive({ type: "error", requestId: "model-late-err", code: "spawn-failed", message: "Start refused" }), true);
+  assert.equal(restartNotice(timed.get(target)), "Start refused");
   startModel(timed, "model-late-acc");
   timed.markConnectionLost();
   context.mock.timers.tick(15_000);
