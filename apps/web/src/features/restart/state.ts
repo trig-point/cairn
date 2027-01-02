@@ -32,6 +32,8 @@ export interface RestartRecord extends RestartTarget {
   readonly modelPair?: ModelPair;
   /** The switch standing on the row when this pick began, never mistaken for this pick. */
   readonly previousSwitchId?: string;
+  /** The first switch row newer than this pick, kept so its refusal stays visible through updates. */
+  readonly seenSwitchId?: string;
   /** The role asked for by a restart for the role; only the agent's start role shows that it happened. */
   readonly forRole?: AgentRole;
   /** The row has shown that restart's switch, or the agent away. */
@@ -363,7 +365,7 @@ export class RestartStateStore {
     let record = this.get(target);
     const saved = row.agentSwitch;
     if (record?.modelPair !== undefined) {
-      if (saved !== undefined && saved.id !== record.previousSwitchId) this.clear(target);
+      this.settleModelRow(target, record, saved);
       return undefined;
     }
     if (record !== undefined && awaitsRow(record) && record.lease !== undefined) {
@@ -405,6 +407,18 @@ export class RestartStateStore {
     }
     this.set({ ...record, status: "restarted" });
     return { nodeId: record.nodeId, sessionId };
+  }
+
+  private settleModelRow(target: Pick<RestartTarget, "nodeId" | "agentId">, record: RestartRecord, saved: AgentRow["agentSwitch"]): void {
+    if (saved === undefined || saved.id === record.previousSwitchId) return;
+    if (record.status === "sending") {
+      if (record.seenSwitchId === undefined) this.set({ ...record, seenSwitchId: saved.id });
+    } else if (record.status === "refused" || (record.status === "failed" && record.errorCode !== "answer-lost")) {
+      if (record.seenSwitchId === undefined) this.set({ ...record, seenSwitchId: saved.id });
+      else if (saved.id !== record.seenSwitchId) this.clear(target);
+    } else {
+      this.clear(target);
+    }
   }
 
   private adoptLateSwitch(record: RestartRecord, row: SwitchReading): RestartRecord {

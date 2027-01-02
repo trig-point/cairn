@@ -1875,11 +1875,11 @@ interface SurfaceClasses {
 // last went to the composer or the terminal. Each class is written out whole, for Tailwind to find it.
 const GIVES_WAY = "in-[[data-agent-surface-layout=phone]:not([data-keys-kept]):has([data-soft-keyboard=open]):has([data-question-box])]:hidden";
 const EMPTY_GIVES_WAY = "not-has-[>:not(:empty)]:in-[[data-agent-surface-layout=phone]:not([data-keys-kept]):has([data-soft-keyboard=open]):has([data-question-box])]:hidden";
-const GROUP_WRAP = "has-[[role=group]]:flex-wrap has-[[role=group]]:overflow-visible has-[[role=group]]:whitespace-normal [&>[role=group]]:flex [&>[role=group]]:w-full [&>[role=group]]:min-w-0 [&>[role=group]]:shrink [&>[role=group]]:flex-wrap [&>[role=group]]:items-center [&>[role=group]]:gap-1 [&>[role=group]]:overflow-visible [&>[role=group]]:whitespace-normal";
-const PHONE_NOTICES = `h-7 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:thin] pointer-coarse:h-[44px] [&>*]:shrink-0 has-[[role=group]]:h-auto has-[[role=group]]:overflow-x-visible has-[[role=group]]:py-1 pointer-coarse:has-[[role=group]]:min-h-[44px] ${GROUP_WRAP}`;
+const GROUP_WRAP = "has-[[data-switch-note]]:flex-wrap has-[[data-switch-note]]:overflow-visible has-[[data-switch-note]]:whitespace-normal [&>[data-switch-note]]:flex [&>[data-switch-note]]:w-full [&>[data-switch-note]]:min-w-0 [&>[data-switch-note]]:shrink [&>[data-switch-note]]:flex-wrap [&>[data-switch-note]]:items-center [&>[data-switch-note]]:gap-1 [&>[data-switch-note]]:overflow-visible [&>[data-switch-note]]:whitespace-normal";
+const PHONE_NOTICES = `h-7 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:thin] pointer-coarse:h-[44px] [&>*]:shrink-0 has-[[data-switch-note]]:h-auto has-[[data-switch-note]]:overflow-x-visible has-[[data-switch-note]]:py-1 pointer-coarse:has-[[data-switch-note]]:min-h-[44px] ${GROUP_WRAP}`;
 // The rest of the header's line, with room for "Send failed" kept free: a long notice is cut, and its tooltip has the full text.
 // The result of an action of the operator (data-outcome) comes first and is cut last, then Retry, then the rest.
-const WIDE_NOTICES = `min-w-[4.5rem] flex-1 basis-0 overflow-hidden px-1 [&>*]:min-h-0! [&>*]:min-w-0 [&>*]:shrink-[999] [&>*]:truncate has-[[role=group]]:basis-full ${GROUP_WRAP}`
+const WIDE_NOTICES = `min-w-[4.5rem] flex-1 basis-0 overflow-hidden px-1 [&>*]:min-h-0! [&>*]:min-w-0 [&>*]:shrink-[999] [&>*]:truncate has-[[data-switch-note]]:basis-full ${GROUP_WRAP}`
   + " [&>[data-outcome]]:order-first [&>[data-outcome]]:max-w-full [&>[data-outcome]]:shrink-0!"
   + " [&>[data-api-error-retry]]:order-[-1] [&>[data-api-error-retry]]:shrink!"
   + " [&>[data-terminal-not-connected]]:min-w-14! [&>[data-terminal-not-connected]]:shrink!";

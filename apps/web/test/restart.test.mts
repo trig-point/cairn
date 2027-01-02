@@ -285,6 +285,8 @@ void test("a model restart hands control to the host on acceptance or a newer ro
   assert.equal(restartNotice(timed.get(target)), "That model is not served here");
   const newer = { id: "sw-new", permissionMode: "default" as const, state: "waiting" as const, launch: modelLaunch };
   assert.equal(timed.settleSwitch(target, modelRow({ agentSwitch: newer })), undefined);
+  assert.equal(timed.get(target)?.seenSwitchId, "sw-new");
+  assert.equal(timed.settleSwitch(target, modelRow({ agentSwitch: { ...newer, id: "sw-third" } })), undefined);
   assert.equal(timed.get(target), undefined);
   // On a live connection, stays Restarting until 90 s, then reports unknown; a late answer replaces unknown.
   startModel(timed, "model-live-90s");
@@ -326,6 +328,22 @@ void test("a model restart hands control to the host on acceptance or a newer ro
     ...modelPair, outcome: "switching", sessionId: SESSION_ID, switchId: "sw-late",
   }), true);
   assert.equal(timed.get(target), undefined);
+  // Row first, then refusal, then cancelled: refusal stays (and only a third switch ID clears it).
+  startModel(timed, "model-row-first");
+  assert.equal(timed.settleSwitch(target, modelRow({ agentSwitch: newer })), undefined);
+  assert.equal(timed.receive({ type: "agent.model.restart.result", requestId: "model-row-first", ...target, ...modelPair, outcome: "draft" }), true);
+  assert.equal(restartNotice(timed.get(target)), "Input box is not empty");
+  assert.equal(timed.settleSwitch(target, modelRow({ agentSwitch: { ...newer, state: "closed", reason: "cancelled" } })), undefined);
+  assert.equal(restartNotice(timed.get(target)), "Input box is not empty");
+  assert.equal(timed.settleSwitch(target, modelRow({ agentSwitch: { ...newer, id: "sw-other" } })), undefined);
+  assert.equal(timed.get(target), undefined);
+  // Refusal first, then row, then cancelled: refusal stays.
+  startModel(timed, "model-ref-first");
+  assert.equal(timed.receive({ type: "agent.model.restart.result", requestId: "model-ref-first", ...target, ...modelPair, outcome: "draft" }), true);
+  assert.equal(timed.settleSwitch(target, modelRow({ agentSwitch: newer })), undefined);
+  assert.equal(restartNotice(timed.get(target)), "Input box is not empty");
+  assert.equal(timed.settleSwitch(target, modelRow({ agentSwitch: { ...newer, state: "closed", reason: "cancelled" } })), undefined);
+  assert.equal(restartNotice(timed.get(target)), "Input box is not empty");
 });
 
 function recordForSwitch(status: "sending" | "switching") {

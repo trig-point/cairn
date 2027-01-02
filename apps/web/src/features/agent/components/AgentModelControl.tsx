@@ -39,9 +39,13 @@ function shownGeminiModel(model: string | undefined, agent: AgentRow, models: re
 
 function geminiNoticeState(agent: AgentRow, restart: ReturnType<typeof useAgentRestart>) {
   const hasSwitchNote = showsSwitch(agent);
-  const ownModel = restart.record?.modelPair !== undefined;
-  const newerSwitch = hasSwitchNote && (!ownModel || agent.agentSwitch?.id !== restart.record?.previousSwitchId);
-  const notice = ownModel && !newerSwitch ? restart.notice : null;
+  const record = restart.record;
+  const ownModel = record?.modelPair !== undefined;
+  const isRefusal = ownModel && (record.status === "refused" || (record.status === "failed" && record.errorCode !== "answer-lost"));
+  const sameAttempt = ownModel && agent.agentSwitch !== undefined
+    && (agent.agentSwitch.id === record.previousSwitchId || (isRefusal && agent.agentSwitch.id === record.seenSwitchId));
+  const newerSwitch = hasSwitchNote && (!ownModel || !sameAttempt);
+  const notice = !newerSwitch && ownModel ? restart.notice : null;
   return { notice, showSwitchNote: newerSwitch || (hasSwitchNote && notice === null) };
 }
 
@@ -55,10 +59,13 @@ function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTa
 }): React.JSX.Element {
   const restart = useAgentRestart(restartSubjectOf(agent));
   const switchOpen = isOpenSwitch(agent.agentSwitch);
-  const switching = agent.agentSwitch?.state === "waiting" || agent.agentSwitch?.state === "starting";
+  const switching = agent.agentSwitch?.launch !== undefined
+    && (agent.agentSwitch.state === "waiting" || agent.agentSwitch.state === "starting");
   const shown = shownGeminiModel(model, agent, offer.models);
   const oldModel = shown === "" ? undefined : shown;
-  const changing = agent.agentSwitch?.state !== "stopped" && (restart.busy || switching || modelSource === "unconfirmed");
+  const modelUnconfirmed = modelSource === "unconfirmed"
+    && (agent.agentSwitch === undefined || (agent.agentSwitch.launch !== undefined && agent.agentSwitch.state !== "stopped"));
+  const changing = restart.busy || switching || modelUnconfirmed;
   const changingText = oldModel === undefined ? "Changing model" : `${oldModel}, changing`;
   const offReason = reason ?? (switchOpen ? "Switch in progress"
     : restart.busy ? "Changing model"

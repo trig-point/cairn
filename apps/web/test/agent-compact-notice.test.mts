@@ -542,6 +542,7 @@ void test("The live agent page passes Compact from the host to the button", asyn
     await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent === "Compact" && !button.disabled));
     await compact.click();
     await page.getByText("Updating handoff", { exact: true }).waitFor();
+    assert.equal(await page.locator("[data-agent-controls]").evaluate((el) => getComputedStyle(el).flexWrap), "nowrap");
   } finally {
     await browser.close();
   }
@@ -553,6 +554,7 @@ void test("The live Gemini agent page switches models via restart, shows route e
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const feedSender = Promise.withResolvers<(message: ServerMessage) => void>();
     const acted: Array<Record<string, unknown>> = [];
+    const thirdActed = Promise.withResolvers<void>();
     page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
     const sent: Array<Record<string, unknown>> = [];
     const baseAgent = {
@@ -583,6 +585,7 @@ void test("The live Gemini agent page switches models via restart, shows route e
         }
         if (request.type === "agent.restarts.request" && request.switchStep === "start") {
           acted.push(request);
+          if (acted.length === 3) thirdActed.resolve();
           send({ type: "agent.restarts.result", requestId: String(request.requestId), machines: [{ nodeId, state: "listed", entries: [] }] });
         }
         if (request.type === "lease.claim") {
@@ -612,6 +615,11 @@ void test("The live Gemini agent page switches models via restart, shows route e
     assert.deepEqual(await select.locator("option").allTextContents(),
       ["Model unknown", "gemini-3.8-flash", "gemini-helium", "gemini-4-neon-high"]);
     assert.equal(await select.locator("option[value=\"gemini-3.8-flash\"]").isDisabled(), true);
+    send({ ...baseAgent, agentSwitch: { id: "sw-perm", permissionMode: "bypass", state: "waiting" } });
+    await notices.getByText("Switching to bypass").waitFor();
+    assert.equal(await notices.getByText("gemini-3.8-flash, changing").count(), 0);
+    send(baseAgent);
+    await notices.getByText("Switching to bypass").waitFor({ state: "detached" });
     await select.selectOption("gemini-4-neon-high");
     await notices.getByText("gemini-3.8-flash, changing").waitFor();
     assert.equal(await select.isDisabled(), true);
@@ -620,7 +628,8 @@ void test("The live Gemini agent page switches models via restart, shows route e
     assert.equal(restart?.model, "gemini-4-neon");
     assert.equal(restart?.effort, "high");
     send({ ...baseAgent, agentSwitch: undefined, modelObservation: { value: "gemini-3.8-flash", source: "unconfirmed" } });
-    await notices.getByText("gemini-3.8-flash, changing").waitFor();
+    await notices.getByText("Switching to gemini-4-neon").waitFor({ state: "detached" });
+    assert.equal(await notices.getByText("gemini-3.8-flash, changing").isVisible(), true);
     assert.equal(await notices.getByText("Restart outcome unknown").count(), 0);
     assert.equal(await notices.getByText("Model not switched").count(), 0);
     send({ ...baseAgent, model: "gemini-4-neon", effort: "high", modelObservation: { value: "gemini-4-neon", source: "live" } });
@@ -632,7 +641,6 @@ void test("The live Gemini agent page switches models via restart, shows route e
     await notices.getByText("Did not come back").waitFor();
     assert.equal(await notices.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
     await notices.getByRole("button", { name: "Start with gemini-3.8-flash", exact: true }).click();
-    await page.waitForFunction(() => true);
     await page.setViewportSize({ width: 680, height: 800 });
     send({ ...baseAgent, away: true, agentSwitch: { id: "sw-3", permissionMode: "default", state: "stopped", launch } });
     await notices.getByText("Did not come back").waitFor();
@@ -643,6 +651,7 @@ void test("The live Gemini agent page switches models via restart, shows route e
     await notices.getByText("Did not come back").waitFor();
     assert.equal(await notices.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
     await notices.getByRole("button", { name: "Start with gemini-3.8-flash", exact: true }).click();
+    await thirdActed.promise;
     assert.deepEqual(acted.map((request) => request.next), ["from", "from", "from"]);
   } finally {
     await browser.close();

@@ -10,7 +10,7 @@ export function SwitchNote({ row, startState, onStartStateChange }: Readonly<{
   const saved = row.agentSwitch;
   if (saved === undefined || !showsSwitch(row)) return null;
   return (
-    <div className="fleet-rail__switch" role="group" aria-label={saved.launch === undefined ? `Permission switch of ${row.name}` : `Model switch of ${row.name}`}>
+    <div className="fleet-rail__switch" data-switch-note="" role="group" aria-label={saved.launch === undefined ? `Permission switch of ${row.name}` : `Model switch of ${row.name}`}>
       <SavedSwitch key={saved.id} nodeId={row.machine} saved={saved} running={runsOnRow(row)} startState={startState} onStartStateChange={onStartStateChange} />
     </div>
   );
