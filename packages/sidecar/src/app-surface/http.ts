@@ -1,4 +1,4 @@
-import { CHANGE_APP_DEFINITION, CHANGE_APP_SECTION, IMPORT_APP_DEFINITION, MINT_APP_KEY, REVOKE_APP_KEY, STOP_APP_CONVERSATION, PURGE_APP_CONVERSATIONS } from "@cairn/contract";
+import { CHANGE_APP_DEFINITION, CHANGE_APP_SECTION, EDIT_APP_KEY, IMPORT_APP_DEFINITION, MINT_APP_KEY, REVOKE_APP_KEY, STOP_APP_CONVERSATION, PURGE_APP_CONVERSATIONS } from "@cairn/contract";
 import { checkPersonRequest, personCheckCompleted, personWriteRefusal } from "../person-check-http.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { APP_SURFACE_CONTRACT_VERSION as VERSION, APP_SURFACE_HTTP_ERRORS, APP_SURFACE_SCHEMAS as schemas, resolveImageLimits } from "@cairn/contract/app-surface";
@@ -7,7 +7,7 @@ import type { AccessAssertionVerifier } from "../access/index.ts";
 import type { CorpusReadResult } from "@cairn/contract/fleet";
 import type { CorpusSectionReadRequest, CorpusSectionReadScope } from "../corpus-read/index.ts";
 import { readSettingsJson, replySettings, savesCredentialsFromPage, verifySettingsOperator } from "../settings-http.ts";
-import { appUserIdHeader, carriesSecret, createAppAuth, mintAppKey } from "./auth.ts";
+import { appUserIdHeader, carriesSecret, createAppAuth, mintAppKey, mintKey } from "./auth.ts";
 import { createConversationHandler, type ConversationOptions } from "./conversations-http.ts";
 import type { openAppSurfaceStore } from "./store.ts";
 import { APP_PATH, APP_SETTINGS_PATH, appError, appReply, isConversationPath, parseRequestTarget, type AppRequestTarget, type MountAppSurface } from "./request.ts";
@@ -161,6 +161,7 @@ function interleave<Entry extends { path: string }>(pages: Entry[][], limit?: nu
 const corpusRefusals = new Map<string, keyof typeof APP_SURFACE_HTTP_ERRORS>([["NOT_FOUND", "not_found"], ["read-limit-reached", "rate_limited"]]);
 const segment = "[a-z0-9_-]+", resourceId = new RegExp(`^${segment}$`, "u");
 const resource = new RegExp(`^/(sections|apps)(?:/(${segment})(?:/(keys)(?:/(${segment}))?)?)?$`, "u");
+const managedKeyResource = new RegExp(`^/keys(?:/(${segment}))?$`, "u");
 const conversationResource = new RegExp(`^(?:GET /conversations|POST /conversations(?:/(${segment})/stop|(/purge)))$`, "u");
 type Reply = [number, object, true?];
 const notFound: Reply = [404, { error: "Not found" }], invalid: Reply = [400, { error: "Invalid request" }];
@@ -184,37 +185,49 @@ function createAppSettingsHandler({ loadStore, report, conversations, photoUploa
   };
   async function serve(request: IncomingMessage, path: string, disconnected: () => boolean): Promise<Reply> {
     const { method } = request, relative = path.slice(APP_SETTINGS_PATH.length), conversation = conversationResource.exec(`${method} ${relative}`);
+    const managedKey = managedKeyResource.exec(relative), managedKeyId = managedKey?.[1];
     const [, conversationId, purge] = conversation ?? [], [, collection, id, keys, keyId] = resource.exec(relative) ?? [];
-    if (conversation === null && collection === undefined) return notFound;
+    if (conversation === null && managedKey === null && collection === undefined) return notFound;
     const section = collection === "sections";
     if (section && keys !== undefined) return notFound;
     const liveOperator = await verifySettingsOperator(request, verifier);
     if (!liveOperator()) return [403, { error: "Operator sign-in required" }];
     if (method === "GET") {
       const store = await loadStore();
+      if (managedKey !== null) return readManagedKeys(store, managedKeyId);
       if (conversation === null) return read(store, section, id, keys, keyId);
       return readConversations(store, liveOperator, disconnected);
     }
     if (purge && parseRequestTarget(request)?.query !== "") return invalid;
-    const action = purge ? PURGE_APP_CONVERSATIONS : conversationId ? STOP_APP_CONVERSATION : actionFor(method, section, id, keys, keyId);
-    if (action === undefined || (conversation === null && id === undefined)) return [405, { error: "Method not allowed" }];
+    const action = managedKey !== null ? managedKeyAction(method, managedKeyId)
+      : purge ? PURGE_APP_CONVERSATIONS : conversationId ? STOP_APP_CONVERSATION : actionFor(method, section, id, keys, keyId);
+    if (action === undefined) return [405, { error: "Method not allowed" }];
+    return checkedWrite(request, path, action, conversationId !== undefined, async (body, live) => {
+      const store = await loadStore(), relay = managedKey !== null || action === MINT_APP_KEY ? undefined : await conversations?.openRelay();
+      if (!live() || !liveOperator() || disconnected()) return [403, personWriteRefusal];
+      if (managedKey !== null) return writeManagedKey(store, managedKeyId, action, body);
+      if (conversationId !== undefined) return stopConversation(store, relay, conversationId);
+      const target = purge === undefined ? undefined : purgeTarget(body);
+      const result: Reply = target !== undefined ? [200, { deleted: store.purgeConversations(...target, new Date().toISOString()) }]
+        : id === undefined ? invalid : write(store, section, id, keyId, action, method, body, photoUploads);
+      if (result[0] === 200 && relay !== undefined) {
+        relay.fence(); void relay.purgePending().catch(error => report?.(`App purge failed (${error instanceof Error ? error.name : "unknown"})`));
+      }
+      return result;
+    });
+  }
+  async function checkedWrite(request: IncomingMessage, path: string, action: string, skipBody: boolean,
+    execute: (body: unknown, live: () => boolean) => Promise<Reply>): Promise<Reply> {
     if (!await savesCredentialsFromPage(request, origins, verifier)) return [403, { error: "Origin refused" }];
-    const body = method === "DELETE" || conversationId !== undefined ? null : await readSettingsJson(request, APP_SETTINGS_SCHEMAS.maxBodyBytes);
+    const { method } = request;
+    const body = method === "DELETE" || skipBody ? null : await readSettingsJson(request, APP_SETTINGS_SCHEMAS.maxBodyBytes);
     if (body === undefined || carriesSecret(JSON.stringify(body))) return invalid;
     if (writing) return [409, { error: "Another app settings change is in progress" }];
     writing = true;
     try {
       let result: Reply = [403, personWriteRefusal];
       const checked = await checkPersonRequest(request, verifier, action, { method, path, body }, async live => {
-        const store = await loadStore(), relay = action === MINT_APP_KEY ? undefined : await conversations?.openRelay();
-        if (!live() || !liveOperator() || disconnected()) return;
-        if (conversationId !== undefined) { result = await stopConversation(store, relay, conversationId); return; }
-        const target = purge === undefined ? undefined : purgeTarget(body);
-        result = target !== undefined ? [200, { deleted: store.purgeConversations(...target, new Date().toISOString()) }]
-          : id === undefined ? invalid : write(store, section, id, keyId, action, method, body, photoUploads);
-        if (result[0] === 200 && relay !== undefined) {
-          relay.fence(); void relay.purgePending().catch(error => report?.(`App purge failed (${error instanceof Error ? error.name : "unknown"})`));
-        }
+        result = await execute(body, live);
       }, origins);
       return personCheckCompleted(checked) ? result : [403, personWriteRefusal];
     } finally { writing = false; }
@@ -238,7 +251,26 @@ function purgeTarget(body: unknown) {
   if ("appUserId" in body && appUserId === null) return;
   return [body.appId, appUserId] as const;
 }
+function managedKeyAction(method: string | undefined, keyId: string | undefined) {
+  if (keyId === undefined) return method === "POST" ? MINT_APP_KEY : undefined;
+  if (method === "PUT") return EDIT_APP_KEY;
+  return method === "DELETE" ? REVOKE_APP_KEY : undefined;
+}
+function readManagedKeys(store: Store, keyId: string | undefined): Reply {
+  const keys = store.listManagedKeys();
+  return keyId === undefined ? [200, { keys }] : found(keys.find(key => key.keyId === keyId));
+}
+function writeManagedKey(store: Store, keyId: string | undefined, action: string, body: unknown): Reply {
+  const now = new Date();
+  if (action === REVOKE_APP_KEY) return changed(keyId !== undefined && store.revokeManagedKey(keyId, now.toISOString()));
+  const parsed = APP_SETTINGS_SCHEMAS.managedKey.safeParse(body);
+  if (!parsed.success || (parsed.data.expiresAt !== null && Date.parse(parsed.data.expiresAt) <= now.getTime())) return invalid;
+  if (keyId !== undefined) return changed(store.editManagedKey(keyId, parsed.data));
+  const key = mintKey(parsed.data, now, record => store.addManagedKey(record));
+  return key === null ? notFound : [201, key, true];
+}
 function actionFor(method: string | undefined, section: boolean, id?: string, keys?: string, keyId?: string) {
+  if (id === undefined) return undefined;
   if (keys !== undefined) return keyId === undefined ? (method === "POST" ? MINT_APP_KEY : undefined)
     : method === "DELETE" ? REVOKE_APP_KEY : undefined;
   if (method === "PUT" || method === "DELETE") return section ? CHANGE_APP_SECTION : CHANGE_APP_DEFINITION;

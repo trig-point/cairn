@@ -385,6 +385,64 @@ await withSharedPowerShell(async () => {
     assert.equal((await localSave(settings + "/sections/local", "PUT", section, { [PERSON_CHECK_PROOF_HEADER]: "malformed" })).status, 403);
     assert.equal((await localSave(settings + "/sections/local", "PUT", section)).status, 200);
   });
+  await test("operators can create, replace and revoke an independent key", async context => {
+    const world = await fixture(context), handle = await world.start(), save = http(handle.address.port, world.operatorHeaders);
+    const keysPath = settings + "/keys", name = "Corpus client";
+    assert.deepEqual(await (await save(keysPath)).json(), { keys: [] });
+    assert.equal((await save(keysPath, "POST", {})).status, 400);
+    assert.equal((await save(keysPath, "POST", { name, corpus: "write" })).status, 400);
+    assert.equal((await save(keysPath, "POST", { name, topics: [" "] })).status, 400);
+    assert.equal((await save(keysPath, "POST", { name, expiresAt: at })).status, 400);
+    assert.equal((await http(handle.address.port)(keysPath, "POST", { name })).status, 403);
+    const minted = await save(keysPath, "POST", { name });
+    assert.equal(minted.status, 201);
+    const { key, keyId, createdAt } = await minted.json() as { key: string; keyId: string; createdAt: string };
+    assert.ok(key.startsWith(APP_KEY_PREFIX));
+    const keyPath = keysPath + "/" + keyId;
+    const defaults = { kind: "readable", keyId, name, agent: false, corpus: "none", topics: [], models: [], expiresAt: null,
+      createdAt, lastUsedAt: null, revokedAt: null };
+    assert.deepEqual(await (await save(keyPath)).json(), defaults);
+    const settingsUpdate = { name: "Renamed", agent: true, corpus: "read-write", topics: ["public"], models: ["sonnet"],
+      expiresAt: "2099-01-01T00:00:00.000Z" };
+    assert.equal((await save(keyPath, "PUT", settingsUpdate, { origin: "null" })).status, 403);
+    const misconfigured = await world.start({ personWebOrigin: ALLOWED_ORIGIN });
+    const blocked = http(misconfigured.address.port, world.operatorHeaders);
+    assert.equal((await blocked(keyPath, "PUT", settingsUpdate)).status, 403);
+    assert.equal((await blocked(keyPath, "DELETE")).status, 403);
+    assert.equal((await save(keyPath, "PUT", settingsUpdate)).status, 200);
+    assert.deepEqual(await (await save(keysPath)).json(), { keys: [{ ...defaults, ...settingsUpdate }] });
+    assert.equal((await save(keyPath, "PUT", { name })).status, 200);
+    assert.deepEqual(await (await save(keyPath)).json(), defaults);
+    assert.equal((await http(handle.address.port)(keyPath, "DELETE")).status, 403);
+    assert.equal((await save(keyPath, "DELETE")).status, 200);
+    const revoked = await (await save(keyPath)).json() as { revokedAt: string; [key: string]: unknown };
+    assert.ok(Number.isFinite(Date.parse(revoked.revokedAt)));
+    assert.deepEqual(revoked, { ...defaults, revokedAt: revoked.revokedAt });
+    assert.equal((await save(keyPath, "PUT", settingsUpdate)).status, 404);
+    assert.equal((await save(keyPath, "DELETE")).status, 404);
+  });
+  await test("managed keys are refused on every app route while legacy keys still work", async context => {
+    const world = await fixture(context), handle = await world.start();
+    const legacy = seed(world.store, "legacy");
+    const save = http(handle.address.port, world.operatorHeaders);
+    const minted = await save(settings + "/keys", "POST", { name: "Managed", agent: true, corpus: "read-write",
+      topics: ["public"], models: ["sonnet"] });
+    assert.equal(minted.status, 201);
+    const { key } = await minted.json() as { key: string };
+    const call = http(handle.address.port, world.appHeaders);
+    const chats = "/api/app/v1/conversations", chat = chats + "/chat";
+    for (const [method, path] of [
+      ["GET", capabilities], ["POST", corpus + "/search"], ["GET", corpus + "/doc"], ["GET", corpus + "/list"],
+      ["GET", chats], ["POST", chats], ["GET", chat], ["DELETE", chat],
+      ["GET", chat + "/events"], ["POST", chat + "/turns"], ["POST", chat + "/turns/turn/stop"],
+      ["POST", chat + "/tool-results/call"], ["POST", chat + "/questions/question/answer"],
+    ] as const) {
+      const response = await call(path, method, undefined, bearer(key));
+      assert.equal(response.status, 401, `${method} ${path}`);
+      assert.equal((await response.json() as { error: { code: string } }).error.code, "invalid_api_key");
+    }
+    assert.equal((await call(capabilities, "GET", undefined, bearer(legacy))).status, 200);
+  });
   await test("photo definition import requires the photo switch", async context => {
     const world = await fixture(context), disabled = await world.start();
     const enabled = await world.start({ appSurface: mountAppSurface({ loadStore: () => world.store, photoUploads: true }) });

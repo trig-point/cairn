@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { APP_SURFACE_SQLITE_SUFFIX } from "@cairn/contract/host-state-list";
 import { APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
+import { APP_SETTINGS_SCHEMAS } from "@cairn/contract/config";
 import { isPathInSectionScope, normalizeSectionScope } from "@cairn/corpus-core/section-scope";
 import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, securePrivateDirectory } from "@cairn/host-service";
 import { askTransaction as inTransaction } from "../ask-transaction.ts";
@@ -12,6 +13,11 @@ import { carriesSecret, type AppKeyRecord, type DailyTurnCount } from "./auth.ts
 const protectionSchema = "CREATE TABLE corpus_protection (id INTEGER PRIMARY KEY CHECK (id = 1), prefixes TEXT NOT NULL) STRICT; PRAGMA user_version = 4;";
 const imageUsageSchema = `CREATE TABLE IF NOT EXISTS conversation_image_usage (
   conversationId TEXT PRIMARY KEY REFERENCES conversations, imageCount INTEGER NOT NULL, encodedBytes INTEGER NOT NULL) STRICT;`;
+const digestColumn = "secretSha256 TEXT NOT NULL CHECK (length(secretSha256) = 64 AND secretSha256 NOT GLOB '*[^0-9a-f]*')";
+// Keeping managed keys out of app_keys leaves them unusable after a binary rollback.
+const managedKeySchema = `CREATE TABLE IF NOT EXISTS managed_app_keys (
+  keyId TEXT PRIMARY KEY, ${digestColumn}, settingsJson TEXT NOT NULL CHECK (json_valid(settingsJson)),
+  createdAt TEXT NOT NULL, revokedAt TEXT, lastUsedAt TEXT) STRICT;`;
 const schema = `
 CREATE TABLE corpus_sections (
   sectionId TEXT PRIMARY KEY, name TEXT NOT NULL, allowedPrefixesJson TEXT NOT NULL, includedPathsJson TEXT NOT NULL, excludedPrefixesJson TEXT NOT NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL) STRICT;
@@ -20,7 +26,7 @@ CREATE TABLE app_definitions (
   createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL, deletedAt TEXT, PRIMARY KEY (appId, definitionVersion, grantVersion)) STRICT;
 CREATE TABLE app_keys (
   keyId TEXT PRIMARY KEY, appId TEXT NOT NULL, label TEXT NOT NULL,
-  secretSha256 TEXT NOT NULL CHECK (length(secretSha256) = 64 AND secretSha256 NOT GLOB '*[^0-9a-f]*'),
+  ${digestColumn},
   createdAt TEXT NOT NULL, revokedAt TEXT, expiresAt TEXT) STRICT;
 CREATE TABLE conversations (
   conversationId TEXT PRIMARY KEY, appId TEXT NOT NULL, appUserId TEXT NOT NULL, definitionVersion INTEGER NOT NULL,
@@ -41,6 +47,15 @@ CREATE TABLE idempotency_keys (
 CREATE TABLE app_daily_usage (appId TEXT NOT NULL, utcDay TEXT NOT NULL, turnCount INTEGER NOT NULL CHECK (turnCount > 0), PRIMARY KEY (appId, utcDay)) STRICT;
 ${protectionSchema}`;
 type Definition = { appId: string; definitionVersion: number; grantVersion: number; definitionJson: string; createdAt: string; updatedAt: string };
+const managedKeySettings = APP_SETTINGS_SCHEMAS.managedKey;
+type ManagedKeySettings = ReturnType<typeof managedKeySettings.parse>;
+type ManagedKeyRow = { keyId: string; settingsJson: string | null; createdAt: string; revokedAt: string | null; lastUsedAt: string | null };
+const managedKeyFields = "keyId, CASE WHEN json_valid(settingsJson) THEN settingsJson END AS settingsJson, createdAt, revokedAt, lastUsedAt";
+const lastUseIntervalMilliseconds = 60_000;
+function managedKeyView({ settingsJson, ...row }: ManagedKeyRow) {
+  const settings = settingsJson === null ? null : managedKeySettings.safeParse(JSON.parse(settingsJson));
+  return settings?.success === true ? { ...row, kind: "readable" as const, ...settings.data } : { ...row, kind: "unreadable" as const };
+}
 type Section = { sectionId: string; name: string; allowedPrefixesJson: string; includedPathsJson: string;
   excludedPrefixesJson: string; createdAt: string; updatedAt: string };
 type Owner = [appId: string, appUserId: string, conversationId: string];
@@ -96,7 +111,7 @@ export function migrateAppSurface(db: DatabaseSync): void {
     } else if (version !== 4) throw new Error("Unsupported app surface database version");
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
     if ([...schema.matchAll(/^CREATE TABLE (\w+)/gmu)].some(match => !tables.has(match[1]))) throw new Error("App surface database is missing tables");
-    db.exec(imageUsageSchema);
+    db.exec(imageUsageSchema + managedKeySchema);
   });
 }
 
@@ -214,6 +229,34 @@ function storeOperations(db: DatabaseSync) {
       (Omit<AppKeyRecord, "secretSha256"> & { revokedAt: string | null })[],
     revokeKey: (appId: string, keyId: string, at: string) =>
       db.prepare("UPDATE app_keys SET revokedAt = ? WHERE appId = ? AND keyId = ? AND revokedAt IS NULL").run(at, appId, keyId).changes !== 0,
+    addManagedKey({ keyId, secretSha256, createdAt, ...settings }: ManagedKeySettings & Pick<AppKeyRecord, "keyId" | "secretSha256" | "createdAt">) {
+      return db.prepare("INSERT INTO managed_app_keys (keyId, secretSha256, settingsJson, createdAt) VALUES (?, ?, ?, ?)")
+        .run(keyId, secretSha256, JSON.stringify(managedKeySettings.parse(settings)), createdAt).changes === 1;
+    },
+    getManagedKey(keyId: string) {
+      const row = db.prepare(`SELECT ${managedKeyFields}, secretSha256 FROM managed_app_keys WHERE keyId = ?`).get(keyId) as
+        (ManagedKeyRow & { secretSha256: string }) | undefined;
+      if (row === undefined) return null;
+      const { secretSha256, ...view } = row;
+      const key = managedKeyView(view);
+      return key.kind === "unreadable" ? null : { ...key, secretSha256 };
+    },
+    listManagedKeys: () => (db.prepare(`SELECT ${managedKeyFields} FROM managed_app_keys ORDER BY createdAt, keyId`).all() as ManagedKeyRow[])
+      .map(managedKeyView),
+    editManagedKey: (keyId: string, settings: ManagedKeySettings) =>
+      db.prepare("UPDATE managed_app_keys SET settingsJson = ? WHERE keyId = ? AND revokedAt IS NULL")
+        .run(JSON.stringify(managedKeySettings.parse(settings)), keyId).changes === 1,
+    revokeManagedKey: (keyId: string, at: string) =>
+      db.prepare("UPDATE managed_app_keys SET revokedAt = ? WHERE keyId = ? AND revokedAt IS NULL").run(at, keyId).changes === 1,
+    recordManagedKeyUse(keyId: string, now: Date) {
+      return inTransaction(db, () => {
+        const key = this.getManagedKey(keyId);
+        if (key === null || key.revokedAt !== null || (key.expiresAt !== null && Date.parse(key.expiresAt) <= now.getTime())) return false;
+        const cutoff = new Date(now.getTime() - lastUseIntervalMilliseconds).toISOString();
+        return db.prepare("UPDATE managed_app_keys SET lastUsedAt = ? WHERE keyId = ? AND (lastUsedAt IS NULL OR lastUsedAt <= ?)")
+          .run(now.toISOString(), keyId, cutoff).changes === 1;
+      });
+    },
     getConversation,
     purgeNode(owner: Owner) {
       return db.prepare(`SELECT workerNodeId FROM conversations JOIN purge_tombstones USING (conversationId, appId, workerNodeId)

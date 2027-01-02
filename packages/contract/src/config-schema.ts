@@ -78,6 +78,14 @@ export const APP_SETTINGS_SCHEMAS = {
     includedPaths: zod.array(sectionPrefix.refine(path => path.endsWith(".md"))).default([]), excludedPrefixes: zod.array(sectionPrefix).default([]),
   }).refine(section => section.allowedPrefixes.length + section.includedPaths.length > 0),
   key: zod.strictObject({ label: zod.string().trim().min(1), expiresAt: zod.iso.datetime().optional() }),
+  managedKey: zod.strictObject({
+    name: zod.string().trim().min(1),
+    agent: zod.boolean().default(false),
+    corpus: zod.enum(["none", "read", "read-write"]).default("none"),
+    topics: zod.array(zod.string().trim().min(1)).default([]),
+    models: zod.array(zod.string().trim().min(1)).default([]),
+    expiresAt: zod.iso.datetime().nullable().default(null),
+  }),
 };
 export const DEFAULT_CONNECTOR_UPLINK_MAX_OUTSTANDING_ACTIONS = 64;
 export const DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS = 25_000;

@@ -13,12 +13,16 @@ export type AppKeyRecord = {
   keyId: string; appId: string; label: string; secretSha256: string; createdAt: string; expiresAt: string | null;
 };
 export type DailyTurnCount = { kind: "counted" } | { kind: "limit" } | { kind: "unavailable"; error: unknown };
-export function mintAppKey(store: { addKey(key: AppKeyRecord): boolean }, appId: string, label: string, now: Date, expiresAt?: Date) {
+export function mintKey<Fields extends object>(fields: Fields, now: Date,
+  save: (record: Fields & { keyId: string; createdAt: string; secretSha256: string }) => boolean) {
   const keyId = randomBytes(16).toString("hex");
   const secret = randomBytes(32).toString("base64url");
-  const record = { keyId, appId, label, createdAt: now.toISOString(), expiresAt: expiresAt?.toISOString() ?? null };
-  if (!store.addKey({ ...record, secretSha256: digest(secret).toString("hex") })) return null;
+  const record = { ...fields, keyId, createdAt: now.toISOString() };
+  if (!save({ ...record, secretSha256: digest(secret).toString("hex") })) return null;
   return { ...record, key: `${APP_KEY_PREFIX}${keyId}_${secret}` };
+}
+export function mintAppKey(store: { addKey(key: AppKeyRecord): boolean }, appId: string, label: string, now: Date, expiresAt?: Date) {
+  return mintKey({ appId, label, expiresAt: expiresAt?.toISOString() ?? null }, now, record => store.addKey(record));
 }
 
 export function appUserIdHeader(header: string | string[] | undefined): string | null {
