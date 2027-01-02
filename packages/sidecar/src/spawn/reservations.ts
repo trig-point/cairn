@@ -492,8 +492,9 @@ export class LaneReservations {
     const blocking = this.stuckReservationRows(nodeId).filter(row => row.ticketOnly !== true);
     if (blocking.length > 0) {
       const listed = blocking.map(row => `${row.request.name} (${row.id})`).join(", ");
+      const targetId = blocking.length === 1 ? blocking[0]!.id : "<attempt-id>";
       throw new ReservationRefused(
-        `Unresolved starts on ${nodeId}: ${listed}. Close any open pane, then clear in Settings, Stuck starts (operator only). If ${nodeId} is offline, clear once it is back`,
+        `Unresolved starts on ${nodeId}: ${listed}. Close any open pane, then run cairn lane starts clear ${targetId} --machine ${nodeId}, or clear in Settings, Stuck starts. If ${nodeId} is offline, wait until it is back`,
       );
     }
   }
