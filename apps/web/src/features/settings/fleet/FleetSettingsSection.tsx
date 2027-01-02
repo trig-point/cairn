@@ -441,6 +441,11 @@ export function FleetSettingsSection({
   const selectedMachine = view.machines.find((machine) => machine.machine === scope) ?? null;
   const selectedLabel = selectedMachine === null ? null : (selectedMachine.machineName ?? selectedMachine.machine);
   useEffect(() => { onScopeChange?.(selectedLabel); }, [onScopeChange, selectedLabel]);
+  const selectScope = (next: string | null): void => {
+    setScope(next);
+    const machine = view.machines.find((entry) => entry.machine === next);
+    onScopeChange?.(machine === undefined ? null : (machine.machineName ?? machine.machine));
+  };
   const sourceLabel = defaultsSourceLabel(view.defaultsSource);
   const scopeOptions = [
     { value: null, label: "Fleet defaults", pinned: false },
@@ -477,7 +482,7 @@ export function FleetSettingsSection({
               role="tab"
               title={option.value ?? undefined}
               type="button"
-              onClick={() => setScope(option.value)}
+              onClick={() => selectScope(option.value)}
             >
               <span className={`min-w-0 truncate ${option.value === null ? "" : "font-mono"}`}>
                 {option.label}
@@ -498,7 +503,7 @@ export function FleetSettingsSection({
         )}
         <h3 className="m-0 text-step-0 font-semibold">Models</h3>
         {selectedMachine === null
-          ? <FleetDefaultsScope view={view} onSelectMachine={setScope} />
+          ? <FleetDefaultsScope view={view} onSelectMachine={selectScope} />
           : <MachineScope machine={selectedMachine} view={view} />}
       </div>
     </section>
