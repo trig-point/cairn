@@ -15,6 +15,10 @@ import { withSwappedSidecar, type SwapOptions } from "./install-sidecar-swap.mts
 import { loopbackSignIn } from "./loopback-sign-in.mts";
 import { runOneComputerPullRequest, type Ask, type Runner } from "./one-computer-pull-request.mts";
 import { dayParts, type Part } from "./one-computer.mts";
+import { CHECKOUT } from "./stand-in-work.mts";
+
+/** The checkout folder the one-computer agent starts in, so Cairn attaches its GitHub relay. */
+export const oneComputerAgentDirectory = (folder: string) => join(folder, CHECKOUT);
 
 /** Each wait of the day ends with this, and the day's work ends after it. */
 const DAY_CEILING_MS = 15 * 60_000;
@@ -260,7 +264,7 @@ async function keyedDay(day: Day, key: string, secrets: string[], keep: (result:
           saved = true;
         },
         startAgent: async () => {
-          await new SpawnPage(page, new URL(page.url()).origin).startLane(answers.nodeId, name, true, { directory: folder });
+          await new SpawnPage(page, new URL(page.url()).origin).startLane(answers.nodeId, name, true, { directory: oneComputerAgentDirectory(folder) });
           await agent.showChat();
           return (wanted, prompt) => agent.askWork(wanted, prompt);
         },

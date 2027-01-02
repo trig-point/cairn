@@ -8,8 +8,8 @@ import { chromium } from "playwright";
 import { GITHUB_ACCESS_REVISION_HEADER } from "@cairn/contract";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentPage } from "../pages/agent.mts";
-import { commandRunner, keepDay, removeGitHubKey, runDaySteps, runOneComputerDay, runRecordedDay, withBrowser, workLimit, saveGitHubKey, type DayActions } from "../support/one-computer-day.mts";
-import { COMMIT_STEP, PULL_REQUEST_STEP } from "../support/stand-in-work.mts";
+import { commandRunner, keepDay, oneComputerAgentDirectory, removeGitHubKey, runDaySteps, runOneComputerDay, runRecordedDay, withBrowser, workLimit, saveGitHubKey, type DayActions } from "../support/one-computer-day.mts";
+import { CHECKOUT, COMMIT_STEP, PULL_REQUEST_STEP } from "../support/stand-in-work.mts";
 
 const STEPS = ["page opened", "GitHub key saved", "agent started on the page", "file changed and committed", "pull request opened"];
 
@@ -301,4 +301,8 @@ void test("each driver takes the key out of its environment first, and Windows e
     `const { windowsAccountEvidenceSecrets } = await import("${support("install-windows.mts").href}"); process.stdout.write(JSON.stringify(await windowsAccountEvidenceSecrets()));`],
     { encoding: "utf8", windowsHide: true, env });
   assert.equal(refused.stdout, '["made-up-key"]', refused.stderr);
+});
+
+void test("the one-computer agent starts inside the cloned checkout so Cairn attaches its GitHub relay", () => {
+  assert.equal(oneComputerAgentDirectory("/work/one-computer"), join("/work/one-computer", CHECKOUT));
 });

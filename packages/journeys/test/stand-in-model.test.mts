@@ -7,15 +7,15 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { prependPromptSenderLine } from "@cairn/contract";
-import { SETUP_CHECK_CORPUS_TOOL } from "@cairn/contract";
+import { prependPromptSenderLine, SETUP_CHECK_CORPUS_TOOL } from "@cairn/contract";
+import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_HOST } from "@cairn/contract/config";
 import { cliSignInFixtures } from "../../../test-support/agent-sign-in-status.fixture.mts";
 import { privateDirectory, waitForInstalledModelRequest, writePrivateNewFile } from "../support/install-access.mts";
 import { publish } from "../support/install-macos-host-guest.mts";
 import { journeySignInEvidence, signInSecrets } from "../support/journey-sign-in-evidence.mts";
 import { deployedSignInOutcome, journeySignIn, readSignInEvidenceHistory } from "../support/journey-sign-in.mts";
 import { captureSignInCommand, journeySignInStatus, SIGN_IN_PROBE_TIMEOUT_MS, type SignInOutput } from "../support/journey-sign-in-status.mts";
-import { claudeSettings, claudeState, codexConfig, pointAgentsAtStandIn, requestCounts, STAND_IN_PORT, STAND_IN_TOKEN, standInAnswer, standInFailures, standInReply, standInServer } from "../support/stand-in-model.mts";
+import { claudeSettings, claudeState, codexConfig, failedStepOutput, pointAgentsAtStandIn, requestCounts, STAND_IN_PORT, STAND_IN_TOKEN, standInAnswer, standInFailures, standInReply, standInServer } from "../support/stand-in-model.mts";
 import { branchName, CHANGED_CONTENT, CHANGED_FILE, CHECKOUT, COMMIT_MESSAGE, COMMIT_STEP, PULL_REQUEST_BODY, PULL_REQUEST_STEP, PULL_REQUEST_TITLE } from "../support/stand-in-work.mts";
 
 void test("the agent config keeps the provisioned Codex line and Claude's other settings, and refuses a Codex config that already names a model", () => {
@@ -139,6 +139,41 @@ void test("a work step ends as done only when its own command printed its last l
   assert.deepEqual(standInAnswer([user(commitPrompt), called("two"), output("one", COMMIT_STEP.mark)], bash), commitOrder);
 });
 
+void test("a failed work step logs its last lines with tokens removed, and a passed step logs nothing extra", async context => {
+  const secret = "made-up-secret-value";
+  const githubPat = `${GITHUB_FINE_GRAINED_TOKEN_PREFIX}11ABCDEFG_0123456789`;
+  const classicPat = `${["gh", "p"].join("")}_0123456789abcdefghijklmnop`;
+  const lines = [
+    ...Array.from({ length: 12 }, (_, index) => `line ${index + 1}`),
+    `Authorization: Basic dXNlcjpwYXNz`,
+    `https://x-access-token:${classicPat}@${GITHUB_HOST}/trig-point/first-day-test.git`,
+    `token=${githubPat} raw=${secret}`,
+    `fatal: could not read Username for 'https://${GITHUB_HOST}'`,
+  ];
+  const line = failedStepOutput([user(pullPrompt), called("two"), output("two", lines.join("\n"))], bash, [secret]);
+  assert.ok(line?.startsWith(`STAND_IN_STEP_FAILED ${PULL_REQUEST_STEP.ask} `));
+  const logged = JSON.parse(line!.slice(`STAND_IN_STEP_FAILED ${PULL_REQUEST_STEP.ask} `.length)) as string;
+  assert.ok(!logged.includes("line 1\n") && logged.includes("line 12"), logged);
+  assert.ok(logged.includes(`fatal: could not read Username for 'https://${GITHUB_HOST}'`), logged);
+  assert.ok(logged.includes(`https://x-access-token:[redacted]@${GITHUB_HOST}/trig-point/first-day-test.git`), logged);
+  for (const leaked of [secret, githubPat, classicPat, "dXNlcjpwYXNz"]) assert.ok(!logged.includes(leaked), `leaked ${leaked}`);
+  assert.equal(failedStepOutput([user(pullPrompt), called("two"), output("two", `ok\n${PULL_REQUEST_STEP.mark}`)], bash, [secret]), undefined);
+  assert.equal(failedStepOutput([user(commitPrompt), called("one"), output("one", "Exit code 1\npermission denied")], bash), `STAND_IN_STEP_FAILED ${COMMIT_STEP.ask} "Exit code 1\\npermission denied"`);
+  const logs: string[] = [];
+  const logMock = context.mock.method(console, "log", (entry: string) => { logs.push(entry); });
+  context.after(() => logMock.mock.restore());
+  const server = await standInServer(0, 0);
+  await server.start();
+  context.after(() => server.stop());
+  const call = { type: "tool_use", id: "tool_1", name: "Bash", input: { command: PULL_REQUEST_STEP.command } };
+  await fetch(`${server.url}/v1/messages`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "claude-sonnet", max_tokens: 100, tools: [{ name: "Bash", description: "Runs a command", input_schema: { type: "object" } }],
+      messages: [{ role: "user", content: pullPrompt }, { role: "assistant", content: [call] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "tool_1", content: [{ type: "text", text: `fatal: failed\n${githubPat}` }] }] }] }) });
+  const stepLog = logs.find(entry => entry.startsWith("STAND_IN_STEP_FAILED "));
+  assert.equal(stepLog, `STAND_IN_STEP_FAILED ${PULL_REQUEST_STEP.ask} "fatal: failed\\n[redacted]"`);
+});
+
 void test("every prompt but the two exact work prompts keeps the plain reply", () => {
   const worked = [user(commitPrompt), called("one"), output("one", COMMIT_STEP.mark), said("Step 1 done.")];
   for (const prompt of ["Hello", reminder, `What does "${commitPrompt}" do?`, `${commitPrompt} Then stop.`, commitPrompt.replace("4711", "04711"), commitPrompt.replace("-4711", "")]) {
@@ -230,15 +265,16 @@ void test("the two commands commit only their own file, push the prepared branch
   await Promise.all([mkdir(bin), mkdir(checkout)]);
   await writeFile(join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" >> "$GH_CALLS"\n', { mode: 0o755 });
   const env = { PATH: `${bin}:${process.env.PATH}`, HOME: folder, GH_CALLS: calls, GIT_CONFIG_NOSYSTEM: "1" };
-  const shell = (command: string) => { const { status, stdout, stderr } = spawnSync("/bin/sh", ["-c", command], { cwd: folder, env, encoding: "utf8", windowsHide: true }); return { status, stdout, stderr }; };
+  const shell = (command: string, cwd = checkout) => { const { status, stdout, stderr } = spawnSync("/bin/sh", ["-c", command], { cwd, env, encoding: "utf8", windowsHide: true }); return { status, stdout, stderr }; };
+  assert.ok(!COMMIT_STEP.command.includes(CHECKOUT) && !PULL_REQUEST_STEP.command.includes(CHECKOUT), "commands must run from the checkout folder itself");
   const prepared = shell(`git init -q --bare remote.git && cd ${CHECKOUT} && git init -q -b main && git config user.name Test && git config user.email test@example.invalid && echo one > README && git add README && git commit -qm first`
-    + ` && git remote add origin "${remote}" && git switch -qc ${branchName(4711)} && echo other > other.txt && git add other.txt`);
+    + ` && git remote add origin "${remote}" && git switch -qc ${branchName(4711)} && echo other > other.txt && git add other.txt`, folder);
   assert.equal(prepared.status, 0, prepared.stderr);
-  // One shell for both, as in Claude, whose shell keeps its folder between commands.
+  // One shell for both, starting inside the checkout as the one-computer agent does.
   const worked = shell(`${COMMIT_STEP.command}\n${PULL_REQUEST_STEP.command}\npwd`);
-  assert.deepEqual(worked.stdout.split("\n").filter(line => [COMMIT_STEP.mark, PULL_REQUEST_STEP.mark, folder, checkout].includes(line)), [COMMIT_STEP.mark, PULL_REQUEST_STEP.mark, folder], worked.stderr);
-  assert.equal(shell(`git --git-dir=remote.git show --format=%B --name-only ${branchName(4711)}`).stdout, `${COMMIT_MESSAGE}\n\n\n${CHANGED_FILE}\n`);
-  assert.equal(shell(`git --git-dir=remote.git show ${branchName(4711)}:${CHANGED_FILE}`).stdout, CHANGED_CONTENT);
+  assert.deepEqual(worked.stdout.split("\n").filter(line => [COMMIT_STEP.mark, PULL_REQUEST_STEP.mark, folder, checkout].includes(line)), [COMMIT_STEP.mark, PULL_REQUEST_STEP.mark, checkout], worked.stderr);
+  assert.equal(shell(`git --git-dir=remote.git show --format=%B --name-only ${branchName(4711)}`, folder).stdout, `${COMMIT_MESSAGE}\n\n\n${CHANGED_FILE}\n`);
+  assert.equal(shell(`git --git-dir=remote.git show ${branchName(4711)}:${CHANGED_FILE}`, folder).stdout, CHANGED_CONTENT);
   assert.deepEqual((await readFile(calls, "utf8")).trimEnd().split("\n"), [checkout, "pr", "create", "--title", PULL_REQUEST_TITLE, "--body", PULL_REQUEST_BODY]);
   await rm(remote, { recursive: true });
   assert.notEqual(shell(PULL_REQUEST_STEP.command).status, 0);
