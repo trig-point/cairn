@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import test from "node:test";
-import { stripVTControlCharacters } from "node:util";
 import { styledCharacters } from "@cairn/contract";
 import {
   promptStandsInLine,
@@ -80,7 +79,7 @@ void test("strict Muse delivery permits only a proven tip or a bare prompt", () 
     malformed: frame(`${composer}\u001b[38;2;`), plain: stripVTControlCharacters(tip), missing: "",
     windowsEmpty: sidecarPromptScreen("muse-1.5.5-windows-empty-ansi"),
     windowsDraft: sidecarPromptScreen("muse-1.5.5-windows-draft-ansi"),
-  }).map(([name, visible]) => [name, readStrictInputLine("muse", visible).state])), {
+  }).map(([name, visible]) => [name, readDeliveryScreen("muse", visible).state])), {
     tip: "empty", recolored: "empty", draft: "unclear", partial: "unclear", mixed: "unclear", multiline: "unclear",
     malformed: "unclear", plain: "unclear", missing: "unclear", windowsEmpty: "empty", windowsDraft: "unclear",
   });
@@ -624,7 +623,7 @@ const PROMPT_FIXTURE_GROUPS: readonly (readonly [agent: "claude" | "codex" | "ge
     "claude-free-text-numbered-draft-ansi claude-free-text-numbered-draft-plain claude-free-text-ordinary-label-ansi claude-free-text-ordinary-label-field-selected-plain claude-free-text-ordinary-label-plain claude-free-text-slash-draft-plain claude-free-text-tabs-field-selected-ansi claude-free-text-tabs-first-ansi",
     "claude-free-text-tabs-first-plain claude-free-text-tabs-typed-ansi claude-free-text-wrapped-draft-plain claude-multi-question-menu-plain claude-single-question-plain live-boxes/claude-2.1.289-model-picker-ansi live-boxes/claude-2.1.289-permission-ls-ansi live-boxes/claude-2.1.289-permission-warning-ansi live-boxes/claude-2.1.289-permission-warning-plain",
   ].join(" ")],
-  ["claude", "blocked", "s", "answer/claude-approval-visible answer/claude-question-narrow-visible-ansi answer/claude-question-narrow-visible answer/claude-question-visible-ansi answer/claude-question-visible"],
+  ["claude", "blocked", "s", "answer/claude-2.1.358-approval-wrapped-ansi answer/claude-2.1.358-multiselect-down-ansi answer/claude-2.1.358-multiselect-next-ansi answer/claude-2.1.358-multiselect-ticked-choice-ansi answer/claude-2.1.358-multiselect-ticked-submit-ansi answer/claude-2.1.358-multiselect-top-ansi answer/claude-approval-visible answer/claude-question-narrow-visible-ansi answer/claude-question-narrow-visible answer/claude-question-visible-ansi answer/claude-question-visible"],
   ["claude", "draft", "c", "first-brief-placeholder-11-lines first-brief-placeholder-12-lines first-brief-placeholder-3-lines first-brief-wrapped idle-draft-ansi image-prompt-held-fresh-session image-prompt-held image-prompt-pasting input-line-pasted-ansi input-line-wrapped-ansi long-paste-held queued-while-busy text-review-idle text-review-literal unrelated-draft"],
   ["claude", "draft", "p", "claude-2.1.319-windows-update-installed-plain claude-2.1.330-mac-exit-draft-plain claude-2.1.358-windows-named-draft-ansi claude-mac-typed-suggestion-ansi"],
   ["claude", "empty", "c", "bare-composer-rules effort-high effort-low effort-max effort-medium effort-xhigh idle-effort-badge idle-suggestion-ansi image-prompt-submitted input-line-queued-ansi input-line-suggestion-ansi onrule-high-cutorch onrule-medium-director text-review-busy turn-running-ansi two-image-paths-macos"],
@@ -647,8 +646,8 @@ const PROMPT_FIXTURE_GROUPS: readonly (readonly [agent: "claude" | "codex" | "ge
   ["gemini", "empty", "c", "agy-1.6.4-empty-ansi agy-1.6.6-cwd-task-derived-plain agy-1.6.6-path-task-derived-plain"],
   ["gemini", "empty", "p", "agy-1.5.27-done-plain agy-1.5.27-empty-plain agy-1.5.27-working-plain agy-background-clipped-derived-plain agy-background-command-derived-plain agy-background-failed-derived-plain agy-background-hidden-derived-plain agy-background-subagent-derived-plain agy-queued-turn-plain agy-task-strip-plain agy-task-strip-queued-turn-plain agy-turn-ending-plain"],
   ["gemini", "unclear", "p", "agy-mid-redraw-plain"],
-  ["muse", "empty", "p", "muse-1.4.25-done-plain muse-1.4.25-empty-plain muse-1.4.25-working-plain muse-1.4.28-empty-plain muse-1.5.5-after-tool-idle-plain muse-1.5.5-after-tool-working-plain muse-1.5.5-ask-me-plain muse-1.5.5-windows-empty-ansi"],
-  ["muse", "unclear", "p", "muse-1.4.25-approval-plain muse-1.4.25-typed-plain muse-1.5.5-windows-draft-ansi"],
+  ["muse", "empty", "p", "muse-1.4.25-done-plain muse-1.4.25-empty-plain muse-1.4.25-working-plain muse-1.4.28-empty-plain muse-1.5.5-after-tool-idle-plain muse-1.5.5-after-tool-working-plain muse-1.5.5-ask-me-plain muse-1.5.5-mac-tip-ansi muse-1.5.5-windows-empty-ansi"],
+  ["muse", "unclear", "p", "muse-1.4.25-approval-plain muse-1.4.25-typed-plain muse-1.5.5-mac-draft-ansi muse-1.5.5-mac-partial-ansi muse-1.5.5-windows-draft-ansi"],
 ];
 
 function listFixtureFiles(directory: string, prefix: string): string[] {
