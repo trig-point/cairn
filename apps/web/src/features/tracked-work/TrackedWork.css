@@ -429,7 +429,8 @@
 }
 
 .tracked-work-project__workflow-field input,
-.tracked-work-project__workflow-field select {
+.tracked-work-project__workflow-field select,
+.tracked-work-project__workflow-field textarea {
   padding: var(--spacing-1) var(--spacing-2);
   border: 1px solid var(--color-border-strong);
   background: var(--color-bg);
