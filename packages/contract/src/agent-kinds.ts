@@ -78,6 +78,12 @@ export type AgentCliPresence = Readonly<{
  */
 export type LaunchModels = Readonly<Partial<Record<SupportedAgentKind, readonly string[]>>>;
 
+/** The Gemini models served by each route; a route whose list could not be read is absent, never empty. */
+export type GeminiRouteModels = Readonly<{
+  gateway?: readonly string[];
+  "own-login"?: readonly string[];
+}>;
+
 /**
  * The offline fallback for a machine that has not reported, and the full Claude names a connector
  * reports beside the aliases. Offered, not enforced: the spawn model field stays free text.

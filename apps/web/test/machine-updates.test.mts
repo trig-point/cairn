@@ -338,6 +338,21 @@ void test("the home page shows each update's line on a desktop and on a phone", 
   assert.deepEqual([await homeLines(1280), await homeLines(390)], [1, 1]);
 });
 
+void test("a held update stays visible but cannot run until its machine reports", async () => {
+  const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { route: "/", asks: 0, snapshot: fleet(), wire: "fleet" });
+  try {
+    await listed(page, ran("ended"));
+    const button = page.getByRole("list", { name: "Machine updates" }).getByRole("button", { name: "Update", exact: true });
+    await button.waitFor(); assert.equal(await button.isEnabled(), true);
+    await page.evaluate(() => window.storyFleet!.disconnect());
+    assert.equal(await button.isVisible(), true); assert.equal(await button.isDisabled(), true);
+    await page.evaluate(() => window.storyFleet!.reconnect());
+    assert.equal(await button.isDisabled(), true);
+    await page.evaluate(({ nodeId, command, build }) => window.storyFleet!.receive({ type: "agent.feed.status", nodeId, status: "feed-available", actionCapabilities: ["terminal.run"], updateCommand: command, updateBuild: build }), { nodeId: NODE, command: COMMAND, build: WANTED });
+    assert.equal(await button.isEnabled(), true);
+  } finally { await closeDashboardPage(page); }
+});
+
 void test("a machine that is not behind keeps its line while it updates, and a list that cannot be read says so there", () =>
   withFleet(async (page) => {
     await listed(page, ran("running"));

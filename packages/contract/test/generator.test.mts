@@ -31,6 +31,7 @@ void test("tool access states the host checks for a director tool and an unrestr
 void test("MCP tool access uses the same restrictions as the corresponding commands", () => {
   const pairs = [["agent_send", "agent send"],
     ["agent_inbox_read", "agent inbox read"], ["agent_inbox_ack", "agent inbox ack"], ["agent_command", "agent command"],
+    ["previous_conversation_read", "agent previous-conversation"],
     ["director_role_set", "director role set"]] as const;
   const commandRestrictions = pairs.map(([, command]) => {
     const details = CAIRN_COMMANDS.get(command)?.[4];
@@ -73,7 +74,7 @@ void test("combined MCP operations include their command restrictions", () => {
 
 void test("MCP tool rows state when a shared Mac host server refuses calls", () => {
   const page = renderCommandReference();
-  for (const name of ["fleet_agents_read", "workflow_change", "lane_model_settings_write", "agent_command", "agent_send", "agent_inbox_read", "agent_inbox_ack", "director_agent_stop", "director_role_set", "director_pane_size", "director_crew_set", "tracked_work_set_orchestrator"]) {
+  for (const name of ["fleet_agents_read", "workflow_change", "lane_model_settings_write", "agent_command", "agent_send", "agent_inbox_read", "agent_inbox_ack", "previous_conversation_read", "director_agent_stop", "director_role_set", "director_pane_size", "director_crew_set", "tracked_work_set_orchestrator"]) {
     const row = page.split("\n").find(line => line.startsWith(`| \`${name}\` |`));
     assert.ok(row?.includes("any except the Mac host's shared server"), name);
   }

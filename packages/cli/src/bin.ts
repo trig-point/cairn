@@ -45,6 +45,10 @@ if (isEntryPoint) {
     const { runPlaneJsonCommand } = await import("./plane-json-command.ts");
     await runPlaneJsonCommand("agent list", process.argv.slice(4));
   }
+  else if (command === "agent" && process.argv[3] === "previous-conversation") {
+    const { runPlaneJsonCommand } = await import("./plane-json-command.ts");
+    await runPlaneJsonCommand("agent previous-conversation", process.argv.slice(4));
+  }
   else if (command === "director" || command === "ruling") {
     const { runPlaneJsonCommand } = await import("./plane-json-command.ts");
     await runPlaneJsonCommand(command, process.argv.slice(3));

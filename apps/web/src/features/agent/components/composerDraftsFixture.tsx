@@ -181,6 +181,15 @@ const PICTURE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
 /** Stands in for the chat's Cancel buttons, which reach the message box the same way. */
 function FixtureChat({ sent }: Readonly<{ sent: () => readonly CanceledSend[] }>): React.JSX.Element {
   const cancel = useContext(CancelWaitingContext);
+  // Exposed without DOM so narrow-viewport tests keep main's FixtureChat layout.
+  useEffect(() => {
+    const holder = window as unknown as { cancelTwoWithPictures?: () => void };
+    holder.cancelTwoWithPictures = () => cancel?.current?.([
+      { sendId: "pic-a", text: "pic A", images: [PICTURE] },
+      { sendId: "pic-b", text: "pic B", images: [PICTURE] },
+    ]);
+    return () => { delete holder.cancelTwoWithPictures; };
+  }, [cancel]);
   return (
     <div>
       Fixture chat
