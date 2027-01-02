@@ -45,20 +45,58 @@ void test("each one-computer command is approved through the page before its rep
   await assert.rejects(new AgentPage(withoutQuestion).askWork(COMMIT_STEP, "first"), /without a permission question/u);
 });
 
-void test("an unanswered permission fails the named step when its timer expires", async context => {
-  const browser = await chromium.launch();
-  context.after(() => browser.close());
-  const page = await browser.newPage();
-  await page.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+async function setQuestionPage(
+  page: import("playwright").Page,
+  config: {
+    extra?: string;
+    boxAttrs?: string;
+    boxHtml?: string;
+    id?: string;
+    placeholder?: string;
+    buttonDisabled?: boolean;
+    onAnswer?: string;
+  } = {},
+): Promise<void> {
+  const idAttr = config.id ? ` id="answer-${config.id}"` : "";
+  const placeholderAttr = config.placeholder ? ` placeholder="${config.placeholder}"` : "";
+  const disabledAttr = config.buttonDisabled ? " disabled" : "";
+  const boxHtml = config.boxHtml ?? `<textarea${idAttr} aria-label="Answer question"${placeholderAttr}></textarea><button${disabledAttr}>Answer</button>`;
+  await page.setContent(`${config.extra ?? ""}
+    <textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
     <script>
       document.querySelector('[data-walk="agent-send"]').onclick = () => {
         const box = document.createElement('section');
         box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
-        box.innerHTML = '<textarea aria-label="Answer question"></textarea><button>Answer</button>';
-        box.querySelector('button').onclick = () => { document.body.dataset.answered = 'yes'; };
+        ${config.boxAttrs ?? ""}
+        box.innerHTML = ${JSON.stringify(boxHtml)};
+        const button = box.querySelector('button');
+        if (button) button.onclick = () => { ${config.onAnswer ?? ""} };
         document.body.append(box);
       };
     </script>`);
+}
+
+function proxyObject<T extends object>(target: T, overrides: Record<string | symbol, unknown>): T {
+  return new Proxy(target, {
+    get(inner, prop, receiver) {
+      if (prop in overrides) return overrides[prop];
+      const value: unknown = Reflect.get(inner, prop, receiver);
+      return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(inner) : value;
+    },
+  });
+}
+
+void test("an unanswered permission fails the named step with question box evidence when its timer expires", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  const leaked = `${["github", "pat", ""].join("_")}11ABCDEFG_0123456789`;
+  await setQuestionPage(page, {
+    extra: `<div id="notices"></div><div class="xterm-rows" style="width:640px;height:384px"><div>r1</div><div>r2</div></div>`,
+    boxAttrs: `box.setAttribute('data-question-box', '');`,
+    boxHtml: `<span>question</span><label>Answer question</label><textarea id="answer-q-1" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>`,
+    onAnswer: `document.body.dataset.answered = 'yes'; document.getElementById('notices').innerHTML = '<span data-outcome="" role="status" title="Answer does not match an available option ' + ${JSON.stringify(leaked)} + '">Answer refused</span>';`,
+  });
   let expire: (() => void) | undefined;
   let milliseconds = 0;
   const result = new AgentPage(page).askWork(COMMIT_STEP, "first", (callback, duration) => {
@@ -71,20 +109,25 @@ void test("an unanswered permission fails the named step when its timer expires"
   assert.ok(expire, "the answer timer did not start");
   assert.ok(milliseconds > 0 && milliseconds <= 60_000);
   expire();
-  await assert.rejects(result, { message: "Agent waits for an answer on the page during One-computer test, step 1:" });
+  await assert.rejects(result, error => {
+    const message = (error as Error).message;
+    assert.match(message, /^Agent waits for an answer on the page during One-computer test, step 1: /u);
+    assert.match(message, /id: q-1; change: same-question;/u);
+    assert.match(message, /field: placeholder="Type a choice from the terminal" disabled=false/u);
+    assert.match(message, /buttons: Answer \(disabled=false\)/u);
+    assert.match(message, /notice: Answer refused \(Answer does not match an available option \[redacted\]\)/u);
+    assert.match(message, /viewport: \d+x\d+/u);
+    assert.match(message, /terminal: 640x384px rows=2/u);
+    assert.ok(!message.includes(leaked), `leaked token in: ${message}`);
+    return true;
+  });
   await page.close();
 
   const blocked = await browser.newPage();
-  await blocked.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
-    <script>
-      document.querySelector('[data-walk="agent-send"]').onclick = () => {
-        const box = document.createElement('section');
-        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
-        box.innerHTML = '<textarea aria-label="Answer question"></textarea><button disabled>Answer</button>';
-        box.querySelector('button').onclick = () => { document.body.dataset.lateAnswer = 'yes'; };
-        document.body.append(box);
-      };
-    </script>`);
+  await setQuestionPage(blocked, {
+    buttonDisabled: true,
+    onAnswer: `document.body.dataset.lateAnswer = 'yes';`,
+  });
   let expireBlocked: (() => void) | undefined;
   const blockedResult = new AgentPage(blocked).askWork(COMMIT_STEP, "first", callback => {
     expireBlocked = callback;
@@ -94,12 +137,271 @@ void test("an unanswered permission fails the named step when its timer expires"
   await blocked.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Answer question"]')?.value === "Yes");
   assert.ok(expireBlocked);
   expireBlocked();
-  await assert.rejects(blockedResult, /Agent waits for an answer on the page/u);
+  await assert.rejects(blockedResult, error => {
+    const message = (error as Error).message;
+    assert.match(message, /Agent waits for an answer on the page/u);
+    assert.match(message, /buttons: Answer \(disabled=true\)/u);
+    return true;
+  });
   if (!blocked.isClosed()) {
     await blocked.getByRole("button", { name: "Answer" }).evaluate((button: HTMLButtonElement) => { button.disabled = false; });
     await blocked.waitForFunction(() => document.body.dataset.lateAnswer === "yes");
   }
   assert.equal(blocked.isClosed(), true, "the pending answer must end at the deadline");
+});
+
+void test("an unexpected question fails with its redacted text and is not answered", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const urlSecret = "invented-url-value";
+  const cases = [
+    { name: "queued Codex question", html: '<p>Codex has a queued question</p><button>Open</button>', expect: /Codex has a queued question/u },
+    { name: "free-text question", html: `<label>Answer question</label><textarea aria-label="Answer question" placeholder="Type an answer"></textarea><button>Answer</button>`, expect: /placeholder="Type an answer"/u },
+    { name: "unexpected prompt text", html: `<p>Authorize https://x-access-token:${urlSecret}@127.0.0.1/repo?</p><textarea aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>`, expect: /Authorize https:\/\/x-access-token:\[redacted\]@127\.0\.0\.1\/repo\?/u },
+  ];
+  for (const { name, html, expect } of cases) {
+    const page = await browser.newPage();
+    await setQuestionPage(page, { boxHtml: html, onAnswer: `document.body.dataset.clicked = 'yes';` });
+    await assert.rejects(new AgentPage(page).askWork(PULL_REQUEST_STEP, "second"), error => {
+      const message = (error as Error).message;
+      assert.match(message, /^Unexpected question during One-computer test, step 2:/u, name);
+      assert.match(message, expect, name);
+      assert.ok(!message.includes(urlSecret), `${name}: leaked secret in ${message}`);
+      return true;
+    });
+    assert.equal(await page.evaluate(() => document.body.dataset.clicked ?? "no"), "no", name);
+    assert.equal(await page.evaluate(() => document.querySelector<HTMLTextAreaElement>("section textarea")?.value ?? ""), "", name);
+    await page.close();
+  }
+});
+
+type PageProxyOptions = Readonly<{
+  onSnapshotFieldDisabled?: (call: number) => Promise<void>;
+  failClose?: Error;
+  failButtonText?: boolean;
+  failButtonDisabled?: boolean;
+  failFieldDisabled?: boolean;
+  failNotice?: boolean;
+  failTerminal?: boolean;
+  hangFieldCount?: Promise<number>;
+}>;
+
+function wrapPage(page: import("playwright").Page, options: PageProxyOptions): import("playwright").Page {
+  let fieldDisabledCalls = 0;
+  const reject = (message: string) => () => Promise.reject(new Error(message));
+  const wrapButton = (button: import("playwright").Locator) => proxyObject(button, {
+    ...(options.failButtonText ? { innerText: reject("button text unreadable") } : {}),
+    ...(options.failButtonDisabled ? { isDisabled: reject("button disabled unreadable") } : {}),
+  });
+  const wrapField = (field: import("playwright").Locator): import("playwright").Locator => proxyObject(field, {
+    ...(options.hangFieldCount !== undefined ? { count: () => options.hangFieldCount } : {}),
+    ...(options.failFieldDisabled ? { isDisabled: reject("field disabled unreadable") } : {}),
+    ...(options.onSnapshotFieldDisabled !== undefined ? {
+      isDisabled: async (...args: Parameters<import("playwright").Locator["isDisabled"]>) => {
+        fieldDisabledCalls += 1;
+        const disabled = await field.isDisabled(...args);
+        await options.onSnapshotFieldDisabled!(fieldDisabledCalls);
+        return disabled;
+      },
+    } : {}),
+    first: () => wrapField(field.first()),
+  });
+  const wrapRegion = (region: import("playwright").Locator): import("playwright").Locator => proxyObject(region, {
+    first: () => wrapRegion(region.first()),
+    getByRole: (role: Parameters<import("playwright").Locator["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Locator["getByRole"]>[1]) => {
+      const loc = region.getByRole(role, roleOptions);
+      if (role === "textbox") return wrapField(loc);
+      if (role === "button") return proxyObject(loc, { all: async () => (await loc.all()).map(wrapButton) });
+      return loc;
+    },
+  });
+  return proxyObject(page, {
+    ...(options.failClose !== undefined ? { close: () => Promise.reject(options.failClose!) } : {}),
+    getByRole: (role: Parameters<import("playwright").Page["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Page["getByRole"]>[1]) => {
+      const loc = page.getByRole(role, roleOptions);
+      return role === "region" && roleOptions?.name === "Question" ? wrapRegion(loc) : loc;
+    },
+    locator: (selector: string, locOptions?: Parameters<import("playwright").Page["locator"]>[1]) => {
+      const loc = page.locator(selector, locOptions);
+      if (options.failNotice && selector.includes("data-outcome")) {
+        return proxyObject(loc, {
+          all: async () => (await loc.all()).map(item => proxyObject(item, {
+            innerText: reject("notice unreadable"),
+            getAttribute: reject("notice unreadable"),
+          })),
+        });
+      }
+      if (options.failTerminal && selector === ".xterm-rows") {
+        return proxyObject(loc, {
+          first: () => proxyObject(loc.first(), { evaluate: reject("terminal unreadable") }),
+        });
+      }
+      return loc;
+    },
+  });
+}
+
+void test("a timeout fails with its named error and read text even when the answer lands during the read and close fails", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  await setQuestionPage(page, {
+    extra: `<div data-chat-kind="agent" data-chat-side="left"></div>`,
+    id: "q-race",
+    placeholder: "Type a choice from the terminal",
+    onAnswer: `document.body.dataset.clicked = 'yes'; window.finishAnswer = () => { box.remove(); document.querySelector('[data-chat-kind]').textContent = 'Step 1 done.'; };`,
+  });
+  let expire: (() => void) | undefined;
+  let releaseRead: (() => void) | undefined;
+  const readStarted = new Promise<void>(resolve => { releaseRead = resolve; });
+  let releaseGate!: () => void;
+  const readGate = new Promise<void>(resolve => { releaseGate = resolve; });
+  const closeError = new Error("close failed");
+  const wrapped = wrapPage(page, {
+    failClose: closeError,
+    onSnapshotFieldDisabled: async call => {
+      if (call === 2) {
+        releaseRead?.();
+        await readGate;
+      }
+    },
+  });
+  const result = new AgentPage(wrapped).askWork(COMMIT_STEP, "first", callback => {
+    expire = callback;
+    return () => undefined;
+  });
+  void result.catch((error: unknown) => error);
+  await page.waitForFunction(() => document.body.dataset.clicked === "yes");
+  assert.ok(expire);
+  expire();
+  await readStarted;
+  // Let the answer complete on the page while the timeout snapshot read is still open.
+  await page.evaluate(() => (window as unknown as { finishAnswer: () => void }).finishAnswer());
+  releaseGate();
+  await assert.rejects(result, error => {
+    const message = (error as Error).message;
+    assert.match(message, /^Agent waits for an answer on the page during One-computer test, step 1: /u);
+    assert.match(message, /id: q-race; change: same-question;/u);
+    assert.equal((error as Error).cause, closeError);
+    return true;
+  });
+  await page.close();
+
+  const hung = await browser.newPage();
+  await setQuestionPage(hung, { id: "q-hung" });
+  const timers: (() => void)[] = [];
+  let releaseCount: ((value: number) => void) | undefined;
+  let hungCountCalls = 0;
+  const hungPage = wrapPage(hung, {
+    hangFieldCount: new Promise<number>(resolve => {
+      hungCountCalls += 1;
+      releaseCount = resolve;
+    }),
+  });
+  // Only hang the timeout snapshot read, not the initial pre-answer read.
+  const initialCountPage = proxyObject(hungPage, {
+    getByRole: (role: Parameters<import("playwright").Page["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Page["getByRole"]>[1]) => {
+      const loc = hungPage.getByRole(role, roleOptions);
+      return role === "region" && roleOptions?.name === "Question" && timers.length === 0
+        ? hung.getByRole(role, roleOptions)
+        : loc;
+    },
+  });
+  const hungResult = new AgentPage(initialCountPage).askWork(COMMIT_STEP, "first", callback => {
+    timers.push(callback);
+    return () => undefined;
+  });
+  void hungResult.catch((error: unknown) => error);
+  await hung.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Answer question"]')?.value === "Yes");
+  assert.ok(timers[0]);
+  timers[0]();
+  // Wait a microtask turn until the snapshot deadline timer registers, then fire it directly.
+  for (let i = 0; i < 20 && timers.length < 2; i += 1) await Promise.resolve();
+  assert.ok(timers[1], "snapshot deadline timer did not start");
+  timers[1]();
+  await assert.rejects(hungResult, error => {
+    assert.match((error as Error).message, /^Agent waits for an answer on the page during One-computer test, step 1: snapshot unavailable$/u);
+    return true;
+  });
+  assert.ok(hungCountCalls >= 1);
+  releaseCount?.(1);
+  await hung.close().catch(() => undefined);
+});
+
+void test("an unreadable snapshot value is marked unknown and never refuses a missing Answer button", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  await setQuestionPage(page, {
+    extra: `<div data-chat-kind="agent" data-chat-side="left"></div><div data-outcome="" role="status">notice text</div><div class="xterm-rows"><div>r1</div></div>`,
+    id: "q-unk",
+    placeholder: "Type a choice from the terminal",
+    onAnswer: `document.body.dataset.answered = 'yes'; box.remove(); document.querySelector('[data-chat-kind]').textContent = 'Step 1 done.';`,
+  });
+  const answerable = wrapPage(page, { failButtonText: true });
+  assert.equal(await new AgentPage(answerable).askWork(COMMIT_STEP, "first"), COMMIT_STEP.done);
+  await page.close();
+
+  const timedOut = await browser.newPage();
+  await setQuestionPage(timedOut, {
+    extra: `<div data-outcome="" role="status">hidden</div><div class="xterm-rows"><div>r1</div></div>`,
+    id: "q-unk",
+    placeholder: "Type a choice from the terminal",
+    onAnswer: `document.body.dataset.answered = 'yes';`,
+  });
+  let expire: (() => void) | undefined;
+  const wrapped = wrapPage(timedOut, { failButtonText: true, failButtonDisabled: true, failFieldDisabled: true, failNotice: true, failTerminal: true });
+  const result = new AgentPage(wrapped).askWork(COMMIT_STEP, "first", callback => {
+    expire = callback;
+    return () => undefined;
+  });
+  void result.catch((error: unknown) => error);
+  await timedOut.waitForFunction(() => document.body.dataset.answered === "yes");
+  assert.ok(expire);
+  expire();
+  await assert.rejects(result, error => {
+    const message = (error as Error).message;
+    assert.match(message, /field: placeholder="Type a choice from the terminal" disabled=unknown/u);
+    assert.match(message, /buttons: unknown \(disabled=unknown\)/u);
+    assert.match(message, /notice: unknown/u);
+    assert.match(message, /terminal: unknown/u);
+    assert.doesNotMatch(message, /disabled=false/u);
+    return true;
+  });
+  await timedOut.close().catch(() => undefined);
+});
+
+void test("a long notice removes secrets before keeping the trailing cause", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  const secret = `${["github", "pat", ""].join("_")}11BOUNDARY_0123456789ABCDEF`;
+  const trailingCause = "cause: relay returned HTTP 502";
+  // Put the secret across the start of the kept 250-character tail so cutting first would leak part of it.
+  const longNotice = `${"prefix ".repeat(40)}${secret} ${"details ".repeat(25)}${trailingCause}`;
+  await setQuestionPage(page, {
+    extra: `<div id="notices"></div>`,
+    id: "q-long",
+    placeholder: "Type a choice from the terminal",
+    onAnswer: `document.body.dataset.answered = 'yes'; document.getElementById('notices').innerHTML = '<span data-outcome="" role="status">' + ${JSON.stringify(longNotice)} + '</span>';`,
+  });
+  let expire: (() => void) | undefined;
+  const result = new AgentPage(page).askWork(COMMIT_STEP, "first", callback => {
+    expire = callback;
+    return () => undefined;
+  });
+  void result.catch((error: unknown) => error);
+  await page.waitForFunction(() => document.body.dataset.answered === "yes");
+  assert.ok(expire);
+  expire();
+  await assert.rejects(result, error => {
+    const message = (error as Error).message;
+    assert.ok(message.includes(trailingCause), `missing trailing cause in: ${message}`);
+    assert.ok(!message.includes(secret), `leaked secret in: ${message}`);
+    assert.ok(!message.includes("0123456789ABCDEF"), `leaked secret suffix in: ${message}`);
+    return true;
+  });
+  await page.close().catch(() => undefined);
 });
 
 /** A day whose `broken` step throws; the pull request asks twice, as the real one does. */

@@ -60,7 +60,6 @@ export function createMachineUpdateTransport(send: (text: string) => boolean) {
     view: () => view,
     run: (nodeId, build, endedRunId) => clicked({ type: "machine.update.run", requestId: createClientRequestId("machine-update-run"), nodeId, build,
       runId: crypto.randomUUID(), ...(endedRunId === undefined ? {} : { endedRunId }) }),
-    check: (nodeId, runId) => clicked({ type: "machine.update.check", requestId: createClientRequestId("machine-update-check"), nodeId, runId }),
     async output(nodeId) {
       const reply = await ask({ type: "machine.update.output", requestId: createClientRequestId("machine-update-output"), nodeId }, "Output not read");
       if (typeof reply === "string") return reply;
@@ -71,8 +70,7 @@ export function createMachineUpdateTransport(send: (text: string) => boolean) {
   /** The reply to a click can come before the list that holds its run, but never replaces a later reading of it. */
   const keepStarted = (run: MachineUpdateRun): void => {
     const runs = view?.runs ?? [];
-    // Except a check that the click has just started again, which no list of this connection may hold yet.
-    if (runs.some(({ id, check }) => id === run.id && !(run.check?.state === "checking" && check?.state === "failed"))) return;
+    if (runs.some(({ id }) => id === run.id)) return;
     publish({ ...view, connected, runs: [...runs.filter(({ nodeId }) => nodeId !== run.nodeId), run] });
   };
 

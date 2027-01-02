@@ -401,7 +401,7 @@ void test("a failed line goes once the host has no update for that machine", () 
     assert.equal(await page.getByText("Update failed (code 7)").count(), 0);
   }));
 
-void test("an updated machine does not offer Check again", () =>
+void test("an updated machine offers Dismiss and stays hidden after dismissing", () =>
   withFleet(async (page) => {
     const current = notBehind();
     await page.evaluate((next) => window.storyFleet!.push(next), { ...current, feeds: current.feeds.map((feed) => {
@@ -414,7 +414,6 @@ void test("an updated machine does not offer Check again", () =>
     await line(page).getByText("Updating").waitFor();
     await listed(page, ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed" } }));
     await line(page).getByText("Updated to aaaaaaa").waitFor();
-    assert.equal(await line(page).getByRole("button", { name: "Check again" }).count(), 0);
     assert.equal(await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).count(), 1);
     await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).click();
     await line(page).waitFor({ state: "detached" });
