@@ -6,7 +6,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {resolveFleetStatePath} from "@cairn/contract/config";
 
-export type DetachedRepairStatus = "running" | "done" | "failed";
+type DetachedRepairStatus = "running" | "done" | "failed";
 export type DetachedRepairErrorCode = "failed" | "request-id-conflict" | "invalid";
 export type LockState = "held" | "free";
 export type DetachedRepairState = Readonly<{
@@ -14,7 +14,7 @@ export type DetachedRepairState = Readonly<{
 	exitCode?: number | null; stdoutPath: string; result?: string; error?: string;
 }>;
 export type DetachedRepairPaths = Readonly<{claimPath: string; statePath: string; lockPath: string; stdoutPath: string; stderrPath: string}>;
-export type WorkerLaunchSpec = DetachedRepairPaths & Readonly<{cliPath: string; args: readonly string[]; requestId: string; argsHash: string; startedAt: string}>;
+type WorkerLaunchSpec = DetachedRepairPaths & Readonly<{cliPath: string; args: readonly string[]; requestId: string; argsHash: string; startedAt: string}>;
 export type DetachedRepairRequest = Readonly<{requestId: string; args: readonly string[]; environment: NodeJS.ProcessEnv}>;
 export type DetachedRepairRuntime = Readonly<{
 	stateDir?: string; cliPath?: string; pollIntervalMs?: number; startupTimeoutMs?: number;
@@ -186,8 +186,8 @@ function isProcessAlive(pid: number): boolean {
 	}
 }
 
-/** Probes the worker's SQLite lock without waiting so PID reuse cannot mask a dead worker. */
-export async function probeSqliteLock(lockPath: string): Promise<LockState> {
+// Probes the SQLite lock without waiting so PID reuse cannot mask a dead worker.
+async function probeSqliteLock(lockPath: string): Promise<LockState> {
 	try { await stat(lockPath); }
 	catch (error) { if (errorCode(error) === "ENOENT") return "free"; throw error; }
 	const {DatabaseSync} = await import("node:sqlite");
