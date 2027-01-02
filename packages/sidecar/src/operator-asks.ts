@@ -193,7 +193,7 @@ function readDesignation(db: DatabaseSync, report?: AskDelivery["onError"]): Dir
       base: null,
       designation: null,
       report,
-      successors: harnessSuccessors(() => db, error => entry.report?.(error)),
+      successors: harnessSuccessors(() => db, error => (entry.report ?? console.error)(error)),
     };
     saved = entry;
     designationCache.set(db, saved);
@@ -204,9 +204,10 @@ function readDesignation(db: DatabaseSync, report?: AskDelivery["onError"]): Dir
   const row = saved.read.get();
   const raw = row === undefined ? null : String(row.record);
   const base = raw === null ? null : raw === saved.raw ? saved.base : designationSchema.parse(JSON.parse(raw));
-  const successor = base === null ? undefined : saved.successors.successor(base.ref);
-  const designation = base === null ? null : successor === undefined ? base : { ...base, ref: successor.ref, label: successor.name };
-  if (!db.isTransaction) Object.assign(saved, { stamp, raw, base, designation });
+  const resolved = base === null ? { value: undefined, failed: false } : saved.successors.readSuccessor(base.ref);
+  const designation = base === null ? null : resolved.value === undefined ? base : { ...base, ref: resolved.value.ref, label: resolved.value.name };
+  // Never store a designation built on a failed switch read, so the next call retries under the same stamp.
+  if (!db.isTransaction && !resolved.failed) Object.assign(saved, { stamp, raw, base, designation });
   return designation;
 }
 

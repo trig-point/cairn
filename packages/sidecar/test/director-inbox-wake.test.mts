@@ -875,6 +875,8 @@ void test("one wake look builds the roster once across 50 agents and wakes a new
   const inboxPath = join(directory, "inbox.sqlite");
   const inbox = directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities, asks, inboxPredecessors: successors.inboxPredecessors, crewFor: () => undefined, now: () => new Date(schedule.now()), onError: error => { assert.fail(String(error)); } });
   let rosterCalls = 0;
+  let orchestratorDirectorReads = 0;
+  let savedRoleReads = 0;
   const countedFeed = {
     getRoster: (options?: { completedOnly?: boolean; screenOnly?: boolean }) => { rosterCalls += 1; return feed.getRoster(options); },
     getUnlistedAgents: () => feed.getUnlistedAgents(),
@@ -892,7 +894,10 @@ void test("one wake look builds the roster once across 50 agents and wakes a new
     orchestrators: {
       inbox: inbox.hostInbox,
       recipients: (roster?: ReturnType<FeedConsumer["getRoster"]>) => orchestratorWakeRecipients({
-        feed: countedFeed, director: asks.readDirectorDesignation, machines: () => [node], savedRole: ref => identities.roleForRef(ref),
+        feed: countedFeed,
+        director: () => { orchestratorDirectorReads += 1; return asks.readDirectorDesignation(); },
+        machines: () => [node],
+        savedRole: ref => { savedRoleReads += 1; return identities.roleForRef(ref); },
         hidden: () => false, inbox, diagnostics: () => undefined, successor: successors.successor,
       }, identities, roster),
       onChange: () => () => undefined, requireIdleComposerFor: () => true,
@@ -918,10 +923,14 @@ void test("one wake look builds the roster once across 50 agents and wakes a new
   };
   await schedule.advance(0);
   rosterCalls = 0;
+  orchestratorDirectorReads = 0;
+  savedRoleReads = 0;
   schedule.step(WAKE_INTERVAL_MS);
   directorChanged();
   await settle();
   assert.equal(rosterCalls, 1, "one wake look builds the roster once across all recipients");
+  assert.equal(orchestratorDirectorReads, 1, "one wake look reads the director designation once during orchestrator discovery");
+  assert.equal(savedRoleReads, 89, "one wake look reads saved roles once per agent ref, not once per recipient");
   asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?").run(JSON.stringify({ ref: secondDirector, label: "other", updatedAt: new Date(schedule.now()).toISOString() }));
   directorChanged();
   await settle();

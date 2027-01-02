@@ -2901,3 +2901,56 @@ void test("readDirectorDesignation reuses cached value across 50 unchanged calls
   assert.deepEqual(asks.readDirectorDesignation()?.ref, successorRef);
   assert.equal(designationQueries, 2, "a second connection's switch write invalidates the cached designation");
 });
+
+void test("readDirectorDesignation retries under the same stamp after a failed harness_switches read and reports without a callback", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "director-switch-fail-"));
+  const path = join(folder, "asks.sqlite");
+  const asks = operatorAskDisposition(path, "https://127.0.0.1");
+  context.after(async () => {
+    asks.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  const firstRef = { kind: "cairn" as const, node: "host", value: "director-one" };
+  const successorRef = { kind: "cairn" as const, node: "host", value: "director-two" };
+  const database = asks.openDatabase()!;
+  database.prepare("INSERT INTO director_designation VALUES (1, ?)").run(
+    JSON.stringify({ ref: firstRef, label: "first", updatedAt: "2027-01-01T00:00:00.000Z" }),
+  );
+  const identity = (ref: typeof firstRef, name: string) => ({
+    ref, name, agentId: `term-${name}`,
+    sessionRef: { kind: "session" as const, node: ref.node, value: JSON.stringify(["claude", `session-${name}`]) },
+  });
+  const predecessor = { ...identity(firstRef, "first"), folder, role: "director", roleSetter: "operator", parent: null, ticket: null, operatorOnly: false };
+  database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run(
+    "director-switch", `${firstRef.node}\u0000cairn\u0000${firstRef.value}`,
+    JSON.stringify({ predecessor, children: [] }), JSON.stringify(identity(successorRef, "second")),
+  );
+
+  let failOnce = true;
+  const originalPrepare = database.prepare.bind(database);
+  database.prepare = (sql: string) => {
+    const statement = originalPrepare(sql);
+    if (sql.includes("FROM harness_switches")) {
+      const originalAll = statement.all.bind(statement);
+      statement.all = (...args: Parameters<typeof originalAll>) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("database is locked");
+        }
+        return originalAll(...args);
+      };
+    }
+    return statement;
+  };
+
+  const logged: unknown[] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => { logged.push(args); };
+  try {
+    assert.deepEqual(asks.readDirectorDesignation()?.ref, firstRef);
+  } finally {
+    console.error = originalConsoleError;
+  }
+  assert.deepEqual(asks.readDirectorDesignation()?.ref, successorRef, "next call under the same stamp retries and returns the successor director");
+  assert.equal(logged.length, 1, "unreadable harness_switches logs via console.error when no report callback is set");
+});

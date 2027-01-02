@@ -89,12 +89,12 @@ function load(records: ReturnType<StatementSync["all"]>, report: (error: Error) 
 
 export function harnessSuccessors(database: () => DatabaseSync | undefined, report: (error: Error) => void = console.error) {
   let openFailed = false;
-  const links = (): readonly SavedLink[] => {
+  const readLinks = (): { rows: readonly SavedLink[]; failed: boolean } => {
     let db: DatabaseSync | undefined;
     try {
       db = database();
       openFailed = false;
-      if (db === undefined) return empty;
+      if (db === undefined) return { rows: empty, failed: false };
       let saved = cache.get(db);
       if (saved === undefined) {
         saved = { version: db.prepare("SELECT data_version || ':' || schema_version || ':' || total_changes() AS stamp FROM pragma_data_version, pragma_schema_version"),
@@ -102,19 +102,20 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
         cache.set(db, saved);
       }
       const stamp = String(saved.version.get()?.stamp);
-      if (stamp === saved.stamp) { unread.delete(db); return saved.rows; }
+      if (stamp === saved.stamp) { unread.delete(db); return { rows: saved.rows, failed: false }; }
       const records = saved.read.all(), snapshot = JSON.stringify(records);
       const rows = snapshot === saved.snapshot ? saved.rows : load(records, report);
       if (!db.isTransaction) Object.assign(saved, { rows, snapshot, stamp });
       unread.delete(db);
-      return rows;
+      return { rows, failed: false };
     } catch (cause) {
       if (db === undefined ? !openFailed : !unread.has(db)) report(new Error("Could not read harness switches", { cause }));
       if (db === undefined) openFailed = true;
       else unread.add(db);
-      return empty;
+      return { rows: empty, failed: true };
     }
   };
+  const links = (): readonly SavedLink[] => readLinks().rows;
 
   function matches(rows: readonly SavedLink[], ref: LookupRef, child?: StableRef): SavedLink[] {
     if (ref.kind === "legacy-session") return rows.filter(({ predecessor }) => predecessor.ref.node === ref.node && sessionOf(predecessor) === ref.value);
@@ -150,6 +151,10 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
 
   return {
     successor,
+    readSuccessor(reference: LookupRef, child?: StableRef) {
+      const { rows, failed } = readLinks();
+      return { value: follow(rows, reference, child), failed };
+    },
     pending(reference: LookupRef) {
       const rows = links(), current = follow(rows, reference);
       return (current === undefined ? matches(rows, reference)
