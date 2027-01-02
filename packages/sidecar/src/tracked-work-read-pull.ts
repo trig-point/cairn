@@ -323,12 +323,17 @@ export function createReadPullNow(options: Options): ReadPullNow {
     const backgroundSignals = ownRun === undefined ? [] : [ownRun.stop.signal, ownRun.signal];
     const signal = AbortSignal.any([limit.signal, options.shutdown, ...backgroundSignals]);
     const sourceSignal = AbortSignal.any([signal, sources.signal]);
-    const stopReason = () => notRead(ownRun?.stop.signal.aborted === true ? BACKGROUND_PULL_DISPLACED
-      : options.shutdown.aborted ? "Host stopped the read" : "Read timed out");
-    const within = async <Value>(work: () => Promise<Fact<Value>>, phase = sourceSignal): Promise<Fact<Value>> => {
-      if (phase.aborted) return stopReason();
+    let timedOutStep: string | undefined;
+    const stopReason = (step?: string) => {
+      if (ownRun?.stop.signal.aborted === true) return notRead(BACKGROUND_PULL_DISPLACED);
+      if (options.shutdown.aborted) return notRead("Host stopped the read");
+      if (step !== undefined && timedOutStep === undefined) timedOutStep = step;
+      return notRead(timedOutStep === undefined ? "Read timed out" : `Read timed out during ${timedOutStep}`);
+    };
+    const within = async <Value>(work: () => Promise<Fact<Value>>, phase = sourceSignal, step?: string): Promise<Fact<Value>> => {
+      if (phase.aborted) return stopReason(step);
       const stopped = Promise.withResolvers<NotRead>();
-      const stop = () => stopped.resolve(stopReason());
+      const stop = () => stopped.resolve(stopReason(step));
       phase.addEventListener("abort", stop, { once: true });
       try {
         return await Promise.race([stopped.promise, work()]);
@@ -343,7 +348,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
     const share = background === undefined ? "readiness" : "readiness-background";
     const initial = async () => {
       const github = githubReader.freshSource(owner, sourceSignal, share);
-      const first = await within(() => head(github, owner, name, number, merge !== undefined, options.designDecision !== undefined));
+      const first = await within(() => head(github, owner, name, number, merge !== undefined, options.designDecision !== undefined), sourceSignal, "the pull request");
       if (first.kind === "not-read") return first;
       const address = first.value;
       if (merge !== undefined && (address.head !== expectedHead || address.state !== "OPEN")) return notRead("Pull request is closed or its head changed");
@@ -389,13 +394,13 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const required = await within(async () => {
         const answer = background?.required.value ?? await readRequiredBranch(github, present, number, address.base);
         return "failure" in answer ? notRead(answer.failure) : read(answer.checks, background?.required.readAt ?? now().toISOString());
-      });
-      const app = merge && await within(async () => read(await merge.app(owner, address.repository?.accountId), now().toISOString()));
-      if (app?.kind === "not-read") return notRead("GitHub App ID could not be read");
+      }, sourceSignal, "the branch rules");
+      const app = merge && await within(async () => read(await merge.app(owner, address.repository?.accountId), now().toISOString()), sourceSignal, "the GitHub App");
+      if (app?.kind === "not-read") return app.reason.startsWith("Read timed out") ? app : notRead("GitHub App ID could not be read");
       const ownApp = app?.value ?? background?.ownApp ?? null;
       const checks: CheckFact = merge !== undefined && required.kind === "read" && required.value.length === 0
         ? read({ answer: "nothing-required" } satisfies ReadinessChecks, now().toISOString())
-        : await within(() => pullChecks(github, options, address, required, ownApp, sourceSignal, now));
+        : await within(() => pullChecks(github, options, address, required, ownApp, sourceSignal, now), sourceSignal, "the last check");
       const [reviewFact, ticketFact, sizeFact] = await Promise.all([readingReview, readingTicket, readingSize]);
       return { kind: "facts" as const, first, required, ownApp, checks, reviewFact, ticketFact, sizeFact, pullFacts };
     };
@@ -404,7 +409,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       if (provider === undefined) return mode === "cached" ? { reasons: [] } : unreadDecision("Design decision reader is unavailable");
       const { baseTip, titleBodyDigest, pullText } = target;
       const reading = await within(async () => read(await provider({ subject, mode, signal: phase,
-        ...(baseTip && { baseTip }), ...(titleBodyDigest && { titleBodyDigest }), ...(pullText && { pullText }), warm }), now().toISOString()), phase);
+        ...(baseTip && { baseTip }), ...(titleBodyDigest && { titleBodyDigest }), ...(pullText && { pullText }), warm }), now().toISOString()), phase, "the design decisions");
       return reading.kind === "read" ? reading.value : unreadDecision(`Design decisions could not be read (${reading.reason})`);
     };
     const finishMerge = async (merge: NonNullable<Options["merge"]>, result: Extract<FreshPullReading, { kind: "reading" }>,
@@ -413,7 +418,8 @@ export function createReadPullNow(options: Options): ReadPullNow {
       judge: (head: VerifiedHead, lifts: ReturnType<LiftedStopStore["list"]>, reasons?: readonly MergeReason[]) => ReturnType<typeof evaluateMayMerge>,
       recordPackets: (head: VerifiedHead, need: PullPacketInput["need"], decisions: PullPacketInput["decisions"]) => PullVerification | undefined): Promise<FreshPullReading> => {
       const identity = previous.value.repository;
-      if (identity === undefined || required.kind !== "read" || (options.reviews !== undefined && !reviewRead)) return notRead("Merge evidence could not be read");
+      if (identity === undefined || (options.reviews !== undefined && !reviewRead)) return notRead("Merge evidence could not be read");
+      if (required.kind !== "read") return required.reason.startsWith("Read timed out") ? required : notRead("Merge evidence could not be read");
       const enabled = () => runMetered(() => merge.switchEnabled(identity.repositoryId));
       const readLifts = () => runMetered(() => options.lifts?.list(subject));
       const initialLifts = readLifts();
@@ -472,7 +478,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const address = first.value;
       cancelSources();
       const verify = (phase = signal) => within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, phase, share) },
-        owner, name, number, merge !== undefined, options.designDecision !== undefined), phase);
+        owner, name, number, merge !== undefined, options.designDecision !== undefined), phase, "the pull request");
       const last = await verify();
       if (last.kind === "not-read") return last;
       const verification = compareVerifiedHead(first, last, background);
@@ -485,7 +491,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
         const [currentReview, currentSize, currentChecks]: [Awaited<ReturnType<typeof review>>, Fact<PrSizeReading>, CheckFact] = await Promise.all([
           ...pullFacts(current, last.value, signal),
           merge !== undefined && required.kind === "read" && required.value.length === 0 ? checks
-            : within(() => pullChecks(current, options, last.value, required, ownApp, signal, now), signal),
+            : within(() => pullChecks(current, options, last.value, required, ownApp, signal, now), signal, "the last check"),
         ]);
         return { currentReview, currentSize, currentChecks, verified: verifyReread(last, await verify()) };
       };

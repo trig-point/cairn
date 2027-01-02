@@ -57,6 +57,11 @@ function trackedStore(context: TestContext, linkCount: number) {
 
 type SizeFixture = { files?: unknown; compareStatus?: number; config?: string; configStatus?: number };
 
+const hangUntilAbort = (signal: AbortSignal | null | undefined) => new Promise<Response>((_resolve, reject) => {
+  assert.ok(signal);
+  signal.addEventListener("abort", () => reject(new Error("Fixture request aborted", { cause: signal.reason })), { once: true });
+});
+
 function sizeResponse(address: string, size: SizeFixture | undefined, baseTip: string | undefined): Response | undefined {
   if (address.includes("/compare/")) return Response.json({ base_commit: { sha: address.split("/compare/")[1]?.split("...")[0] },
     merge_base_commit: { sha: "c".repeat(40) },
@@ -70,7 +75,7 @@ function sizeResponse(address: string, size: SizeFixture | undefined, baseTip: s
 }
 
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
-  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[];
+  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; hangHead?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[];
   omitLinear?: boolean; nothingRequired?: boolean; inQueue?: boolean; headCommit?: string; targetBranch?: string; pullNumber?: number;
   baseTips?: readonly [string, string, string?];
   verificationPackets?: Parameters<typeof createReadPullNow>[0]["verificationPackets"];
@@ -193,25 +198,28 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
         enteredBoard.resolve();
         return releaseBoard.promise;
       }
-      let repository: object;
-      if (/ReadinessHead|MergeSwitchRepository/u.test(query)) {
-        repository = await answerHead(query);
-      } else if (query.includes("RequiredChecks")) {
-        return answerRules(init?.signal);
-      } else if (query.includes("ReadinessMergeable")) {
-        const list = options.mergeable ?? ["MERGEABLE"];
-        const state = options.conflictAfterVerification && heads > 1 ? "CONFLICTING" : list[Math.min(mergeableReads++, list.length - 1)]!;
-        repository = { pullRequest: { headRefOid: currentHead, baseRefName: currentBranch, mergeable: state } };
-      } else {
+      const answerQuery = async (): Promise<Response | object> => {
+        if (/ReadinessHead|MergeSwitchRepository/u.test(query)) {
+          if (options.hangHead && !query.includes("MergeSwitchRepository")) return hangUntilAbort(init?.signal);
+          return await answerHead(query);
+        }
+        if (query.includes("RequiredChecks")) return answerRules(init?.signal);
+        if (query.includes("ReadinessMergeable")) {
+          const list = options.mergeable ?? ["MERGEABLE"];
+          const state = options.conflictAfterVerification && heads > 1 ? "CONFLICTING" : list[Math.min(mergeableReads++, list.length - 1)]!;
+          return { pullRequest: { headRefOid: currentHead, baseRefName: currentBranch, mergeable: state } };
+        }
         assert.match(query, /object\(expression: \$head\)/u);
         assert.equal(variables.head, currentHead);
         const list = options.mergeable ?? ["MERGEABLE"];
         const state = options.conflictAfterVerification && heads > 1 ? "CONFLICTING" : list[Math.min(mergeableReads++, list.length - 1)]!;
         const contexts = { totalCount: checkNodes.length, pageInfo: { hasNextPage: false }, nodes: checkNodes };
-        repository = { pullRequest: { headRefOid: currentHead, baseRefName: currentBranch, mergeable: state, isMergeQueueEnabled: options.inQueue ?? false, isInMergeQueue: options.inQueue ?? false,
+        return { pullRequest: { headRefOid: currentHead, baseRefName: currentBranch, mergeable: state, isMergeQueueEnabled: options.inQueue ?? false, isInMergeQueue: options.inQueue ?? false,
           potentialMergeCommit: null }, object: { oid: currentHead, statusCheckRollup: { contexts } } };
-      }
-      return Response.json({ data: { repository, rateLimit: { cost: 1, limit: 5000, remaining: 4900,
+      };
+      const answered = await answerQuery();
+      if (answered instanceof Response) return answered;
+      return Response.json({ data: { repository: answered, rateLimit: { cost: 1, limit: 5000, remaining: 4900,
         resetAt: new Date(LIVE_TIME + 3_600_000).toISOString() } } });
     } });
   const reader = createReadPullNow({ github, reviews: review, store: () => options.merge === undefined ? store : undefined, now,
@@ -397,10 +405,44 @@ void test("Verifies the head even when the required check list hangs", async (co
   world.advance(8_000);
   const answer = await pending;
   assert.equal(answer.kind, "reading");
-  assert.deepEqual(answer.required, { kind: "not-read", reason: "Read timed out" });
+  assert.deepEqual(answer.required, { kind: "not-read", reason: "Read timed out during the branch rules" });
   assert.deepEqual(answer.checks, answer.required);
   assert.equal(answer.ticket.kind, "read");
   assert.equal(answer.review.kind, "read");
+});
+
+void test("Names the pull request step when the head read runs out of time", async (context) => {
+  const world = fixture(context, { hangHead: true, omitLinear: true });
+  const pending = world.read();
+  world.advance(MAY_START_LIMIT_MS);
+  assert.deepEqual(await pending, { kind: "not-read", reason: "Read timed out during the pull request" });
+});
+
+void test("Names the GitHub App step when the app read runs out of time in a merge check", async (context) => {
+  const appEntered = Promise.withResolvers<void>();
+  const world = fixture(context, { omitLinear: true, merge: {
+    app: () => { appEntered.resolve(); return new Promise<number | null>(() => undefined); },
+    switchEnabled: () => true,
+    kept: () => ({ answer: "waits", ruleVersion: 4, factsAt: STORED_AT, reasons: [] }),
+    decisionsHash: () => "hash",
+  } });
+  const pending = world.reader(REPO, 1, undefined, undefined, HEAD);
+  await appEntered.promise;
+  world.advance(8_000);
+  assert.deepEqual(await pending, { kind: "not-read", reason: "Read timed out during the GitHub App" });
+});
+
+void test("Names the branch rules step in a merge check when time runs out there", async (context) => {
+  const world = fixture(context, { omitLinear: true, hangRules: true, merge: {
+    app: () => Promise.resolve(17),
+    switchEnabled: () => true,
+    kept: () => ({ answer: "waits", ruleVersion: 4, factsAt: STORED_AT, reasons: [] }),
+    decisionsHash: () => "hash",
+  } });
+  const pending = world.reader(REPO, 1, undefined, undefined, HEAD);
+  await world.rulesEntered.promise;
+  world.advance(8_000);
+  assert.deepEqual(await pending, { kind: "not-read", reason: "Read timed out during the branch rules" });
 });
 
 void test("Returns changed when final verification sees a push in the last second", async (context) => {
@@ -570,7 +612,7 @@ void test("Final verification bypasses a late key lookup and another reading for
     world.advance(8_000);
     const reading = await first;
     assert.equal(reading.kind, "reading");
-    assert.deepEqual(reading.required, { kind: "not-read", reason: "Read timed out" });
+    assert.deepEqual(reading.required, { kind: "not-read", reason: "Read timed out during the branch rules" });
     assert.equal((await second).kind, "not-read");
   } finally {
     world.releaseAccess.resolve();
@@ -599,7 +641,7 @@ void test("An unknown mergeable wait honours the source timeout and leaves no ti
   world.advance(8_000);
   const answer = await pending;
   assert.equal(answer.kind, "reading");
-  assert.deepEqual(answer.checks, { kind: "not-read", reason: "Read timed out" });
+  assert.deepEqual(answer.checks, { kind: "not-read", reason: "Read timed out during the last check" });
   assert.equal(world.deadlines.size, 0);
 });
 

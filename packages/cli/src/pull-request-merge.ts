@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { parseArgs, promisify } from "node:util";
 import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT, githubPullRequestRequestSchema,
-  MAY_MERGE_RULE_VERSION, PULL_REQUEST_MERGE_MAX_REPLY_BYTES, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS, githubMergeShaSchema, PULL_REQUEST_MERGE_CHECK_DEADLINE_MS, pullTitleBodyDigest, type MergeCheckAnswer } from "@cairn/contract";
+  MAY_MERGE_RULE_VERSION, PULL_REQUEST_MERGE_MAX_REPLY_BYTES, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS, githubMergeShaSchema, PULL_REQUEST_MERGE_CHECK_DEADLINE_MS, pullRequestReasonText, pullTitleBodyDigest, type MergeCheckAnswer } from "@cairn/contract";
 import { loadConfig } from "@cairn/contract/config";
 import { mergeDecisionLines } from "@cairn/contract/lifted-stops";
 import { laneGitHubCli } from "@cairn/connector";
@@ -103,17 +103,18 @@ function githubEnvironment(environment: NodeJS.ProcessEnv, repository: string, d
     CAIRN_GITHUB_REPO: repository, GH_PROMPT_DISABLED: "1", [GITHUB_MERGE_DEADLINE_ENV]: String(deadline) };
 }
 
-function writeMergeResult(context: Context, json: boolean, reading: Reading | undefined, result: Outcome, message: string): void {
+function writeMergeResult(context: Context, json: boolean, reading: Reading | undefined, result: Outcome, message: string, detail?: string): void {
   const reasons = reading?.mayMerge.reasons ?? [];
   const stops = reading?.stops ?? null;
   const { designDecisionExcludedFiles, designDecisionAdvisories } = reading ?? {};
   if (json) {
-    context.print(JSON.stringify({ ...result, message, reasons, stops, designDecisionExcludedFiles, designDecisionAdvisories },
-      (_key, value: unknown) => typeof value === "string" ? escapeUnprintable(value) : value));
+    context.print(JSON.stringify({ ...result, message: detail === undefined ? message : `${message}\n${detail}`, reasons, stops, designDecisionExcludedFiles, designDecisionAdvisories },
+      (_key, value: unknown) => typeof value === "string" ? value.split("\n").map(escapeUnprintable).join("\n") : value));
     return;
   }
   const write = result.outcome === "merged" ? context.print : context.warn;
   write(result.outcome === "merged" ? `Merged ${result.sha}` : escapeUnprintable(message));
+  if (result.outcome !== "merged" && detail !== undefined) for (const line of detail.split("\n")) write(escapeUnprintable(line));
   if (result.outcome === "merged" && stops === "off" && reasons.length > 0) write("Would have stopped");
   for (const reason of reasons) {
     const lines = reason.kind === "design-decision" ? mergeDecisionLines(reason) : [`${reason.kind} (${reason.owner}): ${reason.missing}`];
@@ -137,6 +138,19 @@ function ledgerRefusal(reading: Reading, args: Request): string | undefined {
   return reading.stops === "on" && reading.mayMerge.answer !== "may-merge" ? "The ledger says to wait" : undefined;
 }
 
+function ledgerDetail(ledger: MergeCheckAnswer | { kind: "failed"; error: unknown }): string | undefined {
+  if (ledger.kind === "not-read") return pullRequestReasonText(ledger.reason);
+  if (ledger.kind === "repository-not-connected") return PULL_REQUEST_REPOSITORY_NOT_CONNECTED;
+  if (ledger.kind === "failed") {
+    const error = ledger.error;
+    const text = error instanceof Error ? error.message
+      : typeof error === "string" ? error
+      : typeof error === "object" && error !== null && "message" in error && typeof error.message === "string" ? error.message : "";
+    return text !== "" && text !== LEDGER_UNREAD ? text : undefined;
+  }
+  return undefined;
+}
+
 async function merge(args: Request, context: Context, io: Runtime): Promise<number> {
   const wait = <Result>(label: string, operation: () => Promise<Result>) =>
     installWait({ progress: context.progress, elapsed: true, heartbeat: true }, label, admissionClock, operation);
@@ -144,11 +158,11 @@ async function merge(args: Request, context: Context, io: Runtime): Promise<numb
     .catch((error: unknown) => ({ kind: "failed" as const, error }));
   const deadline = io.now() + DECISION_LIFETIME_NS;
   const reading = ledger.kind === "reading" ? ledger : undefined;
-  const finish = (result: Outcome, message: string): number => {
-    writeMergeResult(context, args.json, reading, result, message);
+  const finish = (result: Outcome, message: string, detail?: string): number => {
+    writeMergeResult(context, args.json, reading, result, message, detail);
     return result.outcome === "merged" ? 0 : result.outcome === "refused" ? 1 : 2;
   };
-  if (reading === undefined) return finish(refused, LEDGER_UNREAD);
+  if (reading === undefined) return finish(refused, LEDGER_UNREAD, ledgerDetail(ledger));
   const refusal = ledgerRefusal(reading, args);
   if (refusal !== undefined) return finish(refused, refusal);
 

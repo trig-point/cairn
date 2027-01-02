@@ -152,19 +152,36 @@ void test("merge refuses a placeholder host verdict with Stops off", bounds, asy
 
 void test("merge refuses invalid or missing ledger evidence before calling gh", bounds, async context => {
   const { run, close } = await fixture(context);
-  for (const answer of [{ kind: "not-read", reason: "Unavailable" }, { kind: "repository-not-connected" },
-    { ...verdict, headSha: sha }, { ...verdict, stops: "not-read" }, { ...verdict, baseTip: undefined },
-    { ...verdict, titleBodyDigest: undefined }] satisfies MergeCheckAnswer[]) {
+  const ownLine = "Ledger can't be read, merges wait";
+  for (const [answer, expected] of [
+    [{ kind: "not-read", reason: "Unavailable" }, `${ownLine}\nUnavailable`],
+    [{ kind: "repository-not-connected" }, `${ownLine}\nRepository is not connected`],
+    [{ ...verdict, headSha: sha }, ownLine],
+    [{ ...verdict, stops: "not-read" }, ownLine],
+    [{ ...verdict, baseTip: undefined }, ownLine],
+    [{ ...verdict, titleBodyDigest: undefined }, ownLine],
+  ] satisfies readonly (readonly [MergeCheckAnswer, string])[]) {
     const result = await run(answer);
     assert.equal(result.code, 1);
-    assert.equal(result.result?.message, "Ledger can't be read, merges wait");
+    assert.equal(result.result?.message, expected);
     assert.deepEqual(result.calls, ["ledger"]);
   }
   await close();
   const down = await run(verdict);
   assert.equal(down.code, 1);
-  assert.equal(down.result?.message, "Ledger can't be read, merges wait");
+  assert.match(String(down.result?.message), /^Ledger can't be read, merges wait\n./su);
   assert.deepEqual(down.calls, []);
+});
+
+void test("merge prints the host reason after its own line in text with control characters escaped", bounds, async context => {
+  const { run } = await fixture(context);
+  const result = await run({ kind: "not-read", reason: "Host said \u001b[31m loudly\nsecond line" }, { plain: true });
+  assert.equal(result.code, 1);
+  assert.deepEqual(result.calls, ["ledger"]);
+  assert.equal(result.err[0], "Ledger can't be read, merges wait");
+  assert.match(result.err[1] ?? "", /Host said \\u001b\[31m loudly/u);
+  assert.equal(result.err[2], "second line");
+  assert.ok(!result.err.join("\n").includes("\u001b"));
 });
 
 void test("merge refuses a changed or expired pull request before PUT", bounds, async context => {
