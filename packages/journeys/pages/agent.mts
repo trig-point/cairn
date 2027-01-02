@@ -1,11 +1,57 @@
 import type { Page } from "playwright";
 
 const ANSWER_CEILING_MS = 45_000;
+const SNAPSHOT_TIMEOUT_MS = 2_000;
+// Built from parts so this file carries no literal token prefix.
+const TOKEN_PATTERNS = new RegExp(`${["github", "pat", ""].join("_")}[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9]+`, "gu");
+const AUTH_HEADER_VALUE = /(Authorization:\s*(?:Basic|Bearer|Cairn)\s+)\S+/giu;
+const ACCESS_TOKEN_URL = /(x-access-token:)[^\s@]+/giu;
 type AnswerTimer = (expire: () => void, milliseconds: number) => () => void;
 const answerTimer: AnswerTimer = (expire, milliseconds) => {
   const timer = setTimeout(expire, milliseconds);
   return () => clearTimeout(timer);
 };
+
+type QuestionSnapshot = Readonly<{
+  id: string | undefined;
+  text: string;
+  extraText: string;
+  fieldPresent: boolean;
+  placeholder: string;
+  fieldDisabled: boolean;
+  buttons: readonly Readonly<{ text: string; disabled: boolean }>[];
+  notices: readonly string[];
+  alerts: readonly string[];
+  viewport: string;
+  terminal: string | undefined;
+}>;
+
+const normalize = (value: string, max: number) => value.replace(/\s+/gu, " ").trim().slice(0, max);
+const redact = (value: string) => value
+  .replace(AUTH_HEADER_VALUE, "$1[redacted]")
+  .replace(ACCESS_TOKEN_URL, "$1[redacted]")
+  .replace(TOKEN_PATTERNS, "[redacted]");
+
+function formatQuestionSnapshot(snapshot: QuestionSnapshot, previousId?: string): string {
+  const field = snapshot.fieldPresent ? `placeholder=${JSON.stringify(snapshot.placeholder)} disabled=${snapshot.fieldDisabled}` : "missing";
+  const buttons = snapshot.buttons.length === 0 ? "none" : snapshot.buttons.map(button => `${button.text} (disabled=${button.disabled})`).join(" | ");
+  const parts = [`id: ${snapshot.id ?? "none"}`];
+  if (previousId !== undefined) parts.push(`change: ${snapshot.id === undefined ? "unknown" : snapshot.id === previousId ? "same-question" : "new-question"}`);
+  parts.push(`question: ${JSON.stringify(snapshot.text)}`, `field: ${field}`, `buttons: ${buttons}`);
+  if (snapshot.notices.length > 0) parts.push(`notice: ${snapshot.notices.join(" | ")}`);
+  if (snapshot.alerts.length > 0) parts.push(`alert: ${snapshot.alerts.join(" | ")}`);
+  parts.push(`viewport: ${snapshot.viewport}`);
+  if (snapshot.terminal !== undefined) parts.push(`terminal: ${snapshot.terminal}`);
+  return parts.join("; ");
+}
+
+function unexpectedQuestionReason(snapshot: QuestionSnapshot): string | undefined {
+  if (!snapshot.fieldPresent) return "missing Answer question field";
+  if (!snapshot.buttons.some(button => button.text === "Answer")) return "missing Answer button";
+  if (snapshot.placeholder === "Type an answer") return "free-text question";
+  if (snapshot.extraText.length > 0 && snapshot.extraText !== "Do you want to proceed?") return "unexpected question text";
+  return undefined;
+}
 
 export class AgentPage {
   private readonly page: Page;
@@ -91,6 +137,62 @@ export class AgentPage {
     await question.waitFor({ ...options, state: "detached" });
   }
 
+  private async questionSnapshot(previousId?: string): Promise<string> {
+    const raw = await this.readQuestionSnapshot().catch(() => undefined);
+    return raw === undefined ? "snapshot unavailable" : formatQuestionSnapshot(raw, previousId);
+  }
+
+  private async readQuestionSnapshot(): Promise<QuestionSnapshot> {
+    const question = this.page.getByRole("region", { name: "Question", exact: true }).first();
+    const timeout = SNAPSHOT_TIMEOUT_MS;
+    const text = redact(normalize(await question.innerText({ timeout }).catch(() => ""), 300));
+    const extraText = redact(normalize(await question.evaluate(root => {
+      const ignored = new Set(["question", "Answer question", "Answer"]);
+      const out: string[] = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const value = (node.textContent ?? "").replace(/\s+/gu, " ").trim();
+        if (value && !ignored.has(value)) out.push(value);
+      }
+      return out.join(" ");
+    }, undefined, { timeout }).catch(() => ""), 300));
+    const field = question.getByRole("textbox", { name: "Answer question", exact: true }).first();
+    const fieldPresent = await field.count() > 0;
+    // Never read the field's value; only its id, placeholder and disabled state.
+    const rawId = fieldPresent ? (await field.getAttribute("id", { timeout }).catch(() => null)) ?? "" : "";
+    const id = rawId.startsWith("answer-") ? redact(rawId.slice("answer-".length)) : rawId ? redact(rawId) : undefined;
+    const placeholder = fieldPresent ? redact(normalize((await field.getAttribute("placeholder", { timeout }).catch(() => null)) ?? "", 120)) : "";
+    const fieldDisabled = fieldPresent ? await field.isDisabled({ timeout }).catch(() => false) : false;
+    const buttons: { text: string; disabled: boolean }[] = [];
+    for (const button of await question.getByRole("button").all()) {
+      const label = redact(normalize(await button.innerText({ timeout }).catch(() => ""), 80));
+      const disabled = await button.isDisabled({ timeout }).catch(() => false);
+      buttons.push({ text: label, disabled });
+    }
+    const readItems = async (selector: string, max: number) => {
+      const items: string[] = [];
+      for (const element of await this.page.locator(selector).all()) {
+        const label = redact(normalize(await element.innerText({ timeout }).catch(() => ""), max));
+        const title = redact(normalize((await element.getAttribute("title", { timeout }).catch(() => null)) ?? "", max));
+        const combined = title && title !== label ? `${label} (${title})` : label || title;
+        if (combined) items.push(combined);
+      }
+      return items;
+    };
+    const notices = await readItems('[data-outcome], [role="status"]', 250);
+    const alerts = await readItems('[role="alert"]', 200);
+    const size = this.page.viewportSize();
+    const viewport = size === null ? "unknown" : `${size.width}x${size.height}`;
+    const xterm = this.page.locator(".xterm-rows").first();
+    const terminal = await xterm.count() > 0
+      ? await xterm.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return `${Math.round(rect.width)}x${Math.round(rect.height)}px rows=${element.children.length}`;
+      }, undefined, { timeout }).catch(() => undefined)
+      : undefined;
+    return { id, text, extraText, fieldPresent, placeholder, fieldDisabled, buttons, notices, alerts, viewport, terminal };
+  }
+
   async askWork(wanted: { ask: string; done: string; failed: string }, prompt: string, timer: AnswerTimer = answerTimer): Promise<string> {
     await this.sendPrompt(prompt);
     const said = (text: string) => this.page.locator('[data-chat-kind="agent"][data-chat-side="left"]').filter({ hasText: text });
@@ -98,12 +200,21 @@ export class AgentPage {
     const question = this.page.getByRole("region", { name: "Question", exact: true });
     await reply.or(question).first().waitFor({ timeout: 0 });
     if (!await question.isVisible()) throw new Error(`Agent replied without a permission question during ${wanted.ask}`);
-    const waiting = () => `Agent waits for an answer on the page during ${wanted.ask}`;
-    let cancel = () => {}, closing: Promise<void> | undefined;
+    const initial = await this.readQuestionSnapshot();
+    const unexpected = unexpectedQuestionReason(initial);
+    if (unexpected !== undefined) throw new Error(`Unexpected question during ${wanted.ask} (${unexpected}): ${formatQuestionSnapshot(initial)}`);
+    const beforeId = initial.id ?? "";
+    const waiting = (snapshot?: string) => `Agent waits for an answer on the page during ${wanted.ask}${snapshot ? ` ${snapshot}` : ""}`;
+    let cancel = () => {}, closing: Promise<void> | undefined, timeoutError: Error | undefined;
     const limit = new Promise<never>((_resolve, reject) => {
       cancel = timer(() => {
-        closing = this.page.close();
-        void closing.then(() => reject(new Error(waiting())), error => reject(new Error(waiting(), { cause: error })));
+        closing = (async () => {
+          const snapshot = await this.questionSnapshot(beforeId);
+          timeoutError = new Error(waiting(snapshot));
+          await this.page.close();
+          reject(timeoutError);
+        })();
+        void closing.catch(error => reject(new Error(waiting(), { cause: error })));
       }, ANSWER_CEILING_MS);
     });
     try {
@@ -112,14 +223,14 @@ export class AgentPage {
       if (closing !== undefined) {
         try { await closing; }
         catch (closeError) { throw new Error(waiting(), { cause: closeError }); }
-        throw new Error(waiting(), { cause: error });
+        if (timeoutError !== undefined) throw timeoutError;
       }
       throw error;
     } finally {
       cancel();
     }
     await reply.or(question).first().waitFor({ timeout: 0 });
-    if (await question.isVisible()) throw new Error(waiting());
+    if (await question.isVisible()) throw new Error(waiting(await this.questionSnapshot(beforeId)));
     return (await reply.innerText({ timeout: 0 })).includes(wanted.done) ? wanted.done : wanted.failed;
   }
 

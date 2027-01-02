@@ -45,17 +45,23 @@ void test("each one-computer command is approved through the page before its rep
   await assert.rejects(new AgentPage(withoutQuestion).askWork(COMMIT_STEP, "first"), /without a permission question/u);
 });
 
-void test("an unanswered permission fails the named step when its timer expires", async context => {
+void test("an unanswered permission fails the named step with question box evidence when its timer expires", async context => {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const page = await browser.newPage();
+  const leaked = `${["github", "pat", ""].join("_")}11ABCDEFG_0123456789`;
   await page.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <div id="notices"></div><div class="xterm-rows" style="width:640px;height:384px"><div>r1</div><div>r2</div></div>
     <script>
       document.querySelector('[data-walk="agent-send"]').onclick = () => {
         const box = document.createElement('section');
         box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
-        box.innerHTML = '<textarea aria-label="Answer question"></textarea><button>Answer</button>';
-        box.querySelector('button').onclick = () => { document.body.dataset.answered = 'yes'; };
+        box.setAttribute('data-question-box', '');
+        box.innerHTML = '<span>question</span><label>Answer question</label><textarea id="answer-q-1" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>';
+        box.querySelector('button').onclick = () => {
+          document.body.dataset.answered = 'yes';
+          document.getElementById('notices').innerHTML = '<span data-outcome="" role="status" title="Answer does not match an available option ' + ${JSON.stringify(leaked)} + '">Answer refused</span>';
+        };
         document.body.append(box);
       };
     </script>`);
@@ -71,7 +77,18 @@ void test("an unanswered permission fails the named step when its timer expires"
   assert.ok(expire, "the answer timer did not start");
   assert.ok(milliseconds > 0 && milliseconds <= 60_000);
   expire();
-  await assert.rejects(result, { message: "Agent waits for an answer on the page during One-computer test, step 1:" });
+  await assert.rejects(result, error => {
+    const message = (error as Error).message;
+    assert.match(message, /^Agent waits for an answer on the page during One-computer test, step 1: /u);
+    assert.match(message, /id: q-1; change: same-question;/u);
+    assert.match(message, /field: placeholder="Type a choice from the terminal" disabled=false/u);
+    assert.match(message, /buttons: Answer \(disabled=false\)/u);
+    assert.match(message, /notice: Answer refused \(Answer does not match an available option \[redacted\]\)/u);
+    assert.match(message, /viewport: \d+x\d+/u);
+    assert.match(message, /terminal: 640x384px rows=2/u);
+    assert.ok(!message.includes(leaked), `leaked token in: ${message}`);
+    return true;
+  });
   await page.close();
 
   const blocked = await browser.newPage();
@@ -94,12 +111,52 @@ void test("an unanswered permission fails the named step when its timer expires"
   await blocked.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Answer question"]')?.value === "Yes");
   assert.ok(expireBlocked);
   expireBlocked();
-  await assert.rejects(blockedResult, /Agent waits for an answer on the page/u);
+  await assert.rejects(blockedResult, error => {
+    const message = (error as Error).message;
+    assert.match(message, /Agent waits for an answer on the page/u);
+    assert.match(message, /buttons: Answer \(disabled=true\)/u);
+    return true;
+  });
   if (!blocked.isClosed()) {
     await blocked.getByRole("button", { name: "Answer" }).evaluate((button: HTMLButtonElement) => { button.disabled = false; });
     await blocked.waitForFunction(() => document.body.dataset.lateAnswer === "yes");
   }
   assert.equal(blocked.isClosed(), true, "the pending answer must end at the deadline");
+});
+
+void test("an unexpected question fails with its redacted text and is not answered", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const urlSecret = "invented-url-value";
+  const cases = [
+    { name: "queued Codex question", html: '<p>Codex has a queued question</p><button>Open</button>', expect: /Codex has a queued question/u },
+    { name: "free-text question", html: `<label>Answer question</label><textarea aria-label="Answer question" placeholder="Type an answer"></textarea><button>Answer</button>`, expect: /placeholder="Type an answer"/u },
+    { name: "unexpected prompt text", html: `<p>Authorize https://x-access-token:${urlSecret}@127.0.0.1/repo?</p><textarea aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>`, expect: /Authorize https:\/\/x-access-token:\[redacted\]@127\.0\.0\.1\/repo\?/u },
+  ];
+  for (const { name, html, expect } of cases) {
+    const page = await browser.newPage();
+    await page.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+      <script>
+        document.querySelector('[data-walk="agent-send"]').onclick = () => {
+          const box = document.createElement('section');
+          box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+          box.innerHTML = ${JSON.stringify(html)};
+          const button = box.querySelector('button');
+          if (button) button.onclick = () => { document.body.dataset.clicked = 'yes'; };
+          document.body.append(box);
+        };
+      </script>`);
+    await assert.rejects(new AgentPage(page).askWork(PULL_REQUEST_STEP, "second"), error => {
+      const message = (error as Error).message;
+      assert.match(message, /^Unexpected question during One-computer test, step 2:/u, name);
+      assert.match(message, expect, name);
+      assert.ok(!message.includes(urlSecret), `${name}: leaked secret in ${message}`);
+      return true;
+    });
+    assert.equal(await page.evaluate(() => document.body.dataset.clicked ?? "no"), "no", name);
+    assert.equal(await page.evaluate(() => document.querySelector<HTMLTextAreaElement>("section textarea")?.value ?? ""), "", name);
+    await page.close();
+  }
 });
 
 /** A day whose `broken` step throws; the pull request asks twice, as the real one does. */
