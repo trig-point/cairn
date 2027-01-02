@@ -94,13 +94,12 @@ const ACCESS_TOKEN_URL = /(x-access-token:)[^\s@]+/giu;
 const FAILED_STEP_LINES = 10;
 const FAILED_STEP_CHARS = 500;
 
-/** Single-line log of a failed work step's last output lines, with tokens and supplied secrets removed. */
-export function failedStepOutput(messages: Message[], tools: Tool[] = [], secrets: readonly string[] = []): string | undefined {
+/** Single-line log of a failed work step's last output lines, with tokens removed. */
+export function failedStepOutput(messages: Message[], tools: Tool[] = []): string | undefined {
   const asked = latestAsked(messages), { step, result } = asked ?? {};
   if (step === undefined || result === undefined || !tools.some(tool => tool.function?.name === "Bash")) return undefined;
   if (result.split(/\r?\n/u).includes(step.mark)) return undefined;
-  const clean = secrets.filter(Boolean).reduce((text, secret) => text.replaceAll(secret, "[redacted]"), result)
-    .replace(AUTH_HEADER_VALUE, "$1[redacted]").replace(ACCESS_TOKEN_URL, "$1[redacted]").replace(TOKEN_PATTERNS, "[redacted]");
+  const clean = result.replace(AUTH_HEADER_VALUE, "$1[redacted]").replace(ACCESS_TOKEN_URL, "$1[redacted]").replace(TOKEN_PATTERNS, "[redacted]");
   const tail = clean.split(/\r?\n/u).map(line => line.trimEnd()).filter(Boolean).slice(-FAILED_STEP_LINES).join("\n").slice(-FAILED_STEP_CHARS);
   return `STAND_IN_STEP_FAILED ${step.ask} ${JSON.stringify(tail)}`;
 }

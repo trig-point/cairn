@@ -140,24 +140,28 @@ void test("a work step ends as done only when its own command printed its last l
 });
 
 void test("a failed work step logs its last lines with tokens removed, and a passed step logs nothing extra", async context => {
-  const secret = "made-up-secret-value";
   const githubPat = `${GITHUB_FINE_GRAINED_TOKEN_PREFIX}11ABCDEFG_0123456789`;
   const classicPat = `${["gh", "p"].join("")}_0123456789abcdefghijklmnop`;
+  const urlValue = "invented-url-value";
+  const cairnHeader = "invented-relay-value";
   const lines = [
     ...Array.from({ length: 12 }, (_, index) => `line ${index + 1}`),
     `Authorization: Basic dXNlcjpwYXNz`,
-    `https://x-access-token:${classicPat}@${GITHUB_HOST}/trig-point/first-day-test.git`,
-    `token=${githubPat} raw=${secret}`,
+    `Authorization: Cairn ${cairnHeader}`,
+    `https://x-access-token:${urlValue}@${GITHUB_HOST}/trig-point/first-day-test.git`,
+    `token=${githubPat} classic=${classicPat}`,
     `fatal: could not read Username for 'https://${GITHUB_HOST}'`,
   ];
-  const line = failedStepOutput([user(pullPrompt), called("two"), output("two", lines.join("\n"))], bash, [secret]);
+  const line = failedStepOutput([user(pullPrompt), called("two"), output("two", lines.join("\n"))], bash);
   assert.ok(line?.startsWith(`STAND_IN_STEP_FAILED ${PULL_REQUEST_STEP.ask} `));
   const logged = JSON.parse(line!.slice(`STAND_IN_STEP_FAILED ${PULL_REQUEST_STEP.ask} `.length)) as string;
   assert.ok(!logged.includes("line 1\n") && logged.includes("line 12"), logged);
   assert.ok(logged.includes(`fatal: could not read Username for 'https://${GITHUB_HOST}'`), logged);
+  assert.ok(logged.includes("Authorization: Basic [redacted]"), logged);
+  assert.ok(logged.includes("Authorization: Cairn [redacted]"), logged);
   assert.ok(logged.includes(`https://x-access-token:[redacted]@${GITHUB_HOST}/trig-point/first-day-test.git`), logged);
-  for (const leaked of [secret, githubPat, classicPat, "dXNlcjpwYXNz"]) assert.ok(!logged.includes(leaked), `leaked ${leaked}`);
-  assert.equal(failedStepOutput([user(pullPrompt), called("two"), output("two", `ok\n${PULL_REQUEST_STEP.mark}`)], bash, [secret]), undefined);
+  for (const leaked of [githubPat, classicPat, urlValue, cairnHeader, "dXNlcjpwYXNz"]) assert.ok(!logged.includes(leaked), `leaked ${leaked}`);
+  assert.equal(failedStepOutput([user(pullPrompt), called("two"), output("two", `ok\n${PULL_REQUEST_STEP.mark}`)], bash), undefined);
   assert.equal(failedStepOutput([user(commitPrompt), called("one"), output("one", "Exit code 1\npermission denied")], bash), `STAND_IN_STEP_FAILED ${COMMIT_STEP.ask} "Exit code 1\\npermission denied"`);
   const logs: string[] = [];
   const logMock = context.mock.method(console, "log", (entry: string) => { logs.push(entry); });

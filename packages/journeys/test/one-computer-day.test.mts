@@ -8,7 +8,7 @@ import { chromium } from "playwright";
 import { GITHUB_ACCESS_REVISION_HEADER } from "@cairn/contract";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentPage } from "../pages/agent.mts";
-import { commandRunner, keepDay, oneComputerAgentDirectory, removeGitHubKey, runDaySteps, runOneComputerDay, runRecordedDay, withBrowser, workLimit, saveGitHubKey, type DayActions } from "../support/one-computer-day.mts";
+import { commandRunner, keepDay, removeGitHubKey, runDaySteps, runOneComputerDay, runRecordedDay, startOneComputerAgent, withBrowser, workLimit, saveGitHubKey, type DayActions } from "../support/one-computer-day.mts";
 import { CHECKOUT, COMMIT_STEP, PULL_REQUEST_STEP } from "../support/stand-in-work.mts";
 
 const STEPS = ["page opened", "GitHub key saved", "agent started on the page", "file changed and committed", "pull request opened"];
@@ -303,6 +303,16 @@ void test("each driver takes the key out of its environment first, and Windows e
   assert.equal(refused.stdout, '["made-up-key"]', refused.stderr);
 });
 
-void test("the one-computer agent starts inside the cloned checkout so Cairn attaches its GitHub relay", () => {
-  assert.equal(oneComputerAgentDirectory("/work/one-computer"), join("/work/one-computer", CHECKOUT));
+void test("the one-computer agent starts inside the cloned checkout so Cairn attaches its GitHub relay", async () => {
+  const seen: { nodeId: string; name: string; settled: boolean; directory: string | undefined; showedChat: boolean } = {
+    nodeId: "", name: "", settled: false, directory: undefined, showedChat: false,
+  };
+  const spawn = { startLane: (nodeId: string, name: string, settled = true, options: { directory?: string } = {}) => {
+    seen.nodeId = nodeId; seen.name = name; seen.settled = settled; seen.directory = options.directory;
+    return Promise.resolve();
+  } };
+  const agent = { showChat: () => { seen.showedChat = true; return Promise.resolve(); }, askWork: (wanted: { done: string }) => Promise.resolve(wanted.done) };
+  const ask = await startOneComputerAgent(spawn, agent, "node-1", "nightly-1-web-day", "/work/one-computer");
+  assert.deepEqual(seen, { nodeId: "node-1", name: "nightly-1-web-day", settled: true, directory: join("/work/one-computer", CHECKOUT), showedChat: true });
+  assert.equal(await ask(COMMIT_STEP, "first"), COMMIT_STEP.done);
 });
