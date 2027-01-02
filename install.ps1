@@ -3,6 +3,7 @@ $result = 130
 try {
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
 # Keep redirected timing lines for the nightly; terminal runs record the same lines in the named file.
 $timed = [Console]::IsOutputRedirected
 $stageStart = (Get-Process -Id $PID).StartTime.ToUniversalTime()
