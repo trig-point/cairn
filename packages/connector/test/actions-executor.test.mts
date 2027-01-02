@@ -38,6 +38,7 @@ import { GIT_RELAY_PATH } from "../src/github-git-relay.ts";
 import type {
   ConnectorActionReplyFrame,
   ConnectorActionRequestFrame,
+  PromptSubmission,
 } from "@cairn/contract/fleet";
 import {
   ActionExecutor,
@@ -9654,7 +9655,7 @@ void test("Gemini refuses scrolled delivery when the initial session is missing"
 });
 
 function scriptGeminiDeliveryScreens(client: FakeDaemonClient, mode: typeof deliveryFailures[number]["mode"] | "success",
-  outcome: "held" | "confirmed", screens: Readonly<{ empty: string; scrolled: string; scrolledUp: string }>, errorSentinel: string): void {
+  outcome: PromptSubmission, screens: Readonly<{ empty: string; scrolled: string; scrolledUp: string }>, errorSentinel: string): void {
   const enqueue = (screen: string) => client.enqueue("pane.read", { result: { read: { text: screen } } });
   enqueue(screens.empty);
   switch (mode) {
