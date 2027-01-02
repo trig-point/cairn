@@ -14,9 +14,10 @@ import { HOST_STATE } from "@cairn/contract/host-state-list";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import * as vaultModule from "../src/credential-vault.ts";
 import {
-  eraseUninstallVaults, githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, readSettingsKeyPresence, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
+  eraseUninstallVaults, githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, readSettingsKeyPresence, replaceVaultFile, shareVaultReads, WINDOWS_VAULT_MAX_BYTES,
   type CredentialVault, type CredentialVaultOperations,
 } from "../src/credential-vault.ts";
+import { readOwnerAccess } from "../src/github-access.ts";
 
 const directory = await mkdtemp(join(tmpdir(), "cairn-credential-vault-"));
 after(() => rm(directory, { recursive: true, force: true }));
@@ -232,4 +233,226 @@ void test("the vault publication check refuses both Keychain and Windows writes 
   await writeFile(file, "prior");
   await assert.rejects(replaceVaultFile(file, "replacement", nodeConfigWriteOperations, { check }), error => error === refusal);
   assert.equal(await readFile(file, "utf8"), "prior");
+});
+
+function createManualVault(initial: string | undefined, options: Readonly<{ entryExists?: () => Promise<boolean> }> = {}) {
+  let stored = initial;
+  let readCount = 0;
+  let lastCheck: (() => void) | undefined;
+  const pendingReads: { release: () => void; fail: (error: Error) => void }[] = [];
+  const pendingWrites: {
+    confirm: () => void;
+    fail: (error: Error) => void;
+    publishUnconfirmed: (error: Error) => void;
+  }[] = [];
+  const vault: CredentialVault = {
+    label: "GitHub",
+    ...(options.entryExists === undefined ? {} : { entryExists: options.entryExists }),
+    read() {
+      readCount += 1;
+      const snapshot = stored;
+      const gate = Promise.withResolvers<string | undefined>();
+      pendingReads.push({
+        release: () => gate.resolve(snapshot),
+        fail: (error: Error) => gate.reject(error),
+      });
+      return gate.promise;
+    },
+    takeWriteLock() {
+      return Promise.resolve({ release: () => undefined });
+    },
+    write(value, check) {
+      lastCheck = check;
+      check?.();
+      const gate = Promise.withResolvers<void>();
+      pendingWrites.push({
+        confirm: () => {
+          stored = value;
+          gate.resolve();
+        },
+        fail: (error: Error) => gate.reject(error),
+        publishUnconfirmed: (error: Error) => {
+          stored = value;
+          gate.reject(error);
+        },
+      });
+      return gate.promise;
+    },
+  };
+  return {
+    vault,
+    get readCount() { return readCount; },
+    get lastCheck() { return lastCheck; },
+    setStored(value: string | undefined) { stored = value; },
+    pendingReads,
+    pendingWrites,
+  };
+}
+
+void test("sequential vault reads run separately and a lone caller starts at once", async () => {
+  const manual = createManualVault("first");
+  const shared = shareVaultReads(manual.vault, () => 0);
+  const firstRead = shared.read();
+  assert.equal(manual.readCount, 1);
+  manual.pendingReads[0]!.release();
+  assert.equal(await firstRead, "first");
+  manual.setStored("second");
+  const secondRead = shared.read();
+  assert.equal(manual.readCount, 2);
+  manual.pendingReads[1]!.release();
+  assert.equal(await secondRead, "second");
+});
+
+void test("a vault read begun during a save is dropped when the save confirms, fails, or rejects unconfirmed", async () => {
+  const updatedToken = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "Updated".repeat(5);
+  const beforeRows = [
+    { owner: "kept", expiresAt: null, status: "readable", generation: randomUUID(), token },
+    { owner: "removed", expiresAt: null, status: "readable", generation: randomUUID(), token: token + "Old" },
+  ];
+  const afterRows = [
+    { owner: "kept", expiresAt: null, status: "readable", generation: randomUUID(), token: updatedToken },
+  ];
+  for (const outcome of ["confirm", "fail", "unconfirmed"] as const) {
+    const manual = createManualVault(JSON.stringify(beforeRows));
+    const shared = shareVaultReads(manual.vault, () => 1_000);
+    const saving = shared.write(JSON.stringify(afterRows));
+    const duringSave = readOwnerAccess(shared, "kept");
+    assert.equal(manual.readCount, 1, outcome);
+    const pendingWrite = manual.pendingWrites.shift()!;
+    if (outcome === "confirm") {
+      pendingWrite.confirm();
+      await saving;
+    } else if (outcome === "fail") {
+      const failure = new Error("store write failed");
+      pendingWrite.fail(failure);
+      await assert.rejects(saving, error => error === failure);
+    } else {
+      const unconfirmed = new ConfigPublicationError("unconfirmed", "unconfirmed: vault move");
+      pendingWrite.publishUnconfirmed(unconfirmed);
+      await assert.rejects(saving, error => error === unconfirmed);
+    }
+    const afterKept = readOwnerAccess(shared, "kept");
+    const afterRemoved = readOwnerAccess(shared, "removed");
+    assert.equal(manual.readCount, 2, outcome);
+    manual.pendingReads[1]!.release();
+    const expectedToken = outcome === "fail" ? token : updatedToken;
+    const keptResult = await afterKept;
+    assert.equal(keptResult.kind === "ready" && keptResult.token === expectedToken, true, outcome);
+    assert.deepEqual(
+      await afterRemoved,
+      outcome === "fail"
+        ? { kind: "ready", token: token + "Old", generation: beforeRows[1]!.generation }
+        : { kind: "no-access", reason: "missing" },
+      outcome,
+    );
+    manual.pendingReads[0]!.release();
+    const staleResult = await duringSave;
+    assert.equal(staleResult.kind === "ready" && staleResult.token === token, true, outcome);
+  }
+});
+
+void test("a dropped read settling or failing never clears a newer running read", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    for (const outcome of ["resolve", "reject"] as const) {
+      const manual = createManualVault("older");
+      const shared = shareVaultReads(manual.vault, () => 0);
+      const dropped = shared.read();
+      assert.equal(manual.readCount, 1, outcome);
+      const lock = await shared.takeWriteLock();
+      lock?.release();
+      manual.setStored("newer");
+      const newer = shared.read();
+      assert.equal(manual.readCount, 2, outcome);
+      if (outcome === "resolve") {
+        manual.pendingReads[0]!.release();
+        assert.equal(await dropped, "older");
+      } else {
+        const failure = new Error("dropped read failed");
+        manual.pendingReads[0]!.fail(failure);
+        await assert.rejects(dropped, error => error === failure);
+      }
+      const follower = shared.read();
+      assert.equal(manual.readCount, 2, outcome);
+      manual.pendingReads[1]!.release();
+      assert.deepEqual(await Promise.all([newer, follower]), ["newer", "newer"]);
+    }
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+void test("a failed shared read gives every caller the same fixed text, lets the next caller start anew, and leaks no unhandled rejection", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const manual = createManualVault(JSON.stringify(githubRows));
+    const shared = shareVaultReads(manual.vault, () => 0);
+    const failedCalls = [
+      readCredentialVault(shared, githubAccessVaultSchema),
+      readCredentialVault(shared, githubAccessVaultSchema),
+      readCredentialVault(shared, githubAccessVaultSchema),
+    ];
+    assert.equal(manual.readCount, 1);
+    manual.pendingReads[0]!.fail(new Error(`store fault ${token}`));
+    const expected = { kind: "unavailable", reason: "GitHub credential store unavailable" };
+    assert.deepEqual(await Promise.all(failedCalls), [expected, expected, expected]);
+    const recovered = readCredentialVault(shared, githubAccessVaultSchema);
+    assert.equal(manual.readCount, 2);
+    manual.pendingReads[1]!.release();
+    assert.deepEqual(await recovered, { kind: "rows", rows: githubRows });
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+void test("a hanging read stops being joined at 3 s and later callers join the replacement", async () => {
+  let clock = 10_000;
+  const manual = createManualVault("hanging");
+  const shared = shareVaultReads(manual.vault, () => clock);
+  const first = shared.read();
+  clock = 12_999;
+  const joinedFirst = shared.read();
+  assert.equal(manual.readCount, 1);
+  manual.setStored("fresh");
+  clock = 13_000;
+  const replacement = shared.read();
+  assert.equal(manual.readCount, 2);
+  clock = 13_500;
+  const joinedReplacement = shared.read();
+  assert.equal(manual.readCount, 2);
+  manual.pendingReads[1]!.release();
+  assert.deepEqual(await Promise.all([replacement, joinedReplacement]), ["fresh", "fresh"]);
+  manual.pendingReads[0]!.release();
+  assert.deepEqual(await Promise.all([first, joinedFirst]), ["hanging", "hanging"]);
+});
+
+void test("shareVaultReads passes through label, entryExists, and write check, and keeps undefined as undefined", async () => {
+  assert.equal(shareVaultReads(undefined), undefined);
+  const plain = createManualVault("[]");
+  const wrappedPlain = shareVaultReads(plain.vault);
+  assert.equal(wrappedPlain.label, "GitHub");
+  assert.equal("entryExists" in wrappedPlain, false);
+  let existsCalls = 0;
+  const mac = createManualVault("[]", {
+    entryExists: () => {
+      existsCalls += 1;
+      return Promise.resolve(true);
+    },
+  });
+  const wrappedMac = shareVaultReads(mac.vault);
+  assert.equal(await wrappedMac.entryExists?.(), true);
+  assert.equal(existsCalls, 1);
+  let checked = 0;
+  const check = () => { checked += 1; };
+  const writing = wrappedMac.write("[]", check);
+  mac.pendingWrites[0]!.confirm();
+  await writing;
+  assert.equal(checked, 1);
+  assert.equal(mac.lastCheck, check);
 });

@@ -23,7 +23,7 @@ import { createCommitLookUp } from "./github-commit-lookup.ts";
 import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
 import { allowsRepository } from "./tracked-work-read.ts";
 import { createMergedPullRequestsRead } from "./merged-pull-requests.ts";
-import { githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
+import { githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, linearConnectionsVault, linearWebhooksVault, shareVaultReads, type CredentialVault, type CredentialVaultOperations } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
 import { agentKindForSnapshot } from "./feed/mapping.ts";
@@ -345,6 +345,8 @@ export type ComposeSidecarOptions = Readonly<{
   profileEnvironment?: NodeJS.ProcessEnv;
   /** Locates the state home for the model-gateway and vault folders (override in tests to use a temp folder). Defaults to process.env. */
   stateEnvironment?: ConfigEnvironment;
+  /** Replaces the platform calls of the GitHub access vault, so tests can count and pause them without a real store. */
+  githubVaultOperations?: CredentialVaultOperations;
   /** This machine's number in the host record, served on the join page. */
   hostNumber?: number;
   /** When the host record named this machine, for the notice about a machine that stopped as host. */
@@ -1431,7 +1433,7 @@ async function composeStartedSidecar(
     return reading?.kind === "current" ? reading.record.maxVerifiedLanes : undefined;
   });
   const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
-  const githubVault = githubAccessVault(cairnStateDirectory);
+  const githubVault = shareVaultReads(githubAccessVault(cairnStateDirectory, options.githubVaultOperations));
   const hostUpdateNotice = new HostUpdateNotice(cairnStateDirectory, (error) => diagnostics(error));
   const github = githubReaderFor(githubVault, diagnostics);
   const machineReports = new MachineReports({
