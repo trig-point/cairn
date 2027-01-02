@@ -545,16 +545,20 @@ void test("Windows saved defaults only count gateway reviewers with a handoff", 
   const omitted: string[] = [];
   const without = { platform: "win32" as const, gatewayHandoff: false, onGatewaySkipped: (id: string) => omitted.push(id) };
   const configured = selectReviewPanel(caller, roster, without);
-  assert.deepEqual(configured.seats, selectReviewPanel(caller, undefined, without).seats);
-  assert.deepEqual(configured.seats.filter(seat => seat.voteWeight !== 0).map(seat => seat.id),
-    ["codex-gpt-6.2-sol", "sonnet", "conventions"]);
+  const ids = (panel: ReturnType<typeof selectReviewPanel>) => panel.seats.map(seat => seat.id).sort();
+  const withoutOwnerIds = ["codex-gpt-6.2-sol", "conventions", "neon-agy", "sonnet"];
+  assert.deepEqual(ids(selectReviewPanel(caller, undefined, without)), withoutOwnerIds);
+  assert.deepEqual(ids(configured), withoutOwnerIds);
+  assert.equal(configured.seats.filter(seat => seat.voteWeight !== 0).length, 4);
   assert.ok(omitted.includes("glm-gw"));
   assert.throws(() => selectReviewPanel({ ...caller, timeoutMs: 7_200_001 }, roster, without), /between 1 and 7200000/u);
   const withOwner = { platform: "win32" as const, gatewayHandoff: true };
   assert.throws(() => selectReviewPanel(caller, roster, withOwner), /between 1 and 1200000/u);
   const owned = selectReviewPanel({ ...caller, timeoutMs: 1_200_000 }, roster, withOwner);
-  assert.deepEqual(owned.seats, selectReviewPanel({ ...caller, timeoutMs: 1_200_000 }, undefined, withOwner).seats);
-  assert.equal(owned.seats.filter(seat => seat.voteWeight !== 0).length, 7);
+  const withOwnerIds = ["codex-gpt-6.2-sol", "conventions", "deepseek-v4.1-flash-1214-gw", "glm-gw", "kimi-k3.1-pro-gw", "neon-agy", "qwen3.8-gw", "sonnet"];
+  assert.deepEqual(ids(selectReviewPanel({ ...caller, timeoutMs: 1_200_000 }, undefined, withOwner)), withOwnerIds);
+  assert.deepEqual(ids(owned), withOwnerIds);
+  assert.equal(owned.seats.filter(seat => seat.voteWeight !== 0).length, 8);
   const included = selectReviewPanel({ ...caller, timeoutMs: 1_200_000, includeIds: ["glm-gw"] }, roster, without);
   assert.deepEqual(included.seats.map(seat => seat.id), ["glm-gw"]);
 });

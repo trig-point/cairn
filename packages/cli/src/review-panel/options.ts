@@ -79,16 +79,15 @@ Reviewers that need a key or a gateway:
 For API seats on macOS and Linux, launch through the installed credential owner:
   cairn-review-credential-owner --gateway [--google <approved-google-base-url>] -- cairn review-panel ...
 Gateway settings use YO_PROXY_URL and YO_PROXY_SECRET.
-On Windows, use ${windowsCredentialOwner} --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel --include <seat-ids> ...
+On Windows, launch through the credential owner to run enabled gateway reviewers by default:
+  ${windowsCredentialOwner} --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel ...
 Gemini 4 Neon through agy (neon-agy) runs by default, through this machine's Gemini gateway.`;
 
 const cliStageBudget = (platform = process.platform) => platform === "win32" ? 7_200_000 : 2_147_483_647;
 type LocalSelection = Readonly<{ platform?: NodeJS.Platform; gatewayHandoff?: boolean; onGatewaySkipped?: (id: string) => void }>;
 
 function runsByDefaultHere(seat: ReviewPanelSeat, { platform = process.platform, gatewayHandoff }: LocalSelection): boolean {
-  if (platform !== "win32") return true;
-  if (seat.kind === "gateway") return gatewayHandoff === true;
-  return seat.kind !== "neon";
+  return platform !== "win32" || seat.kind !== "gateway" || gatewayHandoff === true;
 }
 
 const retired = new Set(["grok-4.7", "grok-4.7-gw", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
