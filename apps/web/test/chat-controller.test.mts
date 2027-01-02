@@ -511,3 +511,24 @@ void test("leaving an orchestrator chat during the first read clears the two-sec
   harness.clock.advance(FIRST_READ_RETRY_DELAY_MS + 500);
   assert.equal(harness.sent.length, 1, "no hedge fires after leaving the orchestrator chat");
 });
+
+void test("reopening after five minutes when the first page was empty jumps straight to the newest page", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  harness.sent.at(-1)?.settle(page([], "empty-after"));
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  harness.sent.at(-1)?.settle(page([message(sid(1))], "before-1", true));
+  harness.controller.setActive(false);
+  harness.clock.advance(5 * 60 * 1_000);
+  harness.controller.setActive(true);
+  assert.equal(harness.sent.at(-1)?.request.cursor, "empty-after");
+  harness.sent.at(-1)?.settle(page([message(sid(2))], "after-2", false));
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  assert.deepEqual(
+    { direction: harness.sent.at(-1)?.request.direction, cursor: harness.sent.at(-1)?.request.cursor },
+    { direction: "after", cursor: undefined },
+    "jumps straight to newest instead of reading backlog or rejoining",
+  );
+  harness.sent.at(-1)?.settle(page([message(sid(9))], "after-9", true));
+  assert.deepEqual(itemIds(harness.controller), [sid(9)]);
+});

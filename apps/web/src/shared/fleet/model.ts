@@ -96,6 +96,11 @@ export function machineUnavailableLabel(state: MachineUnavailableState): string 
   }
 }
 
+/** True when the host reported the machine removed from the fleet registry. */
+export function machineRevoked(feed: Pick<MachineFeed, "feed" | "unavailable">): boolean {
+  return feed.feed === "unreachable" && feed.unavailable === "revoked";
+}
+
 export type FleetTransportState = "connecting" | "live" | "down" | "unauthenticated";
 
 export interface FleetTransport {
