@@ -55,6 +55,8 @@ export {
 export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-operation-id.ts";
 export {
   BUILT_IN_LAUNCH_MODELS,
+  CHECK_AGENT_MODELS,
+  checkAgentModelAvailability,
   CLAUDE_MODEL_ALIASES,
   DIRECT_START_KINDS,
   SETUP_AGENT_KINDS,

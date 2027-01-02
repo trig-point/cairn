@@ -1,7 +1,7 @@
 import { GEMINI_REFUSED_FAILURE } from "./spawn/start-refusal-codes.ts";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
-import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, roleForAgentName, type AgentRole, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage, orchestratorStartRefusal } from "@cairn/contract";
+import { CHECK_AGENT_MODELS, checkAgentModelAvailability, isSlashPrompt, isValidAgentName, prependPromptSenderLine, roleForAgentName, type AgentRole, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type LaunchModels, type PromptSender, type ServerMessage, orchestratorStartRefusal } from "@cairn/contract";
 import { roleGuideLine } from "@cairn/contract/guides";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
@@ -39,6 +39,7 @@ type Options = Readonly<{
   spawn: Pick<SpawnHandler, "handleClientMessage"> & Partial<Pick<SpawnHandler, "claimReservation" | "handleManagedMessage" | "handleStartOnly">>;
   updateHeldOn?: () => string | undefined;
   canarySpawnRoot?: string | undefined;
+  launchModelsFor?: (nodeId: string) => LaunchModels | undefined;
   input: Pick<SessionInputHandler, "handleClientMessage" | "deliverOccurrenceKeys">;
   feed: Pick<FeedConsumer, "subscribe" | "getRoster" | "availability" | "absenceProvenFor">;
   leases: LeaseRegistry;
@@ -533,6 +534,9 @@ export class SpawnRelay {
       : performance.now() + Math.min(SPAWN_RELAY_TIMEOUT_MS, frame.deadlineAt - Date.now());
     const remainingMs = deadline === undefined ? undefined : () => deadline - performance.now();
     if (remainingMs !== undefined && remainingMs() <= 0) return startOnlyFailure("admission", "canary-timeout");
+    const availability = checkAgentModelAvailability(frame.kind, this.#options.launchModelsFor?.(frame.nodeId));
+    if (availability === "unavailable") return { ...startOnlyFailure("validation", "check-model-unavailable"),
+      message: `${CHECK_AGENT_MODELS[frame.kind].model} is not available.` };
     const root = resolve(canarySpawnRoot);
     const folder = frame.workingDirectory;
     if (frame.name !== LANE_CANARY_NAME) return startOnlyFailure("workspace", "invalid-canary-name");
@@ -540,7 +544,7 @@ export class SpawnRelay {
     catch { return startOnlyFailure("workspace", "invalid-canary-folder"); }
     return await spawn.handleStartOnly({
       type: "agent.spawn", requestId: frame.requestId, nodeId: frame.nodeId, name: frame.name,
-      kind: frame.kind, workingDirectory: folder, parentAgentId: null,
+      kind: frame.kind, workingDirectory: folder, parentAgentId: null, ...CHECK_AGENT_MODELS[frame.kind],
     }, {
       ownerId: `node:${source}`, requestId: frame.requestId, isCurrent: () => !signal.aborted, fromLane: true,
       profile: null, profileException: "unmanaged", recheckWorkspace: () => checkCanaryFolder(root, folder, false),
