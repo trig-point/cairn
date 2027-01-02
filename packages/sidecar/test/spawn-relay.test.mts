@@ -1754,7 +1754,7 @@ void test("the host canary pins its cheap model and refuses unavailable models",
     else {
       assert.equal(sent, undefined);
       assert.partialDeepStrictEqual(result, { stage: "validation", code: "check-model-unavailable",
-        message: "gpt-6-luna is not available on target. Update its Codex program.", closed: true, dispatch: "not dispatched" });
+        message: "gpt-6-luna is not available on target. Update codex on target, then restart Cairn there.", closed: true, dispatch: "not dispatched" });
     }
     });
   }

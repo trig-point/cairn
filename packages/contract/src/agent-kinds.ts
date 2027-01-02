@@ -98,6 +98,7 @@ export const BUILT_IN_LAUNCH_MODELS = {
 export const CHECK_AGENT_MODELS = {
   claude: { model: "claude-haiku-5-5", effort: "low" },
   codex: { model: "gpt-6-luna", effort: "low" },
+  // The Gemini gateway maps this bare name to its own level (cliproxy-google.ts).
   gemini: { model: "gemini-4-hydrogen", effort: "low" },
 } as const satisfies Record<SetupAgentKind, Readonly<{ model: string; effort: string }>>;
 
@@ -109,8 +110,7 @@ export function checkAgentModelAvailability(kind: SetupAgentKind, models: Readon
 }
 
 export function checkModelUnavailableMessage(kind: SetupAgentKind, machine: string): string {
-  const agent = kind === "claude" ? "Claude Code" : kind === "codex" ? "Codex" : "Gemini";
-  return `${CHECK_AGENT_MODELS[kind].model} is not available on ${machine}. Update its ${agent} program.`;
+  return `${CHECK_AGENT_MODELS[kind].model} is not available on ${machine}. Update ${agentCliExecutableFor(kind)} on ${machine}, then restart Cairn there.`;
 }
 
 /** The aliases `claude --help` documents for `--model`; each resolves to that family's latest. */

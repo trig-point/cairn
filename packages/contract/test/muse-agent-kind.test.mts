@@ -21,9 +21,9 @@ void test("agent checks have one model and lowest effort for each setup kind", (
     codex: { model: "gpt-6-luna", effort: "low" },
     gemini: { model: "gemini-4-hydrogen", effort: "low" },
   });
-  assert.equal(checkModelUnavailableMessage("claude", "m1"), "claude-haiku-5-5 is not available on m1. Update its Claude Code program.");
-  assert.equal(checkModelUnavailableMessage("codex", "m1"), "gpt-6-luna is not available on m1. Update its Codex program.");
-  assert.equal(checkModelUnavailableMessage("gemini", "m1"), "gemini-4-hydrogen is not available on m1. Update its Gemini program.");
+  assert.equal(checkModelUnavailableMessage("claude", "m1"), "claude-haiku-5-5 is not available on m1. Update claude on m1, then restart Cairn there.");
+  assert.equal(checkModelUnavailableMessage("codex", "m1"), "gpt-6-luna is not available on m1. Update codex on m1, then restart Cairn there.");
+  assert.equal(checkModelUnavailableMessage("gemini", "m1"), "gemini-4-hydrogen is not available on m1. Update agy on m1, then restart Cairn there.");
 });
 
 void test("the Gemini check accepts the agy 1.6.7 model list and rejects a list without Hydrogen at low", () => {

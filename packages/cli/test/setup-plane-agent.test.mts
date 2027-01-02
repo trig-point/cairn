@@ -77,7 +77,7 @@ void test("setup checks start when models are unreported and refuse unavailable 
         assert.deepEqual([spawn?.model, spawn?.effort], ["gpt-6-luna", "low"]);
       } else {
         assert.equal(result.code, "check-model-unavailable");
-        assert.equal(result.reason, `${INPUT.machine} codex start: gpt-6-luna is not available on ${INPUT.machine}. Update its Codex program.`);
+        assert.equal(result.reason, `${INPUT.machine} codex start: gpt-6-luna is not available on ${INPUT.machine}. Update codex on ${INPUT.machine}, then restart Cairn there.`);
         assert.equal(spawn, undefined);
       }
     }));
