@@ -1,6 +1,5 @@
 import {fileSymlinkSkip, linkDirectory} from "../../../test-support/symlink.mts";
 const fileSymlinkSuffix = fileSymlinkSkip ? ` (${fileSymlinkSkip})` : "";
-import type {BigIntStats, Stats} from "node:fs";
 import {lstat, mkdir, mkdtemp, rm, symlink, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
@@ -575,13 +574,13 @@ describe("loadTopics coverage", () => {
 		const secondId = 6917529027654773622n;
 		await rm(join(root, "_topics"), {recursive: true, force: true});
 		let rootReads = 0;
-		vi.mocked(stat).mockImplementation((async (...args: Parameters<typeof nativeFs.stat>) => {
+		vi.mocked(stat).mockImplementation(async (...args: Parameters<typeof nativeFs.stat>) => {
 			const info = await nativeFs.stat(...args);
 			if (args[0] !== root) return info;
 			rootReads += 1;
 			const inode = rootReads === 1 ? firstId : secondId;
-			return Object.assign(info, {ino: typeof info.ino === "bigint" ? inode : Number(inode)}) as Stats | BigIntStats;
-		}) as typeof stat);
+			return Object.assign(info, {ino: typeof info.ino === "bigint" ? inode : Number(inode)});
+		});
 		try {
 			const result = await loadTopics(root);
 			expect(result.coverageFailures).toEqual([
