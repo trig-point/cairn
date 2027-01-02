@@ -724,7 +724,7 @@ void test("a refused replacement dial backs off while a connection is serving", 
     pool.start(); assertPoolInvariant(pool);
     await until(() => pool.counts().serving === 1 && refusedCount === 1, context.signal);
     assertPoolInvariant(pool);
-    // Retries fire at 0 s, 1 s, 3 s and 7 s (delays 1 s, 2 s, 4 s, 8 s), so 10 s sees 4 refusals.
+    // Retries fire at 0 s, 1 s, 3 s and 7 s, so 10 s sees 4 refusals.
     for (let second = 1; second <= 10; second += 1) {
       const before = refusedCount;
       clock.advance(1_000);
@@ -772,8 +772,11 @@ void test("a connection consumed during a refusal pause is replaced at once whil
     await nextTurn(); assertPoolInvariant(pool);
     assert.equal(server.requests(), 3, "only the consumed slot is replaced while the failed slot waits");
     assert.equal(pool.counts().dialing, 1);
-    clock.advance(1_000); assertPoolInvariant(pool);
-    await until(() => server.requests() === 4, context.signal);
+    clock.advance(999); await nextTurn(); assertPoolInvariant(pool);
+    assert.equal(server.requests(), 3, "failed slot stays paused until 1 s");
+    clock.advance(1); assertPoolInvariant(pool);
+    await until(() => server.requests() === 5 && pool.counts().dialing === 3, context.signal);
+    assert.deepEqual(pool.slotsSnapshot().slots.map((slot) => slot.attempts.length).sort(), [1, 2]);
   } finally { await pool.stop(); await server.close(); await balancer.close(); }
 });
 
@@ -883,15 +886,12 @@ void test("slot B retries after A opens, B's replacement is refused, and B's fir
   try {
     pool.start(); assertPoolInvariant(pool);
     await until(() => handles.size === 2, context.signal);
-    clock.advance(1_000); assertPoolInvariant(pool);
-    await until(() => handles.size === 4, context.signal);
-    // Dials 1 and 2 are slots A and B; 3 and 4 are their replacements.
+    clock.advance(1_000); await until(() => handles.size === 4, context.signal); assertPoolInvariant(pool);
     handles.get(3)?.refuse(); await until(() => refusedCount === 1 && pool.counts().dialing === 3, context.signal); assertPoolInvariant(pool);
     handles.get(1)?.open(); await until(() => pool.counts().idle === 1, context.signal); assertPoolInvariant(pool);
     handles.get(4)?.refuse(); await until(() => refusedCount === 2 && pool.counts().dialing === 1, context.signal); assertPoolInvariant(pool);
     handles.get(2)?.refuse(); await until(() => refusedCount === 3 && pool.counts().dialing === 0, context.signal); assertPoolInvariant(pool);
-    clock.advance(1_000); assertPoolInvariant(pool);
-    await until(() => server.requests() === 5, context.signal);
+    clock.advance(1_000); await until(() => server.requests() === 5, context.signal); assertPoolInvariant(pool);
     assert.equal(pool.counts().dialing, 1);
   } finally { await pool.stop(); assert.equal(clock.pending(), 0); await server.close(); }
 });
@@ -905,12 +905,9 @@ void test("a slot whose first dial is refused after 1.5 s hedges its hanging rep
   try {
     pool.start(); assertPoolInvariant(pool);
     await until(() => handles.size === 1, context.signal);
-    clock.advance(1_000); assertPoolInvariant(pool);
-    await until(() => handles.size === 2, context.signal);
-    clock.advance(500);
-    handles.get(1)?.refuse(); await until(() => refusedCount === 1 && pool.counts().dialing === 1, context.signal); assertPoolInvariant(pool);
-    clock.advance(1_000); assertPoolInvariant(pool);
-    await until(() => server.requests() === 3, context.signal);
+    clock.advance(1_000); await until(() => handles.size === 2, context.signal); assertPoolInvariant(pool);
+    clock.advance(500); handles.get(1)?.refuse(); await until(() => refusedCount === 1 && pool.counts().dialing === 1, context.signal); assertPoolInvariant(pool);
+    clock.advance(1_000); await until(() => server.requests() === 3, context.signal); assertPoolInvariant(pool);
     assert.equal(pool.counts().dialing, 2);
   } finally { await pool.stop(); assert.equal(clock.pending(), 0); await server.close(); }
 });
@@ -968,13 +965,7 @@ void test("random walk over pool dial outcomes preserves the slot invariant afte
   });
   const clock = new StepClock();
   const pool = new GatewayStreamPool({ relayUrl: server.url, secret: GATEWAY_SECRET, ports: { codex: balancer.port }, clock, initialTarget: target });
-  const actions: readonly (readonly [string, number])[] = [
-    ["advance", 500], ["advance", 500], ["open", 0], ["refuse", 1], ["advance", 500], ["refuse", 0],
-    ["consume", 0], ["target", 3], ["advance", 1_000], ["open", 0], ["consume", 0], ["target", 1],
-    ["advance", 500], ["target", 2], ["refuse", 0], ["open", 0], ["advance", 1_000], ["target", 1],
-    ["consume", 0], ["advance", 1_000], ["open", 0], ["target", 2], ["advance", 5_000], ["refuse", 0],
-    ["refuse", 0], ["advance", 2_000], ["open", 0], ["open", 0], ["consume", 0],
-  ];
+  const actions: readonly (readonly [string, number])[] = [["advance", 500], ["advance", 500], ["open", 0], ["refuse", 1], ["advance", 500], ["refuse", 0], ["consume", 0], ["target", 3], ["advance", 1_000], ["open", 0], ["consume", 0], ["target", 1], ["advance", 500], ["target", 2], ["refuse", 0], ["open", 0], ["advance", 1_000], ["target", 1], ["consume", 0], ["advance", 1_000], ["open", 0], ["target", 2], ["advance", 5_000], ["refuse", 0], ["refuse", 0], ["advance", 2_000], ["open", 0], ["open", 0], ["consume", 0]];
   try {
     pool.start(); assertPoolInvariant(pool);
     for (const [kind, value] of actions) {
