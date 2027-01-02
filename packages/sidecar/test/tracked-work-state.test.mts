@@ -61,6 +61,7 @@ void test("only unclear history becomes unknown when the merge wait ends", () =>
   const earlier = { ...githubChange, at: T0 - 1, sourceActor: null };
   assert.equal(decideMergeMove(mergeState, [earlier], T0, mergeTarget, true), "left");
   assert.equal(decideMergeMove({ ...mergeState, id: mergeTarget }, [{ ...earlier, toStateId: mergeTarget }], T0, mergeTarget, true), "target");
+  assert.deepEqual(decideMergeMove({ ...mergeState, id: mergeTarget }, [{ ...githubChange, toStateId: mergeTarget }], T0, mergeTarget, false, T0 - 1), { kind: "target", at: T0 });
   assert.equal(decideMergeMove(mergeState, [], T0, mergeTarget, true), "cannot-tell");
   assert.equal(decideMergeMove(mergeState, [githubChange, { ...githubChange, sourceActor: null }], T0, mergeTarget, true), "cannot-tell");
 });

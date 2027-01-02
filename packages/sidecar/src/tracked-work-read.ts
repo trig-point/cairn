@@ -48,6 +48,7 @@ import { HOST_START_MS } from "./tracked-work-status.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
+import { releaseDeployActive } from "./tracked-work-releases.ts";
 import { keelSourceOf, newestConfirmed, refKey, resolvePostMerge, type ItemEvidence } from "./tracked-work-state.ts";
 import type { ReadDecisionStart } from "./design-decision-start.ts";
 import type { ReadinessStartStore, StartFilter } from "./readiness-start-store.ts";
@@ -129,12 +130,16 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     ...(workflow.length > 0 ? { workflowRepositories: workflowRepositories(store, item.projectRef) } : {}),
     workflowTeams: store.listObservations("workflow-teams", item.projectRef),
   };
-  const target = resolvePostMerge(item, evidence).postMerge?.onMerge;
-  if (target === undefined || store.moveWorkflowSince(item.projectRef) === null) return evidence;
+  const resolved = resolvePostMerge(item, evidence);
+  const repoKey = resolved.repository ? storedRepositoryNames(store).first(resolved.repository).toLowerCase() : null;
+  const releaseProblem = releaseDeployActive(resolved.postMerge) && repoKey !== null ? store.releaseRepository(repoKey)?.problem ?? null : null;
+  const withReleases = releaseProblem === null ? evidence : { ...evidence, releaseProblem };
+  const target = resolved.postMerge?.onMerge;
+  if (target === undefined || store.moveWorkflowSince(item.projectRef) === null) return withReleases;
   const completedOutsideTarget = new Set(members.flatMap((member) => member.presence === "present" && member.category === "completed"
     && member.workflowStateName !== target ? [refKey(member.issueRef)] : []));
   const failures = new Map<string, Set<string>>();
-  for (const { issue, ticketKey, state } of store.projectTicketMoves(item.projectRef)) {
+  for (const { issue, ticketKey, state } of store.projectTicketMoves(item.projectRef, "merge")) {
     const reason = state.kind !== "settled" ? state.failure
       : state.outcome === "cannot-tell" && completedOutsideTarget.has(refKey(issue)) ? "could not confirm GitHub set the status" : null;
     if (reason === null) continue;
@@ -142,7 +147,7 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     tickets.add(ticketKey);
     failures.set(reason, tickets);
   }
-  return { ...evidence, ticketMoveProblems: [...failures].map(([failure, tickets]) => ({ read: "ticket-move", subject: null, tickets: [...tickets], failure })) };
+  return { ...withReleases, ticketMoveProblems: [...failures].map(([failure, tickets]) => ({ read: "ticket-move", subject: null, tickets: [...tickets], failure })) };
 }
 
 const storedPrStatus = (store: TrackedWorkStore) => (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" });

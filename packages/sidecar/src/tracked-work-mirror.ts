@@ -29,7 +29,7 @@ export function stageItemMirror(store: TrackedWorkStore, settings: MirrorSetting
     return;
   }
   if ([evidence.project[0], evidence.membership[0]].some((row) => row?.latest.outcome === "failed")) return;
-  if (state === "done" && store.hasPendingTicketMoves(item.projectRef, input.evaluatedAt, input.policy.refreshIntervalMs.membership)) return;
+  if (state === "done" && store.hasPendingTicketMoves(item.projectRef, "merge", input.evaluatedAt, input.policy.refreshIntervalMs.membership)) return;
   const { staleness, work } = deriveAttention({ ...input, neglectWindowMs: neglectWindows(), claims: [] });
   // The plan's order needs lane facts, which the mirror leaves out, so it names no next step for a plan.
   const planned = hasPlan(item, evidence);
@@ -60,7 +60,7 @@ export async function drainMirrors(drain: MirrorDrain): Promise<void> {
   const entries = drain.store.listMirrors().flatMap((row): Entry[] => {
     const item = drain.store.item(row.itemId);
     if (item?.projectRef.connectionId !== drain.connectionId) return [];
-    if (row.desired.state === "done" && !row.withdrawn && drain.store.hasPendingTicketMoves(item.projectRef, drain.now().getTime(), drain.intervalMs)) return [];
+    if (row.desired.state === "done" && !row.withdrawn && drain.store.hasPendingTicketMoves(item.projectRef, "merge", drain.now().getTime(), drain.intervalMs)) return [];
     const retry = (row.outcome === "failed" || row.reason === "mapped-status-invalid") && due(row.attemptedAt);
     const rank = row.withdrawn || row.outcome === "pending" ? 0 : retry ? 1 : row.outcome === "synced" && due(row.driftCheckedAt ?? row.confirmedAt) ? 2 : null;
     return rank === null ? [] : [{ row, item, rank }];

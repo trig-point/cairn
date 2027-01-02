@@ -26,11 +26,11 @@ type MergeMoveState = Readonly<{ id: string; category: WorkflowCategory }>;
 type MergeMoveChange = Readonly<{ toStateId: string | null; at: number; sourceActor: Readonly<{ type: string; subType: string | null }> | null }>;
 export function decideMergeMove(
   state: MergeMoveState, history: readonly MergeMoveChange[], mergedAt: number, targetId: string | undefined, expired = false, sentAt?: number,
-): "target" | "left" | "pending" | "cannot-tell" | Readonly<{ kind: "write"; at: number }> {
+): "target" | "left" | "pending" | "cannot-tell" | Readonly<{ kind: "write" | "target"; at: number }> {
   const [latest, previous] = history.filter(({ toStateId }) => toStateId !== null).sort((left, right) => right.at - left.at);
   if (latest?.at === undefined || latest.at === previous?.at || latest.toStateId !== state.id) return expired ? "cannot-tell" : "pending";
   if (latest.at < mergedAt && !expired) return "pending";
-  if (state.id === targetId) return expired || (sentAt !== undefined && latest.at > sentAt) ? "target" : "pending";
+  if (state.id === targetId) return sentAt !== undefined && latest.at > sentAt ? { kind: "target", at: latest.at } : expired ? "target" : "pending";
   return latest.at >= mergedAt && state.category === "completed" && latest.sourceActor?.type === "integration" && latest.sourceActor.subType === "github"
     ? { kind: "write", at: latest.at } : "left";
 }
@@ -76,6 +76,7 @@ export type ItemEvidence = Readonly<{
   clearedWorkflowRepository?: boolean;
   workflowTeams?: readonly StoredObservation<"workflow-teams">[];
   ticketMoveProblems?: NonNullable<ProjectDetail["failedReads"]>;
+  releaseProblem?: string | null;
 }>;
 
 export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow" | "workflowRepositories" | "clearedWorkflowRepository">) {

@@ -790,13 +790,24 @@ function workflowFailureText(failure: string): string {
   }
 }
 
-function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repository, workflow, declared, failure }: ReturnType<typeof resolvePostMerge>): ProjectDetail["workflow"] {
+const RELEASE_PROBLEMS = new Map([
+  ["releases-truncated", "GitHub releases list exceeded 100; older unhandled releases may be missing"], ["releases-compare-incomplete", "GitHub release commits incomplete; retrying on next pass"],
+  ["releases-base-unknown", "GitHub release base commit unknown; base restarted without commits"], ["releases-range-too-large", "GitHub release commit range exceeded page cap; base restarted without commits"],
+  ["forbidden", "GitHub releases not read: no access on GitHub"], [GITHUB_NO_ACCESS, "GitHub releases not read: no access on GitHub"],
+  ["rate-limited", "GitHub releases not read: GitHub rate limit"], ["rate-limited-sent", "GitHub releases not read: GitHub rate limit"],
+]);
+function releaseProblemEntry(problem: string, owner: string | undefined, prefix: string): NonNullable<ProjectDetail["workflow"]>["problems"][number] {
+  if (problem === GITHUB_NO_ACCESS && owner !== undefined) return { kind: "access", text: `${prefix}GitHub releases not read: no access on GitHub`, owner };
+  return { kind: "read", text: prefix + (RELEASE_PROBLEMS.get(problem) ?? "GitHub releases not read") };
+}
+
+function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repository, workflow, postMerge, declared, failure }: ReturnType<typeof resolvePostMerge>): ProjectDetail["workflow"] {
   const own = item.workflowOverride?.kind === "statuses";
   const chosen = item.workflowOverride?.kind === "repository";
   if (!own && !chosen && (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read"))) return undefined;
   const teams = evidence.workflowTeams?.[0];
   const missing = teams?.confirmed?.snapshot === undefined ? [] : declared.filter((name) => !teams.confirmed!.snapshot!.teams.some((team) => team.states.includes(name)));
-  const owner = workflow?.scope.repository?.split("/")[0]?.toLowerCase();
+  const owner = (repository ?? workflow?.scope.repository)?.split("/")[0]?.toLowerCase();
   const prefix = chosen ? `${repository}: ` : "";
   const source = !own ? REPOSITORY_WORKFLOW_PATH : "Project post-merge setting";
   const problems: NonNullable<ProjectDetail["workflow"]>["problems"] = [
@@ -805,7 +816,12 @@ function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repo
     ...(failure === null ? [] : failure === GITHUB_NO_ACCESS && owner !== undefined
       ? [{ kind: "access" as const, text: prefix + workflowFailureText(failure), owner }] : [{ kind: "read" as const, text: prefix + workflowFailureText(failure) }]),
     ...(declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? [{ kind: "read" as const, text: `${source}: team statuses not read` }] : []),
-    ...missing.map((name) => ({ kind: "status" as const, text: `${source}: no status ${JSON.stringify(name)} in ${teams!.confirmed!.snapshot!.teams.length > 1 ? "any team" : "the team"}` }))];
+    ...missing.map((name) => ({ kind: "status" as const, text: `${source}: no status ${JSON.stringify(name)} in ${teams!.confirmed!.snapshot!.teams.length > 1 ? "any team" : "the team"}` })),
+    ...(postMerge?.onDeploy !== undefined && postMerge.deploySource === undefined ? [{ kind: "status" as const, text: `${source}: onDeploy has no deploySource` }] : []),
+    ...(postMerge?.deploySource !== undefined && postMerge.onDeploy === undefined ? [{ kind: "status" as const, text: `${source}: deploySource has no onDeploy` }] : []),
+    ...(postMerge?.onDeploy !== undefined && postMerge.onDeploy === postMerge.onMerge ? [{ kind: "status" as const, text: `${source}: onDeploy equals onMerge` }] : []),
+    ...(postMerge?.deploySource?.kind === "deployment" ? [{ kind: "status" as const, text: `${source}: GitHub deployments aren't supported yet` }] : []),
+    ...(evidence.releaseProblem == null ? [] : [releaseProblemEntry(evidence.releaseProblem, owner, prefix)])];
   return { statuses: declared, problems };
 }
 

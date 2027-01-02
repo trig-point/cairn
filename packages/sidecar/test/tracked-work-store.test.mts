@@ -69,7 +69,7 @@ void test("the first onMerge observation stays until cleared", (context) => {
   const now = Date.parse(at(8));
   assert.equal(reopened.saveTicketMove({ issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: projectRef.externalId,
     ticketKey: "EXAMPLE-1", mergedAt: at(6), revision: "1234567", state: { kind: "pending", since: now, failure: null } }), true);
-  assert.equal(reopened.hasPendingTicketMoves(projectRef, now, 1000), false);
+  assert.equal(reopened.hasPendingTicketMoves(projectRef, "merge", now, 1000), false);
 });
 
 void test("ticket moves retain sent and settled outcomes after restart and project removal", (context) => {
@@ -87,12 +87,30 @@ void test("ticket moves retain sent and settled outcomes after restart and proje
   activeStore = undefined;
   const reopened = activeStore = openStore(path);
   assert.deepEqual(reopened.ticketMoveState(move), move.state);
-  const settled = { kind: "settled", outcome: "target", targetId: move.state.targetId } as const;
+  const settled = { kind: "settled", outcome: "target", targetId: move.state.targetId, sourceAt: Date.parse(at(13)) } as const;
   assert.equal(reopened.saveTicketMove({ ...move, state: settled }), true);
+  assert.equal(reopened.saveTicketMove({ ...move, trigger: "deploy", state: { kind: "pending", since: Date.parse(at(12)), failure: "deploy-err" } }), true);
   reopened.remove(id);
   assert.equal(reopened.saveTicketMove({ ...move, projectId: "new-project" }), false);
-  assert.deepEqual(reopened.projectTicketMoves(ref("project")), [{ ...move, state: settled }]);
+  assert.deepEqual(reopened.projectTicketMoves(ref("project"), "merge"), [{ ...move, state: settled }]);
+  assert.equal(reopened.projectTicketMoves(ref("project"), "deploy").length, 1);
+  assert.equal(reopened.hasPendingTicketMoves(ref("project"), "merge", Date.parse(at(12)), 1000), false);
   assert.equal(reopened.saveTicketMove({ ...move, pullRequest: ref("8", "github") }), true);
+});
+
+void test("deploy source times reset on switch or disable and release writes check base", (context) => {
+  const store = openStore(versionOneCopy(context, MIGRATIONS.length)), projectRef = ref("project"), commitOne = "1".repeat(40), commitTwo = "2".repeat(40);
+  context.after(() => store.close());
+  assert.equal(store.deploySourceSince(projectRef), null);
+  store.recordDeploySource(projectRef, "org/one", at(5)); store.recordDeploySource(projectRef, "org/one", at(6));
+  const afterSame = store.deploySourceSince(projectRef);
+  store.recordDeploySource(projectRef, "org/two", at(7));
+  const afterSwitch = store.deploySourceSince(projectRef);
+  store.recordDeploySource(projectRef, null, null);
+  assert.deepEqual([afterSame, afterSwitch, store.deploySourceSince(projectRef)], [at(5), at(7), null]);
+  assert.equal(store.seedRepositoryReleases("org/one", commitOne, [{ id: "rel-1", publishedAt: at(1), commitOid: commitOne }], at(2), null), "saved");
+  assert.equal(store.recordHandledRelease("org/one", "3".repeat(40), { id: "rel-2", publishedAt: at(3), commitOid: commitTwo }, [commitTwo], commitTwo, at(4), null), "conflict");
+  assert.deepEqual([store.releaseCommits("org/one"), store.releaseRepository("org/one")?.handledIds.has("rel-2")], [[], false]);
 });
 
 void test("ticket move writes leave both tables unchanged while the database is busy", (context) => {

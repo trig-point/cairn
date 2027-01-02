@@ -37,6 +37,7 @@ import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { startTrackedWork, TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
+import { RELEASE_COMPARE_MAX_PAGES } from "../src/tracked-work-releases.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { WebhookStore } from "../src/webhook-store.ts";
 import { busyStoreSetup, holdReadTransaction } from "./support/tracked-work-busy-store.mts";
@@ -660,7 +661,7 @@ const present = ({ id, completedAt, category, classLabels, blockers }: Linked) =
   descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; staleAfterMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
+function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; staleAfterMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; releases?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -738,8 +739,9 @@ function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetRead
   const fetchMerge = githubFetch({ calls, states, failing, limited, unauthorized, keel, workflow, onSend: () => options.onSend?.(store) });
   const reader = new GitHubMergeReader({
     access, now: () => clock, refreshIntervalMs: intervalMs, ...options.caps === undefined ? {} : { caps: options.caps }, readyOwners: () => Promise.resolve(options.readyOwners ?? []),
-    fetchRequest: (url, init) => ((url as string).includes("/branches/") || (typeof init?.body === "string" && init.body.includes("query RequiredChecks"))) && options.required !== undefined ? options.required(url, init)
-      : typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
+    fetchRequest: (url, init) => ((url as string).includes("/compare/") || (typeof init?.body === "string" && init.body.includes("query RepositoryReleases"))) && options.releases !== undefined ? options.releases(url, init)
+      : ((url as string).includes("/branches/") || (typeof init?.body === "string" && init.body.includes("query RequiredChecks"))) && options.required !== undefined ? options.required(url, init)
+        : typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
@@ -1024,8 +1026,8 @@ void test("crowded polls still read a new project and retry a failed project", a
   await run.refresher.stop();
 });
 
-function moveSetup(open = false) {
-  const run = mergeSetup({ keelSource: KEEL_SOURCE, ...(open ? { status: statusGithub().status } : {}) });
+function moveSetup(open = false, releases?: typeof fetch) {
+  const run = mergeSetup({ keelSource: KEEL_SOURCE, ...(open ? { status: statusGithub().status } : {}), ...(releases === undefined ? {} : { releases }) });
   const issueId = "900001";
   const pullRequest = { connectionId: "github-work", externalId: `${KEEL_SOURCE.repository}#49` };
   const key = { issue: { ...projectRef(), externalId: issueId }, trigger: "merge", pullRequest } as const;
@@ -1044,7 +1046,7 @@ function moveSetup(open = false) {
     },
     writeMoveTicket: (_issue: string, target: string, _signal: AbortSignal, spend?: (cost: ReadCost) => void) => {
       spend?.({ requests: 1, points: 3 });
-      assert.ok(run.store.projectTicketMoves(projectRef(), true).some(({ state }) => state.kind === "sent"));
+      assert.ok(run.store.projectTicketMoves(projectRef(), "merge", true).some(({ state }) => state.kind === "sent"));
       write.attempts.push(target);
       if (write.error) return Promise.resolve({ kind: "failed" as const, reason: "status-rejected" });
       if (!write.lag) {
@@ -1077,7 +1079,7 @@ void test("a merge moves its ticket once while another ticket is open and mirror
   run.merge();
   await run.pass(0);
   assert.deepEqual(run.write.attempts, [run.targetId]);
-  assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "target", targetId: run.targetId });
+  assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "target", targetId: run.targetId, sourceAt: Date.parse(MERGED_AT) + 1 });
   assert.ok(run.diagnostics.some((message) => typeof message === "string" && message.includes("read linear-work/project-1:") && message.includes("3 requests, 7 points")));
   run.write.current = run.landedId;
   await run.pass(15);
@@ -1104,7 +1106,7 @@ void test("a refused ticket move stays visible and retries from fresh evidence",
   run.merge();
   run.write.error = true;
   await run.pass(0);
-  assert.deepEqual(run.store.projectTicketMoves(projectRef()).map(({ ticketKey, state }) => ({ ticketKey, state })), [{
+  assert.deepEqual(run.store.projectTicketMoves(projectRef(), "merge").map(({ ticketKey, state }) => ({ ticketKey, state })), [{
     ticketKey: "CAI-900001", state: { kind: "sent", targetId: run.targetId, since: NOW.getTime(), sourceAt: Date.parse(MERGED_AT), failure: "status-rejected" },
   }]);
   const before = run.page().selection;
@@ -1159,9 +1161,9 @@ for (const invalid of ["missing", "started"] as const) {
     if (invalid === "missing") run.statuses.length = 0;
     else run.statuses[0]!.type = invalid;
     await run.pass(0);
-    assert.equal(run.store.hasPendingTicketMoves(projectRef(), NOW.getTime(), run.driver.refreshIntervalMs), true);
+    assert.equal(run.store.hasPendingTicketMoves(projectRef(), "merge", NOW.getTime(), run.driver.refreshIntervalMs), true);
     await run.pass(30);
-    assert.equal(run.store.hasPendingTicketMoves(projectRef(), NOW.getTime() + 30 * MINUTE, run.driver.refreshIntervalMs), false);
+    assert.equal(run.store.hasPendingTicketMoves(projectRef(), "merge", NOW.getTime() + 30 * MINUTE, run.driver.refreshIntervalMs), false);
     assert.deepEqual(run.write.attempts, []);
     const page = run.page().selection;
     assert.ok(page.kind === "project" && page.detail.failedReads?.some(({ read }) => read === "ticket-move"));
@@ -1251,7 +1253,7 @@ void test("a pending move is read again after its pull request is unlinked", asy
   run.members[0]!.completedAt = NOW.toISOString();
   await run.pass(15);
   assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "left" });
-  assert.equal(run.store.hasPendingTicketMoves(projectRef(), NOW.getTime() + 15 * MINUTE, run.driver.refreshIntervalMs), false);
+  assert.equal(run.store.hasPendingTicketMoves(projectRef(), "merge", NOW.getTime() + 15 * MINUTE, run.driver.refreshIntervalMs), false);
 });
 
 void test("a merge before the first onMerge read creates no move", async () => {
@@ -1289,7 +1291,7 @@ for (const landed of [false, true]) {
     }
     await run.pass(0);
     assert.deepEqual(run.write.attempts, landed ? [] : [run.targetId]);
-    assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "target", targetId: run.targetId });
+    assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "target", targetId: run.targetId, sourceAt: Date.parse(MERGED_AT) + 1 });
   });
 }
 
@@ -1300,7 +1302,7 @@ void test("missing GitHub history waits silently and then settles as unknown", a
   run.history.length = 0;
   await run.pass(0);
   assert.equal(run.store.ticketMoveState(run.key)?.kind, "pending");
-  assert.equal(run.store.hasPendingTicketMoves(projectRef(), NOW.getTime(), run.driver.refreshIntervalMs), true);
+  assert.equal(run.store.hasPendingTicketMoves(projectRef(), "merge", NOW.getTime(), run.driver.refreshIntervalMs), true);
   const pending = run.page().selection;
   assert.equal(pending.kind === "project" && pending.detail.failedReads, undefined);
   await run.pass(30);
@@ -1312,6 +1314,85 @@ void test("missing GitHub history waits silently and then settles as unknown", a
   await run.pass(45);
   const reopened = run.page().selection;
   assert.equal(reopened.kind === "project" && reopened.detail.failedReads?.some(({ read }) => read === "ticket-move"), undefined);
+});
+
+void test("expired target omits sourceAt and a deploy trigger row is isolated from merge reads and mirror", async () => {
+  const run = moveSetup(), expired = moveSetup();
+  await run.enable();
+  let reads = 0;
+  const origRead = run.driver.readMoveTicket!;
+  run.driver.readMoveTicket = (...args: Parameters<typeof origRead>) => { reads += 1; return origRead(...args); };
+  assert.equal(run.store.saveTicketMove({ ...run.key, trigger: "deploy", projectId: projectRef().externalId, ticketKey: "CAI-900001",
+    mergedAt: new Date(MERGED_AT).toISOString(), revision: "a".repeat(40), state: { kind: "pending", since: NOW.getTime(), failure: "deploy-err" } }), true);
+  const before = run.page().selection;
+  assert.deepEqual([run.store.hasPendingTicketMoves(projectRef(), "merge", NOW.getTime(), run.driver.refreshIntervalMs), before.kind === "project" ? before.detail.failedReads : "bad"], [false, undefined]);
+  await run.pass(0); await expired.enable(); expired.merge(); expired.write.current = expired.targetId;
+  expired.history[0] = { toStateId: expired.targetId, at: Date.parse(MERGED_AT) - 1, sourceActor: null };
+  await expired.pass(0); await expired.pass(31);
+  assert.deepEqual([reads, expired.store.ticketMoveState(expired.key)], [0, { kind: "settled", outcome: "target", targetId: expired.targetId }]);
+});
+
+void test("release tracking covers seeding, drafts, ordering, branches, rollback, incomplete retry, resets, truncation, and failure isolation", async () => {
+  const [c1, c2, c3, c4, c5, h1, s1, c9] = ["1", "2", "3", "4", "5", "a", "b", "9"].map((hex) => hex.repeat(40)) as [string, string, string, string, string, string, string, string];
+  const rel = (id: string, publishedAt: string | null, commitOid: string | null, flags: { isDraft?: boolean; isPrerelease?: boolean } = {}) =>
+    ({ id, isDraft: flags.isDraft ?? false, isPrerelease: flags.isPrerelease ?? false, publishedAt, tagCommit: commitOid === null ? null : { oid: commitOid } });
+  const mock = { defaultOid: c1, hasNextPage: false, fail: false, releaseCalls: 0, nodes: [] as ReturnType<typeof rel>[], compares: new Map<string, () => Response>() };
+  const cmpKey = (base: string, head: string, page = 1) => `${base}...${head}@${page}`;
+  const cmpOk = (status: string, commits: string[], mergeBase: string, total = commits.length) =>
+    () => Response.json({ status, total_commits: total, merge_base_commit: { sha: mergeBase }, commits: commits.map((sha) => ({ sha })) });
+  const releaseFetch: typeof fetch = (url, init) => {
+    const href = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+    if (href.includes("/compare/")) {
+      const parsed = new URL(href), range = parsed.pathname.split("/compare/")[1]!;
+      return Promise.resolve((mock.compares.get(`${range}@${Number(parsed.searchParams.get("page") ?? "1")}`) ?? mock.compares.get(range))?.() ?? new Response("not found", { status: 404 }));
+    }
+    assert.ok(typeof init?.body === "string" && init.body.includes("query RepositoryReleases"));
+    mock.releaseCalls += 1;
+    return Promise.resolve(mock.fail ? new Response("boom", { status: 500 }) : Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4999, resetAt: "2026-12-08T01:00:00Z" },
+      repository: { nameWithOwner: KEEL_SOURCE.repository, databaseId: 1, defaultRevision: { oid: mock.defaultOid }, releases: { pageInfo: { hasNextPage: mock.hasNextPage }, nodes: mock.nodes } } } }));
+  };
+  const run = moveSetup(false, releaseFetch), seeded = moveSetup(false, releaseFetch), repo = KEEL_SOURCE.repository.toLowerCase();
+  const wf = '{"version":1,"postMerge":{"onMerge":"Queued for release","onDeploy":"Live","deploySource":{"kind":"release"}}}';
+  const hasProblem = (needle: string) => { const { selection } = run.page(); return selection.kind === "project" && selection.detail.workflow?.problems.some(({ text }) => text.includes(needle)) === true; };
+  const commitsOf = (id: string) => run.store.releaseCommits(repo, id).map(({ commitOid }) => commitOid);
+  const putCompares = (entries: readonly (readonly [string, () => Response])[]) => { for (const [key, reply] of entries) mock.compares.set(key, reply); };
+  run.workflow(wf); seeded.workflow(wf);
+  assert.equal(run.store.releaseRepository(repo), undefined);
+  mock.nodes = [rel("rel-draft", null, c1, { isDraft: true }), rel("rel-pre", "2026-12-01T00:00:00Z", c1, { isPrerelease: true })];
+  await run.enable();
+  assert.deepEqual([run.store.releaseRepository(repo)?.seeded, run.store.releaseRepository(repo)?.baseCommit, run.store.releaseRepository(repo)?.handledIds.size], [true, null, 0]);
+  assert.equal(run.store.updateInputs(run.addProject("project-2"), 1, { keelSource: KEEL_SOURCE }).kind, "updated");
+  mock.nodes.unshift(rel("rel-1", "2026-12-02T00:00:00Z", c1));
+  const callsBefore = mock.releaseCalls;
+  await run.pass(15); await seeded.pass(0);
+  assert.deepEqual([mock.releaseCalls - callsBefore, run.store.releaseRepository(repo)?.baseCommit, run.store.releaseCommits(repo).length,
+    seeded.store.releaseRepository(repo)?.baseCommit, [...seeded.store.releaseRepository(repo)!.handledIds], seeded.store.releaseCommits(repo)], [2, c1, 0, c1, ["rel-1"], []]);
+  mock.defaultOid = c4; mock.nodes = [rel("rel-draft", "2026-12-04T00:00:00Z", c4), rel("rel-2b", "2026-12-03T00:00:00Z", c3), rel("rel-2a", "2026-12-03T00:00:00Z", c2), rel("rel-1", "2026-12-02T00:00:00Z", c9)];
+  putCompares([[cmpKey(c1, c2), cmpOk("ahead", [c2], c1)], [cmpKey(c4, c2), cmpOk("behind", [], c2, 0)], [cmpKey(c2, c3), cmpOk("ahead", [c3], c2)], [cmpKey(c4, c3), cmpOk("behind", [], c3, 0)], [cmpKey(c3, c4, 1), cmpOk("ahead", [c4], c3, 2)], [cmpKey(c3, c4, 2), cmpOk("ahead", [s1], c3, 2)]]);
+  await run.pass(30);
+  assert.deepEqual([commitsOf("rel-2a"), commitsOf("rel-2b"), commitsOf("rel-draft"), run.store.releaseRepository(repo)?.baseCommit], [[c2], [c3], [c4, s1], c4]);
+  mock.defaultOid = c5; mock.nodes = [rel("rel-same", "2026-12-08T00:00:00Z", c5), rel("rel-back", "2026-12-07T00:00:00Z", c2), rel("rel-side", "2026-12-06T00:00:00Z", s1), rel("rel-hotfix", "2026-12-05T00:00:00Z", h1), rel("rel-2a", "2026-12-03T00:00:00Z", null)];
+  putCompares([[cmpKey(c4, h1), cmpOk("diverged", [h1], c4)], [cmpKey(c5, h1), cmpOk("diverged", [h1], c4)], [cmpKey(c4, s1), cmpOk("ahead", [c5, s1], c4)], [cmpKey(c5, s1), cmpOk("diverged", [s1], c5)], [cmpKey(c4, c5), cmpOk("ahead", [c5], c4)], [cmpKey(c5, c2), cmpOk("behind", [], c2, 0)]]);
+  await run.pass(45);
+  assert.deepEqual([commitsOf("rel-hotfix"), commitsOf("rel-side"), commitsOf("rel-back"), commitsOf("rel-same"), commitsOf("rel-2a"), run.store.releaseRepository(repo)?.baseCommit], [[h1], [c5, s1], [], [], [c2], c5]);
+  mock.defaultOid = c9; mock.nodes = [rel("rel-after", "2026-12-10T00:00:00Z", c9), rel("rel-inc", "2026-12-09T00:00:00Z", c4)];
+  putCompares([[cmpKey(c5, c4, 1), cmpOk("ahead", [c4], c5, 2)], [cmpKey(c5, c4, 2), cmpOk("ahead", [], c5, 2)]]);
+  await run.pass(60);
+  assert.deepEqual([run.store.releaseRepository(repo)?.handledIds.has("rel-inc"), run.store.releaseRepository(repo)?.handledIds.has("rel-after"), hasProblem("incomplete")], [false, false, true]);
+  putCompares([[cmpKey(c5, c4, 2), cmpOk("ahead", [c3], c5, 2)], [cmpKey(c9, c4), cmpOk("behind", [], c4, 0)], [cmpKey(c4, c9), cmpOk("ahead", [c9], c4)]]);
+  await run.pass(75);
+  assert.deepEqual([commitsOf("rel-inc"), commitsOf("rel-after")], [[c3, c4], [c9]]);
+  mock.compares.clear(); mock.defaultOid = c1; mock.nodes = [rel("rel-404", "2026-12-11T00:00:00Z", c1)]; await run.pass(90);
+  assert.deepEqual([run.store.releaseRepository(repo)?.baseCommit, hasProblem("base commit unknown")], [c1, true]);
+  mock.defaultOid = c2; mock.nodes = [rel("rel-cap", "2026-12-12T00:00:00Z", c2)]; mock.compares.set(cmpKey(c1, c2, 1), cmpOk("ahead", [c2], c1, RELEASE_COMPARE_MAX_PAGES * 100 + 1)); await run.pass(105);
+  assert.deepEqual([run.store.releaseRepository(repo)?.baseCommit, commitsOf("rel-cap"), hasProblem("page cap")], [c2, [], true]);
+  mock.hasNextPage = true; mock.nodes = [rel("rel-cut", "2026-12-13T00:00:00Z", c2)]; await run.pass(120);
+  assert.equal(hasProblem("exceeded 100"), true);
+  const webhookCalls = mock.releaseCalls, { signals, signal } = signalStore(() => NOW);
+  signal(projectRef().externalId, [run.key.issue.externalId]); run.refresher.readSignals(signals); run.fireDue(130); await run.refresher.idle();
+  assert.equal(mock.releaseCalls, webhookCalls);
+  mock.fail = true; run.merge(); await run.pass(200);
+  assert.deepEqual([run.write.attempts, hasProblem("GitHub releases not read")], [[run.targetId], true]);
 });
 
 void test("stopping during a ticket write waits for the send to finish", async () => {
@@ -3065,7 +3146,8 @@ void test("workflow refresh keeps its confirmed file when the next file is inval
   assert.equal(storedWorkflow.latest.failure, "workflow-not-json");
   assert.deepEqual(storedWorkflow.confirmed?.snapshot, workflow);
   const { selection } = run.page();
-  assert.deepEqual(selection.kind === "project" && selection.detail.workflow, { statuses: ["Awaiting deploy", "Done"], problems: [{ kind: "read", text: ".cairn/workflow.json not read: not valid JSON" }] });
+  assert.deepEqual(selection.kind === "project" && selection.detail.workflow, { statuses: ["Awaiting deploy", "Done"],
+    problems: [{ kind: "read", text: ".cairn/workflow.json not read: not valid JSON" }, { kind: "status", text: ".cairn/workflow.json: onDeploy has no deploySource" }] });
 });
 
 void test("a deferred chosen workflow in the plan repository reports its read without changing the plan", async () => {

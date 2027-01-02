@@ -9,6 +9,10 @@ const nonNegative = zod.number().int().nonnegative();
 const sourceUrl = zod.url({ protocol: /^https$/u });
 
 export const REPOSITORY_WORKFLOW_PATH = ".cairn/workflow.json";
+const deploySourceSchema = zod.discriminatedUnion("kind", [
+  zod.object({ kind: zod.literal("release") }).strict(),
+  zod.object({ kind: zod.literal("deployment"), environment: label(200) }).strict(),
+]);
 export const repositoryWorkflowSchema = zod.object({
   version: zod.literal(1),
   postMerge: zod.object({
@@ -16,6 +20,7 @@ export const repositoryWorkflowSchema = zod.object({
     onMerge: label(200),
     onDeploy: label(200).optional(),
     onVerify: label(200).optional(),
+    deploySource: deploySourceSchema.optional(),
   }).strict().optional(),
 });
 type RepositoryWorkflow = zod.output<typeof repositoryWorkflowSchema>;

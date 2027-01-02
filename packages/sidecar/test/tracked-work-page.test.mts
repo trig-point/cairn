@@ -71,7 +71,7 @@ const page = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEviden
 const detail = (built: TrackedWorkPage) => (built.selection.kind === "project" ? built.selection.detail : assert.fail(`selection ${built.selection.kind}`));
 
 void test("project workflow preserves status order and checks every project team", () => {
-  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy", "Awaiting proof"], onMerge: "Awaiting deploy", onDeploy: "Awaiting proof", onVerify: "Done" } };
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy", "Awaiting proof"], onMerge: "Awaiting deploy", onDeploy: "Awaiting proof", onVerify: "Done", deploySource: { kind: "release" as const } } };
   const reads = { ...evidence([]), workflow: [row({ role: "workflow", repository: null }, workflow)],
     workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy"] },
       { id: "team-two", name: "Two", states: ["Awaiting proof", "Done"] }] })] };
@@ -84,12 +84,12 @@ void test("project workflow preserves status order and checks every project team
 });
 
 void test("workflow checks each transition status across all project teams", () => {
-  const workflow = { version: 1 as const, postMerge: { statuses: ["Waiting"], onMerge: "Merged", onDeploy: "Deployed", onVerify: "Done" } };
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Waiting"], onMerge: "Merged", onDeploy: "Deployed", onVerify: "Done", deploySource: { kind: "release" as const } } };
   const reads = { ...evidence([]), workflow: [row({ role: "workflow", repository: null }, workflow)],
     workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "one", name: "One", states: ["Waiting", "Merged"] },
       { id: "two", name: "Two", states: ["Deployed", "Done"] }] })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow?.problems, []);
-  const transitionsOnly = { ...reads, workflow: [row({ role: "workflow", repository: null }, { version: 1, postMerge: { onMerge: "Merged", onDeploy: "Deployed", onVerify: "Done" } })] };
+  const transitionsOnly = { ...reads, workflow: [row({ role: "workflow", repository: null }, { version: 1, postMerge: { onMerge: "Merged", onDeploy: "Deployed", onVerify: "Done", deploySource: { kind: "release" as const } } })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: transitionsOnly }])).workflow?.statuses, ["Merged", "Deployed", "Done"]);
   const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "one", name: "One", states: ["Waiting"] }] })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow?.problems,
@@ -99,8 +99,21 @@ void test("workflow checks each transition status across all project teams", () 
   assert.equal(detail(page([{ item: item("one"), evidence: many }])).workflow?.problems.length, statuses.length + 1);
 });
 
+void test("workflow setting notes flag deploySource mismatches and release problems", () => {
+  const teams = [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["Queued", "Live", "Done"] }] })];
+  const notesOf = (postMerge: NonNullable<StoredSnapshot<"workflow">["postMerge"]>, releaseProblem?: string) =>
+    detail(page([{ item: item("one"), evidence: { ...evidence([]), workflow: [row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge })], workflowTeams: teams, releaseProblem } }])).workflow?.problems;
+  assert.deepEqual(notesOf({ onMerge: "Done" }), []);
+  assert.deepEqual(notesOf({ onMerge: "Queued", onDeploy: "Live" }), [{ kind: "status", text: ".cairn/workflow.json: onDeploy has no deploySource" }]);
+  assert.deepEqual(notesOf({ onMerge: "Done", deploySource: { kind: "release" } }), [{ kind: "status", text: ".cairn/workflow.json: deploySource has no onDeploy" }]);
+  assert.deepEqual(notesOf({ onMerge: "Done", onDeploy: "Done", deploySource: { kind: "release" } }), [{ kind: "status", text: ".cairn/workflow.json: onDeploy equals onMerge" }]);
+  assert.deepEqual(notesOf({ onMerge: "Queued", onDeploy: "Live", deploySource: { kind: "deployment", environment: "prod" } }), [{ kind: "status", text: ".cairn/workflow.json: GitHub deployments aren't supported yet" }]);
+  assert.deepEqual(notesOf({ onMerge: "Queued", onDeploy: "Live", deploySource: { kind: "release" } }, "releases-truncated"),
+    [{ kind: "read", text: "GitHub releases list exceeded 100; older unhandled releases may be missing" }]);
+});
+
 void test("a failed workflow read reports its problem while retaining the confirmed file", () => {
-  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done" } };
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done", deploySource: { kind: "release" as const } } };
   const prior = row({ role: "workflow", repository: null }, workflow);
   const failed = { ...prior, latest: { ...prior.latest, outcome: "failed" as const, failure: "workflow-invalid" } };
   const reads = { ...evidence([]), workflow: [failed], workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy", "Done"] }] })] };
