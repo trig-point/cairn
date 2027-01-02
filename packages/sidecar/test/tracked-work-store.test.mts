@@ -145,8 +145,8 @@ void test("a wake write rolls back its status and pending wakes survive closure 
   const mergeScope = { role: "merge", memberRef: other.issueRef, completion: completion(1), linkGeneration: 1 } as const;
   store.commitRefresh(begin(store, checkPull, mergeScope, 15), read<"merge">({ ...merged, repositoryRef: checkSnapshot.repositoryRef }, 15));
   assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 0);
-  assert.deepEqual(raw.prepare("SELECT result, head, log_only_at FROM pr_check_wakes ORDER BY episode").all().map(row => [row.result, row.head, row.log_only_at]),
-    [["passed", checkHead, at(5)], ["failed", checkHead, at(9)]]);
+  assert.deepEqual(raw.prepare("SELECT result, head FROM pr_check_wakes ORDER BY episode").all().map(row => [row.result, row.head]),
+    [["passed", checkHead], ["failed", checkHead]]);
 });
 
 void test("the first onMerge observation stays until cleared", (context) => {

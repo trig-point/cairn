@@ -283,7 +283,7 @@ export const MIGRATIONS = [
   CREATE TABLE pr_check_wakes (
     address TEXT NOT NULL, head TEXT NOT NULL, episode INTEGER NOT NULL,
     result TEXT NOT NULL CHECK (result IN ('passed', 'none', 'failed')),
-    created_at TEXT NOT NULL, waiting INTEGER NOT NULL CHECK (waiting IN (0, 1)), log_only_at TEXT,
+    created_at TEXT NOT NULL, waiting INTEGER NOT NULL CHECK (waiting IN (0, 1)),
     PRIMARY KEY (address, head, episode)
   ) STRICT;
   INSERT OR IGNORE INTO pr_check_episodes
@@ -1071,9 +1071,8 @@ export class TrackedWorkStore {
     if (restarted) return { kind: "restarted", address, head: status.headOid, episode: sequence };
     if (result === undefined || previous !== "running") return;
     if (episode === null) throw new Error("A check wake needs an episode");
-    // Claim the log in the status transaction so a restart cannot print it again.
-    this.#observationStatement(`INSERT INTO pr_check_wakes (address, head, episode, result, created_at, waiting, log_only_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(address, status.headOid, episode, result, readAt, Number(waiting), readAt);
+    this.#observationStatement(`INSERT INTO pr_check_wakes (address, head, episode, result, created_at, waiting)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(address, status.headOid, episode, result, readAt, Number(waiting));
     return { kind: "wake", address, head: status.headOid, episode, result, waiting };
   }
 
