@@ -63,7 +63,7 @@ const DETAIL_FIELDS = `description history(first: 50) { ${HISTORY_PAGE} } invers
 const LINK_FIELDS = `attachments(first: $first) { nodes { url } ${PAGE_INFO} }`;
 const MAX_PAGE_SIZE = 250;
 /** What a read asks for first of a project's links; Linear charges for the size asked, so it stays small and reads on only while the Keel link is missing. */
-const KEEL_LINK_PAGE_SIZE = 20;
+const KEEL_LINK_PAGE_SIZE = 10;
 const MOVE_TICKET_QUERY = `query MergeMoveTicket($id: String!) {
   issue(id: $id) { id trashed project { id slugId } state { id type }
     history(first: 50, orderBy: createdAt) { nodes { toStateId createdAt sourceActor { type subType } } pageInfo { hasNextPage } }

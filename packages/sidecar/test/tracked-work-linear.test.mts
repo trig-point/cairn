@@ -699,25 +699,26 @@ void test("CAI-5729: a project reply with no or null links keeps the project rea
   }
 });
 
-const fillerLinks = Array.from({ length: 20 }, () => ({ label: "Spec", url: changeUrl("trig-point/cairn") }));
+const fillerLinks = Array.from({ length: 10 }, () => ({ label: "Spec", url: changeUrl("trig-point/cairn") }));
+const manyFillerLinks = [...fillerLinks, ...fillerLinks, ...fillerLinks.slice(0, 4)];
 const keelLink = { label: "Keel", url: changeUrl("trig-point/cairn/tree/main/openspec/changes/tracked-work-items") };
 const keelMain = { repository: "trig-point/cairn", changeId: "tracked-work-items", ref: "main" };
 
-void test("CAI-8406: a project Keel link past the first twenty links is found by reading on, an exhausted list is none, and a failed second page is not read", async () => {
+void test("CAI-8406: a project Keel link past the first ten links is found by reading on, an exhausted list is none, and a failed second page is not read", async () => {
   const continuations = (calls: readonly Call[]) => calls.filter((call) => call.name === "ProjectLinkPages").length;
   const first = linear({ issues: [], externalLinks: [keelLink] });
   const firstRead = await first.read();
   assert.deepEqual(firstRead.project.outcome === "read" && firstRead.project.snapshot.keelSource, keelMain);
   assert.equal(continuations(first.calls), 0, "a link on the first page asks for nothing more");
-  assert.match(first.calls[0]!.query, /externalLinks\(first: 20\)/u);
-  const found = linear({ issues: [], externalLinks: [...fillerLinks, keelLink] });
+  assert.match(first.calls[0]!.query, /externalLinks\(first: 10\)/u);
+  const found = linear({ issues: [], externalLinks: [...manyFillerLinks, keelLink] });
   const foundRead = await found.read();
   assert.deepEqual(foundRead.project.outcome === "read" && foundRead.project.snapshot.keelSource, keelMain);
-  assert.equal(continuations(found.calls), 1, "the twenty-first link needs one more page");
-  const exhausted = linear({ issues: [], externalLinks: [...fillerLinks, ...fillerLinks.slice(0, 3)] });
+  assert.equal(continuations(found.calls), 2, "the twenty-fifth link needs two more pages of ten");
+  const exhausted = linear({ issues: [], externalLinks: manyFillerLinks });
   const exhaustedRead = await exhausted.read();
   assert.equal(exhaustedRead.project.outcome === "read" && exhaustedRead.project.snapshot.keelSource, null, "a list read to its end has no Keel link");
-  assert.equal(continuations(exhausted.calls), 1);
+  assert.equal(continuations(exhausted.calls), 2);
   const failed = linear({ issues: [], externalLinks: [...fillerLinks, keelLink],
     respond: (call) => call.name === "ProjectLinkPages" ? { errors: [{ message: "boom" }], data: null } : undefined });
   const failedRead = await failed.read();
@@ -739,7 +740,7 @@ void test("CAI-8406: a ticket read finds its project Keel link on the second pag
   assert.equal(read.kind, "read");
   if (read.kind === "read") assert.deepEqual(read.project?.link, { keelSource: keelMain });
   assert.deepEqual(found.calls.map((call) => call.name), ["TicketByKey", "ProjectLinkPages"]);
-  assert.match(found.calls[0]!.query, /externalLinks\(first: 20\)/u);
+  assert.match(found.calls[0]!.query, /externalLinks\(first: 10\)/u);
   const failed = linear({ issues: [], respond: (call) => call.name === "TicketByKey" ? replyWith(firstPage)()
     : call.name === "ProjectLinkPages" ? { errors: [{ message: "boom" }], data: null } : undefined });
   const failedRead = await failed.ticket("CAI-1");

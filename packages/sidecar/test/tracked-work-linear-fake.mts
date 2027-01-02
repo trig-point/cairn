@@ -37,7 +37,7 @@ export const move = (id: string, createdAt: string, from: string | null, to: str
 });
 
 function linkPage(list: readonly Fields[], after: unknown, query: string): Fields {
-  const asked = /externalLinks\(first: (\d+)\)/u.exec(query)?.[1];
+  const asked = /externalLinks\(first: (\d+)/u.exec(query)?.[1];
   return page(list, after, asked === undefined ? list.length : Number(asked));
 }
 
