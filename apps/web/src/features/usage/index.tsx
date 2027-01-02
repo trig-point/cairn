@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { BALANCER_PAGES, RESET_NEWS_SOURCES, resetNewsText, type BalancerMachines, type ModelBalancerId, type ProviderAccountState, type ResetNewsStatus, type UsageProviderState } from "@cairn/contract";
+import { BALANCER_PAGES, RESET_NEWS_SOURCES, resetNewsText, type BalancerMachines, type ModelBalancerId, type ProviderAccountState, type ResetNewsStatus } from "@cairn/contract";
 
 import { listenForPageWake, type UsageReader, type UsageReading } from "../transport/index.ts";
 
@@ -31,30 +31,6 @@ export function AccountRow({ account, children }: {
       </div>
       {children === undefined ? null : <div className="grid gap-2">{children}</div>}
     </li>
-  );
-}
-
-/** The snapshot's accounts, by name and state, for when a balancer's own list can't be read. */
-export function ProviderAccounts({ provider, listLabel }: {
-  provider: UsageProviderState;
-  listLabel?: string;
-}): React.JSX.Element {
-  if (provider.status !== "fresh") {
-    return (
-      <p role="status" className="m-0 text-ink-2">
-        {provider.status === "unconfigured" ? "Account list not set up"
-          : provider.reason === "stale" ? "Accounts out of date"
-            : provider.reason === "waiting-for-observation" ? "Reading accounts" : "Accounts unavailable"}
-      </p>
-    );
-  }
-  if (provider.accounts.length === 0) return <p role="status" className="m-0 text-ink-2">No accounts</p>;
-  return (
-    <ul aria-label={listLabel} className="m-0 grid list-none gap-2 p-0">
-      {provider.accounts.map((account, index) => (
-        <AccountRow key={index} account={account} />
-      ))}
-    </ul>
   );
 }
 

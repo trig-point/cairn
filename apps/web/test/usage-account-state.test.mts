@@ -57,12 +57,13 @@ const codexSetup = ["Set up shared accounts", `${docs}codex-accounts-in-settings
 const loginSetup = ["Set up the login", `${docs}codex-accounts-in-settings.md#set-it-up`];
 const paidSetup = ["Set up the gateway", `${docs}gemini-keys-in-settings.md#paid-openai-key`];
 
-void test("the Claude row in Settings lists its accounts with their states", () => {
+void test("the Claude row in Settings shows one pool line and no copied account list", () => {
   const rows = providerRows(settingsMarkup({ kind: "ready", providers: {
     claude: { status: "fresh", observedAt, accounts: [account("Work", "active"), account("Home", "refused")] },
     codex: { status: "unconfigured" },
   } }));
-  assert.match(rows[0] ?? "", /aria-label="Claude accounts".*>Work<\/h3><\/div>.*>Home<\/h3><p[^>]*>Access refused</su);
+  assert.match(rows[0] ?? "", />0 of 1 accounts can take requests, 1 not known</su);
+  assert.doesNotMatch(rows[0] ?? "", /aria-label="Claude accounts">|>Work<\/h3>/u);
 });
 
 void test("a Settings row for an unread provider shows its reason and not an empty list", () => {
@@ -71,7 +72,7 @@ void test("a Settings row for an unread provider shows its reason and not an emp
     codex: { status: "unconfigured" },
   } }));
   assert.match(rows[0] ?? "", /Reading accounts/u);
-  assert.match(rows[1] ?? "", />Account list not set up</u);
+  assert.match(rows[1] ?? "", />No shared accounts in use</u);
   assert.doesNotMatch(rows.join(""), /No accounts|<ul/u);
 });
 
@@ -97,19 +98,21 @@ void test("the Codex row in Settings lists codex-lb's own accounts and numbers t
   assert.doesNotMatch(rows[1] ?? "", /Account list not set up|Live list unavailable/u);
 });
 
-void test("a Codex list that cannot be read says why and keeps the Usage rows", () => {
+void test("a Codex list that cannot be read says why and shows no copied account rows", () => {
   const rows = providerRows(settingsMarkup({ kind: "ready", providers: {
     claude: { status: "unconfigured" },
     codex: { status: "fresh", observedAt, accounts: [{ ...account("Work", "active"), provider: "codex" }] },
   } }, { status: "unavailable", reason: "authentication-failed" }));
-  assert.match(rows[1] ?? "", /Live list unavailable: login refused<.*>Work</su);
+  assert.match(rows[1] ?? "", /Live list unavailable: login refused</u);
+  assert.match(rows[1] ?? "", />0 of 1 accounts can take requests, 1 not known</su);
+  assert.doesNotMatch(rows[1] ?? "", />Work<\/h3>/u);
   const missing = providerRows(settingsMarkup({ kind: "ready", providers: {
     claude: { status: "unconfigured" }, codex: { status: "unavailable", reason: "read-failed", lastObservedAt: null },
   } }, { status: "unavailable", reason: "login-file-unusable" }));
   assert.match(missing[1] ?? "", /Live list unavailable: no usable codex-lb login</u);
 });
 
-void test("a Claude list that cannot be read says why and keeps the Usage rows, and a host without one says nothing", () => {
+void test("a Claude list that cannot be read says why and shows no copied account rows, and a host without one says nothing", () => {
   const reading: UsageReading = { kind: "ready", providers: { codex: { status: "unconfigured" },
     claude: { status: "fresh", observedAt, accounts: [account("Work", "active")] } } };
   const claudeRow = (reason: "read-failed" | "not-configured") => {
@@ -117,9 +120,11 @@ void test("a Claude list that cannot be read says why and keeps the Usage rows, 
     client.setQueryData(["settings", "provider-accounts", "claude"], { status: "unavailable", reason });
     return providerRows(settingsMarkup(reading, undefined, client))[0] ?? "";
   };
-  assert.match(claudeRow("read-failed"), /Live list unavailable: read failed<.*>Work</su);
+  assert.match(claudeRow("read-failed"), /Live list unavailable: read failed</u);
+  assert.doesNotMatch(claudeRow("read-failed"), />Work<\/h3>/u);
   assert.doesNotMatch(claudeRow("not-configured"), /Live list unavailable/u);
-  assert.match(claudeRow("not-configured"), />Work</u);
+  assert.match(claudeRow("not-configured"), />0 of 1 accounts can take requests, 1 not known</su);
+  assert.doesNotMatch(claudeRow("not-configured"), />Work<\/h3>/u);
 });
 
 void test("a Settings row with no account to show says which case applies", () => {
@@ -133,15 +138,15 @@ void test("a Settings row with no account to show says which case applies", () =
   };
   const empty: ProviderAccountsResult = { status: "available", observedAt, accounts: [] };
   for (const [usage, list, codexLines, claudeLines] of [
-    [waiting, empty, ["No accounts"], ["No accounts"]],
+    [waiting, empty, ["Reading accounts", "No accounts"], ["Reading accounts", "No accounts"]],
     [unconfigured, { status: "unavailable", reason: "not-configured" },
-      ["Agents use their machine&#x27;s own sign-in"],
-      ["Agents use their machine&#x27;s own sign-in"]],
+      ["No shared accounts in use", "Agents use their machine&#x27;s own sign-in"],
+      ["No shared accounts in use", "Agents use their machine&#x27;s own sign-in"]],
     [waiting, undefined, ["Reading accounts"], ["Reading accounts"]],
     [stale, undefined, ["Accounts out of date"], ["Accounts out of date"]],
     [unconfigured, { status: "unavailable", reason: "unreachable" },
-      ["Live list unavailable: gateway machine unreachable", "Account list not set up"],
-      ["Live list unavailable: gateway machine unreachable", "Account list not set up"]],
+      ["No shared accounts in use", "Live list unavailable: gateway machine unreachable"],
+      ["No shared accounts in use", "Live list unavailable: gateway machine unreachable"]],
   ] as const) {
     const [claudeRow = "", codexRow = ""] = rowsFor(usage, list);
     assert.deepEqual(lines(claudeRow), claudeLines);
@@ -153,12 +158,13 @@ void test("a Settings row with no account to show says which case applies", () =
   const listed = providerRows(settingsMarkup({ kind: "ready", providers: {
     claude: { status: "fresh", observedAt, accounts: [account("Work", "active")] }, codex: unconfigured } }, undefined, client))[0] ?? "";
   assert.doesNotMatch(listed, /own sign-in/u);
+  assert.doesNotMatch(listed, />Work<\/h3>/u);
   assert.deepEqual(links(listed), []);
   const [bareClaude = "", bareCodex = ""] = rowsFor(unconfigured, { status: "unavailable", reason: "not-configured" });
   assert.deepEqual([links(bareClaude), links(bareCodex)], [[claudeSetup], [codexSetup]]);
   for (const row of rowsFor(waiting, empty)) assert.deepEqual(links(row), []);
   const noLogin = rowsFor(unconfigured, { status: "unavailable", reason: "no-login" })[1] ?? "";
-  assert.deepEqual(lines(noLogin), ["No codex-lb login for Harborwall"]);
+  assert.deepEqual(lines(noLogin), ["No shared accounts in use", "No codex-lb login for Harborwall"]);
   assert.deepEqual(links(noLogin), [loginSetup]);
   for (const row of rowsFor(waiting, undefined, false)) {
     assert.deepEqual(lines(row), ["Reading accounts"]);
@@ -186,7 +192,7 @@ void test("a gateway without Claude or Codex says so on that row, and never that
   for (const balancer of ["claude", "codex"]) client.setQueryData(["settings", "provider-accounts", balancer], { status: "unavailable", reason: "not-in-gateway" });
   const reading: UsageReading = { kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } };
   const rows = providerRows(settingsMarkup(reading, undefined, client)).slice(0, 2);
-  assert.deepEqual(rows.map((row) => lines(row)), [["Gateway doesn&#x27;t include Claude: agents can&#x27;t start"], ["Gateway doesn&#x27;t include Codex: agents can&#x27;t start"]]);
+  assert.deepEqual(rows.map((row) => lines(row)), [["No shared accounts in use", "Gateway doesn&#x27;t include Claude: agents can&#x27;t start"], ["No shared accounts in use", "Gateway doesn&#x27;t include Codex: agents can&#x27;t start"]]);
   assert.deepEqual(rows.map((row) => links(row).map(([text, href = ""]) => [text, href.slice(docs.length)])), [
     [["Add it to the gateway", "wiki/install/day-two.md#include-another-agent-kind-in-the-gateway"]],
     [["Add it to the gateway", "wiki/install/day-two.md#include-another-agent-kind-in-the-gateway"]],
@@ -197,7 +203,8 @@ void test("a gateway without Claude or Codex says so on that row, and never that
     codex: { status: "fresh", observedAt, accounts: [{ ...account("Work", "active"), provider: "codex" }] } } };
   for (const row of providerRows(settingsMarkup(fresh, undefined, client)).slice(0, 2)) {
     assert.deepEqual(links(row).map(([text]) => text), ["Add it to the gateway"]);
-    assert.match(row, />Work</u);
+    assert.match(row, />0 of 1 accounts can take requests, 1 not known</su);
+    assert.doesNotMatch(row, />Work<\/h3>/u);
   }
 });
 
@@ -221,7 +228,7 @@ void test("each Settings setup link points at a heading of its page", () => {
   const lacking = new QueryClient();
   for (const balancer of ["claude", "codex"]) lacking.setQueryData(["settings", "provider-accounts", balancer], { status: "unavailable", reason: "not-in-gateway" });
   const added = links(settingsMarkup(reading, undefined, lacking));
-  const targets = new Set([...rendered, ...login, ...added].map(([, href = ""]) => href));
+  const targets = new Set([...rendered, ...login, ...added].filter(([, href = ""]) => href.startsWith(docs)).map(([, href = ""]) => href));
   assert.equal(targets.size, 5);
   for (const href of targets) {
     const [page = "", anchor] = href.slice(docs.length).split("#");
@@ -250,6 +257,35 @@ void test("a Settings row keeps each account's state and sign-in, shows no numbe
       ["Open CLIProxyAPI", BALANCER_PAGES.gemini.url]]);
   assert.match(markup, /<code>cairn model-gateway open gemini<\/code>/u);
   assert.deepEqual(links(settingsMarkup({ ...reading, balancers: {} })).filter(([, href = ""]) => href.startsWith("http://")), []);
+});
+
+void test("each provider row shows its pool line, an empty summary slot and the usage link, with no account email", () => {
+  const week = { status: "available" as const, percentUsed: 10, resetAt: null, measuredAt: observedAt, stale: false };
+  const machine = { machine: "gateway-box" };
+  const reading: UsageReading = { kind: "ready", providers: {
+    claude: { status: "fresh", observedAt, accounts: [{ ...account("Work", "active"), weekly: week }] },
+    codex: { status: "unconfigured" } },
+    balancers: { claude: machine, codex: machine, gemini: machine } };
+  const client = new QueryClient();
+  client.setQueryData(["settings", "provider-accounts", "claude"], { status: "available", observedAt,
+    accounts: [{ handle: "aaaa1", accountState: "active", displayLabel: "sam@work" }] });
+  const markup = settingsMarkup(reading, undefined, client);
+  assert.doesNotMatch(markup, /sam@work/u);
+  assert.match(markup, /Unnamed account aaaa/u);
+  const rows = providerRows(markup);
+  assert.match(rows[0] ?? "", />1 of 1 accounts can take requests</su);
+  const poolAt = (rows[0] ?? "").indexOf("can take requests");
+  const slotAt = (rows[0] ?? "").indexOf("data-provider-summary=\"claude\"");
+  assert.ok(poolAt >= 0 && slotAt > poolAt);
+  for (const provider of ["claude", "codex", "gemini"]) {
+    assert.equal(markup.split(`data-provider-summary="${provider}"`).length - 1, 1, provider);
+  }
+  assert.match(markup, /data-provider-summary="claude"[^>]*><\/p>/u);
+  assert.doesNotMatch(markup, /data-provider-summary="(?:claude|codex|gemini)"[^>]*>[^<]+%/u);
+  assert.deepEqual(links(markup).filter(([text]) => text === "Usage"), [["Usage", "/usage"]]);
+  assert.deepEqual(links(markup).filter(([, href = ""]) => href.startsWith("http://")),
+    [["Open TeamClaude", BALANCER_PAGES.claude.url], ["Open codex-lb", BALANCER_PAGES.codex.url],
+      ["Open CLIProxyAPI", BALANCER_PAGES.gemini.url]]);
 });
 
 void test("Settings only asks for provider lists for a signed-in person", () => {

@@ -8,7 +8,7 @@ import {
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
 import { fileOnMain } from "../../../shared/repositoryFiles.ts";
-import { AccountRow, ProviderAccounts } from "../../usage/index.tsx";
+import { AccountRow } from "../../usage/index.tsx";
 import { EditorButtons, RowActions } from "../github-access/credentialSection.tsx";
 import { CodexSignIn, type Flow } from "./CodexSignIn.tsx";
 import { listLine } from "./listLine.ts";
@@ -80,7 +80,7 @@ export function AccountActions({ balancer, account, name, open, pending, startin
     };
     return (
       <form className="grid gap-2" onSubmit={rename}>
-        <Input name="label" aria-label={`New name for ${name}`} defaultValue={account.displayLabel ?? ""} maxLength={80} required />
+        <Input name="label" aria-label={`New name for ${name}`} defaultValue={account.displayLabel?.includes("@") ? "" : account.displayLabel ?? ""} maxLength={80} required />
         <EditorButtons pending={pending || starting} onCancel={() => onOpen(undefined)} />
       </form>
     );
@@ -106,23 +106,28 @@ export type Shown = Map<string, Readonly<{ name: string | null; text: string }>>
  * unnamed row, or one whose name another row holds, carries the start of its handle.
  */
 export function labels(accounts: readonly ProviderAccount[], shown: Shown): readonly string[] {
+  // An email address is never shown here: a label that holds one reads as unnamed.
+  const nameOf = (account: ProviderAccount): string | null => account.displayLabel?.includes("@") ? null : account.displayLabel;
   const taken = new Set<string>();
   // A row that was alone on the page can have kept the same text as one that was away then.
-  const kept = accounts.map(({ handle, displayLabel }) => {
-    const before = shown.get(handle);
+  const kept = accounts.map((account) => {
+    const displayLabel = nameOf(account);
+    const before = shown.get(account.handle);
     if (before?.name !== displayLabel || taken.has(before.text)) return undefined;
     taken.add(before.text);
     return before.text;
   });
   let shortest = 4;
   while (new Set(accounts.map(({ handle }) => handle.slice(0, shortest))).size < accounts.length) shortest += 1;
-  return accounts.map(({ handle, displayLabel }, index) => {
+  return accounts.map((account, index) => {
+    const { handle } = account;
+    const displayLabel = nameOf(account);
     const before = kept[index];
     if (before !== undefined) return before;
     const marked = (length: number) => displayLabel === null
       ? `Unnamed account ${handle.slice(0, length)}` : `${displayLabel} (${handle.slice(0, length)})`;
     let text = displayLabel;
-    if (text === null || taken.has(text) || accounts.filter((other) => other.displayLabel === text).length > 1) {
+    if (text === null || taken.has(text) || accounts.filter((other) => nameOf(other) === text).length > 1) {
       let length = shortest;
       while (taken.has(marked(length)) && length < handle.length) length += 1;
       text = marked(length);
@@ -152,8 +157,8 @@ export function DocsLink({ path, children }: Readonly<{ path: string; children: 
   return <a className="w-fit text-step--1 underline" href={fileOnMain(path)} target="_blank" rel="noreferrer">{children}</a>;
 }
 
-/** The snapshot's rows, and why there is no live list when they hold no account. */
-export function UsageRows({ kind, reason, snapshot, listLabel, unread }: Readonly<{
+/** Why there is no live list, when the snapshot holds no account. The snapshot's own rows are not copied here: the balancer's dashboard has them. */
+export function UsageRows({ kind, reason, snapshot }: Readonly<{
   unread: boolean;
   kind: "Claude" | "Codex"; reason: ProviderAccountsUnavailable | undefined;
   snapshot: UsageProviderState | undefined; listLabel: string;
@@ -167,16 +172,11 @@ export function UsageRows({ kind, reason, snapshot, listLabel, unread }: Readonl
       path: `docs/${kind.toLowerCase()}-accounts-in-settings.md#set-up-shared-accounts` }
     : reason === "no-login" ? { text: `No codex-lb login for ${PRODUCT_NAME}`, link: "Set up the login", path: "docs/codex-accounts-in-settings.md#set-it-up" }
     : undefined;
+  if (note === undefined) return <></>;
   return (
     <>
-      {note === undefined ? null : (
-        <>
-          <p role="status" className="m-0 text-step--1 text-ink-2">{note.text}</p>
-          <DocsLink path={note.path}>{note.link}</DocsLink>
-        </>
-      )}
-      {snapshot === undefined || (unread && empty && snapshot.status === "fresh") || (note !== undefined && snapshot.status === "unconfigured") ? null
-        : <ProviderAccounts provider={snapshot} listLabel={listLabel} />}
+      <p role="status" className="m-0 text-step--1 text-ink-2">{note.text}</p>
+      <DocsLink path={note.path}>{note.link}</DocsLink>
     </>
   );
 }
