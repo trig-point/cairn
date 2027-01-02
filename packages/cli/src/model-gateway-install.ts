@@ -1853,7 +1853,7 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
   finally { inputs.signal.throwIfAborted(); }
 }
 
-/** No install changes the restart policy of an earlier pin, so there it does not stop the check. */
+/** No install changes the restart policy of a kept earlier pin, so there it does not stop the check. */
 function settingsStop(compared: Readonly<{ differences: readonly string[]; onlyLegacyRestart: boolean }>, balancer: ModelBalancerId,
   image: string): import("./setup-types.ts").SetupCheck | undefined {
   if (compared.onlyLegacyRestart) return earlierPinKept(balancer, image) ? undefined : { state: "absent" };
@@ -1997,7 +1997,7 @@ async function balancersToProvision(inputs: GatewayPreflightInputs, plan: ModelG
     const live = existingContainers.get(container.name);
     const installed = findResource(record, "container", container.name) !== undefined && live?.exists === true;
     const kind = BALANCER_OF[container.kind];
-    // An upgrade changes nothing for a finished balancer on an earlier pin, not even to start it.
+    // An upgrade changes nothing for a finished balancer that is kept on an earlier pin, not even to start it.
     const kept = !everyKind && installed && !unfinished.includes(kind) && !signingIn.includes(kind)
       && earlierPinKept(kind, container.image);
     return { kind, installed, kept, running: installed && live.running && !live.restarting };
@@ -2208,7 +2208,7 @@ function earlierPinKept(kind: ModelBalancerId, image: string): boolean {
   return earlierGatewayPinLine(kind, image) !== undefined && !(kind === "gemini" && findGatewayPin(kind, image)?.keys === true);
 }
 
-/** An upgrade never changes the settings of a container on an earlier pin; a sign-in only starts it. */
+/** An upgrade never changes the settings of a container kept on an earlier pin; a sign-in only starts it. */
 function keepsSettings({ everyKind }: Pick<ModelGatewayResourceInputs, "everyKind">, container: ContainerPlan, existing: ExistingContainer): boolean {
   return !everyKind && existing.exists && earlierPinKept(BALANCER_OF[container.kind], container.image);
 }
@@ -2572,7 +2572,7 @@ function printEarlierPins(inputs: Pick<ModelGatewayResourceInputs, "print">, pla
   }
 }
 
-/** An earlier pin keeps its settings, the `no` a stop left among them, so the person is told how to undo it. */
+/** A kept earlier pin keeps its settings, the `no` a stop left among them, so the person is told how to undo it. */
 async function printBlockedEarlierPins(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, { existingContainers }: ModelGatewayInstallPreflight): Promise<void> {
   for (const container of selectedContainers(plan)) {
     const existing = existingContainers.get(container.name);
