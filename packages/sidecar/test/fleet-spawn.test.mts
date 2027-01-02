@@ -1674,7 +1674,9 @@ void test("start refusals with either product name show Harborwall", async () =>
     ["Resume it in Cairn Web", "Resume it in Harborwall Web"],
     ["Launch it in Cairn Web", "Launch it in Harborwall Web"],
     ["Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Harborwall Web"],
+    ["Grok conversation: resume it in Cairn Web", "Grok conversation: resume it in Harborwall Web"],
     ["Cairn could not open the paid key's port.", "Harborwall could not open the paid key's port."],
+    ["Cairn could not open the Grok account's port.", "Harborwall could not open the Grok account's port."],
   ] as const) {
     for (const cause of [former, current]) {
       const harness = spawnHarness();
