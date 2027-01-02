@@ -3,6 +3,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { REVIEWS_SUBJECT, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { SummaryDetail } from "@cairn/contract/tracked-work-page";
 import type { PullRequestWorkers } from "./pull-request-agents.ts";
+import { withStallSection } from "./event-loop-watch.ts";
 import { loadBoardFacts, type BoardFacts, type BoardSources } from "./tracked-work-board-facts.ts";
 import { sameAnswer, type BoardEnd, type BoardFinding, type BoardPass, type BoardSubject, type ReadyOrder } from "./tracked-work-board-record.ts";
 import { ticketNaming, type HasTeam } from "./tracked-work-plan-reading.ts";
@@ -128,9 +129,9 @@ export class BoardPasses {
     this.#number += startedMs - this.#lastMs > BOARD_PASS_MISSED_AFTER_MS ? 2 : 1;
     this.#lastMs = startedMs;
     const setting = store.boardSetting((error) => this.#report(`the setting was not read: ${messageOf(error)}`));
-    const memory = this.#memory ??= readMemory(store);
+    const memory = this.#memory ??= withStallSection("board-pass", () => readMemory(store));
     const isListRead = !setting.unreadable.includes("projects");
-    if (isListRead && !this.#endDamaged(memory)) return;
+    if (isListRead && !withStallSection("board-pass", () => this.#endDamaged(memory))) return;
     // In a fixed order, whatever the setting's, so a ticket of two projects always has its answer from the same one.
     const listed = setting.projects.flatMap((itemId) => store.item(itemId) ?? []).filter(({ abandonment }) => abandonment === null)
       .sort((left, right) => refKey(left.projectRef) < refKey(right.projectRef) ? -1 : 1);
@@ -139,13 +140,13 @@ export class BoardPasses {
     this.#listedNow = listedNow;
     const run: Run = { setting: setting.sequence ?? 0, settings: { operatorFromRound: setting.operatorFromRound, operatorSteps: new Set() }, mayClear: !setting.unreadable.includes("operatorFromRound"),
       held: new Set(), judged: new Set(), nothingLeft: new Set(), finished: new Set(), counted: [], complete: true, saved: false,
-      outsideTickets: readOncePerConnection((connectionId) => store.outsideTickets(connectionId)), workersOf: this.#workers() };
+      outsideTickets: readOncePerConnection((connectionId) => store.outsideTickets(connectionId)), workersOf: withStallSection("board-pass", () => this.#workers()) };
     for (const item of listed) {
       await yieldToEventLoop();
       if (signal.aborted) return;
-      store.withObservationRows(() => this.#tryProject(item, staleAfterMs, memory, run));
+      withStallSection("board-pass", () => store.withObservationRows(() => this.#tryProject(item, staleAfterMs, memory, run)));
     }
-    this.#endLeft(memory, run, isListRead && !setting.unreadable.includes("limit") ? listedNow : undefined);
+    withStallSection("board-pass", () => this.#endLeft(memory, run, isListRead && !setting.unreadable.includes("limit") ? listedNow : undefined));
     this.#counted = run.counted;
   }
 

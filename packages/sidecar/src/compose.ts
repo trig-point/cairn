@@ -14,6 +14,8 @@ import { createLaneModelSettings } from "./lane-model-settings.ts";
 import { laneModelSettingsDisposition } from "./lane-model-settings-socket.ts";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
+import { EventLoopWatcher } from "./event-loop-watch.ts";
+import { emitEventLoopLag } from "./telemetry.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
@@ -1360,7 +1362,24 @@ async function composeStartedSidecar(
     revocationStore = injectedStore;
     closeRevocationStore = (): Promise<void> => Promise.resolve();
   }
-  startup.close = () => closeRevocationStore();
+  const telemetryStopping = new AbortController();
+  const eventLoopWatcher = new EventLoopWatcher({
+    onRecord: (record) => {
+      process.stderr.write(`cairn-sidecar: ${JSON.stringify(record)}\n`);
+      void emitEventLoopLag(record, telemetryStopping.signal).catch((error: unknown) => {
+        if (!telemetryStopping.signal.aborted) diagnostics(error);
+      });
+    },
+  });
+  eventLoopWatcher.start();
+  const stopEventLoopWatcher = (): void => {
+    eventLoopWatcher.stop();
+    telemetryStopping.abort();
+  };
+  startup.close = async () => {
+    stopEventLoopWatcher();
+    await closeRevocationStore();
+  };
   await afterOpen(() => deleteOldTextLock(leftOverLockPath, diagnostics));
   // Read before the uplink listens. A document this sidecar cannot read must never become a
   // listening socket, because the reload would then be deciding admission from a revoked set it
@@ -3244,6 +3263,7 @@ async function composeStartedSidecar(
           sessionTickets.close();
           pinnedSizes.close();
           await sentImages?.close();
+          stopEventLoopWatcher();
           // Last, so the lock outlives every other shutdown step: a second sidecar starting the
           // instant this one released would otherwise meet a half-closed uplink.
           await closeRevocationStore();

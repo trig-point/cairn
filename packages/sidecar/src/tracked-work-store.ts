@@ -49,6 +49,7 @@ import type { ListedProject } from "./tracked-work-drivers.ts";
 import { linearUuid, requestKey, sameLinearProject } from "./tracked-work-keys.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, oneAnswerPerIssue, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
+import { withStallSection } from "./event-loop-watch.ts";
 
 export type TrackedWorkDatabase = Pick<DatabaseSync, "exec" | "close" | "isTransaction"> & {
   prepare(sql: string): Pick<StatementSync, "get" | "run" | "all">;
@@ -1029,7 +1030,7 @@ export class TrackedWorkStore {
     const previous = this.#observationRead;
     this.#observationRead = new Map();
     try {
-      return read();
+      return withStallSection("agent-db-read", read);
     } finally {
       this.#observationRead = previous;
     }
