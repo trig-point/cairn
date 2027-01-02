@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Browser, FileChooser, Locator, Page } from "playwright";
+import type { Browser, FileChooser, Page } from "playwright";
 import type { ComponentType, createElement as CreateElement } from "react";
 
 import type { AgentSurfaceProps } from "../src/features/agent/components/AgentSurface.tsx";
