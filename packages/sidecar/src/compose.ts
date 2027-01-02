@@ -3116,11 +3116,11 @@ async function composeStartedSidecar(
     predecessors: successors.predecessors,
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
-      recipients: () => orchestratorWakeRecipients(messageRouting, senderIdentity),
+      recipients: (roster) => orchestratorWakeRecipients(messageRouting, senderIdentity, roster),
       onChange: listener => inbox.onHostInboxChange(listener),
       requireIdleComposerFor: nodeId => uplink?.requireIdleComposerFor(nodeId) === true,
     } }),
-    director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
+    director: (roster) => directorNoticeTarget(consumer, readDesignatedDirector(), roster),
     authority: machineAuthority, leases, input: inputHandler,
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
