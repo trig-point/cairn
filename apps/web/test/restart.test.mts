@@ -216,7 +216,7 @@ void test("a gateway Gemini agent's menu offers the switch", () => {
 });
 
 const disabledSwitchCases = [
-  { title: "a Codex switch explains its limit", changes: { agentKind: "codex" }, reason: "Codex can't be switched here yet" },
+  { title: "a Codex switch waits for a live permission mode", changes: { agentKind: "codex", permissionMode: "bypass" }, reason: "Permission mode not read yet" },
   { title: "an unsupported agent explains its limit", changes: { agentKind: undefined }, reason: "Not available for this agent" },
   { title: "a switch without live data says so", changes: { feed: "dropped" }, reason: "No live data from this machine" },
   { title: "a switch without a conversation says so", changes: { sessionId: null }, reason: "No conversation yet" },
@@ -224,7 +224,7 @@ const disabledSwitchCases = [
   { title: "a parent on a live machine has no switch available", changes: { isParentStub: true, agentKind: undefined, occurrenceId: undefined }, machineState: "live", reason: "Not available for this agent" },
   { title: "a parent without a live machine has no live data", changes: { isParentStub: true, isOrphanedParent: true, agentKind: undefined, occurrenceId: undefined }, machineState: "unreachable", reason: "No live data from this machine" },
   { title: "a row without an occurrence has no live data for a switch", changes: { occurrenceId: undefined }, reason: "No live data from this machine" },
-  { title: "a Codex switch keeps its limit without live data", changes: { agentKind: "codex", feed: "dropped" }, reason: "Codex can't be switched here yet" },
+  { title: "a Codex switch without live data says so", changes: { agentKind: "codex", feed: "dropped" }, reason: "No live data from this machine" },
   { title: "a running switch says it is restarting", changes: { sessionId: null }, busy: true, reason: "Restarting" },
   { title: "a machine that forbids bypass says so", changes: {}, bypass: "not-allowed", reason: "Bypass not allowed on this machine" },
   { title: "a starting agent on a machine that forbids bypass says so", changes: { sessionId: null }, bypass: "not-allowed", reason: "Bypass not allowed on this machine" },
@@ -374,6 +374,26 @@ void test("the Muse permission switch offer is withdrawn when the browser loses 
   assert.equal(source.snapshot().feeds[0]?.museSwitch, true);
   source.markTransportUnavailable();
   assert.equal(source.snapshot().feeds[0]?.museSwitch, undefined);
+});
+
+void test("Codex offers both directions from its live mode, waits for live mode on switch, and settles role restarts without one", () => {
+  const codex = { machine: target.nodeId, id: target.agentId, occurrenceId: target.occurrenceId, sessionId: SESSION_ID, agentKind: "codex", feed: "live" } as const as AgentRow;
+  const pick = (livePermissionMode: "default" | "bypass", bypass: "allowed" | "not-allowed") =>
+    restartItem({ ...codex, livePermissionMode }, { bypass } as never, { busy: false } as never, () => undefined);
+  assert.deepEqual([pick("default", "allowed").label, pick("default", "allowed").disabled, pick("bypass", "not-allowed").label, pick("bypass", "not-allowed").disabled],
+    ["Switch to bypass permissions", false, "Switch to default permissions", false]);
+  assert.deepEqual([pick("default", "not-allowed").disabled, pick("default", "not-allowed").title], [true, "Bypass not allowed on this machine"]);
+  const key = { nodeId: target.nodeId, sessionId: SESSION_ID };
+  const store = new RestartStateStore();
+  const start = (requestId: string, permissionMode: "bypass" | "default", switchId: string, forRole?: "orchestrator") => {
+    store.begin(target, permissionMode, "codex", "scratch-lane", key, forRole);
+    store.markSending(target, requestId);
+    store.receive({ type: "agent.restart.result", requestId, ...target, permissionMode, outcome: "switching", sessionId: SESSION_ID, switchId });
+  };
+  start("restart-1", "bypass", "switch-1");
+  assert.deepEqual([store.settleSwitch(target, row({ bypass: true })), store.settleSwitch(target, row({ bypass: true, livePermissionMode: "bypass" }))], [undefined, key]);
+  start("restart-2", "default", "switch-2", "orchestrator");
+  assert.deepEqual(store.settleSwitch(target, row({ startedRole: "orchestrator" })), key);
 });
 
 void test("the Codex speed request sends both targets and settles on the speed read from the row", () => {

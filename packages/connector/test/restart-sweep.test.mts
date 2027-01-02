@@ -34,6 +34,7 @@ import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { fakeSource } from "./fake-claude-session-source.mts";
 import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
+import type { CodexModeRecord } from "../src/launch-readback.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
@@ -129,7 +130,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     prompt: (): Promise<PromptState> => Promise.resolve("prompt"),
     mode: undefined as ((startedAt: number) => Promise<string | undefined>) | undefined,
     settings: "none" as "named" | "warns" | "none" | "unread",
-    codexMode: "default" as string | undefined,
+    codexMode: { kind: "mode", mode: "default", atMs: 500 } as CodexModeRecord | undefined,
     codexSpeed: undefined as ((sinceMs: number) => import("@cairn/contract").CodexSpeed | undefined) | undefined,
     museMode: undefined as ((sinceMs: number) => Promise<string | undefined>) | undefined,
   };
@@ -2679,10 +2680,43 @@ void test("a Codex switch is started as a Codex resume with the role and mode, a
 
 void test("a Codex that came back in another mode closes its switch", async (context) => {
   const made = await codexStarted(context);
-  made.state.codexMode = "bypass";
+  made.state.codexMode = { kind: "mode", mode: "bypass", atMs: 500 };
   made.running();
   await made.listed();
   assert.deepEqual(await made.standing(), ["closed", "other-mode", undefined]);
+});
+
+void test("a Codex permission switch sets asking flags only for asking switches and settles on records after goneAtMs", async (context) => {
+  const listed = { ...agent(1), agent: "codex", agent_session: switchedTuple } as RawAgentSnapshot;
+  const open = async (permissionMode: "default" | "bypass", dropArgv = false) => {
+    const lines: string[] = []; let reads = 0;
+    const made = await switchRig(context, goneSwitch({ permissionMode, goneAtMs: 400 }), { commandLines: () => Promise.resolve(lines),
+      ...(dropArgv ? { processInfo: () => Promise.resolve(lines.length === 0 ? SHELL
+        : ++reads === 1 ? codexInPane : { shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, name: "codex" }] }) } : {}) }, [savedCodex()]);
+    await made.list([shellPane()]);
+    return { ...made, listed: (argv: readonly string[]) => {
+      if (lines.length === 0) lines.push(codexLine);
+      made.state.processes.set("w1:p1", { shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, name: "codex", argv }] });
+      return made.list([shellPane({ session: switchedTuple })], [listed]);
+    } };
+  };
+  const askArgv = ["codex", "--ask-for-approval", "on-request", "--sandbox", "workspace-write", "resume", sessionOf(1)];
+  const asking = await open("default");
+  asking.state.codexMode = { kind: "mode", mode: "default", atMs: 399 }; await asking.listed(askArgv);
+  assert.deepEqual([asking.state.started[0]?.sayDefaultMode, (await asking.stored()).switch?.state], [true, "starting"]);
+  asking.state.now += LOCAL_RESUME_BUDGET_MS; await asking.listed(askArgv);
+  assert.deepEqual(await asking.standing(), ["stopped", "mode-unread", undefined]);
+  asking.state.codexMode = { kind: "mode", mode: "default", atMs: 400 }; await asking.listed(askArgv);
+  assert.equal((await asking.stored()).switch, undefined);
+  // Fresh record beats unread argv, and a second Start accepts a record written after goneAtMs before birth.
+  const bypass = await open("bypass", true);
+  bypass.state.birth = 1_000; bypass.state.codexMode = { kind: "mode", mode: "bypass", atMs: 450 };
+  await bypass.listed(["codex", "-p", "work", "resume", sessionOf(1)]);
+  assert.deepEqual([bypass.state.started[0]?.sayDefaultMode, (await bypass.stored()).switch], [undefined, undefined]);
+  const wrong = await open("bypass");
+  wrong.state.codexMode = { kind: "mode", mode: "default", atMs: 450 };
+  await wrong.listed(["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", sessionOf(1)]);
+  assert.deepEqual(await wrong.standing(), ["closed", "other-mode", undefined]);
 });
 
 void test("a Codex speed switch waits for the replacement's tier and closes on a different tier", async (context) => {

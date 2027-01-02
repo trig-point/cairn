@@ -1233,6 +1233,15 @@ void test("only a resume that asks for it names the default mode", async (contex
     await harness.resume({ ...target, ...asked, permissionMode: "default" }, 0);
     assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), "sayDefaultMode" in asked);
   }
+  for (const [permissionMode, sayDefaultMode, flag] of [["default", true, "--ask-for-approval on-request --sandbox workspace-write"],
+    ["default", false, ""], ["bypass", false, "--dangerously-bypass-approvals-and-sandbox"]] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, allowBypass: true });
+    harness.daemon.cwd = harness.directory;
+    await harness.resume({ ...restoreTarget(harness.directory), switchId: "switch-1", permissionMode, ...(sayDefaultMode ? { sayDefaultMode: true as const } : {}) }, 0);
+    const args = (harness.daemon.starts[0]?.args as readonly string[] | undefined)?.join(" ") ?? "";
+    assert.deepEqual([args.includes("--ask-for-approval on-request --sandbox workspace-write"), args.includes("--dangerously-bypass-approvals-and-sandbox")],
+      [flag.startsWith("--ask"), flag.startsWith("--danger")], `${permissionMode}:${sayDefaultMode}`);
+  }
 });
 
 void test("every start Cairn makes of a conversation switched to default names the mode", async (context) => {

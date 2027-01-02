@@ -959,13 +959,13 @@ const codexRunning = (over: Partial<AgentSwitchDependencies> = {}): Partial<Agen
   processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
     foreground_processes: [{ pid: 11, argv: ["codex", "--dangerously-bypass-approvals-and-sandbox"] }] }),
   readMode: () => Promise.reject(new Error("Claude's reader is not Codex's")),
-  readCodexMode: () => Promise.resolve("default"),
+  readCodexMode: () => Promise.resolve({ kind: "mode", mode: "default", atMs: 100 }),
   ...over,
 });
 
 void test("a Codex restart for the role saves the mode its newest record says, never what its arguments say", async (t) => {
   for (const mode of ["default", "bypass"] as const) {
-    const { path, deps } = await scratch(t, codexRunning({ readCodexMode: () => Promise.resolve(mode) }));
+    const { path, deps } = await scratch(t, codexRunning({ readCodexMode: () => Promise.resolve({ kind: "mode", mode, atMs: 100 }) }));
     await runAgentSwitch({ ...save, forRole: true, agentRole: "orchestrator", permissionMode: "default" }, deps);
     const read = await readAgentIdentities(path);
     assert.ok(read.kind === "ok");
@@ -975,21 +975,36 @@ void test("a Codex restart for the role saves the mode its newest record says, n
   }
 });
 
-void test("a Codex switch saves nothing for a mode switch, an unread mode, a pinned profile or a disallowed bypass", async (t) => {
+void test("a Codex permission switch saves both directions, keeps previous mode on cancel, and applies a waiting role", async (context) => {
+  for (const [current, wanted, allowBypass] of [["default", "bypass", true], ["bypass", "default", false]] as const) {
+    const { path, deps } = await scratch(context, codexRunning({ allowBypass, readCodexMode: () => Promise.resolve({ kind: "mode", mode: current, atMs: 100 }) }));
+    await runAgentSwitch({ ...save, permissionMode: wanted, agentRole: "orchestrator" }, deps);
+    const savedRead = await readAgentIdentities(path); assert.ok(savedRead.kind === "ok");
+    assert.deepEqual([savedRead.records[0]?.switch?.permissionMode, savedRead.records[0]?.switch?.agentRole, savedRead.records[0]?.launchSettings?.permissionMode], [wanted, "orchestrator", current]);
+    await runAgentSwitch({ step: "cancel", switchId: save.switchId }, deps);
+    const afterCancel = await readAgentIdentities(path); assert.ok(afterCancel.kind === "ok");
+    assert.deepEqual([afterCancel.records[0]?.launchSettings?.permissionMode, afterCancel.records[0]?.permissionMode], [current, current === "bypass" ? "bypass" : undefined]);
+  }
+});
+
+void test("a Codex switch saves nothing for same mode, an unread mode, a pinned profile or a disallowed bypass", async (context) => {
   for (const [over, payload, words, pinned] of [
-    [{}, {}, /This connector saves no switch/u, false],
-    [{ readCodexMode: () => Promise.resolve(undefined) }, { forRole: true }, /can't read this agent's permission mode/u, false],
-    [{ readCodexMode: () => Promise.reject(new Error("unreadable")) }, { forRole: true }, /can't read this agent's permission mode/u, false],
-    [{ readCodexMode: () => Promise.resolve("bypass"), allowBypass: false }, { forRole: true }, /Bypass not allowed here/u, false],
-    [{}, { forRole: true }, new RegExp(AGENT_SWITCH_REFUSALS.codexProfile, "u"), true],
+    [{}, { permissionMode: "default" as const }, new RegExp(AGENT_SWITCH_REFUSALS.sameMode, "u"), false],
+    [{ readCodexMode: () => Promise.resolve({ kind: "none" as const }) }, {}, /can't read this agent's permission mode/u, false],
+    [{ readCodexMode: () => Promise.resolve({ kind: "unread" as const }) }, { forRole: true as const }, /can't read this agent's permission mode/u, false],
+    [{ readCodexMode: () => Promise.reject(new Error("unreadable")) }, { forRole: true as const }, /can't read this agent's permission mode/u, false],
+    [{ allowBypass: false }, { permissionMode: "bypass" as const }, /Bypass not allowed here/u, false],
+    [{ readCodexMode: () => Promise.resolve({ kind: "mode" as const, mode: "bypass" as const, atMs: 100 }), allowBypass: false }, { forRole: true as const }, /Bypass not allowed here/u, false],
+    [{}, { permissionMode: "bypass" as const }, new RegExp(AGENT_SWITCH_REFUSALS.codexProfile, "u"), true],
+    [{}, { forRole: true as const }, new RegExp(AGENT_SWITCH_REFUSALS.codexProfile, "u"), true],
   ] as const) {
-    const { path, deps } = await scratch(t, codexRunning(over));
+    const { path, deps } = await scratch(context, codexRunning(over));
     if (pinned) {
       await recordAgentIdentity(path, { cairnAgentId: "9b0c3c3e-6c1f-4f43-9a0e-2d8a1d2f7a10", herdrSession: "default", agentKind: "codex",
         tuple: { agent: "codex", source: "herdr:codex", kind: "id", value: "session-1" }, codexProfileDigest: "a".repeat(64) }, []);
     }
     const before = await readAgentIdentities(path);
-    await assert.rejects(runAgentSwitch({ ...save, ...payload, permissionMode: "default" }, deps), words);
+    await assert.rejects(runAgentSwitch({ ...save, ...payload }, deps), words);
     assert.deepEqual(await readAgentIdentities(path), before);
   }
 });
@@ -1110,7 +1125,7 @@ void test("Muse saves the foreground Muse process and refuses a redundant permis
 
 void test("a Codex speed switch saves its target with the running permission mode", async (context) => {
   const { path, deps } = await scratch(context, codexRunning({
-    readCodexMode: () => Promise.resolve("bypass"),
+    readCodexMode: () => Promise.resolve({ kind: "mode", mode: "bypass", atMs: 100 }),
     codexSpeed: { read: () => Promise.resolve("default"), refusal: () => Promise.resolve(undefined) },
   }));
   const { permissionMode, ...target } = save;

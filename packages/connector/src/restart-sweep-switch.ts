@@ -6,20 +6,22 @@ import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { CodexSpeed } from "@cairn/contract";
 import type { ListedPane } from "@cairn/herdr-client";
 
-import { holdsHarnessRestart, shownSwitch, without, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch, type SwitchedLaunch } from "./agent-identities.ts";
+import { holdsHarnessRestart, isPermissionSwitch, shownSwitch, without, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch, type SwitchedLaunch } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
 import type { PromptState } from "./shell-prompt.ts";
 import type { SettingsBypass } from "./claude-settings-launch.ts";
 import { geminiPair, sameGeminiPair } from "./gemini-session-launch.ts";
 import { renameUnnamed } from "./gemini-session-sync.ts";
-import { agentProcessId, claudeArgvBypass, geminiArgvBypass, geminiLaunch, harnessArgv, harnessCwd } from "./launch-readback.ts";
+import { agentProcessId, claudeArgvBypass, codexProcessPermissionMode, geminiArgvBypass, geminiLaunch, harnessArgv, harnessCwd, type CodexModeRecord } from "./launch-readback.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 
 /** A switch to default says so. A restart for the role names what ran, and nothing where that was unread. */
-function namedMode({ permissionMode, forRole, keptMode }: SavedSwitch): Pick<LocalResume, "sayDefaultMode" | "keptMode"> {
-  if (permissionMode !== "default") return {};
-  if (forRole !== true || keptMode === "default") return { sayDefaultMode: true };
-  return keptMode === undefined ? {} : { keptMode };
+function namedMode(kind: string, saved: SavedSwitch): Pick<LocalResume, "sayDefaultMode" | "keptMode"> {
+  if (saved.permissionMode !== "default") return {};
+  if (kind === "codex") return isPermissionSwitch(saved) ? { sayDefaultMode: true } : {};
+  if (kind !== "claude") return {};
+  if (saved.forRole !== true || saved.keptMode === "default") return { sayDefaultMode: true };
+  return saved.keptMode === undefined ? {} : { keptMode: saved.keptMode };
 }
 
 function modelResume(launch: SavedSwitch["launch"]): Pick<LocalResume, "launch" | "returningModel"> {
@@ -46,8 +48,8 @@ export type SwitchStartOptions = Readonly<{
   shellPrompt(processInfo: unknown): Promise<PromptState>;
   /** The mode the session recorded since this process started; Claude records none before its first prompt. */
   readMode(sessionId: string, processStartedAt: number): Promise<string | undefined>;
-  /** The mode a Codex session's newest record says; undefined where none is read. */
-  readCodexMode(sessionId: string): Promise<string | undefined>;
+  /** The newest permission record of a Codex session, or none/unread. */
+  readCodexMode(sessionId: string): Promise<CodexModeRecord | undefined>;
   readCodexSpeed?(sessionId: string, sinceMs: number): Promise<CodexSpeed | undefined>;
   readMuseMode?(sessionId: string, sinceMs: number): Promise<string | undefined>;
   /** Whether the settings these arguments and this folder give Claude start it in bypass. */
@@ -347,7 +349,7 @@ export class SwitchStarts {
   }
 
   private async acceptsArgv(kind: AgentIdentityRecord["agentKind"], saved: SavedSwitch, argv: readonly string[] | undefined): Promise<boolean> {
-    if (kind !== "muse" && argv === undefined) {
+    if (kind !== "muse" && kind !== "codex" && argv === undefined) {
       await this.stop(saved, "mode-unread");
       return false;
     }
@@ -418,7 +420,15 @@ export class SwitchStarts {
           return false;
         }
       }
-      return await this.runsInCommittedMode(saved, progress, () => this.sweep.switches.readCodexMode(saved.sessionId));
+      return await this.runsInCommittedMode(saved, progress, async () => {
+        const record = await this.sweep.switches.readCodexMode(saved.sessionId);
+        const permissionSwitch = isPermissionSwitch(saved);
+        const cutAtMs = permissionSwitch ? saved.goneAtMs ?? startedAtMs : startedAtMs;
+        const found = codexProcessPermissionMode({
+          record: record ?? { kind: "unread" }, argv, sessionId: saved.sessionId, processStartedAtMs: startedAtMs, cutAtMs,
+        });
+        return permissionSwitch && found?.source !== "record" ? undefined : found?.mode;
+      });
     }
     return agentKind !== "claude" || (argv !== undefined && await this.runsInWantedMode(saved, progress, info, argv, startedAtMs));
   }
@@ -455,7 +465,7 @@ export class SwitchStarts {
         name: record.lastName!, paneId, terminalId,
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
-        ...(claude ? namedMode(saved) : {}),
+        ...namedMode(record.agentKind, saved),
         ...modelResume(saved.launch),
         ...(saved.codexSpeed === undefined ? {} : { codexSpeed: saved.codexSpeed, ownLogin: true as const }),
         ...(saved.agentRole === undefined ? {} : { agentRole: saved.agentRole }),

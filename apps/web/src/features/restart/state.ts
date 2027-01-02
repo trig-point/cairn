@@ -186,8 +186,12 @@ function waitingForRole(record: RestartRecord): boolean {
 
 const MUSE_MODE_WAIT_MS = 15_000;
 
+function waitsForLiveMode({ agentKind, forRole, codexSpeed }: Pick<RestartRecord, "agentKind" | "forRole" | "codexSpeed">): boolean {
+  return agentKind === "muse" || (agentKind === "codex" && forRole === undefined && codexSpeed === undefined);
+}
+
 function waitingForMuseSwitch(record: RestartRecord, row: SwitchReading): boolean {
-  return record.agentKind === "muse" && (row.livePermissionMode === undefined
+  return waitsForLiveMode(record) && (row.livePermissionMode === undefined
     || (record.switchId === undefined && row.livePermissionMode !== record.permissionMode));
 }
 
@@ -195,10 +199,11 @@ function waitingForLiveSetting(record: RestartRecord, row: SwitchReading): boole
   return record.codexSpeed === undefined ? waitingForMuseSwitch(record, row) : row.codexSpeed !== record.codexSpeed;
 }
 
-function tookEffect({ agentKind, forRole, permissionMode, codexSpeed }: RestartRecord, row: SwitchReading): boolean {
+function tookEffect(record: RestartRecord, row: SwitchReading): boolean {
+  const { forRole, permissionMode, codexSpeed } = record;
   if (codexSpeed !== undefined) return row.codexSpeed === codexSpeed;
   const { bypass, startedRole, livePermissionMode } = row;
-  if (agentKind === "muse") return livePermissionMode === permissionMode;
+  if (waitsForLiveMode(record)) return livePermissionMode === permissionMode;
   return forRole === undefined ? bypass === (permissionMode === "bypass") : startedRole === forRole;
 }
 
@@ -351,8 +356,9 @@ export class RestartStateStore {
 
   private adoptLateSwitch(record: RestartRecord, row: SwitchReading): RestartRecord {
     const saved = row.agentSwitch;
-    if (record.agentKind !== "muse" || saved === undefined) return record;
+    if (!waitsForLiveMode(record) || saved === undefined) return record;
     if (record.switchId === undefined && (row.sessionId === null || row.sessionId === record.sessionId)
+      && saved.forRole !== true && saved.codexSpeed === undefined
       && saved.permissionMode === record.permissionMode) {
       record = { ...record, switchId: saved.id };
       this.set(record);

@@ -56,7 +56,7 @@ import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, SESSION_READ_LIMIT_MS, type SessionSettingsReader } from "../session-settings.ts";
 import type { SettingsBypass } from "../claude-settings-launch.ts";
 import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
-import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
+import { agentProcessId, codexProcessPermissionMode, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath, type CodexModeRecord } from "../launch-readback.ts";
 import { endHarnessAgent, modelRefusalWords, runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedHarnessEnd, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult, HarnessEndPayload, HarnessEndResult } from "@cairn/contract/fleet";
@@ -75,6 +75,7 @@ import { matchAgyDraft, parseAgyScreen, type AgyDraft, type AgyDraftMismatchReas
 import { runLaneCopyAction } from "../lane-copies/action.ts";
 import type { LaneCopies } from "../lane-copies/lane-copies.ts";
 import { codexConfigurationPath } from "../trust/codex-trust.ts";
+import { codexSwitchPermissionFlags } from "./bypass-launch-flags.ts";
 import { noHookTrustBypass, type checkCodexHookTrust, type CodexHookLaunchContext } from "./codex-hook-trust.ts";
 import {
   CODEX_QUEUE_HEADING_PATTERN,
@@ -216,7 +217,7 @@ import type {
   SessionSettings,
 } from "../agent-identities.ts";
 import { processSubtree } from "../gemini-lock.ts";
-import { holdsHarnessRestart, providerTupleValue, switchOpen } from "../agent-identities.ts";
+import { holdsHarnessRestart, isPermissionSwitch, providerTupleValue, switchOpen } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import type { MuseLaunch } from "../muse-launch-env.ts";
 import { isMuseSentence } from "../muse-restart.ts";
@@ -595,7 +596,7 @@ export type ActionExecutorOptions = Readonly<{
   onEffortKey?: (paneId: string) => void;
   /** The mode a Claude session runs in now, from its own file. */
   claudePermissionMode?: (sessionId: string, processStartedAt?: number) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
-  codexPermissionMode?: (sessionId: string) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
+  codexPermissionMode?: (sessionId: string) => Promise<CodexModeRecord | undefined>;
   codexSpeed?: LivePermissionModeReader["codexSpeed"];
   claudeSettingsBypass?: (argv: readonly string[], cwd: string) => Promise<SettingsBypass>;
   commandProof?: CommandProofReader | undefined;
@@ -6264,7 +6265,7 @@ export class ActionExecutor {
     await this.placeRole(entry, payload, resume);
     const route = await this.codexSwitchLaunchRoute(entry, account, payload);
     try {
-      const args = await this.codexSwitchLaunchArgs(entry, payload, account, route, owner);
+      const args = await this.codexSwitchLaunchArgs(entry, payload, account, route, owner, isPermissionSwitch(saved));
       if (saved.codexSpeed !== undefined && route.managedRoute !== undefined) throw switchRefusal("routeChanged");
       await this.requirePaidModel(entry, account, payload, true);
       const speed = resumedCodexSpeed(saved.codexSpeed, owner.launchSettings, changed, sinceMs);
@@ -6291,7 +6292,7 @@ export class ActionExecutor {
   }
 
   private async codexSwitchLaunchArgs(entry: PendingAction, payload: AgentStartActionPayload, account: LaunchAccount,
-    route: Extract<LaunchRouteOutcome, { accepted: true }>, owner: AgentIdentityRecord): Promise<readonly string[]> {
+    route: Extract<LaunchRouteOutcome, { accepted: true }>, owner: AgentIdentityRecord, sayDefaultMode: boolean): Promise<readonly string[]> {
     const launch = buildLaunchFlags(payload);
     if (!launch.accepted) throw new ActionRefusalError("invalid-payload", launch.reason);
     const started = this.withPaidCodex(account, payload, { pinned: false, resumed: true }, route, launch.flags);
@@ -6299,7 +6300,7 @@ export class ActionExecutor {
     if (!corpus.accepted) throw new ActionRefusalError(corpus.code ?? "invalid-payload", corpus.reason, corpus.startCause);
     const corpusFlags = [...corpus.flags, ...setupCheckToolFlags("codex", payload.name)];
     const ownPane = codexOwnPaneFlags(corpusFlags, payload.paneId, false);
-    const permission = payload.permissionMode === "bypass" ? bypassLaunchFlags("codex") ?? [] : [];
+    const permission = codexSwitchPermissionFlags(payload.permissionMode ?? "default", sayDefaultMode);
     const hidden = this.startEnvironment(entry, payload).CAIRN_AGENT_KIND === "lane" ? owner.hiddenSkills : undefined;
     return [...started.route.flags, ...started.launchFlags, ...permission, ...corpusFlags,
       ...(owner.githubRepo === undefined ? [] : ["-c", "allow_login_shell=false"]),
@@ -6533,6 +6534,15 @@ export class ActionExecutor {
       throw switchRefusal("processChanged");
     }
     if (kind === "muse" && await this.committedMuseSwitchMode(sessionId) === saved.permissionMode) throw switchRefusal("sameMode");
+    if (kind === "codex" && isPermissionSwitch(saved)) {
+      const record = await this.switchCheck("modeUnread", async () => await this.codexPermissionMode?.(sessionId));
+      const mode = codexProcessPermissionMode({
+        record: record ?? { kind: "unread" }, argv: harnessArgv(finalInfo), sessionId,
+        processStartedAtMs: target.startedAtMs, cutAtMs: target.startedAtMs,
+      })?.mode;
+      if (mode === undefined) throw switchRefusal("modeUnread");
+      if (mode === saved.permissionMode) throw switchRefusal("sameMode");
+    }
   }
 
   private async checkSwitchPaidProcess(saved: SavedSwitch, kind: SwitchedKind, info: unknown): Promise<void> {
@@ -8164,15 +8174,7 @@ export class ActionExecutor {
       if (request.payload.kind === "claude") return ["--permission-mode", "manual"];
       if (request.payload.kind === "muse") return ["--permission-profile", ":ask-me"];
     }
-    // Claude's option: agy prints its usage and exits on it.
-    const named = request.payload.kind === "claude" ? namedClaudeMode(this.localResumes.get(request.requestId)) : undefined;
-    const local = this.localResumes.get(request.requestId)?.target;
-    const museDefault = local?.kind === "muse" && local.switchId !== undefined && local.permissionMode === "default";
-    const defaultFlags = museDefault ? ["--permission-profile", ":ask-me"]
-      : named === undefined ? [] : ["--permission-mode", claudeModeArgument(named)];
-    // Muse 1.5.5 reopens a conversation with its committed mode.
-    const musePlain = local?.kind === "muse" && local.permissionMode === undefined;
-    const permissionFlags = permissionMode === "bypass" && !musePlain ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
+    const permissionFlags = resumePermissionFlags(request.payload.kind, permissionMode, this.localResumes.get(request.requestId));
     if (permissionFlags === undefined) {
       throw new ActionRefusalError("invalid-payload", `harness ${request.payload.kind} has no bypass mode`);
     }
@@ -11909,6 +11911,17 @@ function sameWayIn(selected: ManagedRoute | undefined, saved: ManagedRoute): boo
 function namedClaudeMode(local: LocalResumeAttempt | undefined): KeptClaudeMode | undefined {
   if (local?.target.keptMode !== undefined) return local.target.keptMode;
   return local?.target.sayDefaultMode === true || local?.choseDefault === true ? "default" : undefined;
+}
+
+function resumePermissionFlags(kind: string, permissionMode: AgentPermissionMode, localResume: LocalResumeAttempt | undefined): readonly string[] | undefined {
+  const local = localResume?.target;
+  if (kind === "codex" && local?.switchId !== undefined) return codexSwitchPermissionFlags(permissionMode, local.sayDefaultMode === true);
+  // Claude's option: agy prints its usage and exits on it.
+  const named = kind === "claude" ? namedClaudeMode(localResume) : undefined;
+  const defaultFlags = local?.kind === "muse" && local.switchId !== undefined && local.permissionMode === "default" ? ["--permission-profile", ":ask-me"]
+    : named === undefined ? [] : ["--permission-mode", claudeModeArgument(named)];
+  // Muse 1.5.5 reopens a conversation with its committed mode.
+  return permissionMode === "bypass" && !(local?.kind === "muse" && local.permissionMode === undefined) ? bypassLaunchFlags(kind) : defaultFlags;
 }
 
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {

@@ -156,8 +156,7 @@ function errorMessage(requestId: string, code: ErrorMessage["code"], message: st
 function takes(message: RestartMessage, kind: RestartableKind): boolean {
   if (message.type === "agent.speed.restart") return kind === "codex";
   if (message.type !== "agent.restart") return kind === "gemini";
-  if (kind === "muse") return message.forRole !== true;
-  return kind !== "codex" || message.forRole === true;
+  return kind !== "muse" || message.forRole !== true;
 }
 
 /** The mode a click asks to change to: a model switch and a restart for the role keep the running one. */
@@ -319,7 +318,8 @@ export class AgentRestartHandler {
     const role = this.#role(message, snapshot, kind, sessionId);
     if ("refused" in role) return reply(role.refused);
     const wantedMode = changedMode(message);
-    if ((kind === "claude" || (kind === "muse" && snapshot.live_permission_mode !== undefined)) && currentMode(snapshot) === wantedMode) {
+    if ((kind === "claude" || ((kind === "muse" || kind === "codex") && snapshot.live_permission_mode !== undefined))
+      && currentMode(snapshot) === wantedMode) {
       return reply(this.#result(message, "same-mode"));
     }
     const unready = kind === "claude" ? claudeLaunchRefusal(snapshot) : undefined;
@@ -412,6 +412,9 @@ export class AgentRestartHandler {
       case "operator-required": return this.#operatorRequired(message);
       case "gone": return this.#gone(message);
       case "unavailable": {
+        if (message.type === "agent.restart" && answer.words === AGENT_SWITCH_REFUSALS.sameMode) {
+          return this.#result(message, "same-mode");
+        }
         if (message.type !== "agent.model.restart") return this.#unavailable(message, startRefusalDisplay(answer.words));
         const outcome = MODEL_REFUSAL_OUTCOMES.get(answer.words);
         return outcome === undefined ? this.#unavailable(message, startRefusalDisplay(answer.words)) : this.#modelResult(message, outcome);

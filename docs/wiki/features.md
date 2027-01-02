@@ -162,8 +162,8 @@ director inbox at once. It can give only **Orchestrator**, never to itself.
 
 When a running agent's role differs from the one it was started with, its row says **Restart to apply**.
 Nothing restarts by itself. To apply the role, end the agent and resume its conversation from the page
-or with `cairn lane start --resume`. A resume takes the role set for the agent. Switching a Claude or
-agy agent's permissions applies it too.
+or with `cairn lane start --resume`. A resume takes the role set for the agent. Switching a Claude,
+Codex or agy agent's permissions applies it too.
 An agent whose starting role Cairn does not know shows no note.
 
 When a running agent gets the saved role **Orchestrator** (from **Set role**, `cairn director role set`

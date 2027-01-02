@@ -288,6 +288,7 @@ function typedScreen({ agy, codex }: Readonly<{ agy?: Parameters<typeof agyScree
 
 function fixtureSwitchAim({ codex, agy }: NonNullable<Parameters<typeof switchEndFixture>[1]>) {
   if (codex?.speed !== undefined) return { codexSpeed: "priority" };
+  if (codex?.switchTo !== undefined) return { permissionMode: codex.switchTo };
   return {
     ...(agy?.model === undefined ? { permissionMode: "default" } : { launch: { to: { model: agy.model, effort: null } } }),
     ...(codex === undefined && agy?.forRole !== true ? {} : { forRole: true as const }),
@@ -332,6 +333,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     model?: string; savedModel?: string; forRole?: true; listedModels?: readonly string[]; busyAfterSave?: "task" | "working" };
   /** A Codex in the pane: the line its box holds instead of being empty, and a question over it. */
   codex?: { box?: string; asking?: true; stays?: true; bareProgram?: true; realTrust?: true;
+    switchTo?: "default" | "bypass"; modeAfterSave?: "default" | "bypass" | "unread";
     speed?: { draftAfterSave?: string; queueAfterSave?: true }; refusal?: "review" | "unread" | "gateway" | "cmd" };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
@@ -411,6 +413,8 @@ async function switchEndFixture(context: test.TestContext, options: {
         assert.equal(launch.cwd, folder);
         assert.equal(launch.environment.CODEX_HOME, folder);
         assert.deepEqual(args, ["-c", "check_for_update_on_startup=false", "-c", "features.plugins=false",
+          ...(options.codex?.switchTo === "default" ? ["--ask-for-approval", "on-request", "--sandbox", "workspace-write"]
+            : options.codex?.switchTo === "bypass" ? ["--dangerously-bypass-approvals-and-sandbox"] : []),
           ...(options.codex?.speed === undefined ? [] : ["-c", "service_tier=fast"])]);
         return Promise.resolve(options.codex?.refusal === "review"
           ? { flags: [], message: "Codex hook trust: project hook needs review" }
@@ -441,7 +445,11 @@ async function switchEndFixture(context: test.TestContext, options: {
       environment: { USERPROFILE: folder, CODEX_HOME: folder },
       readSwitchProcessEnvironment: () => Promise.resolve([`HOME=${folder}`, `CODEX_HOME=${folder}`, `PATH=${folder}`]),
     }),
-    codexPermissionMode: () => Promise.resolve("default"),
+    codexPermissionMode: () => {
+      const mode = saveAnswered && options.codex?.modeAfterSave !== undefined ? options.codex.modeAfterSave
+        : options.codex?.switchTo === "default" ? "bypass" : "default";
+      return Promise.resolve(mode === "unread" ? { kind: "unread" as const } : { kind: "mode" as const, mode, atMs: 11_000 });
+    },
     codexSpeed: () => Promise.resolve("default"),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
       read: () => Promise.resolve(tableOk([row(10, 1, options.codex?.refusal === "cmd" ? "cmd.exe" : "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
@@ -2651,4 +2659,13 @@ void test("a later Codex restart refusal leaves workspace trust unchanged", asyn
     { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.signIn });
   assert.deepEqual(await readFile(fixture.config), Buffer.from(fixture.contents));
   assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+});
+
+void test("a Codex permission switch checks asking flags before end and refuses a mode changed inside Codex", async context => {
+  assert.equal((await (await switchEndFixture(context, { platform: "darwin", codex: { switchTo: "default" } })).end()).outcome, "ok");
+  for (const [modeAfterSave, cause] of [["default", AGENT_SWITCH_REFUSALS.sameMode], ["unread", AGENT_SWITCH_REFUSALS.modeUnread]] as const) {
+    const changed = await switchEndFixture(context, { platform: "darwin", codex: { switchTo: "default", modeAfterSave } });
+    const reply = await changed.end();
+    assert.deepEqual([reply.outcome === "refused" && reply.reason, changed.sent, changed.keys], [{ code: "launch-precondition-failed", cause }, [], []]);
+  }
 });
