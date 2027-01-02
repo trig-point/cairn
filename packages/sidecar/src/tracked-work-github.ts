@@ -839,6 +839,7 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
   const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
   const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks, ...pull.archived === true ? { archived: true } : {},
+    checksActivity: read?.activity ?? "unknown",
     ...queue,
     ...typeof pull.baseRefName === "string" && pull.baseRefName.length > 0 ? { baseBranch: pull.baseRefName } : {},
     ...read !== undefined && "runsUnread" in read ? { checksUnread: `workflow runs ${read.runsUnread}` } : {},

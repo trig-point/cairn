@@ -1,5 +1,5 @@
-import type { RequiredCheckAnswer } from "@cairn/contract";
-import type { QueueStep } from "@cairn/contract/tracked-work";
+import { READINESS_CHECK_NAMES, type RequiredCheckAnswer } from "@cairn/contract";
+import type { QueueStep, SourceSnapshot } from "@cairn/contract/tracked-work";
 
 /** Every check run and commit status value GitHub has, and the rollup's own states among them. */
 export const CHECK_VERDICTS = {
@@ -12,13 +12,15 @@ type Verdict = (typeof CHECK_VERDICTS)[keyof typeof CHECK_VERDICTS];
 export type CheckConclusion = keyof typeof CHECK_VERDICTS;
 
 /** The fields both pull request readers select on a commit's `statusCheckRollup`. */
-export const CHECK_ROLLUP_FIELDS = `state contexts(first: 100) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename
+const CHECK_CONTEXT_LIMIT = 100;
+export const CHECK_ROLLUP_FIELDS = `state contexts(first: ${CHECK_CONTEXT_LIMIT}) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename
   ... on CheckRun { databaseId name title status conclusion checkSuite { app { slug databaseId } workflowRun { databaseId runAttempt event workflow { id } } } }
   ... on StatusContext { context state } } }`;
 
-export type HeadChecks =
+type HeadChecks =
   | Readonly<{ state: "none" | "unknown" }>
   | Readonly<{ state: "passed" | "failed" | "running"; counts?: Readonly<Record<Verdict, number>>; runsUnread?: string }>;
+type Activity = NonNullable<SourceSnapshot<"pr-status">["checksActivity"]>;
 
 type Fields = Readonly<Record<string, unknown>>;
 const fields = (value: unknown): Fields | undefined =>
@@ -223,29 +225,53 @@ function workflowRunsOf(answer: unknown): readonly WorkflowRun[] | string {
   return runs;
 }
 
-function countedChecks(contexts: readonly Fields[]): HeadChecks {
+const contextVerdict = (context: Fields): Verdict | undefined => verdictOf(context.__typename === "StatusContext"
+  ? context.state : context.status === "COMPLETED" ? context.conclusion : context.status);
+
+function runningCheck(context: Fields): boolean {
+  const name = context.__typename === "StatusContext" ? context.context : context.name;
+  return contextVerdict(context) === "running" && !READINESS_CHECK_NAMES.some(own => name === own)
+    && !isQueueCheck(name, fields(fields(context.checkSuite)?.app)?.databaseId);
+}
+
+function refusedActivity(rollup: Fields | undefined, combined: HeadChecks): Activity {
+  const contexts = fields(rollup?.contexts);
+  const nodes = contexts?.nodes;
+  const total = contexts?.totalCount;
+  if (!Array.isArray(nodes) || typeof total !== "number" || total > CHECK_CONTEXT_LIMIT) return "unknown";
+  const runs = countsFailure(combined) ? workflowRunsOf(rollup?.workflowRuns) : [];
+  if (typeof runs === "string") return "unknown";
+  const newest = newestRunIds(runs);
+  if (runs.some(run => newest.has(run.id) && run.verdict === "running") || nodes.map(fields).some(node => node !== undefined && runningCheck(node))) return "running";
+  // Counts can prove that no check is running. A running count without a name could be the merge queue.
+  return "counts" in combined && combined.counts?.running === 0 ? "idle" : "unknown";
+}
+
+function countedChecks(contexts: readonly Fields[]): HeadChecks & { activity: Activity } {
   const counts = { passed: 0, failed: 0, skipped: 0, running: 0 };
   for (const context of contexts) {
-    const value = context.__typename === "StatusContext" ? context.state : context.status === "COMPLETED" ? context.conclusion : context.status;
-    const verdict = verdictOf(value);
-    if (verdict === undefined) return { state: "unknown" };
+    const verdict = contextVerdict(context);
+    if (verdict === undefined) return { state: "unknown", activity: "unknown" };
     counts[verdict] += 1;
   }
-  return { state: counts.failed > 0 ? "failed" : counts.running > 0 ? "running" : "passed", counts };
+  return { state: counts.failed > 0 ? "failed" : counts.running > 0 ? "running" : "passed", counts,
+    activity: contexts.some(runningCheck) ? "running" : "idle" };
 }
 
 /** A commit's checks from the newest run of each workflow, since GitHub's combined state also counts the replaced ones. */
-export function headChecksOf(statusCheckRollup: unknown, errors: readonly Fields[] = []): HeadChecks {
-  if (errors.length > 0) return errors.every(isRefusedCheck) ? refusedChecks(statusCheckRollup) : { state: "unknown" };
-  if (statusCheckRollup === null) return { state: "none" };
+export function headChecksOf(statusCheckRollup: unknown, errors: readonly Fields[] = []): HeadChecks & { activity: Activity } {
   const rollup = fields(statusCheckRollup);
+  if (errors.length > 0) return errors.every(isRefusedCheck)
+    ? { ...refusedChecks(statusCheckRollup), activity: refusedActivity(rollup, combinedChecks(statusCheckRollup)) }
+    : { state: "unknown", activity: "unknown" };
+  if (statusCheckRollup === null) return { state: "none", activity: "idle" };
   const contexts = fields(rollup?.contexts);
   const nodes = contexts?.nodes;
-  if (!Array.isArray(nodes) || typeof contexts?.totalCount !== "number") return { state: "unknown" };
+  if (!Array.isArray(nodes) || typeof contexts?.totalCount !== "number") return { state: "unknown", activity: "unknown" };
   // An unread run may replace a read one. GitHub's combined state counts more runs, never fewer, so only its success is certain.
-  if (contexts.totalCount !== nodes.length) return rollup?.state === "SUCCESS" ? { state: "passed" } : { state: "unknown" };
-  if (nodes.length === 0) return { state: "none" };
+  if (contexts.totalCount !== nodes.length) return { state: rollup?.state === "SUCCESS" ? "passed" : "unknown", activity: "unknown" };
+  if (nodes.length === 0) return { state: "none", activity: "idle" };
   const read = nodes.map(fields);
-  if (!read.every((context) => context !== undefined)) return { state: "unknown" };
+  if (!read.every((context) => context !== undefined)) return { state: "unknown", activity: "unknown" };
   return countedChecks(newestContexts(read));
 }

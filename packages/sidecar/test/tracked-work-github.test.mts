@@ -417,6 +417,28 @@ void test("the board calls a pull request passed when its red check was repaired
   assert.equal(result.outcome === "read" ? result.snapshot.checks : result.outcome, "passed");
 });
 
+void test("check activity distinguishes mixed results, excluded checks, and incomplete reads", async () => {
+  const head = "71a94eba48f82eff2d42b6eedfc32a96da139b9b";
+  const failed = { __typename: "CheckRun", name: "route", status: "COMPLETED", conclusion: "FAILURE" };
+  const running = { __typename: "CheckRun", name: "windows", status: "IN_PROGRESS" };
+  const excluded = [{ ...running, name: "Harborwall readiness" },
+    { ...running, name: "Mergify Merge Queue", checkSuite: { app: { databaseId: 10562 } } }];
+  const read = async (nodes: Fields[], totalCount = nodes.length) => {
+    const { reader } = setup({ respond: call => Response.json(answer(call, body => {
+      const commit = { oid: head, statusCheckRollup: { state: "FAILURE", contexts: { totalCount, nodes } } };
+      Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit }] } });
+      return body;
+    })) });
+    const target = cairn(2710);
+    const { result } = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!;
+    const snapshot = result.outcome === "read" ? result.snapshot : assert.fail(result.outcome);
+    return [snapshot.checks, snapshot.checksActivity];
+  };
+  assert.deepEqual(await read([failed, running, ...excluded]), ["failed", "running"]);
+  assert.deepEqual(await read([failed, ...excluded]), ["failed", "idle"]);
+  assert.deepEqual(await read([failed], 2), ["unknown", "unknown"]);
+});
+
 // Test contract corrected because: CAI-7633 decides a refused failure from the workflow runs, not the combined state.
 void test("a refusal of single checks has the board read that pull request's workflow runs and the others their own checks", async () => {
   const head = "71a94eba48f82eff2d42b6eedfc32a96da139b9b";
@@ -456,14 +478,14 @@ void test("a commit's workflow runs are read once until its counts change, and a
   const read = async () => {
     const { result } = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!;
     const snapshot = result.outcome === "read" ? result.snapshot : assert.fail(result.outcome);
-    return [snapshot.checks, snapshot.checksUnread, calls.filter((call) => call.query === undefined).length];
+    return [snapshot.checks, snapshot.checksActivity, snapshot.checksUnread, calls.filter((call) => call.query === undefined).length];
   };
   const first = await read();
   const kept = await read();
   passed = 26;
   status = 403;
   const refused = await read();
-  assert.deepEqual([first, kept, refused], [["passed", undefined, 1], ["passed", undefined, 1], ["failed", "workflow runs http-403", 2]]);
+  assert.deepEqual([first, kept, refused], [["passed", "idle", undefined, 1], ["passed", "idle", undefined, 1], ["failed", "unknown", "workflow runs http-403", 2]]);
 });
 
 void test("an answer with a run still going is read again while the counts show nothing running", async () => {
@@ -483,9 +505,9 @@ void test("an answer with a run still going is read again while the counts show 
   const target = cairn(2710);
   const read = async () => {
     const { result } = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!;
-    return [result.outcome === "read" ? result.snapshot.checks : result.outcome, sent];
+    return [result.outcome === "read" ? [result.snapshot.checks, result.snapshot.checksActivity] : result.outcome, sent];
   };
-  assert.deepEqual([await read(), await read(), await read()], [["pending", 1], ["passed", 2], ["passed", 2]]);
+  assert.deepEqual([await read(), await read(), await read()], [[["pending", "running"], 1], [["passed", "idle"], 2], [["passed", "idle"], 2]]);
 });
 
 const fixtureRuns = readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8");
