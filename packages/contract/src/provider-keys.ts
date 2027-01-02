@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { gatewayMoveOpen } from "./fleet/gateway-keys.ts";
 import type { AgentEffortLevel } from "./agent-effort.ts";
 import { isGatewayKeyFingerprint } from "./fleet/gateway-keys.ts";
 import { PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_REFUSED, PERSON_CHECK_UNCHANGED } from "./person-check.ts";
@@ -24,7 +25,7 @@ export function otherProvidersKey(balancer: "gemini" | "claude" | "codex", key: 
 
 const fingerprint = z.string().refine(isGatewayKeyFingerprint);
 const reason = z.enum([
-  "moving", "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
+  "moving", "gateway-update-open", "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
   "conflict", "write-refused", PERSON_CHECK_REFUSED, "name-taken", "name-hidden", "not-google-key", "not-anthropic-key", "not-openai-key", "google-account",
 ]);
 
@@ -104,6 +105,7 @@ export type ProviderKeysUnavailable = z.infer<typeof reason>;
 
 export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable, string>> = {
   moving: "Gateways are moving",
+  "gateway-update-open": gatewayMoveOpen("gemini").message,
   "not-configured": "Not configured",
   unreachable: "Gateway machine unreachable",
   unsupported: "Add it on the gateway machine: cairn model-gateway login gemini",

@@ -6,6 +6,7 @@ import {
   MODEL_GATEWAY_CONTAINER_NAMES,
   MODEL_GATEWAY_VOLUME_NAMES,
   gatewayKeyName,
+  gatewayMoveOpen,
   isAcceptedGatewayImage,
   isGatewayKeyFingerprint,
   isGatewayKeyNodeId,
@@ -338,6 +339,9 @@ export class BalancerKeyAdmin {
     try {
       const gemini = await window.run(find);
       if (gemini?.selected !== true) return refused("not-gateway");
+      if (gemini.writeRefusal !== undefined) {
+        return refused(gemini.writeRefusal === "gateway-update-open" ? gemini.writeRefusal : "gateway-container-unreachable");
+      }
       const keys = await window.run(signal => gemini.open(signal, () => window.allow(INSPECT_CAP_MILLISECONDS)));
       const material = await this.#serially(async recordBudget => {
         const candidate = await this.#issueMaterial(nodeId, fingerprint, recordBudget, "gemini");
@@ -501,7 +505,7 @@ export class BalancerKeyAdmin {
     storage: GatewayKeyRecords, budget: Budget): Promise<readonly GatewayKeyRecord[]> {
     if (sweep === undefined) return records;
     const found = await install;
-    if (!found) return records;
+    if (!found || found.writeRefusal !== undefined) return records;
     try { return await this.#recordGeminiKeys(records, found, storage, budget); }
     catch (error) {
       sweep.geminiUnread = true;
@@ -595,6 +599,10 @@ export class BalancerKeyAdmin {
     persist: (records: readonly GatewayKeyRecord[], signal: AbortSignal) => Promise<void>, sweep?: Sweep,
   ): Promise<GatewayBalancerListing> {
     const { budget, former, confirmations, listings } = context;
+    if (former.length > 0 || sweep !== undefined) {
+      if (gemini.writeRefusal === "gateway-update-open") return { available: false, writeRefusal: gatewayMoveOpen("gemini").message };
+      if (gemini.writeRefusal === "read-failed") return { available: false, failure: "store-unreadable" };
+    }
     let failure: GatewayBalancerListing["failure"] = "container-unreachable";
     try {
       const keys = await budget.run(signal => gemini.open(signal, () => budget.allow(GEMINI_RECONCILE_CAP_MILLISECONDS)));

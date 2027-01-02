@@ -45,6 +45,8 @@ function gatewayState(balancer: ModelBalancerId, sweep: MachineKeySweep, options
   const failed = (state: "unreadable" | "unconfirmed", reason: string, keys = named(removals)) => ({ state, reason, keys });
   const last = sweep.passes.at(-1);
   if (last?.kind !== "ok") return failed("unreadable", last?.code ?? "no time was left");
+  const listing = last.value[balancer];
+  if (listing?.available === false && listing.writeRefusal !== undefined) return failed("unreadable", listing.writeRefusal);
   const inventory = sweep.inventory[balancer];
   if (inventory !== undefined) return inventory === "absent" ? { state: "absent" } : failed("unreadable", inventory);
   return checkedGatewayState(balancer, sweep, options, removals, failed, last.value);

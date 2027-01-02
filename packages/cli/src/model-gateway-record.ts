@@ -1,12 +1,13 @@
-import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin, gatewayName, MODEL_GATEWAY_IMAGES, validGatewayMove, validImage, validContainerId, type GatewayMove } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
+
+export { gatewayName, gatewayMoveKind, gatewayMoveOpen, openGatewayMove, type GatewayMove, type GatewayMoveAccount, type UpdatableGatewayKind } from "@cairn/contract/fleet";
 
 export const CAIRN_CREATED_LABEL = "cairn.created=1";
 /** Its value is the ID of the container that the new one replaces. */
 export const GATEWAY_MOVE_LABEL = "cairn.move";
 /** The old container's name while the new one has its name. */
 export const previousGatewayName = (name: string) => `${name}-previous`;
-export type UpdatableGatewayKind = "claude" | "gemini";
 /** Signs in on the gateway machine, host or member. */
 export const GATEWAY_LOGIN_COMMAND = "cairn model-gateway login";
 
@@ -44,8 +45,6 @@ export function gatewayPartlyCheckedLine(ready: readonly ModelBalancerId[], unch
 
 const version = (reference: string) => reference.slice(reference.lastIndexOf(":") + 1);
 
-export const gatewayName = (kind: ModelBalancerId): string => kind === "claude" ? "TeamClaude" : MODEL_GATEWAY_CONTAINER_NAMES[kind];
-
 /** The line for a balancer whose image is a pin an earlier release named; nothing for any other image. */
 export function earlierGatewayPinLine(kind: ModelBalancerId, image: unknown): string | undefined {
   const pin = findGatewayPin(kind, image);
@@ -72,42 +71,6 @@ export type ModelGatewayContainerRecord = Readonly<{
 }>;
 
 export type ModelGatewayResourceRecord = ModelGatewayVolumeRecord | ModelGatewayContainerRecord;
-
-const GATEWAY_MOVE_STEPS = ["draining", "stopping", "renaming", "creating", "starting", "accepted", "returning"] as const;
-
-export type GatewayMoveAccount = Readonly<{ name: string; state: string; disabled: boolean }>;
-
-/** A gateway being replaced. An account's name can be an address, so only its SHA-256 is saved. */
-export type GatewayMove = Readonly<{
-  /** Absent means TeamClaude; only "gemini" is written for the second kind. */
-  kind?: Exclude<UpdatableGatewayKind, "claude">;
-  step: (typeof GATEWAY_MOVE_STEPS)[number];
-  oldId: string;
-  oldImage: string;
-  oldDigest: string;
-  newId?: string;
-  newImage: string;
-  newDigest: string;
-  accounts: readonly GatewayMoveAccount[];
-  /** The old server refused a wrong key, so the one kept must too. */
-  keyRequired: boolean;
-}>;
-
-export function gatewayMoveKind(move: Pick<GatewayMove, "kind">): UpdatableGatewayKind {
-  return move.kind ?? "claude";
-}
-
-/** Text and continuation command for an unfinished update of the saved kind. */
-export function gatewayMoveOpen(move: Pick<GatewayMove, "kind"> | UpdatableGatewayKind): Readonly<{ command: string; message: string }> {
-  const kind = typeof move === "string" ? move : gatewayMoveKind(move);
-  const command = kind === "claude" ? "cairn model-gateway update" : `cairn model-gateway update ${kind}`;
-  return { command, message: `A ${gatewayName(kind)} update is not finished. Run: ${command}` };
-}
-
-/** The move until its new container is accepted; until then nothing else may touch that gateway. */
-export function openGatewayMove(gateway: ModelGatewayInstallRecord | undefined): GatewayMove | undefined {
-  return gateway?.move?.step === "accepted" ? undefined : gateway?.move;
-}
 
 /** A gateway this machine handed over: what it recorded, on the Docker it recorded it on. */
 export type MovedGateway = Readonly<{ resources: readonly ModelGatewayResourceRecord[]; dockerHost?: string }>;
@@ -193,15 +156,6 @@ function validMissingImages(value: unknown): boolean {
     MODEL_BALANCER_IDS.some((allowed) => allowed === kind) && typeof image === "string" && validImage(image));
 }
 
-function validGatewayMove(move: unknown): boolean {
-  if (!isRecord(move) || (move.kind !== undefined && move.kind !== "gemini") || !GATEWAY_MOVE_STEPS.some((step) => step === move.step)) return false;
-  const ids = [move.oldId, ...(move.newId === undefined ? [] : [move.newId])];
-  return ids.every((id) => typeof id === "string" && validContainerId(id))
-    && [move.oldImage, move.oldDigest, move.newImage, move.newDigest].every((image) => typeof image === "string" && validImage(image))
-    && typeof move.keyRequired === "boolean" && Array.isArray(move.accounts) && move.accounts.every((account: unknown) => isRecord(account)
-      && typeof account.name === "string" && /^[0-9a-f]{64}$/u.test(account.name) && typeof account.state === "string" && typeof account.disabled === "boolean");
-}
-
 function validCodexOnboarding(onboarding: unknown, resources: readonly unknown[]): boolean {
   if (!isRecord(onboarding) || Object.keys(onboarding).length !== 2 || onboarding.confirmed !== true
     || typeof onboarding.containerId !== "string" || !validContainerId(onboarding.containerId)) return false;
@@ -222,17 +176,8 @@ function validName(value: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(value);
 }
 
-function validImage(value: string): boolean {
-  return value.length > 0 && value.length <= 256 && !/\s/u.test(value)
-    && ![...value].some((character) => character.charCodeAt(0) < 32);
-}
-
 function validPort(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 65535;
-}
-
-function validContainerId(value: string): boolean {
-  return /^[a-f0-9]{64}$/u.test(value);
 }
 
 function absolutePath(value: unknown): value is string {

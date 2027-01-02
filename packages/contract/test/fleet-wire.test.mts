@@ -2976,3 +2976,15 @@ void test("the harness end only publishes its fixed refusal words", () => {
   for (const cause of Object.values(words)) assert.deepEqual(parseConnectorFrame(JSON.stringify(frame(cause))), frame(cause));
   assert.throws(() => parseConnectorFrame(JSON.stringify(frame("/fixture/private/path"))), UplinkWireError);
 });
+
+void test("Gemini client key refusals carry only the shared continuation message", () => {
+  const message = "A cliproxyapi update is not finished. Run: cairn model-gateway update gemini";
+  const issue = (cause: string) => ({ type: "connector.action.reply", requestId: "update", action: "gateway.key.issue",
+    outcome: "refused", reason: { code: "gateway-update-open", cause } });
+  const cleanup = (writeRefusal: string) => ({ type: "connector.action.reply", requestId: "update", action: "gateway.keys.reconcile",
+    outcome: "ok", result: { expected: ["gemini"], gemini: { available: false, cleanup: [], writeRefusal } } });
+  for (const frame of [issue, cleanup]) {
+    assert.deepEqual(parseConnectorFrame(JSON.stringify(frame(message))), frame(message));
+    assert.throws(() => parseConnectorFrame(JSON.stringify(frame("unexpected refusal"))), UplinkWireError);
+  }
+});

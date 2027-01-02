@@ -1,3 +1,4 @@
+import { gatewayMoveOpen, gatewayUpdateBlocks } from "@cairn/contract/fleet";
 import type { ReadStream } from "node:tty";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { readGatewayMoveRefusal, readGatewayWritesPaused } from "@cairn/contract/host-record";
@@ -124,6 +125,10 @@ async function locked(command: Command, context: Context): Promise<number> {
     const record = await readInstallRecord(paths.recordPath, problems);
     if (problems.length > 0 || !record.modelGateway?.balancers?.includes("gemini")) {
       context.print(problems.length > 0 ? "Model gateway install record unavailable." : "Gemini gateway is not installed.");
+      return 1;
+    }
+    if (command.action !== "list" && gatewayUpdateBlocks(record.modelGateway, "gemini")) {
+      context.print(gatewayMoveOpen("gemini").message);
       return 1;
     }
     const progress = bindInstallProgress();

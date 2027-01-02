@@ -109,6 +109,7 @@ import type { EncodedPromptAttachment } from "../prompt-attachments.ts";
 import {
   GEMINI_GATEWAY_MODELS,
   GATEWAY_KEY_REFUSAL_CODES,
+  gatewayMoveOpen,
   isGatewayKey,
   isGatewayKeyFingerprint,
   isGatewayKeyNodeId,
@@ -813,6 +814,7 @@ export type UplinkRefusalReason =
   | Readonly<{ code: "gemini-model-mismatch"; requestedModel: string; actualModel: string; agentEnded: boolean }>
   /** The rows in the input line, sent only to a sender that set inputLineCheck. */
   | Readonly<{ code: "prompt-draft-present"; inputLine?: InputLineRows }>
+  | Readonly<{ code: "gateway-update-open"; cause: string }>
   // The one refusal that carries a path: a resume has to name the folder that holds the conversation.
   | Readonly<{ code: "session-not-found"; cause?: StartRefusalCause; lastFolder: string }>;
 
@@ -4660,7 +4662,9 @@ function gatewayListingOf(value: unknown, field: string): GatewayBalancerListing
   const details: Pick<GatewayBalancerListing, "cleanup" | "failure"> = { ...(cleanup === undefined ? {} : { cleanup }), ...(failure === undefined ? {} : { failure }) };
   if (record.available === false) {
     if (cleanup?.some((entry) => entry.storeAbsent === true || entry.liveRejected === true)) throw new UplinkWireError("Unreadable balancer cannot confirm removal");
-    return { available: false, ...details };
+    const { writeRefusal } = record;
+    if (writeRefusal !== undefined && (field !== "gemini" || writeRefusal !== gatewayMoveOpen("gemini").message)) throw new UplinkWireError("Invalid Gemini update refusal");
+    return { available: false, ...details, ...(writeRefusal === undefined ? {} : { writeRefusal }) };
   }
   if (record.available !== true || !Array.isArray(record.keys)) {
     throw new UplinkWireError(`Uplink frame field ${field} must be a balancer listing`);
@@ -5872,6 +5876,7 @@ function parseStructuredRefusalReason(code: string, reason: Record<string, unkno
 function isAllowedRefusalField(fieldName: string, action: UplinkActionName, code: string, outcome: unknown): boolean {
   if (fieldName === "code") return true;
   if (fieldName === "cause") {
+    if (code === "gateway-update-open") return action === "gateway.key.issue" && outcome === "refused";
     return (action === "agent.start" || action === "agent.switch" || action === "agent.forget" || action === "agent.harness.end")
       && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && code !== "gemini-model-mismatch";
   }
@@ -5900,6 +5905,10 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
   if (structured !== undefined) return structured;
   const knownCode = (UPLINK_REFUSAL_CODES as readonly string[]).includes(code) ? code as Exclude<UplinkRefusalCode, FieldRefusalCode> : "internal";
   const cause = "cause" in reason ? requiredString(reason, "cause") : undefined;
+  if (knownCode === "gateway-update-open" && cause !== undefined) {
+    if (cause !== gatewayMoveOpen("gemini").message) throw new UplinkWireError("Invalid Gemini update refusal");
+    return { code: knownCode, cause };
+  }
   if (cause !== undefined && !isStartRefusalCause(cause)) throw new UplinkWireError("Invalid agent start refusal cause");
   const refused = { code: knownCode, ...(cause === undefined ? {} : { cause }) };
   if (!("lastFolder" in reason)) return refused;

@@ -1324,3 +1324,34 @@ void test("the running connector's own pass neither asks for hand-made keys nor 
     .every(call => parseInput(call.input, call.argv.includes("--user") ? "node" : "python")["others"] === undefined));
   assert.deepEqual(fixture.balancers.names().claude, ["operator-laptop"]);
 });
+
+void test("Gemini client key issue and revocation stop before writes during a saved update", options, async context => {
+  const fixture = await geminiFixture(context);
+  fixture.seed();
+  fixture.active.add(KEY);
+  const original = readFileSync(fixture.record, "utf8");
+  const pinned = MODEL_GATEWAY_IMAGES.gemini.repoDigest;
+  const move = { kind: "gemini", step: "starting", oldId: "a".repeat(64), oldImage: pinned,
+    oldDigest: pinned, newImage: pinned, newDigest: pinned, accounts: [], keyRequired: true };
+  const save = (update: unknown) => {
+    const record = JSON.parse(original) as { modelGateway: { move?: unknown } };
+    record.modelGateway.move = update;
+    writeFileSync(fixture.record, JSON.stringify(record));
+  };
+  const admin = new BalancerKeyAdmin(fixture.settings);
+  await context.test("refuses Gemini client key issue before recording ownership", async () => {
+    save(move);
+    assert.deepEqual(await admin.issue("alpha", undefined, undefined, "gemini"), { kind: "refused", code: "gateway-update-open" });
+    assert.equal(fixture.read().keys.length, 1);
+    assert.equal(fixture.state.writes, 0);
+  });
+  await context.test("refuses Gemini client key revocation while reconciling other gateways", async () => {
+    save(move);
+    const result = await admin.reconcile(["gateway"], "gateway", 41);
+    assert.equal(result.kind, "ok");
+    if (result.kind !== "ok") return;
+    assert.partialDeepStrictEqual(result.value, { claude: { available: true }, codex: { available: true }, gemini: { available: false,
+      writeRefusal: "A cliproxyapi update is not finished. Run: cairn model-gateway update gemini" } });
+    assert.equal(fixture.state.writes, 0);
+  });
+});

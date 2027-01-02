@@ -1,4 +1,4 @@
-import { APP_AGENT_ACTIONS, type AppAgentRequest, type AppAgentResult } from "@cairn/contract/fleet";
+import { gatewayMoveOpen, APP_AGENT_ACTIONS, type AppAgentRequest, type AppAgentResult } from "@cairn/contract/fleet";
 import type { createAppAgentRelay } from "../app-agent/relay.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
@@ -569,6 +569,7 @@ export type ActionExecutorOptions = Readonly<{
   gatewaysMoving?: () => Promise<boolean | "unread">;
   /** Another machine carries the gateways, so no store of this one is read or changed. */
   gatewaysClosed?: () => boolean;
+  geminiUpdateRefusal?: NonNullable<import("../model-gateway/index.ts").ModelGateway["geminiUpdateRefusal"]>;
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
@@ -1449,6 +1450,7 @@ export class ActionExecutor {
   private readonly gatewayKeys: GatewayKeyActions | undefined;
   private readonly gatewaysMoving: ActionExecutorOptions["gatewaysMoving"];
   private readonly gatewaysClosed: ActionExecutorOptions["gatewaysClosed"];
+  private readonly geminiUpdateRefusal: ActionExecutorOptions["geminiUpdateRefusal"];
   private readonly providerAccounts: BalancerAccounts | undefined;
   private readonly grokWrite = accountWriteGuard();
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
@@ -1548,6 +1550,7 @@ export class ActionExecutor {
     this.gatewayKeys = options.gatewayKeys;
     this.gatewaysMoving = options.gatewaysMoving;
     this.gatewaysClosed = options.gatewaysClosed;
+    this.geminiUpdateRefusal = options.geminiUpdateRefusal;
     this.providerAccounts = options.providerAccounts;
     this.providerEndpoints = options.providerEndpoints;
     this.providerKeys = options.providerKeys;
@@ -2248,6 +2251,10 @@ export class ActionExecutor {
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await store.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    if (request.balancer !== "claude") {
+      const reason = await this.geminiUpdateRefusal?.(signal);
+      if (reason !== undefined) return { status: "unavailable", reason };
+    }
     if (request.op === "remove") return await stores[request.balancer]!.remove!(request.name, signal);
     if ("name" in request && request.name === GROK_ACCOUNT_NAME) return { status: "unavailable", reason: "name-taken" };
     const wrong = otherProvidersKey(request.balancer, request.key);
@@ -2277,6 +2284,10 @@ export class ActionExecutor {
         : { status: "unavailable" as const, reason: typeof reading === "object" ? "failed" as const : reading };
       return { status: "muse-usage", muse };
     }
+    if (request.balancer === "gemini") {
+      const blocked = await this.geminiUpdateRefusal?.(signal);
+      if (blocked !== undefined) return { status: "unavailable", reason: blocked === "gateway-update-open" ? "busy" : blocked };
+    }
     // The contract lets each of these name only the balancer that has it.
     if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
@@ -2292,6 +2303,10 @@ export class ActionExecutor {
     if (grok === undefined) return { status: "unavailable", reason: "not-in-gateway" };
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op !== "list" && await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    if (request.op !== "list") {
+      const blocked = await this.geminiUpdateRefusal?.(signal);
+      if (blocked !== undefined) return { status: "unavailable", reason: blocked === "gateway-update-open" ? "busy" : blocked };
+    }
     try {
       const store = await grok.open(signal);
       if (store === undefined) return { status: "unavailable", reason: "not-in-gateway" };
@@ -2311,7 +2326,8 @@ export class ActionExecutor {
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await endpoints.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
-    return await endpoints.write(request, signal);
+    const reason = await this.geminiUpdateRefusal?.(signal);
+    return reason === undefined ? await endpoints.write(request, signal) : { status: "unavailable", reason };
   }
 
   /** A refusal carries only its code: nothing about a key reaches the reply or a diagnostic. */
@@ -11413,6 +11429,7 @@ export class ActionExecutor {
       detail = undefined;
     }
     const reason = codeOnlyRefusalReason(code);
+    if (request.action === "gateway.key.issue" && code === "gateway-update-open") return { code, cause: gatewayMoveOpen("gemini").message };
     // Every sidecar that knows the action reads its words.
     if (request.action === "agent.switch" || request.action === "agent.forget" || request.action === "agent.harness.end") {
       const words = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
