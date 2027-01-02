@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent } from "react";
 import {
-  LANE_MODEL_SETTINGS_MAX_STEPS, type LaneModelProviderLine, type LaneModelSettings,
+  DEFAULT_LANE_MODEL_SETTINGS, LANE_MODEL_SETTINGS_MAX_STEPS, type LaneModelProviderLine, type LaneModelSettings,
   type LaneModelStartRole, type LaneModelStep, type SupportedAgentKind,
 } from "@cairn/contract";
 import type { MachineFeed } from "../../../shared/fleet/model.ts";
@@ -101,7 +101,7 @@ function StepRow({ provider, settings, line, step, index, datalistId, feeds, ser
   return (
     <li className="grid gap-2 border-t border-border py-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="w-5 shrink-0 font-mono text-step--1 text-ink-3">{rowNumber}</span>
+        <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-border-strong bg-bg-sunk font-mono text-step--1 text-ink">{rowNumber}</span>
         <input aria-label={`${providerLabel} row ${rowNumber} model`} className={`${controlClass} min-w-[11rem] flex-1 font-mono`} list={datalistId} value={draftModel} readOnly={busy} aria-disabled={busy || undefined} spellCheck={false}
           onChange={(event) => { if (!busy) setDraftModel(event.currentTarget.value); }} onBlur={() => { if (document.hasFocus()) commitModel(); }}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commitModel(); } else if (event.key === "Escape") setDraftModel(step.model); }} />
@@ -189,11 +189,18 @@ function ProviderLineBlock({ provider, settings, feeds, serverNotOffered, busy, 
       <datalist id={datalistId}>{modelChoices.map((name) => <option key={name} value={name} />)}</datalist>
       <ol ref={listRef} className="m-0 grid list-none p-0">
         {line.steps.map((step, index) => (
-          <StepRow key={`${provider}:${String(index)}`} provider={provider} settings={settings} line={line} step={step} index={index} datalistId={datalistId} feeds={feeds} serverNotOffered={serverNotOffered} busy={busy}
-            onUpdate={(model, effort) => applyStepEdit(updateProviderStep(settings, provider, index, model, effort))}
-            onMove={(direction) => { const moved = moveProviderStep(settings, provider, index, direction); if (moved !== null) { scheduleFocus(index + direction, direction, line.steps.length); onSave(moved); } }}
-            onRemove={() => { const removed = removeProviderStep(settings, provider, index); if (removed !== null) onSave(removed); }}
-            onToggleManualOnly={() => { const toggled = toggleStepManualOnly(settings, provider, index); if (toggled !== null) onSave(toggled); }} />
+          <Fragment key={`${provider}:${String(index)}`}>
+            <StepRow provider={provider} settings={settings} line={line} step={step} index={index} datalistId={datalistId} feeds={feeds} serverNotOffered={serverNotOffered} busy={busy}
+              onUpdate={(model, effort) => applyStepEdit(updateProviderStep(settings, provider, index, model, effort))}
+              onMove={(direction) => { const moved = moveProviderStep(settings, provider, index, direction); if (moved !== null) { scheduleFocus(index + direction, direction, line.steps.length); onSave(moved); } }}
+              onRemove={() => { const removed = removeProviderStep(settings, provider, index); if (removed !== null) onSave(removed); }}
+              onToggleManualOnly={() => { const toggled = toggleStepManualOnly(settings, provider, index); if (toggled !== null) onSave(toggled); }} />
+            {index === line.workerRetryThrough ? (
+              <li aria-hidden="true" className="border-t-2 border-dashed border-caution px-1 py-2 pl-0 sm:pl-9">
+                <span className="text-step--1 font-semibold text-caution">{`Automatic retries stop at step ${String(index + 1)}.`}</span>
+              </li>
+            ) : null}
+          </Fragment>
         ))}
       </ol>
       {adding
@@ -215,20 +222,59 @@ function NewLanesOrder({ settings, busy, onSave }: Readonly<{ settings: LaneMode
   const active = settings.newLanes.providers;
   const listRef = useRef<HTMLOListElement>(null);
   const scheduleFocus = useMoveFocus(listRef, active.join("|"));
+  const [dragged, setDragged] = useState<SupportedAgentKind | undefined>(undefined);
   const ordered = [...active, ...PROVIDER_ORDER.filter((provider) => !active.includes(provider))];
+  const moveToPosition = (provider: SupportedAgentKind, target: number): void => {
+    if (busy) return;
+    const without = active.filter((entry) => entry !== provider);
+    if (!active.includes(provider)) { onSave({ ...settings, newLanes: { providers: [...without.slice(0, target), provider, ...without.slice(target)] } }); return; }
+    const from = active.indexOf(provider);
+    if (from === target) return;
+    scheduleFocus(target, target > from ? 1 : -1, active.length);
+    onSave({ ...settings, newLanes: { providers: [...without.slice(0, target), provider, ...without.slice(target)] } });
+  };
+  const onDrop = (event: DragEvent<HTMLElement>, targetProvider: SupportedAgentKind): void => {
+    event.preventDefault();
+    if (busy || dragged === undefined) return;
+    const target = active.indexOf(targetProvider);
+    moveToPosition(dragged, target >= 0 ? target : active.length - 1);
+    setDragged(undefined);
+  };
   return (
-    <div className="grid gap-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="m-0 text-step-0 font-semibold text-ink">New lanes</h3><span className="text-step--1 text-ink-3">Providers in order</span></div>
-      <ol ref={listRef} className="m-0 grid list-none p-0">{ordered.map((provider) => {
+    <div className="grid gap-3">
+      <div className="grid gap-0.5">
+        <h3 className="m-0 text-step-0 font-semibold text-ink">Provider priority for new lanes</h3>
+        <p className="m-0 text-step--1 text-ink-2">First enabled provider with quota is used. Drag a card, or use its arrows.</p>
+      </div>
+      <ol ref={listRef} className="m-0 grid list-none gap-3 p-0 sm:grid-cols-2 lg:grid-cols-4">{ordered.map((provider) => {
         const position = active.indexOf(provider);
         const isActive = position >= 0;
         const label = PROVIDER_LABELS[provider];
+        const line = settings.providers[provider];
         return (
-          <li key={provider} className="flex flex-wrap items-center justify-between gap-2 border-t border-border py-2">
-            <label className="inline-flex min-h-11 pointer-coarse:min-h-[44px] cursor-pointer items-center gap-3 text-step-0 text-ink has-[:disabled]:opacity-70 has-[[aria-disabled=true]]:opacity-60">
-              <input type="checkbox" checked={isActive} aria-disabled={busy || undefined} disabled={isActive && active.length <= 1} onChange={() => { if (busy) return; const updated = toggleNewLaneProvider(settings, provider); if (updated !== null) onSave(updated); }} /><span>{label}</span>
-            </label>
-            {isActive ? <div className="flex items-center gap-1"><ActionButton label="↑" ariaLabel={`Move ${label} earlier`} busy={busy} disabled={position === 0} moveKey={`${String(position)}:-1`} onClick={() => { const moved = moveNewLaneProvider(settings, provider, -1); if (moved !== null) { scheduleFocus(position - 1, -1, active.length); onSave(moved); } }} /><ActionButton label="↓" ariaLabel={`Move ${label} later`} busy={busy} disabled={position === active.length - 1} moveKey={`${String(position)}:1`} onClick={() => { const moved = moveNewLaneProvider(settings, provider, 1); if (moved !== null) { scheduleFocus(position + 1, 1, active.length); onSave(moved); } }} /></div> : null}
+          <li key={provider} draggable={isActive && !busy} aria-label={isActive ? `${label}, priority ${String(position + 1)} of ${String(active.length)}` : `${label}, off for new lanes`}
+            onDragStart={(event) => { setDragged(provider); event.dataTransfer.effectAllowed = "move"; }}
+            onDragEnd={() => setDragged(undefined)}
+            onDragOver={(event) => { if (isActive) event.preventDefault(); }}
+            onDrop={(event) => onDrop(event, provider)}
+            className={`grid content-start gap-2 border bg-bg p-3 ${isActive && position === 0 ? "border-accent" : "border-border-strong"} ${dragged === provider ? "opacity-60" : ""}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex min-w-0 items-center gap-2">
+                <span aria-hidden="true" className={`grid h-7 w-7 shrink-0 place-items-center rounded-full border font-mono text-step--1 ${isActive ? "border-accent bg-bg-sunk text-accent" : "border-border-strong bg-bg-sunk text-ink-3"}`}>{isActive ? String(position + 1) : "Off"}</span>
+                <span className="truncate text-step-0 font-semibold text-ink">{label}</span>
+              </span>
+              <label className="inline-flex min-h-11 pointer-coarse:min-h-[44px] cursor-pointer items-center has-[:disabled]:opacity-70 has-[[aria-disabled=true]]:opacity-60">
+                <input type="checkbox" role="switch" aria-label={`${label} for new lanes`} checked={isActive} aria-disabled={busy || undefined} disabled={isActive && active.length <= 1} onChange={() => { if (busy) return; const updated = toggleNewLaneProvider(settings, provider); if (updated !== null) onSave(updated); }} />
+              </label>
+            </div>
+            <p className="m-0 text-step--1 text-ink-2">{isActive ? `${String(line.steps.length)} steps, cheapest first` : "Off for new lanes"}</p>
+            {isActive ? (
+              <div className="flex items-center gap-1 border-t border-border pt-2">
+                <ActionButton label="←" ariaLabel={`Move ${label} earlier`} title="Move earlier" busy={busy} disabled={position === 0} moveKey={`${String(position)}:-1`} onClick={() => { const moved = moveNewLaneProvider(settings, provider, -1); if (moved !== null) { scheduleFocus(position - 1, -1, active.length); onSave(moved); } }} />
+                <ActionButton label="→" ariaLabel={`Move ${label} later`} title="Move later" busy={busy} disabled={position === active.length - 1} moveKey={`${String(position)}:1`} onClick={() => { const moved = moveNewLaneProvider(settings, provider, 1); if (moved !== null) { scheduleFocus(position + 1, 1, active.length); onSave(moved); } }} />
+                <span aria-hidden="true" className="pl-1 text-step--1 text-ink-3">Drag</span>
+              </div>
+            ) : null}
           </li>
         );
       })}</ol>
@@ -237,6 +283,8 @@ function NewLanesOrder({ settings, busy, onSave }: Readonly<{ settings: LaneMode
 }
 
 export function LaneModelSettingsSection({ accessToken, feeds }: Readonly<{ accessToken?: string | undefined; feeds: readonly MachineFeed[] }>): React.JSX.Element {
+  const [activeProvider, setActiveProvider] = useState<SupportedAgentKind>(PROVIDER_ORDER[0] ?? "codex");
+  const [providerPicked, setProviderPicked] = useState(false);
   const controller = useMemo(() => createLaneModelSettingsController(createHttpLaneModelSettingsTransport(accessToken)), [accessToken]);
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   useEffect(() => { void controller.load(); }, [controller]);
@@ -246,12 +294,15 @@ export function LaneModelSettingsSection({ accessToken, feeds }: Readonly<{ acce
     return () => window.removeEventListener("focus", onFocus);
   }, [controller]);
   const displayed = state.displayed;
+  useEffect(() => {
+    if (!providerPicked && displayed !== null) setActiveProvider(displayed.newLanes.providers[0] ?? PROVIDER_ORDER[0] ?? "codex");
+  }, [displayed, providerPicked]);
   const busy = state.saving;
   const statusText = state.phase === "loading" ? "Loading model settings"
     : state.phase === "unreadable" ? (state.error ?? "Could not read model settings") : state.notice;
   const statusTone = state.phase === "unreadable" || state.conflict !== undefined ? "text-caution" : "text-ink-2";
   return (
-    <section id="models" aria-busy={busy || state.phase === "loading"} className="grid grid-cols-[minmax(0,1fr)] gap-5 border border-border-strong p-5 sm:p-7" aria-labelledby="models-heading">
+    <section aria-busy={busy || state.phase === "loading"} className="grid grid-cols-[minmax(0,1fr)] gap-5 border border-border-strong p-5 sm:p-7" aria-labelledby="models-heading">
       <div className="sticky top-0 z-10 grid gap-2 border-b border-border bg-bg py-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="models-heading" className="m-0 text-step-1 font-semibold">Models</h2>
@@ -264,7 +315,23 @@ export function LaneModelSettingsSection({ accessToken, feeds }: Readonly<{ acce
       {state.phase === "ready" && displayed !== null && state.conflict === undefined ? (
         <>
           <NewLanesOrder settings={displayed} busy={busy} onSave={(next) => { void controller.save(next); }} />
-          {PROVIDER_ORDER.map((provider) => <ProviderLineBlock key={provider} provider={provider} settings={displayed} feeds={feeds} serverNotOffered={state.notOffered} busy={busy} onSave={(next) => { void controller.save(next); }} onError={(message) => controller.setLocalNotice(message)} />)}
+          <div className="grid gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="m-0 text-step-0 font-semibold text-ink">Escalation ladder</h3>
+              <ActionButton label={`Reset ${PROVIDER_LABELS[activeProvider]} defaults`} busy={busy} onClick={() => { void controller.save({ ...displayed, providers: { ...displayed.providers, [activeProvider]: DEFAULT_LANE_MODEL_SETTINGS.providers[activeProvider] } }); }} />
+            </div>
+            <div role="tablist" aria-label="Provider ladder" className="flex flex-wrap gap-1 border-b border-border">
+              {PROVIDER_ORDER.map((provider) => (
+                <button key={provider} type="button" role="tab" id={`ladder-tab-${provider}`} aria-selected={provider === activeProvider} aria-controls={`ladder-panel-${provider}`}
+                  className={`min-h-11 pointer-coarse:min-h-[44px] shrink-0 cursor-pointer border-0 border-b-2 bg-transparent px-3 text-step-0 ${provider === activeProvider ? "border-accent font-semibold text-accent" : "border-transparent text-ink-2"}`}
+                  onClick={() => { setProviderPicked(true); setActiveProvider(provider); }}>{PROVIDER_LABELS[provider]}</button>
+              ))}
+              <span className="ml-auto hidden items-center text-step--1 text-ink-3 sm:inline-flex">{`Step 1 cheapest to step ${String(displayed.providers[activeProvider].steps.length)} strongest`}</span>
+            </div>
+            <div role="tabpanel" id={`ladder-panel-${activeProvider}`} aria-labelledby={`ladder-tab-${activeProvider}`}>
+              <ProviderLineBlock provider={activeProvider} settings={displayed} feeds={feeds} serverNotOffered={state.notOffered} busy={busy} onSave={(next) => { void controller.save(next); }} onError={(message) => controller.setLocalNotice(message)} />
+            </div>
+          </div>
         </>
       ) : null}
     </section>

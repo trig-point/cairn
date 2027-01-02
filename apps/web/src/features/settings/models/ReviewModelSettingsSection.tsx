@@ -132,6 +132,7 @@ export function ReviewModelSettingsSection({ accessToken, feeds }: Readonly<{
     onFocus();
     window.addEventListener("focus", onFocus); return () => window.removeEventListener("focus", onFocus); }, [controller]);
   const [addingList, setAddingList] = useState<ReviewListKey | undefined>(undefined);
+  const [activeList, setActiveList] = useState<ReviewListKey | "conventions">("full");
   const { displayed, saving: busy } = state;
   const statusText = state.phase === "loading" ? "Loading review model settings" : state.notice;
   return <section aria-busy={busy || state.phase === "loading"} className="grid grid-cols-[minmax(0,1fr)] gap-5 border border-border-strong p-5 sm:p-7" aria-labelledby="review-models-heading">
@@ -153,18 +154,30 @@ export function ReviewModelSettingsSection({ accessToken, feeds }: Readonly<{
         <>
           {REVIEW_PROVIDERS.map((provider) => (
             <datalist key={provider} id={`review-model-options-${provider}`}>{reviewModelChoices(provider, displayed, feeds).map((name) => <option key={name} value={name} />)}</datalist>))}
-          {REVIEW_LISTS.map(({ key, label }) => (
-              <section key={key} aria-label={label} className="grid gap-2">
-                <h3 className="m-0 text-step-0 font-semibold text-ink">{label}</h3>
-                <ol className="m-0 grid list-none p-0">{displayed[key].map((row, index) => (
-                  <ReviewRowControl key={`${key}:${String(index)}`} listLabel={label} list={key} index={index} row={row} document={displayed} saved={state.saved}
-                    feeds={feeds} serverNotOffered={state.notOffered} busy={busy} onEdit={controller.edit} warn={controller.warn} />))}</ol>
-                {addingList === key
-                  ? <AddRowForm listLabel={label} list={key} document={displayed} feeds={feeds} busy={busy} onEdit={controller.edit} onCancel={() => setAddingList(undefined)} />
-                  : <ActionButton label="Add row" busy={busy} onClick={() => setAddingList(key)} />}
-              </section>
+          <div role="tablist" aria-label="Review rosters" className="flex flex-wrap gap-1 border-b border-border">
+            {[...REVIEW_LISTS.map(({ key, label }) => ({ key, label })), { key: "conventions" as const, label: "Conventions" }].map(({ key, label }) => (
+              <button key={key} type="button" role="tab" id={`review-tab-${key}`} aria-selected={key === activeList} aria-controls={`review-panel-${key}`}
+                className={`min-h-11 pointer-coarse:min-h-[44px] shrink-0 cursor-pointer border-0 border-b-2 bg-transparent px-3 text-step-0 ${key === activeList ? "border-accent font-semibold text-accent" : "border-transparent text-ink-2"}`}
+                onClick={() => setActiveList(key)}>{label}</button>
+            ))}
+          </div>
+          {activeList === "conventions" ? (
+            <div role="tabpanel" id="review-panel-conventions" aria-labelledby="review-tab-conventions">
+              <ConventionsControl document={displayed} feeds={feeds} serverNotOffered={state.notOffered} busy={busy} onEdit={controller.edit} />
+            </div>
+          ) : REVIEW_LISTS.filter(({ key }) => key === activeList).map(({ key, label }) => (
+              <div key={key} role="tabpanel" id={`review-panel-${key}`} aria-labelledby={`review-tab-${key}`}>
+                <section aria-label={label} className="grid gap-2">
+                  <h3 className="m-0 text-step-0 font-semibold text-ink">{label}</h3>
+                  <ol className="m-0 grid list-none p-0">{displayed[key].map((row, index) => (
+                    <ReviewRowControl key={`${key}:${String(index)}`} listLabel={label} list={key} index={index} row={row} document={displayed} saved={state.saved}
+                      feeds={feeds} serverNotOffered={state.notOffered} busy={busy} onEdit={controller.edit} warn={controller.warn} />))}</ol>
+                  {addingList === key
+                    ? <AddRowForm listLabel={label} list={key} document={displayed} feeds={feeds} busy={busy} onEdit={controller.edit} onCancel={() => setAddingList(undefined)} />
+                    : <ActionButton label="Add row" busy={busy} onClick={() => setAddingList(key)} />}
+                </section>
+              </div>
           ))}
-          <ConventionsControl document={displayed} feeds={feeds} serverNotOffered={state.notOffered} busy={busy} onEdit={controller.edit} />
         </>
       ) : null}
     </section>;
