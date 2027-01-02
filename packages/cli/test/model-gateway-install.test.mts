@@ -7251,8 +7251,11 @@ void test("rollback sends one graceful stop, waits through Ctrl+C until down, th
       newStops += 1;
       assert.equal(argumentsList[argumentsList.indexOf("--time") + 1], String(MODEL_GATEWAY_STOP_SECONDS.claude));
       steps.push("stop");
-      process.emit("SIGINT");
-      return Promise.resolve({ exitCode: 130, stdout: "" });
+      if (newStops === 1) {
+        process.emit("SIGINT");
+        return Promise.resolve({ exitCode: 130, stdout: "" });
+      }
+      return Promise.resolve({ exitCode: 0, stdout: "" });
     }
     if (argumentsList[1] === "inspect" && argumentsList.at(-1) === newServerId && steps.includes("stop") && adapter.containers.get("teamclaude")?.running) {
       if (++polls === 2) { adapter.containers.get("teamclaude")!.running = false; steps.push("down"); }
