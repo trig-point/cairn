@@ -72,6 +72,7 @@ void test("the archive includes the host update launcher and pointer reader", ()
 void test("the archive check passes a full listing and names each required file it lacks", () => {
   assert.deepEqual(missingFiles(listing(REQUIRED_FILES), ROOT), []);
   for (const absent of [".nvmrc", "packages/cli/dist/bin.js", "packages/critic-harness/dist/credential-owner.mjs",
+    "packages/connector/dist/stand-in-model.mjs", "packages/connector/dist/stand-in-model.NOTICES.txt",
     "apps/web/dist/index.html", "apps/web/dist/source-sha.txt", "BUILD_CAPABILITIES.json", "BOOTSTRAP_URL.txt"]) {
     assert.deepEqual(missingFiles(listing(REQUIRED_FILES.filter(file => file !== absent)), ROOT), [absent], absent);
   }
