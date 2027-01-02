@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -177,7 +177,7 @@ async function moveControls(): Promise<void> {
     await mkdir(racingSource);
     await writeFile(join(racingSource, "sentinel"), "source retained\n");
     const sourceBefore = await snapshot(racingSource);
-    let competitorIdentity: Awaited<ReturnType<typeof lstat<"bigint">>> | undefined;
+    let competitorIdentity: BigIntStats | undefined;
     const nativeMove = promisify(execFile);
     const racingMove = async (program: string, argumentsList: readonly string[]) => {
       const competitor = await runChild(process.execPath, ["-e", "require('node:fs').mkdirSync(process.argv[1]);", racingDestination], baseEnvironment);
