@@ -245,8 +245,7 @@ export async function openDashboardPage(
     const claims: string[] = [];
     const sentRestarts: string[] = [];
     const keys: SessionKeysMessage[] = [];
-    const sentFrames: Record<string, unknown>[] = [];
-    const keyboardSocket: { drop?: () => void; reconnect?: () => void; source?: InstanceType<typeof harness.LiveFleetSource> } = {};
+    const sentFrames: Record<string, unknown>[] = []; const keyboardSocket: { drop?: () => void; reconnect?: () => void; source?: InstanceType<typeof harness.LiveFleetSource> } = {};
     let receive: StoryWire["replyToKey"] | undefined;
     const claimRequests = new Map<string, { nodeId: string; requestId: string }>();
     window.storyWire = {

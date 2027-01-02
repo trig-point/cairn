@@ -197,12 +197,11 @@ void test("the real connection readings hold their look through a drop and press
       const effortUp = page.locator('[aria-label="Raise effort"]');
       const textarea = page.locator("[data-composer-slot] textarea").first();
       assert.equal(await effortUp.count(), 1);
-      const stopsBefore = await page.locator('[data-walk="agent-stop"]').count();
       const sentBeforeDrop = await sent();
       await page.evaluate(() => window.storyWire!.drop());
       assert.equal(await effortUp.count(), 1);
       assert.equal(await textarea.isDisabled(), false);
-      assert.equal(await page.locator('[data-walk="agent-stop"]').count(), stopsBefore);
+      assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 1);
       await effortUp.click();
       await page.getByText("Effort change not sent").waitFor();
       await textarea.fill("hold this");

@@ -596,6 +596,10 @@ export function agentNavigator(
 }
 
 /** The feed a legacy claim may use: the agent's own only while acting is allowed. */
+function startingMachineReady(actable: boolean, feed: MachineFeed | undefined): boolean {
+  return actable && machineCanStreamPanes(feed);
+}
+
 function agentFeedIfActable(agent: AgentRow | null | undefined, actable: boolean): FeedState | undefined {
   return actable ? agent?.feed : undefined;
 }
@@ -1097,7 +1101,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
       && agent.sessionId === null
       && phase !== "finished"
       && snapshot?.transport.state !== "unauthenticated",
-    machineReady: canAct && machineCanStreamPanes(machineFeed),
+    machineReady: startingMachineReady(canAct, machineFeed),
     onSendKeys: handleSendKeys,
     ...(leaseState === undefined ? {} : { leaseState }),
     harness: agent?.harness,

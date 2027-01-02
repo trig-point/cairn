@@ -42,7 +42,6 @@ export function paneActPhase(snapshot: FleetSnapshot | undefined, agent: AgentRo
 
 /** The connection's own readings the page draws with; last live values while waiting. */
 export type HeldConnection = { takeover: boolean; effortKeys: boolean; attachments: boolean };
-
 let heldConnection: HeldConnection | undefined;
 
 export function connectionForDisplay(phase: ActPhase, live: HeldConnection): HeldConnection {
