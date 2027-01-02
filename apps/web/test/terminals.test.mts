@@ -219,7 +219,7 @@ interface PageWire {
 declare global {
   interface Window {
     terminalWire: PageWire;
-    terminalGrace: { drop: () => Promise<void>; reconnect: (rows: unknown[]) => Promise<void> };
+    terminalGrace: { drop: () => Promise<void>; reconnect: (rows: unknown[]) => Promise<void>; closes: () => number; refuseClose: () => Promise<void> };
   }
 }
 
@@ -887,12 +887,12 @@ void test("the agent status popover separates the word and age from its reason",
   }
 });
 
-void test("terminal rows stay visible and inactive through a short browser drop", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+void test("terminal links and buttons stay in place during a short browser drop", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
   const page = await browser.newPage();
   await page.clock.install();
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`);
-  await page.evaluate(async ({ origin, row }) => {
+  await page.evaluate(async ({ origin, row, updateClose }) => {
     const load = async <Module,>(path: string) => await import(`${origin}${path}`) as Module;
     const { act, createElement, createRoot } = await load<{
       act: (callback: () => void) => Promise<void>;
@@ -903,6 +903,7 @@ void test("terminal rows stay visible and inactive through a short browser drop"
     const { FleetSourceProvider } = await load<typeof import("../src/shared/fleet/source.ts")>("/src/shared/fleet/source.ts");
     const { TerminalProvider } = await load<typeof import("../src/shared/fleet/terminals.ts")>("/src/shared/fleet/terminals.ts");
     const { TerminalGroup } = await load<typeof import("../src/features/fleet/components/TerminalGroup.tsx")>("/src/features/fleet/components/TerminalGroup.tsx");
+    await load("/src/styles.css");
     const { createTerminalTransport } = await load<typeof import("../src/features/transport/terminals.ts")>("/src/features/transport/terminals.ts");
     const feeds = [{ machine: "mac", feed: "live" as const, since: null }];
     const source = new LiveFleetSource({ initialSnapshot: { agents: [], feeds, departures: [], transport: { state: "live", since: null, reason: null } }, monotonicNow: () => Date.now() });
@@ -920,15 +921,38 @@ void test("terminal rows stay visible and inactive through a short browser drop"
     window.terminalGrace = {
       drop: () => act(() => { transport.disconnect(); source.markTransportUnavailable(); }),
       reconnect: (rows) => act(() => { source.beginTransportRecovery(); source.setTransportState("live"); transport.connect(); reply(rows); }),
+      closes: () => sent.filter((message) => message.type === "terminal.close").length,
+      refuseClose: () => act(() => {
+        const request = sent.findLast((message) => message.type === "terminal.close");
+        if (request?.type !== "terminal.close") throw new Error("Missing terminal close request");
+        transport.receive({ type: "error", requestId: request.requestId, code: "validation-failed", message: updateClose });
+      }),
     };
-  }, { origin: sharedWebTestServerUrl(), row: ROW });
+  }, { origin: sharedWebTestServerUrl(), row: ROW, updateClose: UPDATE_RUNNING_CLOSE });
   try {
     const group = page.getByRole("region", { name: "Terminals" });
     await group.waitFor();
+    const close = group.getByRole("button", { name: "Close build" });
+    const link = group.getByRole("link", { name: /build/u });
+    const buttonElement = await close.elementHandle();
+    const linkElement = await link.elementHandle();
+    assert.ok(buttonElement !== null && linkElement !== null);
+    const opacity = await close.evaluate((element) => getComputedStyle(element).opacity);
+    const address = await link.getAttribute("href");
+    assert.equal(address, "/terminals/one");
+    await link.focus();
     await page.evaluate(() => window.terminalGrace.drop());
     assert.equal(await group.count(), 1);
-    assert.equal(await group.getByRole("link").count(), 0);
-    assert.equal(await group.getByRole("button", { name: "Close build" }).isDisabled(), true);
+    assert.equal(await buttonElement.evaluate((element) => element.isConnected), true);
+    assert.equal(await linkElement.evaluate((element) => element.isConnected), true);
+    assert.equal(await link.getAttribute("href"), address);
+    assert.equal(await link.evaluate((element) => document.activeElement === element), true);
+    assert.equal(await close.evaluate((element) => getComputedStyle(element).opacity), opacity);
+    assert.equal(await close.isDisabled(), false);
+    await close.click();
+    assert.equal(await page.evaluate(() => window.terminalGrace.closes()), 0);
+    assert.equal(await group.getByRole("alert").count(), 1);
+    assert.equal(await group.getByRole("alert").textContent(), "Not connected");
     await page.clock.runFor(1_000);
     await page.evaluate(() => window.terminalGrace.reconnect([]));
     assert.equal(await group.count(), 0);
@@ -938,6 +962,42 @@ void test("terminal rows stay visible and inactive through a short browser drop"
     assert.equal(await group.count(), 0);
     await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
     await group.waitFor();
+    await close.click();
+    const confirm = group.getByRole("group", { name: "Close build" }).getByRole("button", { name: "Close", exact: true });
+    const confirmElement = await confirm.elementHandle();
+    assert.ok(confirmElement !== null);
+    const confirmOpacity = await confirm.evaluate((element) => getComputedStyle(element).opacity);
+    await confirm.focus();
+    await page.evaluate(() => window.terminalGrace.drop());
+    assert.equal(await confirmElement.evaluate((element) => element.isConnected && document.activeElement === element), true);
+    assert.equal(await confirm.evaluate((element) => getComputedStyle(element).opacity), confirmOpacity);
+    assert.equal(await confirm.isDisabled(), false);
+    await confirm.click();
+    assert.equal(await page.evaluate(() => window.terminalGrace.closes()), 0);
+    assert.equal(await group.getByRole("alert").count(), 1);
+    assert.equal(await group.getByRole("alert").textContent(), "Not connected");
+    await page.evaluate(() => window.terminalGrace.reconnect([]));
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await close.click();
+    await group.getByRole("group", { name: "Close build" }).getByRole("button", { name: "Close", exact: true }).click();
+    await page.evaluate(() => window.terminalGrace.refuseClose());
+    const stop = group.getByRole("button", { name: "Stop update" });
+    await stop.waitFor();
+    const stopElement = await stop.elementHandle();
+    assert.ok(stopElement !== null);
+    const stopOpacity = await stop.evaluate((element) => getComputedStyle(element).opacity);
+    await stop.focus();
+    await page.evaluate(() => window.terminalGrace.drop());
+    assert.equal(await stopElement.evaluate((element) => element.isConnected && document.activeElement === element), true);
+    assert.equal(await stop.evaluate((element) => getComputedStyle(element).opacity), stopOpacity);
+    assert.equal(await stop.isDisabled(), false);
+    await stop.click();
+    assert.equal(await page.evaluate(() => window.terminalGrace.closes()), 1);
+    assert.equal(await group.getByRole("alert").count(), 1);
+    assert.equal(await group.getByRole("alert").textContent(), "Not connected");
+    await page.evaluate(() => window.terminalGrace.reconnect([]));
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), { ...ROW, state: "pending" });
+    assert.equal(await close.isDisabled(), true);
     await page.evaluate(() => window.terminalGrace.drop());
     await page.clock.runFor(5_000);
     assert.equal(await group.count(), 0);

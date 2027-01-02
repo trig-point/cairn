@@ -113,6 +113,7 @@ export type StoryAskFeed = number | "unreadable";
 /** The page's ask feed, so a test can post or answer asks between polls. */
 export interface StoryAsks {
   readonly set: (feed: StoryAskFeed) => void;
+  readonly clearAnswers: () => void;
   /** Sets the asks that the next list request returns. */
   readonly list: (asks: NonNullable<DashboardPageOptions["listedAsks"]>) => void;
   /** Drops the ask feed's connection, as a lost socket does. */
@@ -562,7 +563,7 @@ export async function openDashboardPage(
       });
       const fail = (requestId: string) => { bridge.receive({ type: "error", requestId, code: "internal", message: "Ask store unreadable" }); };
       bridge.connect();
-      window.storyAsks = { set: (next) => { feed = next; }, list: (next) => { listed = next; }, disconnect: () => { bridge.disconnect(); }, connect: () => { bridge.connect(); },
+      window.storyAsks = { set: (next) => { feed = next; }, clearAnswers: () => { stored = []; }, list: (next) => { listed = next; }, disconnect: () => { bridge.disconnect(); }, connect: () => { bridge.connect(); },
         reconnectUpdates: () => harness.act(() => { updateBridge?.disconnect(); updateBridge?.connect(); }), answered: () => answered,
         replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); },
         sent, refuseAnswers: message => { answerRefusal = message; }, unanswered: () => unanswered,

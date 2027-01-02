@@ -774,17 +774,27 @@ void test("leaving a design decision while confirmation loads aborts its questio
     assert.equal(await page.getByRole("dialog", { name: "Confirm changing this design decision." }).count(), 0);
   }));
 
-void test("the asks count stays inactive during a short browser drop", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
-  const page = await openDashboardPage(browser, { width: 1280, height: 900 }, { route: "/", wire: "fleet", asks: 1 });
+void test("ask links stay in place during a short browser drop", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const page = await openDashboardPage(browser, { width: 1280, height: 900 }, { route: "/", wire: "fleet", asks: 1, answers: [storedAnswer] });
   await page.clock.install();
   try {
     const waiting = page.locator('[data-operator-asks="waiting"]');
     await waiting.waitFor();
+    const ask = waiting.getByRole("link", { name: "1 ask waiting" });
+    const answer = waiting.getByRole("link", { name: "1 new answer" });
+    await answer.waitFor();
+    const links = [await ask.elementHandle(), await answer.elementHandle()];
+    assert.ok(links[0] !== null && links[1] !== null);
+    const before = await Promise.all(links.map((link) => link!.evaluate((element) => [element.getAttribute("href"), getComputedStyle(element).opacity])));
+    assert.deepEqual(before.map((item) => item[0]), ["/operator-asks", "/operator-answers"]);
+    await ask.focus();
     await page.evaluate(async () => { window.storyAsks!.disconnect(); await window.storyFleet!.disconnect(); });
     assert.equal(await waiting.count(), 1);
-    assert.equal(await waiting.getByRole("link").count(), 0);
+    assert.deepEqual(await Promise.all(links.map((link) => link!.evaluate((element) => [element.getAttribute("href"), getComputedStyle(element).opacity]))), before);
+    assert.deepEqual(await Promise.all(links.map((link) => link!.evaluate((element) => element.isConnected))), [true, true]);
+    assert.equal(await ask.evaluate((element) => document.activeElement === element), true);
     await page.clock.runFor(1_000);
-    await page.evaluate(async () => { window.storyAsks!.set(0); await window.storyFleet!.reconnect(); window.storyAsks!.connect(); });
+    await page.evaluate(async () => { window.storyAsks!.set(0); window.storyAsks!.clearAnswers(); await window.storyFleet!.reconnect(); window.storyAsks!.connect(); });
     await waiting.waitFor({ state: "hidden" });
     await page.evaluate(async () => { window.storyAsks!.disconnect(); await window.storyFleet!.disconnect(); });
     assert.equal(await waiting.count(), 0);
