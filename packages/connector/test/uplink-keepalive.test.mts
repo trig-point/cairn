@@ -4,6 +4,8 @@ import { authorizedReviewCapacity } from "../src/uplink/review-capacity-worker.t
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import threads, { Worker, type WorkerOptions } from "node:worker_threads";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { EventEmitter, once } from "node:events";
@@ -761,7 +763,7 @@ void test("gateway heartbeat probes only after the current gateway acknowledgeme
 void test("a model or effort change invalidates capacity measured with the default roster", { skip: process.platform === "win32" }, async context => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-capacity-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));
-  const environment = { HOME: root, XDG_STATE_HOME: root, XDG_CONFIG_HOME: root };
+  const environment = { HOME: root, XDG_STATE_HOME: join(root, "state"), XDG_CONFIG_HOME: root };
   context.mock.property(process, "env", { ...process.env, ...environment });
   const directory = join(root, "admission");
   const uid = process.geteuid?.();
@@ -784,6 +786,7 @@ void test("a model or effort change invalidates capacity measured with the defau
   mkdirSync(state, { recursive: true, mode: 0o700 });
   const config = buildMemberInstallConfig({ nodeId, uplinkUrl, environment, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "fixture" });
   assert.equal((await authorizedReviewCapacity(service)).calibration, null, "no configuration");
+  mkdirSync(join(root, "cairn"), { mode: 0o700 });
   writeFileSync(join(root, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
   assert.equal((await authorizedReviewCapacity(service)).calibration, null, "no cached settings");
   const cache = join(state, `${REVIEW_MODEL_SETTINGS_CACHE_PREFIX}${hash(JSON.stringify(new URL(LANE_UPLINK_PATH, uplinkUrl).href))}.json`);
@@ -798,10 +801,38 @@ void test("a model or effort change invalidates capacity measured with the defau
   assert.equal((await authorizedReviewCapacity(service)).calibration, null, "invalid saved copy");
   save(defaults);
   assert.deepEqual((await authorizedReviewCapacity(service)).calibration, measurement);
-  save({ ...defaults, full: defaults.full.map(row => row.provider === "codex" ? { ...row, effort: "high" } : row) });
-  const capacity = await authorizedReviewCapacity(service);
-  assert.equal(capacity.calibration, null);
-  assert.equal(capacity.activity?.activePanelCount, 0);
+  // The worker has its own fixture home. The runner preload would replace it.
+  const WorkerThread = Worker;
+  context.mock.property(threads, "Worker", class extends WorkerThread {
+    constructor(file: string | URL, options?: WorkerOptions) {
+      super(file, { ...options, execArgv: ["--experimental-strip-types"] });
+    }
+  });
+  syncBuiltinESMExports();
+  const publisher = new AdmissionReviewCapacityPublisher(service, 1_000, message => context.diagnostic(message));
+  context.after(() => { publisher.close(); context.mock.restoreAll(); syncBuiltinESMExports(); });
+  publisher.admit(nodeId);
+  let published: ReturnType<typeof publisher.sample> | undefined;
+  assert.ok(await waitUntil(() => {
+    const sample = publisher.sample();
+    if (sample.activity?.observation?.activePanelCount !== 0) return false;
+    published = sample;
+    return true;
+  }, CONNECTOR_TEST_HANG_CEILING_MS));
+  assert.deepEqual(published?.calibration?.measurement, measurement, "worker reads XDG_STATE_HOME");
+  publisher.close();
+
+  const changes = {
+    "full effort": { full: defaults.full.map(row => row.provider === "codex" ? { ...row, effort: "high" } : row) },
+    "fast effort": { fast: defaults.fast.map(row => row.provider === "codex" ? { ...row, effort: "high" } : row) },
+    "model only": { full: defaults.full.map(row => row.model === "gpt-6.2-sol" ? { ...row, model: "gpt-6.1-sol" } : row) },
+  };
+  for (const [label, change] of Object.entries(changes)) {
+    save({ ...defaults, ...change });
+    const capacity = await authorizedReviewCapacity(service);
+    assert.equal(capacity.calibration, null, label);
+    assert.equal(capacity.activity?.activePanelCount, 0, label);
+  }
 });
 
 
