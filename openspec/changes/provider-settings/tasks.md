@@ -841,6 +841,7 @@ Their numbers are not used again.
     { "task": "12.27", "ticket": "CAI-8244", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.28", "ticket": "CAI-8268", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.29", "ticket": "CAI-8287", "noPr": null, "dependsOn": ["12.25"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.32", "ticket": "CAI-8410", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "13.1", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "13.2", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9", "13.1"], "complexity": "judgment", "gate": "none" },
     { "task": "13.3", "ticket": "CAI-7537", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
