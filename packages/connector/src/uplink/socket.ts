@@ -25,6 +25,10 @@ import {
   type SelfRevokeReceipt,
 } from "@cairn/contract/fleet";
 import type { AgentCliPresence, CorpusHelperReading, CorpusPublicationSample } from "@cairn/contract";
+import {
+  DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS,
+  DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS,
+} from "@cairn/contract/config";
 
 import type { MachineLoadSample, SignInPairRequest } from "@cairn/contract/fleet";
 
@@ -53,6 +57,11 @@ type HeartbeatFields = Readonly<{
 }>;
 
 const CLOSE_NORMAL = 1000;
+
+/** Matches the host's default silent-connection limit (two keepalive intervals plus one timeout). */
+export const DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS =
+  2 * DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS
+  + DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS;
 
 /**
  * What a close carried. The code travels with the reason because a close reason is free-form text
@@ -99,6 +108,8 @@ export type UplinkTimer = Readonly<{
 export type UplinkKeepaliveOptions = Readonly<{
   keepaliveIntervalMilliseconds: number;
   keepaliveTimeoutMilliseconds: number;
+  /** How long a dial may stay CONNECTING before it is aborted. Defaults to DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS. */
+  dialTimeoutMilliseconds?: number;
   onDiagnostic: (message: string, error?: unknown) => void;
   timer?: UplinkTimer;
   /** The clock the heartbeat is stamped from. Monotonic, so a system clock step cannot skew it. */
@@ -131,6 +142,8 @@ class WebSocketKeepalive {
   private readonly options: UplinkKeepaliveOptions;
   private readonly timer: UplinkTimer;
   private readonly monotonicNowMilliseconds: () => number;
+  private readonly dialTimeoutMilliseconds: number;
+  private dialTimer: unknown;
   private pingTimer: unknown;
   private pongTimer: unknown;
   private echoTimer: unknown;
@@ -148,17 +161,41 @@ class WebSocketKeepalive {
         "uplink keepalive timeout must be less than its interval",
       );
     }
+    const dialTimeoutMilliseconds = options.dialTimeoutMilliseconds ?? DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS;
+    if (!Number.isFinite(dialTimeoutMilliseconds) || dialTimeoutMilliseconds <= 0) {
+      throw new UplinkKeepaliveConfigurationError("uplink dial timeout must be a positive number");
+    }
     this.socket = socket;
     this.options = { ...options, onDiagnostic: neverThrows(options.onDiagnostic) };
     this.timer = options.timer ?? systemKeepaliveTimer;
     this.monotonicNowMilliseconds = options.monotonicNowMilliseconds
       ?? (() => performance.now());
-    socket.on("open", () => this.start());
+    this.dialTimeoutMilliseconds = dialTimeoutMilliseconds;
+    socket.on("open", () => {
+      this.clearDialDeadline();
+      this.start();
+    });
     socket.on("pong", (payload: Buffer) => this.notePong(payload));
     socket.on("close", () => this.stop());
     if (socket.readyState === socket.OPEN) {
       this.start();
+    } else if (socket.readyState === socket.CONNECTING) {
+      this.dialTimer = this.timer.setTimeout(() => this.handleDialTimeout(), this.dialTimeoutMilliseconds);
     }
+  }
+
+  public clearDialDeadline(): void {
+    if (this.dialTimer !== undefined) {
+      this.timer.clearTimeout(this.dialTimer);
+      this.dialTimer = undefined;
+    }
+  }
+
+  private handleDialTimeout(): void {
+    this.dialTimer = undefined;
+    if (this.socket.readyState !== this.socket.CONNECTING) return;
+    this.options.onDiagnostic(`uplink dial: did not open within ${this.dialTimeoutMilliseconds} ms`);
+    this.terminate();
   }
 
   private start(): void {
@@ -327,6 +364,7 @@ class WebSocketKeepalive {
 
   private stop(): void {
     this.running = false;
+    this.clearDialDeadline();
     if (this.pingTimer !== undefined) {
       this.timer.clearTimeout(this.pingTimer);
       this.pingTimer = undefined;
@@ -548,9 +586,11 @@ export function webSocketUplink(
       keepalive?.noteOutbound();
     }),
     close: (code, reason) => {
+      keepalive?.clearDialDeadline();
       socket.close(code, reason);
     },
     terminate: () => {
+      keepalive?.clearDialDeadline();
       socket.terminate();
     },
     bufferedBytes: () => socket.bufferedAmount,
@@ -572,6 +612,7 @@ export function webSocketUplink(
       // Registering this listener is what stops ws aborting the handshake itself, so this path owns
       // both the response and the retry decision its owner would otherwise have taken from a close.
       socket.on("unexpected-response", (_request, response) => {
+        keepalive?.clearDialDeadline();
         const refusalHeader = response.headers[FLEET_REFUSAL_HEADER];
         const revokeReceipt = parseSelfRevokeReceipt(response.headers[SELF_REVOKE_RECEIPT_HEADER]);
         response.resume();
