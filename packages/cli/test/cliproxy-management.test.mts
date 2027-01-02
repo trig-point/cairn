@@ -106,7 +106,7 @@ void test("CLIProxyAPI management uses the verified namespace on native Docker a
     assert.ok(args.includes("curlimages/curl@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40"));
     assert.deepEqual(args.slice(-2), ["--config", "-"]);
     assert.equal(args.includes("--publish") || args.includes("--env"), false);
-    assert.equal(inspections[0]?.at(-1), "eceasy/cli-proxy-api@sha256:e62a131cd2921c90d8fee43d75a7100ae3256446fe1ab38b54e0591159fe0cff");
+    assert.equal(inspections[0]?.at(-1), "eceasy/cli-proxy-api@sha256:00fd104c159bf7b83825dce2256a39121eecc407088df3819a332b92a86562db");
     assert.equal(inspections[1]?.at(-1), CONTAINER);
     assert.deepEqual(values(request.input, "url"), ["http://127.0.0.1:8317/v8/management/config/access/api-keys"]);
     assert.ok(values(request.input, "header").includes(`Authorization: Bearer ${managementSecret}`));

@@ -15,7 +15,7 @@ import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MO
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
 import type { InstallRecord } from "./install-shared-types.ts";
-import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
+import { endpointLine, GEMINI_VOLUME, recordedGeminiImage } from "./uninstall-gateway-warnings.ts";
 import { IMAGE_ID, receiptPath, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, receiptSite, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH, CAIRN_CREATED_LABEL, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayMoveKind, gatewayMoveOpen, gatewayPartlyCheckedLine, earlierGatewayPinLine, geminiSettingWarning, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
@@ -912,7 +912,7 @@ async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: Mod
   if ("what" in state) return state;
   const { container, volume } = recordedGemini(inputs.record, plan);
   print("Removing Gemini deletes its Google keys, Google account, Grok account, paid OpenAI keys and endpoints, and every machine's access to Gemini.");
-  if (state.volumeExists) await warnOfEndpoints(inputs, plan.cliproxy, print);
+  if (state.volumeExists) await warnOfEndpoints(inputs, { ...plan.cliproxy, image: recordedGeminiImage(inputs.record.modelGateway, plan.cliproxy.volume) }, print);
   const problems: string[] = [];
   if (container !== undefined && !await removeContainer(inputs.adapter, container, print, problems)) {
     return problems[0] === undefined ? leftContainer(container.name, "was replaced") : { what: problems[0] };
@@ -925,9 +925,13 @@ async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: Mod
   return undefined;
 }
 
-async function warnOfEndpoints(inputs: ModelGatewayResourceInputs, target: ContainerPlan, print: (line: string) => void): Promise<void> {
+async function warnOfEndpoints(inputs: ModelGatewayResourceInputs, target: Readonly<{ name: string; volume: string; image: string | undefined }>, print: (line: string) => void): Promise<void> {
+  if (target.image === undefined) {
+    print(endpointLine(new Error("CLIProxyAPI image is not recorded.")));
+    return;
+  }
   const { readCliproxyEndpointNames } = await import("@cairn/host-service/cliproxy-endpoints");
-  const line = endpointLine(await readCliproxyEndpointNames(inputs.adapter, target, inputs.signal));
+  const line = endpointLine(await readCliproxyEndpointNames(inputs.adapter, { name: target.name, volume: target.volume, image: target.image }, inputs.signal));
   if (line !== undefined) print(line);
 }
 
@@ -1849,10 +1853,10 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
   finally { inputs.signal.throwIfAborted(); }
 }
 
-/** No install changes the restart policy of an earlier pin, so there it does not stop the check. */
+/** No install changes the restart policy of a kept earlier pin, so there it does not stop the check. */
 function settingsStop(compared: Readonly<{ differences: readonly string[]; onlyLegacyRestart: boolean }>, balancer: ModelBalancerId,
   image: string): import("./setup-types.ts").SetupCheck | undefined {
-  if (compared.onlyLegacyRestart) return earlierGatewayPinLine(balancer, image) === undefined ? { state: "absent" } : undefined;
+  if (compared.onlyLegacyRestart) return earlierPinKept(balancer, image) ? undefined : { state: "absent" };
   return compared.differences.length > 0 ? { state: "conflicting", reason: "Gateway container settings differ." } : undefined;
 }
 
@@ -1993,9 +1997,9 @@ async function balancersToProvision(inputs: GatewayPreflightInputs, plan: ModelG
     const live = existingContainers.get(container.name);
     const installed = findResource(record, "container", container.name) !== undefined && live?.exists === true;
     const kind = BALANCER_OF[container.kind];
-    // An upgrade changes nothing for a finished balancer on an earlier pin, not even to start it.
+    // An upgrade changes nothing for a finished balancer that is kept on an earlier pin, not even to start it.
     const kept = !everyKind && installed && !unfinished.includes(kind) && !signingIn.includes(kind)
-      && earlierGatewayPinLine(kind, container.image) !== undefined;
+      && earlierPinKept(kind, container.image);
     return { kind, installed, kept, running: installed && live.running && !live.restarting };
   });
   const starting = servers.filter(({ kept, running }) => !kept && !running).map(({ kind }) => kind);
@@ -2199,9 +2203,14 @@ async function installedProblem(inputs: ModelGatewayResourceInputs, container: C
   return verified.running ? undefined : `Docker container ${container.name} is not running.`;
 }
 
-/** An upgrade never changes the settings of a container on an earlier pin; a sign-in only starts it. */
+/** Gemini on an earlier pin that still allows key work stays managed on its own image; TeamClaude and codex-lb stay untouched. */
+function earlierPinKept(kind: ModelBalancerId, image: string): boolean {
+  return earlierGatewayPinLine(kind, image) !== undefined && !(kind === "gemini" && findGatewayPin(kind, image)?.keys === true);
+}
+
+/** An upgrade never changes the settings of a container kept on an earlier pin; a sign-in only starts it. */
 function keepsSettings({ everyKind }: Pick<ModelGatewayResourceInputs, "everyKind">, container: ContainerPlan, existing: ExistingContainer): boolean {
-  return !everyKind && existing.exists && earlierGatewayPinLine(BALANCER_OF[container.kind], container.image) !== undefined;
+  return !everyKind && existing.exists && earlierPinKept(BALANCER_OF[container.kind], container.image);
 }
 
 async function startCliproxy(inputs: ModelGatewayResourceInputs, name: string, { id, needsStart }: EnsuredContainer): Promise<string | undefined> {
@@ -2563,11 +2572,11 @@ function printEarlierPins(inputs: Pick<ModelGatewayResourceInputs, "print">, pla
   }
 }
 
-/** An earlier pin keeps its settings, the `no` a stop left among them, so the person is told how to undo it. */
+/** A kept earlier pin keeps its settings, the `no` a stop left among them, so the person is told how to undo it. */
 async function printBlockedEarlierPins(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, { existingContainers }: ModelGatewayInstallPreflight): Promise<void> {
   for (const container of selectedContainers(plan)) {
     const existing = existingContainers.get(container.name);
-    if (!existing?.exists || earlierGatewayPinLine(BALANCER_OF[container.kind], container.image) === undefined
+    if (!existing?.exists || !earlierPinKept(BALANCER_OF[container.kind], container.image)
       || !containerWasCreatedByCairn(inputs.record, container.name, existing.id)) continue;
     const current = await inspectContainerById(inputs.adapter, container, existing.id);
     if (!("reason" in current) && current.exists && current.settings.restart === "no") {

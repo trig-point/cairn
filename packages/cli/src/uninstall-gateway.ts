@@ -7,7 +7,7 @@ import { dockerAvailable, teamClaudeCaPath, volumeLabelState } from "./model-gat
 import { dockerServerUnreachable, findRecordedContainer, foreignContainerLine, foreignVolumeLine, leftoverDockerLine, removeContainer, removeVolume, volumeGone } from "./uninstall-docker.ts";
 import { CODEX_LB_VOLUME, codexLoginPaths } from "./codex-lb-logins.ts";
 import type { KeptPath } from "./uninstall-state.ts";
-import { GEMINI_VOLUME, geminiVolumeEndpointLine } from "./uninstall-gateway-warnings.ts";
+import { GEMINI_VOLUME, geminiVolumeEndpointLine, recordedGeminiImage } from "./uninstall-gateway-warnings.ts";
 import { entryAt } from "./uninstall-files.ts";
 import { staying, type Keeping } from "./kept-gateways.ts";
 
@@ -222,8 +222,7 @@ export async function previewGateway(gateway: ModelGatewayInstallRecord | undefi
 
 async function recordedEndpointLine(gateway: ModelGatewayInstallRecord, ours: readonly string[], adapter: ModelGatewayDockerAdapter): Promise<string | undefined> {
   if (!ours.includes(GEMINI_VOLUME)) return undefined;
-  const container = gateway.resources.find((resource) => resource.kind === "container" && resource.volume === GEMINI_VOLUME);
-  return geminiVolumeEndpointLine(adapter, container?.kind === "container" ? container.image : undefined);
+  return geminiVolumeEndpointLine(adapter, recordedGeminiImage(gateway));
 }
 
 // A Gemini volume that stays takes no endpoints with it.

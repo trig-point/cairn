@@ -8,6 +8,7 @@ import { dirname, join, posix, relative } from "node:path";
 import test from "node:test";
 import fc from "fast-check";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { installLockDiagnosticPaths, resolveHostInstallPaths, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { INSTALL_RECEIPT_FILE_NAME, readReceipt, receiptPath, recordReceipt, type Ownership, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
@@ -544,20 +545,31 @@ void test("a receipt replay names the endpoints in its preview and before it rem
   await writeReceipt(home, [{ kind: "docker", object: "volume", name: "cliproxyapi-data", ownership: "created" }]);
   const printed: string[] = [];
   const plain = fakeDocker(new Set(["volume:cliproxyapi-data"]));
+  const earlier = MODEL_GATEWAY_IMAGES.gemini.earlier[0]!.repoDigest;
+  const helperImages: string[] = [];
   const geminiDocker: ModelGatewayDockerAdapter = { ...plain,
     run: (args) => args[1] === "ls" ? Promise.resolve({ exitCode: 0, stdout: "cliproxyapi-data" }) : plain.run(args),
-    runWithInput: (_args, _input, _signal, output) => {
+    runWithInput: (args, _input, _signal, output) => {
+      const entrypoint = args.indexOf("--entrypoint");
+      if (entrypoint >= 0) helperImages.push(args[entrypoint + 2]!);
       output?.(`\0${JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "local" }] } })}`, "stdout");
       return Promise.resolve({ exitCode: 0, stdout: "" });
     } };
   const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
-  const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
+  const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined,
+    recordedDocker: [{ kind: "container", name: "cliproxyapi", image: earlier, volume: "cliproxyapi-data", ports: [8317], created: true }] };
   const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: (line) => printed.push(line), launchd: undefined, docker: geminiDocker,
     git: undefined, userPath: undefined, github: undefined, removeAgentClis: false, ask: undefined };
   const plan = await planReplay(loaded, base, context);
   const line = "Any Grok account is deleted too. Endpoints and their keys are deleted too: local.";
   assert.ok(previewReplay(plan, false).includes(line), previewReplay(plan, false).join("\n"));
+  assert.deepEqual([...new Set(helperImages)], [earlier]);
+  helperImages.length = 0;
+  const noImagePlan = await planReplay(loaded, { ...base, recordedDocker: [] }, context);
+  assert.ok(previewReplay(noImagePlan, false).includes("Any Grok account, endpoints and paid OpenAI keys are deleted too."), previewReplay(noImagePlan, false).join("\n"));
+  assert.deepEqual(helperImages, []);
   await applyReplay(plan, base, context);
+  assert.deepEqual([...new Set(helperImages)], [earlier]);
   const warned = printed.indexOf(line);
   assert.ok(warned >= 0 && warned < printed.indexOf("Removed Docker volume cliproxyapi-data."), printed.join("\n"));
 }));

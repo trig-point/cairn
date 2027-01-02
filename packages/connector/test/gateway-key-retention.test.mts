@@ -980,6 +980,21 @@ void test("a Gemini gateway on an earlier pin is managed with that pin's image u
   assert.equal((await create().issue("bravo")).kind, "refused");
 });
 
+void test("a Gemini gateway still on v8.1.23 keeps taking keys after the pin moves", options, async context => {
+  const { settings, record } = await geminiFixture(context);
+  const earlier = MODEL_GATEWAY_IMAGES.gemini.earlier[0]!;
+  assert.equal(earlier.reference, "eceasy/cli-proxy-api:v8.1.23");
+  writeFileSync(record, readFileSync(record, "utf8").replace(MODEL_GATEWAY_IMAGES.gemini.repoDigest, earlier.repoDigest));
+  const images: string[] = [];
+  const docker: DockerRunner = async (...args) => {
+    images.push(...args[0].filter(argument => argument.startsWith("eceasy/cli-proxy-api@")));
+    return await settings.docker(...args);
+  };
+  const admin = new BalancerKeyAdmin({ ...settings, ports: {}, findGemini: installedGeminiKeys(docker, record, "cairn-probe-gemini") });
+  assert.equal((await admin.issue("alpha")).kind, "ok");
+  assert.deepEqual([...new Set(images)], [earlier.repoDigest]);
+});
+
 type Removable = Awaited<ReturnType<typeof setup>>;
 
 function takeOver(fixture: Removable, changes: Partial<RemoveAllMachineKeysOptions> = {}) {
