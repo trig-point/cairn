@@ -2542,7 +2542,7 @@ void test("draft and head changes reset failure confirmation and closed PRs wait
 void test("one check wake is logged for a pull request shared by two tickets", async context => {
   let rollup = "PENDING";
   const readAgent: string[] = [];
-  const run = mergeSetup({ caps: { pointsSharePercent: 100 }, status: async () => statusReply(rollup),
+  const run = mergeSetup({ caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply(rollup)),
     checkWakeAgents: () => pull => {
       readAgent.push(`${pull.repository}#${pull.number}`);
       return { state: "worker", agents: [{ name: "app-lane", node: "host" }] };
