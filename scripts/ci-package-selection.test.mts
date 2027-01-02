@@ -274,3 +274,12 @@ void test("a merge bundle rejects missing, invalid or overbroad path policies", 
 void test("changing the JUnit reporter selects Windows", () => {
   assert.equal(selectPlatforms(["scripts/test-file-junit.mts"]).windows, true);
 });
+
+void test("non-workspace desktop app changes select no workspace packages or platform suites", () => {
+  const desktopOnly = ["apps/desktop-windows/src/main.rs", "apps/desktop-windows/build-app.mts"];
+  const selection = selectPackages(desktopOnly, packages);
+  assert.deepEqual(selection, { mode: "affected", packages: [], reason: "" });
+  const outputs = selectionOutputs(desktopOnly, selection);
+  assert.deepEqual([outputs.docs_only, outputs.build_test, outputs.windows, outputs.macos], ["false", "false", "false", "false"]);
+  assert.deepEqual(selectPackages([...desktopOnly, "packages/connector/test/client.test.mts"], packages).packages, ["@cairn/connector", "@cairn/journeys"]);
+});

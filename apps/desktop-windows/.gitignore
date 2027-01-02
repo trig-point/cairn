@@ -1,0 +1,5 @@
+target/
+app/
+gen/
+shell.json
+smoke/build/
