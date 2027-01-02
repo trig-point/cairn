@@ -38,6 +38,7 @@ export interface PanelRunFacts {
   readonly setUp: PanelRunWrite["setUp"];
   readonly setUpAt: string;
   readonly panelChoice?: PanelRunWrite["panelChoice"];
+  readonly askedRisk?: PanelRunWrite["askedRisk"];
   readonly seats: readonly { readonly askedModel: string; readonly askedEffort: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
 }
 
@@ -86,6 +87,7 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
     fastSeatIds: defaultReviewFastSeatIds,
     modelSettings: defaultReviewSettingsUsed(facts.setUpAt),
     ...(facts.panelChoice && { panelChoice: facts.panelChoice }),
+    ...(facts.askedRisk && { askedRisk: facts.askedRisk }),
   };
 }
 

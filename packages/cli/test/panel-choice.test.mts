@@ -136,6 +136,7 @@ void test("--panel auto stores a text skip, a quick choice for code, and a full 
     assert.deepEqual([ran.exitCode, ran.status, ran.seats], [0, "passed", seats], `${id}: ${ran.said}`);
     assert.deepEqual(asked, [question], id);
     assert.deepEqual(sent[0]!.arguments.panelChoice, choice, id);
+    assert.deepEqual([sent[0]!.arguments.askedRisk?.state, sent[0]!.arguments.askedRisk?.commit], ["answered", head], id);
     assert.deepEqual([sent[0]!.arguments.pullRequestAgent?.state, sent[0]!.arguments.pullRequestAgent?.commit], ["worker", head], id);
   }
 });
@@ -406,6 +407,14 @@ void test("the full panel runs after a refused skip, on a dirty checkout, withou
     return unanswered;
   } });
   assert.deepEqual([late.seats, /the host gave no answer in time/u.test(late.said)], [full, true], late.said);
+  const lateStored = await autoFixture(context);
+  const lateLimit = new AbortController();
+  await lateStored.auto("late-stored", { riskLimit: lateLimit.signal, askRisk: (_question, signal) => {
+    const waiting = new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)));
+    lateLimit.abort(new Error("time"));
+    return waiting;
+  } });
+  assert.equal(lateStored.sent.at(-1)?.arguments.askedRisk?.state, "no-answer");
 });
 
 void test("--panel auto with named seats is refused before anything is asked", posix, async context => {

@@ -7,7 +7,7 @@ import { MAY_START_DEADLINE_MS } from "./tracked-work-may-start.ts";
 export type OpenPullRequests = NonNullable<TrackedWorkPullRequestResultMessage["openPullRequests"]>;
 export type PullRequestReadAnswer = TrackedWorkPullRequestResultMessage["answer"] & { openPullRequests?: OpenPullRequests };
 export type MayMergeAnswer = Extract<PullRequestReadAnswer, { kind: "reading" }>["mayMerge"];
-export const MAY_MERGE_RULE_VERSION = 4;
+export const MAY_MERGE_RULE_VERSION = 5;
 export const PULL_REQUEST_MERGE_MAX_REPLY_BYTES = 256 * 1024;
 export const DEFAULT_MAX_PR_LINES = 600;
 export const READINESS_CONFIG_PATH = ".cairn/readiness.json";

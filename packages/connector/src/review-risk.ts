@@ -1,10 +1,10 @@
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { defaultReviewFastSeatIds } from "@cairn/critic-harness";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
-import type { MergeReview, RiskReadInput } from "@cairn/contract/review-history-tools";
+import type { MergeReview, RiskReadInput, RoundRisk } from "@cairn/contract/review-history-tools";
 import type { openReviewHistory } from "@cairn/review-store";
 import type { ReviewRoundInput } from "@cairn/review-store/round";
-import type { RiskAnswerKey, RoundHistory, StoredRiskAnswer } from "@cairn/review-store/risk";
+import type { DecideInput, ReviewDecision, RiskAnswerKey, RoundHistory, StoredRiskAnswer } from "@cairn/review-store/risk";
 
 const BUDGET_MS = 10_000;
 const AT_ONCE = 2;
@@ -244,7 +244,8 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       if (stored === undefined) return { state: "calculating", ...said };
       return {
         state: stored.level === null ? "could-not-decide" : "answered", ...(stored.level === null ? {} : { level: stored.level }),
-        ...stored.answer, pr: stored.pr, mergeBase: stored.mergeBase, quickSeats: defaultReviewFastSeatIds, scoreVersion: key.scoreVersion, rulesVersion: key.rulesVersion, ...said,
+        ...stored.answer, commit: stored.commit, answeredAt: stored.answeredAt, pr: stored.pr, mergeBase: stored.mergeBase,
+        quickSeats: defaultReviewFastSeatIds, scoreVersion: key.scoreVersion, rulesVersion: key.rulesVersion, ...said,
       };
     },
     /** A round was recorded; a review bot's rounds are no panel and start nothing. */
@@ -277,4 +278,102 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       waiting.clear();
     },
   };
+}
+
+const FILE_KIND_REASONS = new Set([
+  "auth-place", "permission-place", "dangerous-place", "build-file", "instruction-file",
+  "map-changed", "production-file", "test-removed", "no-line-counts", "link", "mode-change",
+]);
+
+type RoundRiskReader = Pick<ReturnType<typeof openReviewHistory>, "queryRounds" | "readRound" | "queryPanelRuns" | "readRiskAnswers">;
+export type DecideReviewFn = (input: DecideInput) => ReviewDecision;
+
+function fileCategories(paths: readonly string[], decideReview: DecideReviewFn,
+  places?: readonly { kind: string }[], reasons?: readonly string[]): Set<string> {
+  const categories = new Set<string>();
+  for (const path of paths) {
+    const decision = decideReview({ files: [{ filename: path, status: "modified", additions: 1, deletions: 0 }], score: 0.1, recentRound: true });
+    if (!decision.reasons.includes("harmless-text")) categories.add("code");
+    for (const reason of decision.reasons) if (FILE_KIND_REASONS.has(reason)) categories.add(reason);
+    for (const place of decision.places) categories.add(`place:${place.kind}`);
+  }
+  for (const place of places ?? []) categories.add(`place:${place.kind}`);
+  for (const reason of reasons ?? []) if (FILE_KIND_REASONS.has(reason)) categories.add(reason);
+  return categories;
+}
+
+function pullRunRefs(review: MergeReview, reader: RoundRiskReader) {
+  const refs = new Map<string, { machine: string; runId: string }>();
+  const add = (run: { machine: string; runId: string }) => refs.set(`${run.machine}\0${run.runId}`, run);
+  for (const run of [...review.proof?.runs ?? [], ...review.basisProof?.runs ?? [], ...review.headCount.unrecordedRuns, ...review.headCount.openHolds]) add(run);
+  const queried = reader.queryRounds({ repo: review.repository, pr: review.number, limit: 500 }, new Date().toISOString());
+  const roundRows = Array.isArray(queried) ? queried : queried.rounds;
+  const seenKeys = new Set<string>();
+  for (const round of roundRows) {
+    if (seenKeys.has(round.roundKey)) continue;
+    seenKeys.add(round.roundKey);
+    const detail = reader.readRound(round.roundKey);
+    const payload = detail ? JSON.parse(detail.round.payload_json) as { runs?: { machine: string; runId: string }[] } : undefined;
+    for (const run of payload?.runs ?? []) add(run);
+  }
+  const headRuns = reader.queryPanelRuns({ repository: review.repository, commit: review.head, targetBranch: review.targetBranch });
+  if ("runs" in headRuns) for (const run of headRuns.runs) add({ machine: run.machine, runId: run.runId });
+  return [...refs.values()];
+}
+
+function storedRunRisk(commit: string, asked: RoundRisk | undefined): RoundRisk {
+  if (asked === undefined) return { state: "unknown", commit };
+  if (asked.commit === commit) return asked;
+  return { state: "no-answer", cause: "stored risk answer was for another commit", commit,
+    askedAt: asked.state === "no-answer" ? asked.askedAt : asked.state === "unknown" ? new Date().toISOString() : asked.answeredAt };
+}
+
+function shouldAdoptRunRisk(governing: RoundRisk | undefined, runRisk: RoundRisk, covered: ReadonlySet<string> | undefined, categories: ReadonlySet<string>): boolean {
+  if (governing === undefined) return true;
+  if (covered !== undefined && [...categories].some((category) => !covered.has(category))) return true;
+  return (governing.state === "no-answer" || governing.state === "unknown")
+    && (runRisk.state === "answered" || runRisk.state === "could-not-decide");
+}
+
+function resolvePullRoundRisk(review: MergeReview, reader: RoundRiskReader, decideReview: DecideReviewFn,
+  answers: () => readonly StoredRiskAnswer[]): RoundRisk | undefined {
+  const runs = pullRunRefs(review, reader)
+    .flatMap((ref) => {
+      const result = reader.queryPanelRuns(ref);
+      return "run" in result && result.run !== null && result.run.targetBranch === review.targetBranch && result.run.seats.length > 0
+        ? [result.run] : [];
+    })
+    .map((run) => ({ run, firstSeatAt: Math.min(...run.seats.map((seat) => Date.parse(seat.startedAt))) }))
+    .sort((left, right) => left.firstSeatAt - right.firstSeatAt || left.run.receivedAt.localeCompare(right.run.receivedAt)
+      || left.run.machine.localeCompare(right.run.machine) || left.run.runId.localeCompare(right.run.runId));
+  if (runs.length === 0) return undefined;
+  const repoLower = review.repository.toLowerCase();
+  const placesFor = (commit: string) => answers().find((answer) =>
+    answer.repository === repoLower && answer.commit === commit && answer.answer.places !== undefined)?.answer.places;
+  let governing: RoundRisk | undefined;
+  let covered: Set<string> | undefined;
+  for (const { run } of runs) {
+    const runRisk = storedRunRisk(run.commit, run.askedRisk);
+    const reasons = runRisk.state === "answered" || runRisk.state === "could-not-decide" ? runRisk.reasons : undefined;
+    const categories = fileCategories(run.changedFiles, decideReview, placesFor(run.commit), reasons);
+    if (shouldAdoptRunRisk(governing, runRisk, covered, categories)) {
+      governing = runRisk;
+      covered = covered === undefined ? categories : new Set([...covered, ...categories]);
+    }
+  }
+  if (review.headFiles !== undefined && covered !== undefined) {
+    const headCategories = fileCategories(review.headFiles, decideReview, placesFor(review.head));
+    if ([...headCategories].some((category) => !covered.has(category))) return undefined;
+  }
+  return governing;
+}
+
+/** Attaches each reviewed pull request's governing pre-round risk ask from its stored runs. */
+export function attachRoundRisks(reviews: readonly MergeReview[], reader: RoundRiskReader, decideReview: DecideReviewFn): MergeReview[] {
+  let cached: StoredRiskAnswer[] | undefined;
+  const answers = () => cached ??= reader.readRiskAnswers();
+  return reviews.map((review) => {
+    const roundRisk = resolvePullRoundRisk(review, reader, decideReview, answers);
+    return roundRisk === undefined ? review : { ...review, roundRisk };
+  });
 }

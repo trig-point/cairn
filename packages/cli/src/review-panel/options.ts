@@ -117,7 +117,7 @@ function seatFilters(roster: readonly ResolvedReviewRow[], options: readonly str
   return filters;
 }
 
-export type ReviewCallerOptions = Omit<PanelOptions, "roster" | "seats" | "aloneSeats" | "excludedSecondSeats" | "panelChoice">;
+export type ReviewCallerOptions = Omit<PanelOptions, "roster" | "seats" | "aloneSeats" | "excludedSecondSeats" | "panelChoice" | "askedRisk">;
 
 interface PanelOptions {
   readonly includeIds: readonly string[];
@@ -147,6 +147,8 @@ interface PanelOptions {
   readonly panel?: "auto";
   /** What the level said, for the stored run. */
   readonly panelChoice?: PanelRunWrite["panelChoice"];
+  /** Pre-round risk answer stored with the run. */
+  readonly askedRisk?: PanelRunWrite["askedRisk"];
   readonly finalDisposition?: Required<Pick<PanelEnvelope, "disposition" | "dispositionReason" | "survivingRequirements">>;
 }
 

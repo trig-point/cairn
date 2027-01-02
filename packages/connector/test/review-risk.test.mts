@@ -706,3 +706,53 @@ void test("host reviews find decisions under linked repository names and hide th
   const disabled = setup(context, false, "README.md", host.databasePath);
   assert.deepEqual(await decisions(disabled), [null, null, null]);
 });
+
+void test("merge reviews resolve pre-round asks across legacy rounds, later answers, and new file kinds", async (context) => {
+  const host = setup(context, true);
+  await host.ask({ commit: commit("a"), pr: 1 });
+  await host.until(() => host.rows().length === 1);
+  const reply = await host.ask({ commit: commit("a"), pr: 1 });
+  assert.equal(reply.commit, commit("a"));
+  assert.equal(typeof reply.answeredAt, "string");
+
+  const brief = "brief";
+  const sha = "0".repeat(64);
+  const makeRun = (runId: string, headSha: string, pr: number, changedFiles: string[], startedAt: string, askedRisk?: Record<string, unknown>) => ({
+    version: 1, runId, repository: "owner/repo", commit: headSha, tree: commit("9"), targetBranch: "main", targetCommit: mergeBase, mergeBase,
+    changedFiles, filesNotInPatch: [], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null,
+    pullRequest: { repository: "owner/repo", number: pr },
+    brief: { text: brief, bytes: brief.length, sha256: sha },
+    seats: [{ seatId: "codex", askedModel: "gpt-6.2-sol", cannotRunHere: false, votes: true, status: "reviewed", text: "VERDICT: SHIP", startedAt, durationMs: 1000 }],
+    ...(askedRisk && { askedRisk }),
+  });
+  const storeRun = async (id: string, body: Record<string, unknown>, pr: number) => {
+    const saved = await host.send({ name: "review_run_record", operationId: `run-${id}`, arguments: body });
+    assert.ok(saved.outcome === "tool-result" && saved.result.isError !== true, JSON.stringify(saved));
+    const findings = await host.send({ name: "review_findings_record", operationId: `fin-${id}`, arguments: { runId: id, findings: [], declinedHolds: [], pr } });
+    assert.ok(findings.outcome === "tool-result" && findings.result.isError !== true, JSON.stringify(findings));
+  };
+  const readRoundRisk = async (pr: number, headSha: string, headFiles: string[]) => {
+    const res = await host.send({ name: "host_merge_reviews", arguments: {
+      pullRequests: [{ repository: "owner/repo", number: pr, head: headSha, targetBranch: "main", mergeBase, baseTip: mergeBase, headFiles }],
+    } });
+    assert.ok(res.outcome === "tool-result" && res.result.isError !== true);
+    return (JSON.parse(res.result.content[0]!.text) as { roundRisk?: Record<string, unknown> }[])[0]!.roundRisk;
+  };
+
+  // Legacy run without askedRisk reports unknown.
+  await storeRun("legacy-1", makeRun("legacy-1", commit("1"), 10, ["src/a.ts"], "2027-01-01T22:17:00.000Z"), 10);
+  assert.deepEqual(await readRoundRisk(10, commit("1"), ["src/a.ts"]), { state: "unknown", commit: commit("1") });
+
+  // PR #11: first round asked quick, fix adds only another production file + test; first round's quick ask still governs over a later full ask.
+  const quickAsk = { state: "answered", level: "quick", reasons: ["production-file"], commit: commit("2"), answeredAt: "2027-01-01T22:15:00.000Z", scoreVersion: 1, rulesVersion: 2 };
+  const laterFull = { state: "answered", level: "full", reasons: ["score-full"], commit: commit("3"), answeredAt: "2027-01-01T22:30:00.000Z", scoreVersion: 1, rulesVersion: 2 };
+  await storeRun("same-1", makeRun("same-1", commit("2"), 11, ["src/a.ts"], "2027-01-01T22:17:00.000Z", quickAsk), 11);
+  await storeRun("same-2", makeRun("same-2", commit("3"), 11, ["src/a.ts", "src/b.ts", "test/a.test.ts"], "2027-01-01T22:31:00.000Z", laterFull), 11);
+  assert.deepEqual(await readRoundRisk(11, commit("3"), ["src/a.ts", "src/b.ts", "test/a.test.ts"]), quickAsk);
+
+  // PR #12: fix adds an auth dangerous place not covered by the first round; the second round's full ask now counts.
+  const authFull = { state: "answered", level: "full", reasons: ["auth-place"], commit: commit("5"), answeredAt: "2027-01-01T22:30:00.000Z", scoreVersion: 1, rulesVersion: 2 };
+  await storeRun("new-1", makeRun("new-1", commit("4"), 12, ["src/a.ts"], "2027-01-01T22:17:00.000Z", { ...quickAsk, commit: commit("4") }), 12);
+  await storeRun("new-2", makeRun("new-2", commit("5"), 12, ["src/a.ts", "src/auth/login.ts"], "2027-01-01T22:31:00.000Z", authFull), 12);
+  assert.deepEqual(await readRoundRisk(12, commit("5"), ["src/a.ts", "src/auth/login.ts"]), authFull);
+});

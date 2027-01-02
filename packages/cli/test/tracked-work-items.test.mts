@@ -373,6 +373,14 @@ void test("tracked-work pr-read prints the fresh reading, unread reasons, missin
   const movedJson = await pullRequestRead(context, [pullAnswered(changed)], ["--json"]);
   assert.deepEqual([movedJson.code, JSON.parse(movedJson.out[0]!)], [MAY_START_NOT_READ_EXIT, pullRequestReadPayload("acme/app", 42, changed)]);
   assert.equal((JSON.parse(movedJson.out[0]!) as { message: string }).message, PULL_REQUEST_READ_CHANGED);
+  const notedReading: PullRequestReadAnswer = {
+    ...reading,
+    mayMerge: { ...reading.mayMerge, answer: "may-merge", reasons: [],
+      reviewNeed: { status: "answered", required: "full", reasons: ["auth-place"], askedAt: stamp, achieved: "quick", note: "Needs full review, has quick" } },
+  };
+  const noted = await pullRequestRead(context, [pullAnswered(notedReading)]);
+  assert.equal(noted.code, 0);
+  assert.match(noted.out.join("\n"), /Review required: full \(answered, asked .*\)\n {4}auth-place\n {2}Review achieved: quick\n {2}Review note: Needs full review, has quick/u);
 
   type CheckValue = Extract<Extract<PullRequestReadAnswer, { kind: "reading" }>["checks"], { kind: "read" }>["value"];
   const kinds: readonly (readonly [string, CheckValue, RegExp, RegExp?])[] = [

@@ -317,11 +317,14 @@ const pullMayMergeField = {
     watchingOnly: { kind: "literal", value: true },
     note: nonEmptyStringField,
     reviewNeed: { kind: "object", optional: true, fields: {
-      status: { kind: "enum", values: ["answered", "calculating", "could-not-decide"] },
+      status: { kind: "enum", values: ["answered", "calculating", "could-not-decide", "no-answer", "unknown"] },
       required: requiredReviewField,
       reasons: { kind: "array", items: nonEmptyStringField },
+      askedAt: optionalTextField,
+      askedCommit: optionalTextField,
       achieved: { ...achievedReviewField, optional: true },
       creditedBasis: optionalTextField,
+      note: optionalTextField,
     } },
     reasons: { kind: "array", items: { kind: "object", refinements: [
       ...["decisionId", "line", "evidenceHash", "decisionWords", "decisionDate"].map((field) => ({

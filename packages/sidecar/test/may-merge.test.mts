@@ -41,8 +41,9 @@ void test("harmless text keeps serious findings and unread repair stops", () => 
     headCount: { ...absent, result: "findings-not-recorded" as const } };
   assert.equal(mayMerge({ ...base, review: read(covered) }).answer, "may-merge");
   const basis = { ...repaired.basis!, size: "quick" as const, fullMissing: ["reader still needed"] };
-  const shortfall = mayMerge({ ...base, review: read({ ...repaired, basis }) }).reasons.at(-1)?.shortfall;
-  assert.deepEqual(shortfall?.deficits, basis.fullMissing);
+  const basisAnswer = mayMerge({ ...base, review: read({ ...repaired, basis }) });
+  assert.equal(basisAnswer.answer, "may-merge");
+  assert.equal(basisAnswer.reviewNeed?.note, "Needs full review, has quick");
 });
 
 void test("review-size describes a shortfall only when review evidence is available and undersized", () => {
@@ -74,32 +75,80 @@ void test("readiness compares required and achieved review without waiving other
       ...passed, headCount: { ...count, ...(size === undefined ? {} : { size }), result: held ? "held" : "passed" },
       ...(level === undefined ? {} : { risk: { state: "answered", level, reasons: level === "none" ? ["harmless-text"] : [] } }),
     }) });
-  for (const [level, size, expected] of [
-    ["none", "neither", "may-merge"], ["none", "full", "may-merge"],
-    ["quick", "neither", "waits"], ["quick", "quick", "may-merge"], ["quick", "full", "may-merge"],
-    ["full", "quick", "waits"], ["full", "full", "may-merge"], [undefined, "quick", "waits"],
+  for (const [level, size, expectedNote] of [
+    ["none", "neither", undefined], ["none", "full", undefined],
+    ["quick", "neither", "Needs quick review"], ["quick", "quick", undefined], ["quick", "full", undefined],
+    ["full", "quick", "Needs full review, has quick"], ["full", "full", undefined], [undefined, "quick", "Needs full review, has quick"],
   ] as const) {
     const answer = evaluate(level, size);
-    assert.deepEqual([answer.answer, answer.ruleVersion, answer.watchingOnly, answer.reviewNeed?.required, answer.reviewNeed?.achieved],
-      [expected, MAY_MERGE_RULE_VERSION, true, level ?? "full", size]);
+    assert.deepEqual([answer.answer, answer.ruleVersion, answer.watchingOnly, answer.reviewNeed?.required, answer.reviewNeed?.achieved, answer.reviewNeed?.note],
+      ["may-merge", MAY_MERGE_RULE_VERSION, true, level ?? "full", size, expectedNote]);
   }
   const held = evaluate("full", "quick", true);
-  assert.deepEqual(kinds(held), ["review", "review-size"]);
-  const lift: CoveringLift = { id: "size-lift", by: "operator", reasons: held.reasons.flatMap(mergeStopReasonsOf) };
+  assert.deepEqual(kinds(held), ["review"]);
+  assert.equal(held.reviewNeed?.note, "Needs full review, has quick");
   const quickHead = { ...passed, headCount: { ...count, size: "quick" as const } };
-  assert.equal(mayMerge({ ...base, review: read(quickHead), lifts: [lift] }).answer, "may-merge");
-  assert.equal(mayMerge({ ...base, review: read({ ...quickHead, mergeBase: "d".repeat(40) }), lifts: [lift] }).answer, "waits");
   const withBasis = mayMerge({ ...base, review: read({ ...repaired, headCount: quickHead.headCount }) });
   assert.deepEqual([withBasis.answer, withBasis.reviewNeed?.achieved, withBasis.reviewNeed?.creditedBasis], ["may-merge", "full", reviewed]);
   const withObjection = mayMerge({ ...base, review: read({ ...repaired, headCount: quickHead.headCount,
     findings: [...repaired.findings, { ...finding, commit: head, id: "new-objection" }] }) });
   assert.equal(withObjection.reviewNeed?.creditedBasis, undefined);
-  assert.deepEqual(kinds(withObjection), ["serious-findings", "review-size"]);
+  assert.deepEqual(kinds(withObjection), ["serious-findings"]);
   const text = { ...passed, headCount: { ...count, result: "held" as const }, risk: { state: "answered" as const, level: "none" as const, reasons: ["harmless-text"] } };
   assert.deepEqual(kinds(mayMerge({ ...base, review: read(text), checks: read({ answer: "nothing-required", inQueue: true }) })), ["in-merge-queue"]);
   const pending = mayMerge({ ...base, review: read({ ...text, risk: { state: "calculating", reasons: [] } }) });
   assert.equal(pending.reviewNeed?.status, "calculating");
   assert.equal(pending.reviewNeed?.required, "full");
+});
+
+void test("pre-round risk ask reports shortfall or missing ask as a note and ignores a later different answer", () => {
+  const quickDone = { ...passed, headCount: { ...count, size: "quick" as const },
+    risk: { state: "answered" as const, level: "full" as const, reasons: ["score-full"] } };
+  const quickAsked = mayMerge({ ...base, review: read({ ...quickDone,
+    roundRisk: { state: "answered", level: "quick", reasons: ["production-file"], commit: head, answeredAt: earlier, scoreVersion: 1, rulesVersion: 2 } }) });
+  assert.deepEqual([quickAsked.answer, quickAsked.reasons, quickAsked.reviewNeed?.required, quickAsked.reviewNeed?.askedAt, quickAsked.reviewNeed?.achieved, quickAsked.reviewNeed?.note],
+    ["may-merge", [], "quick", earlier, "quick", undefined]);
+  const fullAsked = mayMerge({ ...base, review: read({ ...quickDone,
+    roundRisk: { state: "answered", level: "full", reasons: ["auth-place"], commit: head, answeredAt: earlier, scoreVersion: 1, rulesVersion: 2 } }) });
+  assert.deepEqual([fullAsked.answer, fullAsked.reasons, fullAsked.reviewNeed?.required, fullAsked.reviewNeed?.askedAt, fullAsked.reviewNeed?.note],
+    ["may-merge", [], "full", earlier, "Needs full review, has quick"]);
+  const nobodyAsked = mayMerge({ ...base, review: read({ ...quickDone,
+    roundRisk: { state: "no-answer", cause: "nobody asked before the round", commit: head, askedAt: earlier } }) });
+  assert.deepEqual([nobodyAsked.answer, nobodyAsked.reasons, nobodyAsked.reviewNeed?.status, nobodyAsked.reviewNeed?.note],
+    ["may-merge", [], "no-answer", "nobody asked before the round"]);
+  const legacyRound = mayMerge({ ...base, review: read({ ...quickDone, roundRisk: { state: "unknown", commit: head } }) });
+  assert.deepEqual([legacyRound.answer, legacyRound.reasons, legacyRound.reviewNeed?.status, legacyRound.reviewNeed?.note],
+    ["may-merge", [], "unknown", "not known what was asked"]);
+});
+
+void test("every other merge stop still blocks when review size no longer does", () => {
+  const shortReview: MergeReview = { ...passed, headCount: { ...count, size: "quick" as const },
+    risk: { state: "answered", level: "full", reasons: ["score-full"] },
+    roundRisk: { state: "answered", level: "full", reasons: ["auth-place"], commit: head, answeredAt: earlier, scoreVersion: 1, rulesVersion: 2 } };
+  const clear = mayMerge({ ...base, review: read(shortReview) });
+  assert.deepEqual([clear.answer, clear.reasons, clear.reviewNeed?.note], ["may-merge", [], "Needs full review, has quick"]);
+  const check = { name: "ci-result", app: 17, answer: "failed" as const, checkRun: 94 };
+  const table: readonly (readonly [string, Parameters<typeof mayMerge>[0], string])[] = [
+    ["conflict", { ...base, review: read(shortReview), checks: read({ answer: "conflict" }) }, "conflict"],
+    ["mergeable-unknown", { ...base, review: read(shortReview), checks: read({ answer: "nothing-required", conflictUnknown: true }) }, "mergeable-unknown"],
+    ["required-checks-not-read", { ...base, review: read(shortReview), required: unread }, "required-checks-not-read"],
+    ["checks-not-read", { ...base, review: read(shortReview), checks: unread }, "checks-not-read"],
+    ["in-merge-queue", { ...base, review: read(shortReview), checks: read({ answer: "nothing-required", inQueue: true }) }, "in-merge-queue"],
+    ["required-check", { ...base, review: read(shortReview), required: read([check]), checks: read({ answer: "failed", checks: [check] }) }, "required-check"],
+    ["review", { ...base, review: read({ ...shortReview, headCount: { ...shortReview.headCount, result: "held" } }) }, "review"],
+    ["serious-findings", { ...base, review: read({ ...shortReview, findings: [finding] }) }, "serious-findings"],
+    ["repair-check", { ...base, review: read({ ...shortReview, repair: { result: "fail", receipt: { ...receipt, result: "fail" } } }) }, "repair-check"],
+    ["pr-size", { ...base, review: read(shortReview), prSize: { kind: "read", lines: 601, limit: 600 } }, "pr-size"],
+    ["pr-size-not-read", { ...base, review: read(shortReview), prSize: unread }, "pr-size-not-read"],
+    ["design-decision", { ...base, review: read(shortReview), designDecision: [{ kind: "design-decision", missing: "Conflicts", owner: "pull-request-agent" }] }, "design-decision"],
+    ["design-decision-not-read", { ...base, review: read(shortReview), designDecision: [{ kind: "design-decision-not-read", missing: "Unread", owner: "orchestrator", cause: "offline" }] }, "design-decision-not-read"],
+  ];
+  for (const [label, input, expectedKind] of table) {
+    const verdict = mayMerge(input);
+    assert.equal(verdict.answer, "waits", label);
+    assert.ok(kinds(verdict).includes(expectedKind), label);
+    assert.ok(!kinds(verdict).includes("review-size"), label);
+  }
 });
 
 void test("The merge answer gives one review reason in priority order alongside distinct check reasons", () => {
@@ -115,15 +164,15 @@ void test("The merge answer gives one review reason in priority order alongside 
   assert.deepEqual(held.reasons[1]?.unrecordedRuns, [{ ...run, commit: head }]);
   assert.equal(held.reasons[1]?.findings?.length, 1);
   assert.match(held.reasons[1].missing, /held/u);
-  assert.deepEqual(kinds(answer({ newerRuns: [{ ...run, commit: head, at }] })), ["required-check", "review", "review-size"]);
-  assert.deepEqual(kinds(answer({})), ["required-check", "serious-findings", "review-size"]);
+  assert.deepEqual(kinds(answer({ newerRuns: [{ ...run, commit: head, at }] })), ["required-check", "review"]);
+  assert.deepEqual(kinds(answer({})), ["required-check", "serious-findings"]);
   assert.equal(answer({}).reasons[1]?.findings?.[0]?.ticket, "CAI-7");
-  assert.deepEqual(kinds(answer({ findings: [] })), ["required-check", "repair-check", "review-size"]);
+  assert.deepEqual(kinds(answer({ findings: [] })), ["required-check", "repair-check"]);
   assert.equal(answer({ findings: [] }).reasons[1]?.repair?.result, "fail");
   for (const repair of [{ result: "not-checked", cause: "missing" }, { result: "not-read", cause: "offline" }] as const) {
     assert.equal(answer({ findings: [], repair }).reasons[1]?.repair?.result, repair.result);
   }
-  assert.deepEqual(kinds(answer({ headCount: { ...count, result: "not-recorded", size: "neither" }, basis: null })), ["required-check", "review", "review-size"]);
+  assert.deepEqual(kinds(answer({ headCount: { ...count, result: "not-recorded", size: "neither" }, basis: null })), ["required-check", "review"]);
   assert.deepEqual(kinds(mayMerge({ ...base, review: unread })), ["review"]);
 });
 
@@ -249,7 +298,7 @@ void test("Active lifts clear each liftable merge reason and return to waits on 
   assert.equal(mayMerge({ ...repairInput(staleReceiptFail, "digest"), lifts: [staleFailLift] }).answer, "may-merge");
   assert.equal(mayMerge({ ...repairInput(staleReceiptFail, "digest-2"), lifts: [staleFailLift] }).answer, "waits");
   const unreadRepair = mayMerge(repairInput({ result: "not-read", cause: "offline" }));
-  assert.deepEqual(liftOf("l-unread-repair", unreadRepair.reasons).reasons.map(({ reason }) => reason.kind), ["review-size"]);
+  assert.deepEqual(liftOf("l-unread-repair", unreadRepair.reasons).reasons, []);
 
   // Lifting a failed required check never hides unknown mergeability or an incomplete test merge commit.
   const unknownWithFailed = {
