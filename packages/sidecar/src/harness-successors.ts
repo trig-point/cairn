@@ -103,10 +103,10 @@ function chain(rows: readonly SavedLink[], start: SavedLink): SavedLink[] | "con
 function load(records: ReturnType<StatementSync["all"]>, previous: Snapshot | undefined, report: (error: Error) => void): Snapshot {
   const skippedKeys = new Set<string>();
   const skippedRows = new Map<string, string>();
-  const skip = (id: string, signature: string, refs: readonly StableRef[], error: Error) => {
+  const skip = (id: string, signature: string, refs: readonly StableRef[]): boolean => {
     for (const ref of refs) skippedKeys.add(refKey(ref));
     skippedRows.set(id, signature);
-    if (previous?.skippedRows.get(id) !== signature) report(error);
+    return previous?.skippedRows.get(id) !== signature;
   };
   const signatures = new Map<string, string>();
   const rows = records.flatMap(row => {
@@ -128,15 +128,16 @@ function load(records: ReturnType<StatementSync["all"]>, previous: Snapshot | un
       return [{ id, columnKey, predecessor, children, ...(handedOverAt === undefined ? {} : { handedOverAt }), successor }];
     } catch (cause) {
       skippedKeys.add(columnKey);
-      skip(id, signature, refs, new Error(`Skipped harness switch ${id}`, { cause }));
+      if (skip(id, signature, refs)) report(new Error(`Skipped harness switch ${id}`, { cause }));
       return [];
     }
   });
   const usable = rows.filter(row => {
     if (chain(rows, row) !== "cycle") return true;
     skippedKeys.add(row.columnKey);
-    skip(row.id, `cycle:${signatures.get(row.id)}`, [...identityRefs(row.predecessor), ...identityRefs(row.successor)],
-      new Error(`Skipped cyclic harness switch ${row.id}`));
+    if (skip(row.id, `cycle:${signatures.get(row.id)}`, [...identityRefs(row.predecessor), ...identityRefs(row.successor)])) {
+      report(new Error(`Skipped cyclic harness switch ${row.id}`));
+    }
     return false;
   });
   return { rows: usable, skippedKeys, skippedRows };
