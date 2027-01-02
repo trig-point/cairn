@@ -868,7 +868,7 @@ void test("pre-start refusals close the empty pane and return their own error", 
     ["gemini-never-opened", `agy was never opened on ${SPAWN_NODE_ID}; run agy once`, undefined],
     ["claude-signed-out", `Claude Code is not signed in on ${SPAWN_NODE_ID}; run claude auth login`, undefined],
     ["gemini-signed-out", `Gemini is not signed in on ${SPAWN_NODE_ID}; run agy and sign in`, undefined],
-    ["claude-home-folder", "Claude lanes can't start in the home folder. Use a project folder.", undefined],
+    ["claude-home-folder", "Choose a folder inside your home folder", undefined],
     ["codex-version-mismatch", "Codex 0.175.0 or newer required, found 0.174.0.", undefined],
   ] as const) {
     const harness = spawnHarness();
