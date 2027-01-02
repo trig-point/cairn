@@ -735,7 +735,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "Checks machine, folder and account. Refuses Muse bypass and orchestrators where Muse is unreadable. Picks a machine if asked, creates ticket worktrees, waits for the shell, starts agents and watches the feed. Start can wait up to 11 seconds and be refused. Closes empty panes on failure. Asks the operator once after 2 minutes (5 if writing) and withdraws the ask when ready or gone. Notifies the parent of a ready lane with no brief. A harness-switch start shares the source folder and management slot, reads trust and verifies the Cairn ID and empty composer.",
+      "details": "Checks machine, folder, account. Refuses Muse bypass and unreadable-Muse orchestrators. Picks a machine if asked, makes ticket worktrees, waits for the shell, starts agents, watches the feed. Start waits at most 11 seconds, refuses or closes empty panes on failure. After 2 minutes (5 if writing) stuck, it asks the operator, re-reads the screen while open, withdraws on answer, ready or gone, and opens a new card when the question changes. Notifies the parent of a brief-less ready lane. A harness-switch start shares folder and slot, reads trust, verifies the Cairn ID and empty composer.",
       "parent": "sidecar",
       "pointers": [
         {

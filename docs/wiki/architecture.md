@@ -103,6 +103,13 @@ sequenceDiagram
 The sidecar side is `packages/sidecar/src/spawn/`, and the connector side is `executeAgentStart`
 in `packages/connector/src/actions/executor.ts`, with flags from `launch-flags.ts` beside it.
 
+The sidecar also watches a start that stays stuck: after 2 minutes (5 minutes when writing) it
+posts a start-up ask for the operator and reads the screen again while the ask is open. It
+withdraws the ask when the question is answered in the terminal, the agent is ready, or it is
+gone, and a different question closes the card and opens a new one. The operator can dismiss an
+ask without stopping the agent. A dismissal whose card held no known question stays until a
+known question can be read, because unrecognised screens alone do not end it.
+
 ### Starting a lane from the command line
 
 `cairn lane start` does the same spawn from a terminal on any fleet machine, then hands the new

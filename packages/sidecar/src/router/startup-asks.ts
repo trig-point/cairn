@@ -5,18 +5,29 @@ import { stripAnsi } from "../answer/index.ts";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import type { FeedConsumer } from "../feed/consumer.ts";
 import type { AgentFeedMessage, AttributedAgentStateMessage } from "../feed/types.ts";
-import type { StartupAsk, StartupAskPost } from "../operator-asks.ts";
+import type { DismissedStartupAsk, StartupAsk, StartupAskPost } from "../operator-asks.ts";
 import { STARTUP_SCREEN_LINES, startupClassifiers, type LostBrief } from "../spawn-relay.ts";
 import { LaneFinishedNotices } from "./lane-finished-notices.ts";
 import type { ReportPrompts } from "./report-prompts.ts";
 
 const RETRY_MS = 30_000;
+/** How often an open or dismissed card's screen is read again, so an answer typed in the terminal closes it. */
+const WATCH_MS = 5_000;
 const SCREEN_READS = 5;
 const EARLY_REPORTS_KEPT = 256;
 
 const BRIEF_WORDS: Readonly<Record<LostBrief, string>> = {
   "started-not-delivered": "Brief not delivered",
   "delivery-unconfirmed": "Brief delivery unconfirmed",
+};
+
+/** The question words a stored body was worded from, without the sentence about the brief. */
+const questionWords = (body: string): string => {
+  for (const words of Object.values(BRIEF_WORDS)) {
+    const suffix = `. ${words}`;
+    if (body.endsWith(suffix)) return body.slice(0, -suffix.length);
+  }
+  return body;
 };
 
 /** A starting screen is read this early to tell whether it is still changing when the ask is due. */
@@ -41,9 +52,13 @@ const SCREEN_WORDS: ReadonlyMap<string, string> = new Map([
   ["shell-prompt", "At a shell prompt"],
 ]);
 
+const knownQuestion = (words: string): boolean => [...SCREEN_WORDS.values()].includes(words);
+
+const questionFrom = (words: string, folder: string | undefined): Question => ({ words, folder });
+
 type State = AttributedAgentStateMessage["message"];
 
-type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; due: boolean; raising: boolean;
+type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; due: boolean; raising: boolean; restarted: boolean;
   /** For a row that needs a matched screen: no further read. */ settled: boolean;
   failedReads: number; retry: boolean;
   /** The screen's letters at the early read, until the ask's time first comes. */
@@ -51,11 +66,17 @@ type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; d
   /** The longest wait is over. */
   overdue: boolean; stopClocks: () => void };
 /** `screen` and `said` are what an ask posted by this process was worded from. */
-type OpenAsk = StartupAsk & Readonly<{ screen?: string | undefined; said?: LostBrief | undefined }>;
+type OpenAsk = StartupAsk & Readonly<{ screen?: string | undefined; said?: LostBrief | undefined; paneId?: string | undefined }>;
 /** One start in one terminal, under each occurrence ID it has had. */
 type Start = { readonly nodeId: string; readonly ids: Set<string>; row: State; brief: LostBrief | undefined;
   worked: boolean; noticed: boolean; /** A screen read for the notice is under way, or too recent. */ checking: boolean };
-type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown"; letters: string } | { kind: "ready" | "unread" }>;
+type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown"; letters: string } | { kind: "ready" } | { kind: "unread" }>;
+
+/** The question a card stands for, as its stored text holds it. Whether the words name a known question follows from the text. */
+type Question = Readonly<{ words: string; folder: string | undefined }>;
+/** Screen watching for one terminal, kept after a card closes or is dismissed while the agent is not ready. */
+type Watch = { nodeId: string; agentId: string; askId: string | undefined; paneId: string | undefined; message: State | undefined;
+  question: Question | undefined; gone: number; dismissed: boolean; busy: boolean; cancel: (() => void) | undefined };
 
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "agentsOn" | "locateOccurrence">;
@@ -66,6 +87,10 @@ type Options = Readonly<{
     withdrawStartupAsk: (id: string) => void;
     moveStartupAsk: (id: string, occurrenceId: string) => void;
     rewordStartupAsk: (id: string, body: string) => void;
+    /** Start-up asks the operator dismissed, newest first: a dismissal survives a restart. */
+    dismissedStartupAsks: () => readonly DismissedStartupAsk[];
+    /** Takes the operator-dismissal mark off one ask, because its question is over. */
+    clearDismissedStartupAsk: (id: string) => void;
   }>;
   reports: Pick<ReportPrompts, "submitNotice">;
   readScreen: (nodeId: string, paneId: string, lines: number) => Promise<string>;
@@ -119,12 +144,14 @@ export const startupAsksFor = (fleet: boolean, options: Options): StartupAsks | 
 
 /**
  * One operator ask for each terminal whose agent stays stuck while starting or at a start-up screen. It is withdrawn
- * once that agent is ready, a complete list no longer has it, or its machine left. Only the start-up clocks live here.
+ * once that agent is ready, a complete list no longer has it, its machine left, or its screen shows the question was
+ * answered. Only the start-up clocks live here.
  */
 export class StartupAsks {
   private readonly rows = new Map<string, Row>();
   /** The open asks by terminal. Only this class changes them, so a feed message reads no store. */
   private readonly open = new Map<string, OpenAsk>();
+  private readonly watches = new Map<string, Watch>();
   /** By terminal, in memory only: after a sidecar restart a brief's fate is unknown. */
   private readonly starts = new Map<string, Start>();
   /** Reports on occurrences the feed has not published yet, by machine and occurrence. */
@@ -161,6 +188,7 @@ export class StartupAsks {
   public close(): void {
     this.closed = true;
     for (const unsubscribe of this.subscriptions) unsubscribe();
+    for (const terminal of [...this.watches.keys()]) this.stopWatch(terminal);
     for (const terminal of [...this.rows.keys()]) this.drop(terminal);
   }
 
@@ -207,8 +235,30 @@ export class StartupAsks {
       const twin = this.open.get(terminal);
       if (twin !== undefined) this.withdraw(twin.id);
       this.open.set(terminal, ask);
+      // The stored body and folder say which question this card stands for, before any new reading.
+      this.startWatch(terminal, ask.nodeId, ask.agentId, ask.id, undefined, undefined,
+        questionFrom(questionWords(ask.body), ask.folder), false);
       // A clock started before the asks were read would post a second ask for this terminal.
       this.drop(terminal);
+    }
+    this.seedDismissed();
+  }
+
+  // A dismissal survives a restart: the store says which question the operator waved away, per terminal.
+  private seedDismissed(): void {
+    let dismissed: readonly DismissedStartupAsk[];
+    try {
+      dismissed = this.options.asks.dismissedStartupAsks();
+    } catch (error: unknown) {
+      const cause = error instanceof Error ? error.message : String(error);
+      this.options.onError(new Error(`Dismissed start-up asks not loaded: ${cause}`, { cause: error }));
+      return;
+    }
+    for (const ask of dismissed) {
+      const terminal = key(ask.nodeId, ask.agentId);
+      if (this.open.has(terminal) || this.watches.has(terminal)) continue;
+      this.startWatch(terminal, ask.nodeId, ask.agentId, ask.id, undefined, undefined,
+        questionFrom(questionWords(ask.body), ask.folder), true);
     }
   }
 
@@ -219,6 +269,8 @@ export class StartupAsks {
     const terminal = key(nodeId, agentId);
     if (message.state === "running" || message.state === "waiting") this.worked.add(key(nodeId, occurrenceId));
     this.track(terminal, nodeId, message);
+    const watching = this.watches.get(terminal);
+    if (watching !== undefined) Object.assign(watching, { paneId: message.paneId, message });
     if (ready(message)) {
       this.end(terminal);
       return;
@@ -233,6 +285,7 @@ export class StartupAsks {
       this.drop(terminal);
       if (ask.occurrenceId !== occurrenceId) this.move(ask, occurrenceId);
       this.tell(this.open.get(terminal)!);
+      this.startWatch(terminal, nodeId, message.agentId, this.open.get(terminal)?.id, message.paneId, message, undefined, false);
       return;
     }
     if (row !== undefined) {
@@ -241,11 +294,16 @@ export class StartupAsks {
       return;
     }
     if (!this.stuck(nodeId, message)) return;
-    row = { nodeId, message, cancel: undefined, due: false, raising: false, settled: false, failedReads: 0, retry: false, extended: false,
-      overdue: false, stopClocks: () => undefined };
-    this.rows.set(terminal, row);
+    this.arm(this.newRow(nodeId, message), startingStuckThresholdSeconds * 1_000);
+  }
+
+  /** A row and its two-minute clock for one stuck start, armed by the caller. */
+  private newRow(nodeId: string, message: State): Row {
+    const row: Row = { nodeId, message, cancel: undefined, due: false, raising: false, restarted: false, settled: false, failedReads: 0, retry: false,
+      extended: false, overdue: false, stopClocks: () => undefined };
+    this.rows.set(key(nodeId, message.agentId), row);
     if (!needsMatchedScreen(message)) row.stopClocks = this.startClocks(row);
-    this.arm(row, startingStuckThresholdSeconds * 1_000);
+    return row;
   }
 
   // Both count from the start of the wait, and the early read is armed before the ask's clock so that it is under way then.
@@ -277,8 +335,14 @@ export class StartupAsks {
   }
 
   private arm(row: Row, delay: number): void {
+    row.cancel?.();
     row.due = false;
     row.cancel = this.timer(() => { void this.raise(row); }, delay);
+  }
+
+  /** An ordinary question the watcher never saw working settles without a card; a restarted clock does not. */
+  private questionSettled(row: Row, screen: Screen): boolean {
+    return needsMatchedScreen(row.message) && screen.kind !== "known" && !(row.restarted && screen.kind === "unknown");
   }
 
   private async earlyLetters(row: Row): Promise<string | undefined> {
@@ -300,7 +364,7 @@ export class StartupAsks {
     row.due = true;
     if (row.raising) return;
     // Unlisted means the feed is down or the agent left; the next word about it decides.
-    if (!this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
+    if (!this.listed(row) || !this.stuck(row.nodeId, row.message) || this.watches.get(terminal)?.dismissed === true) return;
     if (needsMatchedScreen(row.message) && row.settled) return;
     if (this.unread !== undefined) {
       this.arm(row, RETRY_MS);
@@ -311,14 +375,13 @@ export class StartupAsks {
     const early = await row.early;
     row.raising = false;
     if (this.closed || this.rows.get(terminal) !== row || !this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
-    const asking = needsMatchedScreen(row.message);
-    if (asking && screen.kind !== "known") {
+    if (this.questionSettled(row, screen)) {
       this.leaveQuestion(row, screen.kind === "unread");
       return;
     }
     if (this.holdsBack(row, screen, early)) return;
     // At an empty prompt the agent is ready, whatever older words are above it. Its next state starts a new clock.
-    const refusal = screen.kind === "ready" ? undefined : this.post(row,
+    const refusal = screen.kind === "ready" ? undefined : this.post(row.nodeId, row.message,
       screen.kind === "known" ? screen.words : screen.kind === "unread" ? "Screen not read" : notReady(row.extended ? MOVING_LIMIT_SECONDS : startingStuckThresholdSeconds));
     if (refusal === undefined) {
       this.drop(terminal);
@@ -362,9 +425,10 @@ export class StartupAsks {
     }
   }
 
-  private post(row: Row, screen: string): string | undefined {
+  private post(nodeId: string, message: State, screen: string): string | undefined {
+    // Never two cards for one terminal: a watch posting and the clock raising race to the same question.
+    if (this.open.has(key(nodeId, message.agentId))) return undefined;
     try {
-      const { nodeId, message } = row;
       const parent = message.parentRef === undefined ? undefined : resolveFleetParentRef(
         this.options.feed.getRoster({ completedOnly: true }).map(entry => ({ ...entry.message, nodeId: entry.nodeId })),
         fleetParentRefFromWire(message.parentRef));
@@ -372,16 +436,25 @@ export class StartupAsks {
       const named = `${message.agentName ?? message.name} on ${nodeId}`;
       const ask = { id: randomUUID(), nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId };
       const brief = this.starts.get(key(nodeId, message.agentId))?.brief;
+      const body = brief === undefined ? screen : `${screen}. ${BRIEF_WORDS[brief]}`;
       const refusal = this.options.asks.postStartupAsk({
         id: ask.id,
         machine: nodeId,
         owner: this.options.owner(ownerNode),
         crew: parent === undefined ? undefined : this.options.crew(parent.nodeId),
         title: `${named} needs you`,
-        body: brief === undefined ? screen : `${screen}. ${BRIEF_WORDS[brief]}`,
+        body,
+        folder: message.cwd,
         startup: { nodeId, agentId: ask.agentId, occurrenceId: ask.occurrenceId },
       });
-      if (refusal === undefined) this.open.set(key(nodeId, ask.agentId), { ...ask, screen, said: brief });
+      if (refusal === undefined) {
+        const terminal = key(nodeId, ask.agentId);
+        this.open.set(terminal, { ...ask, body, folder: message.cwd, screen, said: brief, paneId: message.paneId });
+        const watch = this.startWatch(terminal, nodeId, message.agentId, ask.id, message.paneId, message,
+          questionFrom(screen, message.cwd), false);
+        watch.question = questionFrom(screen, message.cwd);
+        this.drop(terminal);
+      }
       return refusal;
     } catch (error: unknown) {
       return error instanceof Error ? error.message : String(error);
@@ -437,6 +510,7 @@ export class StartupAsks {
     for (const [terminal, start] of this.starts) if (matches(start.nodeId, start.row.agentId)) this.starts.delete(terminal);
     for (const [terminal, row] of this.rows) if (matches(row.nodeId, row.message.agentId)) this.drop(terminal);
     for (const [terminal, ask] of this.open) if (matches(ask.nodeId, ask.agentId)) this.end(terminal);
+    for (const [terminal, watch] of this.watches) if (matches(watch.nodeId, watch.agentId)) this.stopWatch(terminal, true);
   }
 
   private drop(terminal: string): void {
@@ -448,6 +522,7 @@ export class StartupAsks {
 
   /** For a proven end: whatever starts in this terminal next is a new start. */
   private end(terminal: string): void {
+    this.stopWatch(terminal, true);
     this.drop(terminal);
     this.unread?.ended.add(terminal);
     const ask = this.open.get(terminal);
@@ -476,6 +551,170 @@ export class StartupAsks {
     const body = brief === undefined ? ask.screen : `${ask.screen}. ${BRIEF_WORDS[brief]}`;
     if (this.stored("reworded", () => this.options.asks.rewordStartupAsk(ask.id, body))) {
       this.open.set(key(ask.nodeId, ask.agentId), { ...ask, said: brief });
+    }
+  }
+
+  private startWatch(terminal: string, nodeId: string, agentId: string, askId: string | undefined,
+    paneId: string | undefined, message: State | undefined, question: Question | undefined, dismissed = false): Watch {
+    const existing = this.watches.get(terminal);
+    if (existing !== undefined) {
+      if (paneId !== undefined) existing.paneId = paneId;
+      if (message !== undefined) existing.message = message;
+      if (askId !== undefined) existing.askId = askId;
+      if (existing.cancel !== undefined) return existing;
+    } else {
+      const watch: Watch = { nodeId, agentId, askId, paneId, message, question, gone: 0, dismissed, busy: false, cancel: undefined };
+      this.watches.set(terminal, watch);
+      this.armWatch(terminal);
+      return watch;
+    }
+    this.armWatch(terminal);
+    return existing;
+  }
+
+  private armWatch(terminal: string): void {
+    const watch = this.watches.get(terminal);
+    if (watch === undefined || this.closed) return;
+    watch.cancel = this.timer(() => { watch.cancel = undefined; void this.tickWatch(terminal, watch); }, WATCH_MS);
+  }
+
+  /** The one place a dismissal mark is taken off: a proven end of the question, never a plain close(). */
+  private forgetDismissed(watch: Watch, askId: string | undefined = watch.askId): void {
+    if (askId !== undefined) this.stored("unmarked", () => this.options.asks.clearDismissedStartupAsk(askId));
+  }
+
+  private stopWatch(terminal: string, forget = false): void {
+    const watch = this.watches.get(terminal);
+    if (watch === undefined) return;
+    if (forget) this.forgetDismissed(watch);
+    watch.cancel?.();
+    this.watches.delete(terminal);
+  }
+
+  /** A dismissal in the store leaves the open map first; the agent and its screen are untouched either way. */
+  private reconcileDismissal(terminal: string, watch: Watch, ask: OpenAsk | undefined): boolean {
+    let stored: readonly StartupAsk[];
+    try {
+      stored = this.options.asks.openStartupAsks();
+    } catch (error: unknown) {
+      const cause = error instanceof Error ? error.message : String(error);
+      this.options.onError(new Error(`Start-up asks not read: ${cause}`, { cause: error }));
+      return true;
+    }
+    if (ask !== undefined && ask.screen !== undefined && watch.question === undefined) {
+      watch.question = questionFrom(ask.screen, watch.message?.cwd);
+    }
+    if (ask === undefined || stored.some(entry => entry.id === ask.id)) return false;
+    this.open.delete(terminal);
+    watch.dismissed = true;
+    return true;
+  }
+
+  private tickWatch(terminal: string, watch: Watch): void | Promise<void> {
+    if (this.closed || this.watches.get(terminal) !== watch) return;
+    this.armWatch(terminal);
+    if (watch.busy) return;
+    const ask = this.open.get(terminal);
+    if (!watch.dismissed && this.reconcileDismissal(terminal, watch, ask)) return;
+    if (watch.paneId === undefined) return;
+    watch.busy = true;
+    return this.readStartupScreen(watch.nodeId, watch.paneId).then(screen => {
+      watch.busy = false;
+      if (this.closed || this.watches.get(terminal) !== watch) return;
+      this.watchReading(terminal, watch, screen);
+    });
+  }
+
+  private watchUnknown(terminal: string, watch: Watch, screen: Extract<Screen, { kind: "unknown" }>): void {
+    // Only a reading that was read and shows something else counts: a blank screen counts toward nothing.
+    // Two in a row without the known question end it; a dismissal without one ends only on ready or a readable question.
+    const words = watch.question?.words;
+    if (screen.letters.length === 0 || words === undefined || !knownQuestion(words)) return;
+    watch.gone += 1;
+    if (watch.gone >= 2) this.questionGone(terminal, watch);
+  }
+
+  /** The one reader of watch state: ready proves the question over, a known question is matched against
+   * the question the card stands for, and only read, non-blank, unrecognised screens count toward it being gone. */
+  private watchReading(terminal: string, watch: Watch, screen: Screen): void {
+    if (screen.kind === "unread") return;
+    if (screen.kind === "ready") {
+      if (watch.dismissed) this.stopWatch(terminal, true);
+      else this.end(terminal);
+      return;
+    }
+    if (screen.kind === "unknown") {
+      this.watchUnknown(terminal, watch, screen);
+      return;
+    }
+    watch.gone = 0;
+    const current: Question = { words: screen.words, folder: watch.message?.cwd };
+    if (watch.dismissed) {
+      this.watchKnownDismissed(terminal, watch, current);
+      return;
+    }
+    const ask = this.open.get(terminal);
+    if (ask !== undefined) {
+      const stoodFor = questionFrom(ask.screen ?? questionWords(ask.body), ask.folder);
+      const folder = current.folder ?? stoodFor.folder;
+      if (screen.words === stoodFor.words && folder === stoodFor.folder) {
+        watch.question = { words: screen.words, folder };
+        if (ask.screen === undefined) this.open.set(terminal, { ...ask, screen: screen.words });
+        return;
+      }
+      // One card stands for one question: another question closes this card and posts a new one.
+      this.open.delete(terminal);
+      this.withdraw(ask.id);
+      watch.askId = undefined;
+      watch.question = { words: screen.words, folder };
+    } else {
+      watch.question = current;
+    }
+    if (watch.message !== undefined) {
+      const refusal = this.post(watch.nodeId, watch.message, screen.words);
+      if (refusal !== undefined) this.options.onError(new Error(`Start-up ask not posted: ${refusal}`));
+    }
+  }
+
+  private watchKnownDismissed(terminal: string, watch: Watch, current: Question): void {
+    const stoodFor = watch.question;
+    // A dismissal hides only its own known question; without one, any readable question ends it and posts.
+    if (stoodFor !== undefined && stoodFor.words === current.words
+      && (current.folder === undefined || stoodFor.folder === current.folder)) return;
+    if (watch.message === undefined) return;
+    this.forgetDismissed(watch);
+    watch.dismissed = false;
+    watch.question = current;
+    watch.askId = undefined;
+    const refusal = this.post(watch.nodeId, watch.message, current.words);
+    if (refusal !== undefined) this.options.onError(new Error(`Start-up ask not posted: ${refusal}`));
+  }
+
+  /** Two readings showed the question gone: the card or dismissal ends, watching does not, and the
+   * two-minute clock starts again because the agent is not ready. */
+  private questionGone(terminal: string, watch: Watch): void {
+    if (watch.dismissed) this.forgetDismissed(watch);
+    else {
+      const ask = this.open.get(terminal);
+      if (ask !== undefined) {
+        this.open.delete(terminal);
+        this.withdraw(ask.id);
+      }
+    }
+    watch.askId = undefined;
+    watch.question = undefined;
+    watch.dismissed = false;
+    watch.gone = 0;
+    const row = this.rows.get(terminal);
+    if (row !== undefined) {
+      row.restarted = true;
+      row.settled = false;
+      row.failedReads = 0;
+      this.arm(row, startingStuckThresholdSeconds * 1_000);
+    } else if (watch.message !== undefined && this.stuck(watch.nodeId, watch.message)) {
+      const restarted = this.newRow(watch.nodeId, watch.message);
+      restarted.restarted = true;
+      this.arm(restarted, startingStuckThresholdSeconds * 1_000);
     }
   }
 

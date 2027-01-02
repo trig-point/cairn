@@ -10,7 +10,7 @@ import { PromptContent } from "@cairn/chat-view/sentImages";
 import { Button } from "../../shared/ui/button.tsx";
 import { Shell } from "../layout/Shell.tsx";
 import { easternTime } from "../../shared/easternTime.ts";
-import { ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";
+import { ASK_POLL_MILLISECONDS, STARTUP_ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";
 import { OperatorText } from "./OperatorText.tsx";
 import { LiveAgents } from "../LiveAgents.tsx";
 import { agentRoleRefs } from "../../shared/fleet/agent-roles.ts";
@@ -63,7 +63,7 @@ function useAskDetail(askId: string, enabled = true) {
     refetchInterval: query => {
       const ask = query.state.data?.ask;
       // The sidecar moves and withdraws these, and tells no open page.
-      if (ask?.status === "open" && ask.startup !== undefined) return ASK_POLL_MILLISECONDS;
+      if (ask?.status === "open" && ask.startup !== undefined) return STARTUP_ASK_POLL_MILLISECONDS;
       if (ask?.run !== undefined && !runEnded(ask.run)) return 1_000;
       if (ask?.reviewReceipt === "pending") return 1_000;
       if (ask?.delivery === "sending" || ask?.directorDelivery?.delivery === "sending") return 1_000;
@@ -387,7 +387,7 @@ function useAskWrite() {
   }, []);
   const { client, connection } = useAskSession();
   const queryClient = useQueryClient();
-  type WriteOperation = Extract<AskOperation, { action: "answer" | "retry" }>;
+  type WriteOperation = Extract<AskOperation, { action: "answer" | "retry" | "withdraw" }>;
   const mutation = useMutation({ mutationFn: async ({ operation, confirmDecision, signal, connectionId, transport }: {
     operation: WriteOperation; confirmDecision?: boolean; signal: AbortSignal; connectionId: number; transport: OperatorAskClient | undefined; saved?: () => void;
   }) => {
@@ -414,6 +414,18 @@ function useAskWrite() {
   ]) });
   return { ...mutation, submit: (operation: WriteOperation, saved?: () => void, confirmDecision = false) =>
     mutation.mutate({ operation, confirmDecision, signal: lifetime.current!.signal, connectionId: connection, transport: client, ...(saved === undefined ? {} : { saved }) }) };
+}
+
+/** Dismissing closes the card only; the agent keeps waiting in its terminal and the card returns only for a new question. */
+function AskDismiss({ ask }: { ask: OperatorAsk }): React.JSX.Element {
+  const dismiss = useAskWrite();
+  return <>
+    <Button variant="outline" disabled={dismiss.isPending}
+      onClick={() => dismiss.submit({ action: "withdraw", id: ask.id })}>
+      {dismiss.isPending ? "Dismissing..." : "Dismiss"}
+    </Button>
+    {dismiss.isError && <span role="alert">{dismiss.error.message}</span>}
+  </>;
 }
 
 function AskDetail({ askId }: { askId: string }): React.JSX.Element {
@@ -462,6 +474,7 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
           <Link className="underline" to="/agents/on/$nodeId/$agentId"
             params={{ nodeId: ask.startup.nodeId, agentId: ask.startup.agentId }} search={{ occurrence: ask.startup.occurrenceId, view: "ask-terminal" }}>Open terminal</Link>
           <AskStopLane startup={ask.startup} />
+          <AskDismiss ask={ask} />
         </div>}
       </>}
     {draftAsk?.status === "open" && draftAsk.startup === undefined && <>

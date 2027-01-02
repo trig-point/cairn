@@ -56,6 +56,10 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   roleFaultHostNumber: askSchema.shape.reviewRound.unwrap().shape.pr.optional(),
   /** The host's word about a press. Only the signed-in operator may change it. */
   pressNotice: askSchema.shape.retryableDelivery,
+  /** Set only when the signed-in operator dismissed a start-up ask, so the dismissal survives a restart. */
+  operatorDismissed: askSchema.shape.retryableDelivery,
+  /** The folder the agent was asked about, so a dismissal matches only that folder after a restart. */
+  startupFolder: askSchema.shape.machine.optional(),
   reviewWriteStarted: askSchema.shape.retryableDelivery,
   reviewHostCounters: askSchema.shape.retryableDelivery,
   reviewClaimConflict: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
@@ -63,10 +67,12 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   reviewDestination: askSchema.shape.machine.regex(/^[0-9a-f]{64}$/u).optional(),
   target: targetSchema.optional(), directorDelivery: directorSchema.optional(), attemptDestination });
 type StoredAsk = ReturnType<typeof storedAskSchema.parse>;
-export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
+export type StartupAsk = Readonly<{ id: string; body: string; folder: string | undefined }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
+/** A start-up ask the operator dismissed: its start, the words it was worded from, and its folder. */
+export type DismissedStartupAsk = NonNullable<OperatorAsk["startup"]> & Readonly<{ id: string; body: string; folder: string | undefined }>;
 export type StartupAskPost = Readonly<{ id: string; machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
-  startup: NonNullable<OperatorAsk["startup"]> }>;
+  startup: NonNullable<OperatorAsk["startup"]>; folder?: string | undefined }>;
 /** `hostNumber` belongs to a host stop only. */
 export type RoleFaultCase = NonNullable<StoredAsk["roleFaultCase"]>;
 export type RoleFaultAsk = Readonly<{ id: string; role: RoleReport["role"]; machine: string; owner: string; hostNumber?: number | undefined }>;
@@ -413,6 +419,10 @@ type AskDisposition = AskHandler & {
   openAskIds(): string[];
   withdrawCommandAsk(id: string): void;
   withdrawStartupAsk(id: string): void;
+  /** Start-up asks the operator dismissed, newest first. */
+  dismissedStartupAsks(): DismissedStartupAsk[];
+  /** Takes the operator-dismissal mark off one ask, because its question is over. */
+  clearDismissedStartupAsk(id: string): void;
   moveStartupAsk(id: string, occurrenceId: string): void;
   rewordStartupAsk(id: string, body: string): void;
 };
@@ -688,7 +698,9 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     const owner = context.laneAskOwner;
     const current = () => !closed && (machine === undefined || isCurrentLane(context));
     const send = (result: OperatorAskResultMessage["result"]) => context.send({ type: "operator.ask.result", requestId, result });
-    const failure = askRequestFailure(operation, context, operator, current);
+    // The operator may dismiss a start-up card; every other change to one stays refused in prepareAsk.
+    const startupWithdraw = operation.action === "withdraw" && operator && isStartupAsk(store(), operation.id);
+    const failure = askRequestFailure(operation, context, operator, current, startupWithdraw);
     if (failure !== undefined) return fail(failure.code, failure.message);
     let verified: AskAccess["verified"];
     if (operation.action === "post" && (operation.reviewRound !== undefined || operation.reviewAnswers !== undefined)) {
@@ -860,6 +872,14 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     if (!closed) changeStartupAsk(store(), id, () => ({ status: "withdrawn" }));
   }
 
+  function dismissedStartupAsks(): DismissedStartupAsk[] {
+    return closed ? [] : readDismissedStartupAsks(store());
+  }
+
+  function clearDismissedStartupAsk(id: string): void {
+    if (!closed) clearOperatorDismissed(store(), id);
+  }
+
   function moveStartupAsk(id: string, occurrenceId: string): void {
     if (!closed) changeStartupAsk(store(), id, startup => ({ startup: { ...startup, occurrenceId } }));
   }
@@ -881,7 +901,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
       if (closed) throw new Error("the operator asks store is closed");
       return crewTakenOff(store(), agents, successor);
     },
-    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store(), delivery?.onError), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store(), delivery?.onError), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, dismissedStartupAsks, clearDismissedStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"
       || operation.action === "set-crew-repositories") return handleDirector(request.requestId, operation, context);
@@ -929,10 +949,11 @@ type AskFailure = Pick<ErrorMessage, "code" | "message">;
 type AskOutcome = { ask: StoredAsk; changed: boolean; attachments?: EncodedPromptAttachment[] } | AskFailure;
 type StoredAskOperation = Exclude<AskOperation, { action: "list" | "list-decisions" } | AnswerOperation | DirectorOperation>;
 
-function askRequestFailure(operation: AskOperation, { laneNodeId }: RouterHandlerContext, operator: boolean, current: () => boolean): AskFailure | undefined {
+function askRequestFailure(operation: AskOperation, { laneNodeId }: RouterHandlerContext, operator: boolean, current: () => boolean,
+  startupWithdraw = false): AskFailure | undefined {
   const member = laneNodeId !== undefined;
   const operatorOnly = ["list", "list-decisions", "answer", "retry"].includes(operation.action);
-  const allowed = operation.action === "get" ? operator || member : operatorOnly ? operator : member;
+  const allowed = operation.action === "get" ? operator || member : operatorOnly ? operator : member || startupWithdraw;
   return allowed && current() ? undefined : { code: "unauthorized", message: "Ask access denied" };
 }
 
@@ -957,11 +978,37 @@ function readOpenRecords(db: DatabaseSync, field: string, otherField = field): S
 // Only the sidecar creates, changes and withdraws start-up asks, so these have no caller to check.
 // Oldest first, so the watcher keeps the newer of two asks for one terminal.
 function readStartupAsks(db: DatabaseSync): StartupAsk[] {
-  return readOpenRecords(db, "$.startup").map(ask => ({ id: ask.id, ...ask.startup! }));
+  return readOpenRecords(db, "$.startup").map(ask => ({ id: ask.id, ...ask.startup!, body: ask.body, folder: ask.startupFolder }));
+}
+
+/** The newest dismissed ask per terminal; a watcher withdrawal carries no operatorDismissed mark. */
+function readDismissedStartupAsks(db: DatabaseSync): DismissedStartupAsk[] {
+  const seen = new Set<string>();
+  const dismissed: DismissedStartupAsk[] = [];
+  for (const row of db.prepare("SELECT record FROM asks WHERE position > 0 AND json_extract(record, '$.status') = 'withdrawn' " +
+    "AND json_extract(record, '$.startup') IS NOT NULL AND json_extract(record, '$.operatorDismissed') = 1 ORDER BY position DESC").all()) {
+    const ask = readAsk(row.record);
+    const terminal = `${ask.startup!.nodeId}\0${ask.startup!.agentId}`;
+    if (seen.has(terminal)) continue;
+    seen.add(terminal);
+    dismissed.push({ ...ask.startup!, id: ask.id, body: ask.body, folder: ask.startupFolder });
+  }
+  return dismissed;
+}
+
+/** A dismissal lives exactly as long as its question, so ending the question takes the mark off. */
+function clearOperatorDismissed(db: DatabaseSync, id: string): void {
+  askTransaction(db, () => {
+    const row = db.prepare("SELECT record, position FROM asks WHERE id = ?").get(id);
+    if (row === undefined) return;
+    const ask = readAsk(row.record);
+    if (ask.operatorDismissed !== true) return;
+    saveAsk(db, { ...ask, operatorDismissed: undefined }, row.position, ask.status);
+  });
 }
 
 function insertStartupAsk(db: DatabaseSync, post: StartupAskPost): string | undefined {
-  return insertHostAsk(db, post, { startup: post.startup });
+  return insertHostAsk(db, post, { startup: post.startup, ...(post.folder === undefined ? {} : { startupFolder: post.folder }) });
 }
 
 function changeCommandAsk(db: DatabaseSync, id: string): void {
@@ -985,7 +1032,7 @@ function endFaults(db: DatabaseSync, role: RoleReport["role"], machine: string, 
 }
 
 function insertHostAsk(db: DatabaseSync, { id, machine, owner, crew, title, body }: Omit<StartupAskPost, "startup">,
-  subject: Pick<StoredAsk, "startup" | "command" | "roleFaultOwner" | "roleFaultRole" | "roleFaultHostNumber" | "roleFaultCase" | "pressNotice">): string | undefined {
+  subject: Pick<StoredAsk, "startup" | "startupFolder" | "command" | "roleFaultOwner" | "roleFaultRole" | "roleFaultHostNumber" | "roleFaultCase" | "pressNotice">): string | undefined {
   return askTransaction(db, () => {
     if (openCount(db) >= maxOpen) return "Too many open asks";
     const now = new Date().toISOString();
@@ -1007,6 +1054,11 @@ function changeStartupAsk(db: DatabaseSync, id: string,
     if (ask.startup === undefined || ask.status !== "open") return;
     saveAsk(db, { ...ask, ...change(ask.startup), updatedAt: nextAskUpdate(ask.updatedAt) }, row.position, "open");
   });
+}
+
+function isStartupAsk(db: DatabaseSync, id: string): boolean {
+  const row = db.prepare("SELECT record FROM asks WHERE id = ?").get(id);
+  return row !== undefined && readAsk(row.record).startup !== undefined;
 }
 
 function hasAsk(db: DatabaseSync, id: string): boolean {
@@ -1122,7 +1174,9 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
   if (existing !== undefined && !access.operator && !machineRead && (existing.machine !== access.machine || access.owner === undefined)) {
     return { code: "unauthorized", message: "Ask access denied" };
   }
-  if (existing?.startup !== undefined && operation.action !== "get") {
+  // Dismissing closes the card without answering; the signed-in operator is the only client allowed to.
+  if (existing?.startup !== undefined && operation.action !== "get"
+    && !(operation.action === "withdraw" && access.operator && access.signedIn === true)) {
     return { code: "validation-failed", message: "Answer in the agent's terminal" };
   }
   if (existing?.pressNotice === true && operation.action !== "get" && access.signedIn !== true) {
@@ -1136,6 +1190,7 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
   if (operation.action === "retry") return prepareRetry(ask, updatedAt, sending, access.delivery);
   const reason = changeAsk(ask, operation, updatedAt);
   if (reason !== undefined) return { code: "validation-failed", message: reason };
+  if (operation.action === "withdraw" && ask.startup !== undefined) ask.operatorDismissed = true;
   if (operation.action === "answer" && ask.reviewRound !== undefined && operation.option === APPROVE_REVIEW_ROUND
     && ask.options.includes(APPROVE_REVIEW_ROUND)) {
     ask.reviewReceipt = "pending";
