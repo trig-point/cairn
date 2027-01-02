@@ -3020,7 +3020,7 @@
       "pointers": [
         {
           "path": "packages/cli/src/decision-command.ts",
-          "symbol": "const connection = await openPlaneConnection("
+          "symbol": "const connection = await openPlaneConnectionWithRetry("
         }
       ]
     },
@@ -3033,7 +3033,7 @@
       "pointers": [
         {
           "path": "packages/cli/src/receipt-command.ts",
-          "symbol": "const connection = await openPlaneConnection("
+          "symbol": "const connection = await openPlaneConnectionWithRetry("
         }
       ]
     },

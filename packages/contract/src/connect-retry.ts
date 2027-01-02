@@ -5,12 +5,16 @@
  */
 
 export const CONNECT_RETRY_BUDGET_MILLISECONDS = 15_000;
+/** Per-attempt timeout covering WebSocket upgrade and hello.ack before retrying. */
+export const PLANE_DIAL_ATTEMPT_TIMEOUT_MS = 4_000;
 /** When `cairn ask` gives up: the connect budget, then the request's own 10 s. */
 export const ASK_COMMAND_DEADLINE_MILLISECONDS = CONNECT_RETRY_BUDGET_MILLISECONDS + 10_000;
 const FIRST_DELAY_MILLISECONDS = 250;
 const MAX_DELAY_MILLISECONDS = 2_000;
 
-const RETRYABLE_ERRNOS: ReadonlySet<string> = new Set(["ECONNREFUSED", "ECONNRESET"]);
+const RETRYABLE_ERRNOS: ReadonlySet<string> = new Set([
+  "ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH",
+]);
 const RETRYABLE_UPGRADE_STATUSES: ReadonlySet<number> = new Set([502, 503]);
 // 1001 going away, 1006 dropped, 1012 restarting, 1013 still starting.
 const RETRYABLE_CLOSE_CODES: ReadonlySet<number> = new Set([1001, 1006, 1012, 1013]);
@@ -27,7 +31,7 @@ export function describeConnectCause(cause: ConnectCause): string {
   return `close ${String(cause.close)}`;
 }
 
-/** The causes a restarting plane produces; anything else is a real failure. */
+/** The causes a restarting plane or transient network failure produces; anything else is a real failure. */
 export function connectCauseRetryable(cause: ConnectCause): boolean {
   if ("errno" in cause) return RETRYABLE_ERRNOS.has(cause.errno);
   if ("status" in cause) return RETRYABLE_UPGRADE_STATUSES.has(cause.status);

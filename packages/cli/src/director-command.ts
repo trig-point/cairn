@@ -8,7 +8,7 @@ import {
 import { installProgressClock, installWait } from "./install-progress.ts";
 import { readBody } from "./body-file.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, PANE_CHECK_MILLISECONDS, PlaneConnectionError, type PaneCheck } from "@cairn/host-service/plane-client";
+import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, type PaneCheck } from "@cairn/host-service/plane-client";
 
 export const DIRECTOR_USAGE = [
   "  cairn director post --kind <decision|blocked|named-result> --body-file <json> [--id <uuid>]",
@@ -111,7 +111,7 @@ async function exchange(request: DirectorInboxRequestMessage, io: DirectorIo, si
       signal.throwIfAborted();
       throw new DirectorError("not-configured", "Could not load the Cairn connection");
     });
-    return await openPlaneConnection(endpoint, signal).catch((error: unknown) => {
+    return await openPlaneConnectionWithRetry(endpoint, signal).catch((error: unknown) => {
       if (hostRefused(error)) {
         throw new DirectorError("refused", "The host refused the connection");
       }

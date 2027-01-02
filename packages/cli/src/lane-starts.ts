@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { isResumeSessionId, type AgentSpawnReleaseMessage, type AgentSpawnStuckListMessage, type ServerMessage } from "@cairn/contract";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installProgressClock, installWait, type InstallProgress } from "./install-progress.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection, sendAndWait, type PlaneConnection } from "@cairn/host-service/plane-client";
+import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, sendAndWait, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 export const LANE_STARTS_USAGE = "  cairn lane starts list --machine <node>\n  cairn lane starts clear <attempt-id> --machine <node>";
 
@@ -67,7 +67,7 @@ async function manageStarts(args: readonly string[], { environment, progress, si
   const wait = { progress, signal: deadline, heartbeat: true };
   const plane = await installWait(wait, "connecting to the plane", installProgressClock, async () => {
     const endpoint = await loadLanePlaneEndpoint(environment, deadline, START_MANAGEMENT_MAX_REPLY_BYTES);
-    return openPlaneConnection(endpoint, deadline);
+    return openPlaneConnectionWithRetry(endpoint, deadline);
   });
   try {
     if (command.action === "list") {

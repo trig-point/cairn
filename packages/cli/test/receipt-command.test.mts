@@ -13,12 +13,12 @@ import { startFakePlane } from "./support/setup-plane.mts";
 
 const check = ["check", "--words", "Yes", "--message", "5107de0a5286403ceab58c3f143e1296"];
 
-async function member(context: TestContext) {
+async function member(context: TestContext, transientConnectFailures = 0) {
   const home = await mkdtemp(join(tmpdir(), "receipt-command-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const environment: NodeJS.ProcessEnv = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state") };
   const world: { result: ReceiptCheckResultMessage["result"] } = { result: { kind: "checked", check: { result: "found", how: "said" } } };
-  const plane = await startFakePlane({ statuses: [], path: "/lane", receiptReplies: ({ requestId }) => {
+  const plane = await startFakePlane({ statuses: [], path: "/lane", transientConnectFailures, receiptReplies: ({ requestId }) => {
     const type = ["receipt-check", "result"].join(".") as ReceiptCheckResultMessage["type"];
     return [{ type, requestId, result: world.result } satisfies ServerMessage];
   } });
@@ -65,4 +65,10 @@ void test("wrong use ends with 2, help lists the exit codes, and a host that is 
   assert.equal(off.code, 7, off.warned);
   assert.match(off.warned, /not reachable/u);
   assert.equal((await run(check, { HOME: join(home, "empty") })).code, 7);
+});
+
+void test("receipt check retries on a transient plane upgrade failure and succeeds", { timeout }, async context => {
+  const { run } = await member(context, 1);
+  const answer = await run(check);
+  assert.equal(answer.code, 0, answer.warned);
 });

@@ -68,6 +68,8 @@ export type FakePlaneOptions = Readonly<{
   silentHello?: boolean;
   /** Answers the connection request with HTTP 401 while it returns true. */
   unauthorized?: () => boolean;
+  /** Rejects the first N upgrades with HTTP 503 before accepting. */
+  transientConnectFailures?: number;
 }>;
 
 export type FakePlane = Readonly<{
@@ -99,7 +101,16 @@ function repliesFor(message: ClientMessage, protocols: string | undefined, optio
 
 /** A plane on a real local socket that answers each request the way the deployed sidecar does. */
 export async function startFakePlane(options: FakePlaneOptions): Promise<FakePlane> {
-  const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: options.path, verifyClient: () => options.unauthorized?.() !== true, handleProtocols: () => options.protocols?.[0] ?? "cairn-auth-v1" });
+  let transientFailures = options.transientConnectFailures ?? 0;
+  const server = new WebSocketServer({
+    host: "127.0.0.1", port: 0, path: options.path,
+    verifyClient: (_info, done) => {
+      if (options.unauthorized?.() === true) { done(false, 401, "Unauthorized"); return; }
+      if (transientFailures > 0) { transientFailures -= 1; done(false, 503, "Service Unavailable"); return; }
+      done(true);
+    },
+    handleProtocols: () => options.protocols?.[0] ?? "cairn-auth-v1",
+  });
   await new Promise<void>(resolveListening => server.once("listening", resolveListening));
   const received: ClientMessage[] = [];
   const peers: { socket: FakeSocket; reply: (message: ServerMessage) => void; ownerId: string }[] = [];

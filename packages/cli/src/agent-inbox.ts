@@ -5,7 +5,7 @@ import { agentInboxRequestSchema, type AgentInboxRequestMessage, type AgentInbox
 import { describeConnectCause } from "@cairn/contract/connect-retry";
 import { shellCommandLine } from "@cairn/host-service";
 import {
-  CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection,
+  CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry,
   PANE_CHECK_MILLISECONDS, planeConnectFailure, PlaneConnectionError,
 } from "@cairn/host-service/plane-client";
 
@@ -131,7 +131,7 @@ async function exchange(io: Io, paneId: string, operation: Request, json: boolea
     return undefined;
   });
   if (endpoint === undefined) return 3;
-  const plane = await openPlaneConnection(endpoint, signal);
+  const plane = await openPlaneConnectionWithRetry(endpoint, signal);
   try {
     const refused = await createPaneCheck(io.environment)(paneId);
     signal.throwIfAborted();

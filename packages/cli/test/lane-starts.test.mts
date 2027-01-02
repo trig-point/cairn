@@ -61,3 +61,14 @@ void test("lane starts refuses an unverified clear preview from an older plane",
     assert.deepEqual(plane.received.filter(message => message.type === "agent.spawn.release").map(({ confirmed }) => confirmed), [false]);
   } finally { await close(); }
 }));
+
+void test("lane starts list retries on a transient plane upgrade failure and succeeds", () => withSharedPowerShell(async () => {
+  const { callCli, close } = await startLaneStartFixture({
+    transientConnectFailures: 1,
+    startManagement: message => ({ type: "agent.spawn.stuck.listed", nodeId: message.nodeId, requestId: message.requestId, starts: [] }),
+  });
+  try {
+    const listed = await callCli([], ["starts", "list", ...machine]);
+    assert.deepEqual([listed.exit, listed.stdout.trim()], [0, "No unresolved starts"], listed.stderr);
+  } finally { await close(); }
+}));

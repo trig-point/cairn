@@ -65,3 +65,17 @@ void test("only the causes a restarting plane produces are retryable, and each i
   assert.deepEqual(final.map(connectCauseRetryable), final.map(() => false));
   assert.deepEqual([{ errno: "ECONNREFUSED" }, { status: 503 }, { close: 1013 }].map(describeConnectCause), ["ECONNREFUSED", "HTTP 503", "close 1013"]);
 });
+
+void test("transient DNS, timeout and route errors are retryable while TLS certificate, pin and auth failures are not", () => {
+  const retryable = [
+    { errno: "ENOTFOUND" }, { errno: "EAI_AGAIN" }, { errno: "ETIMEDOUT" },
+    { errno: "ENETUNREACH" }, { errno: "EHOSTUNREACH" },
+  ];
+  const final = [
+    { errno: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" }, { errno: "DEPTH_ZERO_SELF_SIGNED_CERT" },
+    { errno: "CERT_HAS_EXPIRED" }, { errno: "ERR_TLS_CERT_ALTNAME_INVALID" },
+    { errno: "ERR_TLS_PIN_MISMATCH" }, { status: 401 }, { status: 403 }, { close: 1008 }, { close: 4001 },
+  ];
+  assert.deepEqual(retryable.map(connectCauseRetryable), retryable.map(() => true));
+  assert.deepEqual(final.map(connectCauseRetryable), final.map(() => false));
+});

@@ -1,8 +1,7 @@
-import { constants as osConstants } from "node:os";
 import { connectCauseRetryable, describeConnectCause } from "@cairn/contract/connect-retry";
 import { GATEWAY_TRANSFER_FAILED, gatewayTransferErrorClassSchema, MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH } from "@cairn/contract/host-move";
 import WebSocket, { createWebSocketStream } from "ws";
-import { loadLanePlaneEndpoint, type PlaneEndpoint } from "./plane-client.ts";
+import { errnoCause, loadLanePlaneEndpoint, type PlaneEndpoint } from "./plane-client.ts";
 import { transportDebugEnabled } from "./transport-debug.ts";
 
 /** One machine's end of the pipe through the host. The bytes arrive in order, but in pieces of any size. */
@@ -54,6 +53,15 @@ export const dialMovePipe = (environment: NodeJS.ProcessEnv): DialMovePipe => as
   return openMovePipe(endpoint, signal);
 };
 
+/** Classifies a move-pipe WebSocket error into a retryable cut or a fatal error. */
+export function movePipeConnectError(error: unknown, aborted: boolean): Error {
+  const cause = errnoCause(error);
+  const message = cause === undefined ? "Could not connect to the move pipe." : `Could not connect to the move pipe (${describeConnectCause(cause)}).`;
+  if (aborted) return new Error("The move stopped.");
+  if (cause !== undefined && connectCauseRetryable(cause)) return new MovePipeCut(message);
+  return new Error(message);
+}
+
 /** Dials once; whoever calls decides whether to dial again. */
 export async function openMovePipe({ url, protocols, headers, maxPayload }: PlaneEndpoint, signal: AbortSignal): Promise<MovePipeEnd> {
   signal.throwIfAborted();
@@ -68,15 +76,7 @@ export async function openMovePipe({ url, protocols, headers, maxPayload }: Plan
   await new Promise<void>((resolve, reject) => {
     socket.once("open", resolve);
     // The library's own message can quote the request, and with it the credential.
-    socket.on("error", error => {
-      const code = "code" in error ? error.code : undefined;
-      const errno = typeof code === "string" && (Object.hasOwn(osConstants.errno, code) || code === "ENOTFOUND") ? code : undefined;
-      const cause = errno === undefined ? undefined : { errno };
-      const message = cause === undefined ? "Could not connect to the move pipe." : `Could not connect to the move pipe (${describeConnectCause(cause)}).`;
-      if (signal.aborted) reject(new Error("The move stopped."));
-      else if (cause !== undefined && connectCauseRetryable(cause)) reject(new MovePipeCut(message));
-      else reject(new Error(message));
-    });
+    socket.on("error", error => { reject(movePipeConnectError(error, signal.aborted)); });
     socket.once("unexpected-response", (_request, { statusCode }) => {
       socket.terminate();
       if (statusCode === undefined) { reject(new Error("The host did not return an HTTP status.")); return; }
