@@ -3024,9 +3024,10 @@ void test("an update that leaves Gemini running still fetches the Muse usage hel
   const container = docker.containers.get("cliproxyapi")!;
   container.image = pin.repoDigest;
   container.imageId = fixtureImageId(pin.repoDigest);
-  const entry = record.modelGateway!.resources.find(item => item.kind === "container" && item.name === "cliproxyapi")!;
-  assert.equal(entry.kind, "container");
-  entry.image = pin.repoDigest;
+  const gateway = record.modelGateway!;
+  assert.ok(gateway.resources.some(item => item.kind === "container" && item.name === "cliproxyapi"));
+  record.modelGateway = { ...gateway, resources: gateway.resources.map(item =>
+    item.kind === "container" && item.name === "cliproxyapi" ? { ...item, image: pin.repoDigest } : item) };
   const imageId = fixtureImageId(CLIPROXY_MUSE_IMAGE);
   for (const mode of ["missing", "present", "failed"] as const) {
     docker.calls.length = 0;
