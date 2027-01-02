@@ -306,7 +306,7 @@ void test("a model restart keeps waiting when switching arrives before the row s
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const store = new RestartStateStore();
   startModel(store, "model-early-1", "model-sw-early");
-  assert.equal(store.settleSwitch(target, modelRow({ model: "gemini-3.8-flash" })), undefined);
+  assert.equal(store.settleSwitch(target, modelRow({ model: "gemini-3.8-flash", modelSource: "live" })), undefined);
   assert.equal(store.get(target)?.status, "switching");
   context.mock.timers.tick(15_000);
   assert.equal(store.get(target)?.status, "failed");
@@ -318,9 +318,12 @@ void test("a model restart keeps waiting when switching arrives before the row s
   assert.equal(restartNotice(store.get(target)), null);
   assert.deepEqual(store.settleSwitch(target, modelRow({ ...modelPair, modelSource: "live" })), modelKey);
   assert.equal(store.get(target)?.status, "restarted");
-  // Unconfirmed before the pick clears the wait clock, switch dismissed on another screen, then old model live: never done.
+  // Early live old model waits, then switch row appears, then unconfirmed clears wait and keeps traced, then old live ends.
   startModel(store, "model-dismissed", "sw-dis");
-  assert.equal(store.settleSwitch(target, modelRow({ model: "gemini-3.8-flash" })), undefined);
+  assert.equal(store.settleSwitch(target, modelRow({ model: "gemini-3.8-flash", modelSource: "live" })), undefined);
+  assert.equal(store.get(target)?.status, "switching");
+  assert.equal(store.settleSwitch(target, modelRow({ model: "gemini-3.8-flash", modelSource: "live",
+    agentSwitch: { id: "sw-dis", permissionMode: "default", state: "waiting", launch: modelLaunch } })), undefined);
   assert.equal(store.settleSwitch(target, modelRow({ model: "gemini-3.8-flash", modelSource: "unconfirmed" })), undefined);
   context.mock.timers.tick(15_000);
   assert.equal(store.get(target)?.status, "switching");

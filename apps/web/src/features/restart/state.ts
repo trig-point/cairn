@@ -36,6 +36,7 @@ export interface RestartRecord extends RestartTarget {
   readonly forRole?: AgentRole;
   /** The row has shown that restart's switch, or the agent away. */
   readonly shown?: true;
+  readonly traced?: true;
   readonly agentKind: SupportedAgentKind | undefined;
   /** Kept for the rail's notice once the agent's own row has gone. */
   readonly agentName: string;
@@ -414,14 +415,14 @@ export class RestartStateStore {
       this.set({ ...base, status: "restarted", sessionId });
       return { nodeId: record.nodeId, sessionId };
     }
-    if (!same || row.modelSource === "live") {
+    if (!same || (row.modelSource === "live" && record.traced === true)) {
       if (!lost) this.set({ ...base, status: "ended" });
       return undefined;
     }
     if (record.switchId !== undefined && row.modelSource === "unconfirmed") {
       this.clearModeWait(recordKey(record));
-      if (lost || record.status !== "switching" || record.shown === true || record.sessionId !== sessionId) {
-        const next: RestartRecord = { ...base, status: "switching", sessionId };
+      if (lost || record.status !== "switching" || record.shown === true || record.traced !== true || record.sessionId !== sessionId) {
+        const next: RestartRecord = { ...base, status: "switching", sessionId, traced: true };
         delete (next as { shown?: true }).shown;
         this.set(next);
       }
@@ -450,7 +451,7 @@ export class RestartStateStore {
       this.set({ ...base, status: "restarted", sessionId, switchId: saved.id, shown: true });
       return { nodeId: record.nodeId, sessionId };
     }
-    if (lost || record.shown !== true) this.set({ ...base, status: "switching", sessionId, switchId: saved.id, shown: true });
+    if (lost || record.shown !== true || record.traced !== true) this.set({ ...base, status: "switching", sessionId, switchId: saved.id, shown: true, traced: true });
     return undefined;
   }
 
