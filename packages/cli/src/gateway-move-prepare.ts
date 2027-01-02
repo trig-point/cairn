@@ -14,7 +14,7 @@ import { readOldGateway } from "./gateway-move-source.ts";
 import { planGatewayRoleChange } from "./gateway-role-files.ts";
 import { readInstallRecord } from "./host-install-record.ts";
 import type { GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
-import { gatewayName, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_OPEN } from "./model-gateway-record.ts";
+import { gatewayMoveOpen, gatewayName, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, type UpdatableGatewayKind } from "./model-gateway-record.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -78,7 +78,7 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
   const trial = await readPrepareInput("the source role change", () => planGatewayRoleChange({ environment, platform,
     move: { number: request.number, recordAt: request.recordAt, from: request.old, to: request.destination },
     ...(claudeCa === undefined ? {} : { claudeCa }) }));
-  if (trial.status === "refused") return gatewayRoleRefusal(trial.reason);
+  if (trial.status === "refused") return gatewayRoleRefusal(trial.reason, trial.openUpdate);
   const source = await readPrepareInput("source Docker", () => readOldGateway({ ...options, gateway, stateDirectory: paths.cairnState,
     allowCustomImage: true, codexGatewayImage: config.connector?.codexGatewayImage, clientPorts: { ...DEFAULT_GATEWAY_CLIENT_PORTS, ...savedPorts } }));
   if (source.refusals.length > 0) return gatewayProbeRefusal(source.refusals, trialImageLeft);
@@ -110,7 +110,7 @@ const probeReasons = new Map([
   ["nothing-set-up", "No gateway is set up on the source."],
   ["gateway-down", "Start the source gateways before retrying."],
   ["gemini-identity", "Check that the source Gemini container is the one Cairn installed."],
-  ["update-unfinished", "Finish the TeamClaude update before retrying."],
+  ["update-unfinished", "Finish the gateway update before retrying."],
   ["setup-unfinished", "Finish gateway setup before retrying."],
   ["removal-unfinished", "Finish Gemini removal before retrying."],
   ["stopped", "The gateway check was stopped. A check helper may remain. Retry the check or run cairn role-move end."],
@@ -135,13 +135,14 @@ export function gatewayProbeRefusal(refusals: readonly GatewayMoveRefusal[], tri
 }
 
 const safeRoleRefusals = new Set([
-  "Finish the pending gateway takeover before moving gateways.", GATEWAY_MOVE_OPEN,
+  "Finish the pending gateway takeover before moving gateways.",
   `${CODEX_SIGN_IN_OWED} Run: ${GATEWAY_LOGIN_COMMAND}`,
   "Gemini's removal is not finished. Run cairn install on this machine first.",
   "TeamClaude's certificate is missing or not valid.",
   "Another gateway change is saved here; undo first.",
 ]);
-export function gatewayRoleRefusal(reason: string) {
+export function gatewayRoleRefusal(reason: string, openUpdate?: UpdatableGatewayKind) {
+  if (openUpdate !== undefined) return { refused: gatewayMoveOpen(openUpdate).message };
   return { refused: safeRoleRefusals.has(reason) ? reason
     : "The source role check refused. Check the local install record and finish gateway setup before retrying." };
 }
