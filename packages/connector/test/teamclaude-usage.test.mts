@@ -5,9 +5,11 @@ import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { test, type TestContext } from "node:test";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { nativeHandleIdentity } from "@cairn/host-service";
+import type { DockerRunner } from "../src/model-gateway/docker-exec.ts";
 import { readPrivateClientKey } from "../src/model-gateway/client-key.ts";
-import { normalizeTeamClaudeUsage, openTeamClaudeUsage } from "../src/uplink/teamclaude-usage.ts";
+import { createTeamClaudeUsageReader, normalizeTeamClaudeUsage, openTeamClaudeUsage, readTeamClaudeStoredPlans } from "../src/uplink/teamclaude-usage.ts";
 
 const signal = new AbortController().signal;
 const now = Date.parse("2026-11-22T06:00:00.000Z");
@@ -164,4 +166,71 @@ void test("the Usage page leaves out the switched-off placeholder key and no oth
   const reading = normalizeTeamClaudeUsage({ accounts: [row("apikey", true), row("apikey", false), row("oauth", true)] }, Date.now());
   assert.ok(reading.status === "available");
   assert.equal(reading.accounts.length, 2);
+});
+
+void test("reads Claude plan from status first, falls back to stored config for missing plans only, and never leaks secrets", async (context) => {
+  let statusAccounts: unknown[] = [{ ...row, name: "Status Max", organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" }];
+  const { port } = await peer(context, (_request, response) => {
+    response.end(JSON.stringify({ accounts: statusAccounts }));
+  });
+  let fallbackCalls = 0;
+  const storedMap = new Map([
+    ["Stored 5x", { kind: "priced" as const, id: "claude-max-5x" as const, name: "Max 5x", monthlyDollars: 100 }],
+    ["Stored Team", { kind: "unpriced" as const, name: "Team" as const }],
+    ["Stored Zero", { kind: "billed-per-use" as const }],
+  ]);
+  const reader = createTeamClaudeUsageReader(async () => {
+    fallbackCalls += 1;
+    if (fallbackCalls === 2) throw new Error("docker unavailable");
+    return storedMap;
+  });
+  const witness = await reader({ port }, signal, () => now);
+  assert.ok(witness);
+  const fromStatus = await witness.read(signal);
+  assert.equal(fallbackCalls, 0);
+  assert.ok(fromStatus.status === "available");
+  assert.deepEqual(fromStatus.accounts[0]?.plan, { kind: "priced", id: "claude-max-20x", name: "Max 20x", monthlyDollars: 200 });
+
+  statusAccounts = [
+    { ...row, name: "Stored 5x" },
+    { ...row, name: "Stored Team" },
+    { ...row, name: "Stored Zero" },
+    { ...row, name: "Dup" },
+    { ...row, name: "Dup" },
+  ];
+  const fromStored = await witness.read(signal);
+  assert.equal(fallbackCalls, 1);
+  assert.ok(fromStored.status === "available");
+  assert.deepEqual(fromStored.accounts.map((account) => [account.displayLabel, account.plan]), [
+    ["Dup", { kind: "unknown" }],
+    ["Dup", { kind: "unknown" }],
+    ["Stored 5x", { kind: "priced", id: "claude-max-5x", name: "Max 5x", monthlyDollars: 100 }],
+    ["Stored Team", { kind: "unpriced", name: "Team" }],
+    ["Stored Zero", { kind: "billed-per-use" }],
+  ]);
+
+  const afterFailure = await witness.read(signal);
+  assert.equal(fallbackCalls, 2);
+  assert.equal(afterFailure.status, "available");
+
+  const containerId = "a".repeat(64);
+  const dockerCalls: string[][] = [];
+  const docker: DockerRunner = async (argumentsList) => {
+    dockerCalls.push([...argumentsList]);
+    if (argumentsList[0] === "container") return { exitCode: 0, stdout: `${containerId} true sha256:img` };
+    if (argumentsList[0] === "image") return { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest]) };
+    return { exitCode: 0, stdout: JSON.stringify({ rows: [
+      { name: "Solo", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
+      { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" },
+      { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
+    ] }) };
+  };
+  const plans = await readTeamClaudeStoredPlans(docker, signal);
+  assert.deepEqual(plans?.get("Solo"), { kind: "priced", id: "claude-max-5x", name: "Max 5x", monthlyDollars: 100 });
+  assert.equal(plans?.has("Same"), false);
+  assert.equal(dockerCalls.length, 3);
+  const unpinned: DockerRunner = async (argumentsList) => argumentsList[0] === "container"
+    ? { exitCode: 0, stdout: `${containerId} true sha256:img` }
+    : { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.codex.repoDigest]) };
+  assert.equal(await readTeamClaudeStoredPlans(unpinned, signal), undefined);
 });

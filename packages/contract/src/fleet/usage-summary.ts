@@ -1,3 +1,4 @@
+import { accountPlanText, weightedUsageSentence } from "./account-plan.ts";
 import { RESET_NEWS_SOURCES, resetNewsText } from "./provider-account-usage.ts";
 import { GEMINI_FAMILY_NAMES, type GeminiAccountUsage, type GeminiKeyUsage, type GeminiUsage, type GeminiUsageWindow, type MuseUsage } from "./gemini-usage.ts";
 import type { PlaneUsageWindow, UsageProviderState, UsageSnapshot } from "./provider-account-usage.ts";
@@ -11,8 +12,8 @@ const NOT_SHARING: Record<Exclude<UsageAccount["accountState"], "active" | "unkn
 };
 
 /** What the account has left in percent, or null when it cannot be told. Codex accounts can report a week and no five-hour window. */
-export function accountRoom({ accountState, fiveHour, weekly }: UsageAccount): number | null {
-  if (accountState !== "active" || weekly.status !== "available" || weekly.stale
+export function accountRoom({ accountState, plan, fiveHour, weekly }: UsageAccount): number | null {
+  if (plan?.kind === "billed-per-use" || accountState !== "active" || weekly.status !== "available" || weekly.stale
     || (fiveHour.status === "available" && fiveHour.stale)) return null;
   return 100 - Math.max(fiveHour.status === "available" ? Math.round(fiveHour.percentUsed) : 0, Math.round(weekly.percentUsed));
 }
@@ -35,48 +36,6 @@ function timeFormat(now: number, timeZone: string | undefined): FormatTime {
 const resetTime = (window: PlaneUsageWindow): number | undefined =>
   window.status === "available" && window.resetAt !== null ? Date.parse(window.resetAt) : undefined;
 
-// A current week at 100 percent is full whatever an old 5-hour reading says, which the judge's `accountRoom` leaves unknown.
-const summaryRoom = (account: UsageAccount): number | null => {
-  const { accountState, weekly } = account;
-  return accountState === "active" && weekly.status === "available" && !weekly.stale && Math.round(weekly.percentUsed) >= 100
-    ? 0 : accountRoom(account);
-};
-
-/** When a full account has room again: the later reset of its full windows. */
-function freeAt({ fiveHour, weekly }: UsageAccount): number | undefined {
-  const resets = [fiveHour, weekly].filter(window => window.status === "available" && !window.stale && Math.round(window.percentUsed) >= 100).map(resetTime);
-  return resets.every(reset => reset !== undefined) ? Math.max(...resets) : undefined;
-}
-
-function firstAfter(now: number, instants: readonly (number | undefined)[]): number | undefined {
-  const later = instants.filter(instant => instant !== undefined).filter(instant => instant > now);
-  return later.length === 0 ? undefined : Math.min(...later);
-}
-
-function poolSummary(name: string, accounts: readonly UsageAccount[], now: number, format: FormatTime): string {
-  const sharing = accounts.filter(({ accountState }) => accountState === "active" || accountState === "unknown");
-  if (sharing.length === 0) return `${name}: no account is sharing the work`;
-  const rooms = sharing.map(account => ({ account, room: summaryRoom(account) }));
-  const free = rooms.filter(({ room }) => room !== null && room > 0).length;
-  const unknown = rooms.filter(({ room }) => room === null).length;
-  const parts = [`${name}: ${free} of ${sharing.length} accounts can take requests.`];
-  if (unknown > 0) parts.push(`${unknown} not known.`);
-  const readWeeks = sharing.flatMap(({ weekly }) => weekly.status === "available" && !weekly.stale ? [weekly] : []);
-  const weeks = readWeeks.map(weekly => Math.round(weekly.percentUsed));
-  if (weeks.length > 0) {
-    const [least, most] = [Math.min(...weeks), Math.max(...weeks)];
-    parts.push(`Week used: ${least === most ? `${most}%` : `${least}% to ${most}%`}.`);
-  }
-  const full = rooms.filter(({ room }) => room === 0);
-  const freeTimes = full.map(({ account }) => freeAt(account));
-  // An unknown account, or a full one with no reset still to come, could be the first one free, so no time is given.
-  const next = full.length > 0
-    ? unknown === 0 && freeTimes.every(time => time !== undefined && time > now) ? firstAfter(now, freeTimes) : undefined
-    : firstAfter(now, readWeeks.map(resetTime));
-  if (next !== undefined) parts.push(`${full.length > 0 ? "Next one free" : "First week resets"}: ${format(next)}`);
-  return parts.join(" ");
-}
-
 function windowText(label: string, window: PlaneUsageWindow, missing: string, format: FormatTime): string {
   if (window.status === "unavailable") return `${label} ${missing}`;
   if (window.stale) return `${label} old reading`;
@@ -85,10 +44,11 @@ function windowText(label: string, window: PlaneUsageWindow, missing: string, fo
 }
 
 function accountText(account: UsageAccount, format: FormatTime): string {
-  const { accountState, fiveHour, weekly } = account;
-  if (accountState === "sign-in-required" || accountState === "refused" || accountState === "off") return NOT_SHARING[accountState];
+  const { accountState, plan, fiveHour, weekly } = account;
+  const planLabel = accountPlanText(plan);
+  if (accountState === "sign-in-required" || accountState === "refused" || accountState === "off") return `${planLabel} · ${NOT_SHARING[accountState]}`;
   const windows = `${windowText("5 hours", fiveHour, "not reported", format)} · ${windowText("week", weekly, "not read", format)}`;
-  return accountState === "unknown" ? `state not known · ${windows}` : windows;
+  return accountState === "unknown" ? `${planLabel} · state not known · ${windows}` : `${planLabel} · ${windows}`;
 }
 
 function rows(entries: readonly (readonly [string, string])[]): string[] {
@@ -103,7 +63,7 @@ function providerLines(name: string, state: UsageProviderState, now: number, for
     return [`${name}: ${state.reason === "stale" ? "old reading" : "not read"}${last}`];
   }
   // The number is the account's place in the list, which the gateway keeps in one order.
-  return [poolSummary(name, state.accounts, now, format), ...rows(state.accounts.map((account, index) =>
+  return [weightedUsageSentence(name, state.accounts, now, format), ...rows(state.accounts.map((account, index) =>
     [account.displayLabel ?? `${name} ${index + 1}`, accountText(account, format)] as const))];
 }
 
@@ -147,11 +107,11 @@ function geminiWindowText(label: string, window: GeminiUsageWindow | undefined, 
 
 function geminiAccountText(row: GeminiAccountUsage, now: number, format: FormatTime): string {
   const { state, pausedUntil, fiveHour, weekly } = row;
-  if (state === "sign-in-required" || state === "refused" || state === "off") return NOT_SHARING[state];
+  if (state === "sign-in-required" || state === "refused" || state === "off") return `plan unknown · ${NOT_SHARING[state]}`;
   const windows = `${geminiWindowText("5 hours", fiveHour, now, format)} · ${geminiWindowText("week", weekly, now, format)}`;
-  if (state === "active") return windows;
-  if (state === "paused") return `paused${pausedUntil === null ? "" : ` until ${format(Date.parse(pausedUntil))}`} · ${windows}`;
-  return `state not known · ${windows}`;
+  if (state === "active") return `plan unknown · ${windows}`;
+  if (state === "paused") return `plan unknown · paused${pausedUntil === null ? "" : ` until ${format(Date.parse(pausedUntil))}`} · ${windows}`;
+  return `plan unknown · state not known · ${windows}`;
 }
 
 function geminiKeyText(row: GeminiKeyUsage): string {
@@ -204,7 +164,7 @@ function museLines(muse: MuseUsage | undefined, now: number, format: FormatTime)
     if (typeof value === "string") return `${label} ${value === "not-reported" ? "not reported" : "not understood"}`;
     return geminiWindowText(label, { status: "available", ...value, measuredAt: muse.measuredAt, stale: muse.stale[key] }, now, format);
   };
-  return [`Muse Code: ${window("5 hours", "fiveHour")} · ${window("week", "weekly")}`];
+  return [`Muse Code: plan unknown · ${window("5 hours", "fiveHour")} · ${window("week", "weekly")}`];
 }
 
 /** One line per provider at the left edge, then its accounts indented, then the zone. Times are in `timeZone`, by default the reader's. */

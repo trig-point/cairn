@@ -269,3 +269,25 @@ void test("the codex-lb route table holds exactly the six routes Cairn calls", (
     signInStatus: "/api/oauth/status",
   });
 });
+
+void test("reads Codex plan type on every poll so upgrades show and unknown plans never leak", async (context) => {
+  const { gateway, poll } = await codexLb(context);
+  gateway.inventory = { body: { accounts: [
+    { accountId: "a", alias: "First", status: "active", planType: "promax" },
+    { accountId: "b", alias: "Second", status: "active", plan_type: "prolite" },
+    { accountId: "c", alias: "Third", status: "active", planType: "sentinel-secret-plan" },
+  ] } };
+  const first = await poll();
+  assert.ok(first?.status === "available");
+  assert.deepEqual(first.accounts.map((row) => [row.displayLabel, row.plan]), [
+    ["First", { kind: "priced", id: "codex-promax", name: "Pro Max", monthlyDollars: 500 }],
+    ["Second", { kind: "priced", id: "codex-prolite", name: "Pro Lite", monthlyDollars: 100 }],
+    ["Third", { kind: "unknown" }],
+  ]);
+  assert.doesNotMatch(JSON.stringify(first), /sentinel-secret-plan/u);
+  gateway.inventory = { body: { accounts: [{ accountId: "b", alias: "Second", status: "active", planType: "promax" }] } };
+  gateway.elapsed = 60_000;
+  const second = await poll();
+  assert.ok(second?.status === "available");
+  assert.deepEqual(second.accounts[0]?.plan, { kind: "priced", id: "codex-promax", name: "Pro Max", monthlyDollars: 500 });
+});

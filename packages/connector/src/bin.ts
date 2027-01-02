@@ -24,7 +24,7 @@ import { createCodexLbAccounts } from "./uplink/codex-lb-accounts.ts";
 import { createClaudeAccounts, type BalancerAccounts } from "./uplink/claude-accounts.ts";
 import { systemDockerRunner } from "./model-gateway/docker-exec.ts";
 import { createCodexLbUsageReader } from "./uplink/codex-lb-usage.ts";
-import { openTeamClaudeUsage } from "./uplink/teamclaude-usage.ts";
+import { createTeamClaudeUsageReader, readTeamClaudeStoredPlans } from "./uplink/teamclaude-usage.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { manageCodexProfile, reconcileCodexHookRuntime } from "./codex-profile.ts";
 import { readVerifiedAgentProfile } from "./agent-profile-store.ts";
@@ -214,6 +214,13 @@ export function createTrustSeeder(
     }
     return outcome;
   };
+}
+
+/** Returns a stored-plan fallback reader only on the machine that runs the TeamClaude gateway container. */
+function claudeStoredPlanReader(config: CairnConfig) {
+  const gateway = config.connector?.modelGateway;
+  if (gateway?.mode !== "gateway" || gateway.claude === undefined) return undefined;
+  return (signal: AbortSignal) => readTeamClaudeStoredPlans(systemDockerRunner(process.platform, gateway.dockerHost), signal);
 }
 
 /** Only a gateway machine serves its balancers' accounts, codex-lb's always on the port it installed. */
@@ -943,7 +950,8 @@ export async function buildConnector(
     directoryListing: createConnectorDirectoryListing(config, credential.nodeId),
     ...publication.options,
     providerUsage: { sources: getLocalProviderUsage(config), readers: heldUsageReaders(
-      { claude: openTeamClaudeUsage, codex: createCodexLbUsageReader({ resetAccountKeyPath: join(connectorConfig.paths.stateRoot, "codex-limits.account-key"), onDiagnostic }) }, () => modelGateway?.held() !== undefined) },
+      { claude: createTeamClaudeUsageReader(claudeStoredPlanReader(config)),
+        codex: createCodexLbUsageReader({ resetAccountKeyPath: join(connectorConfig.paths.stateRoot, "codex-limits.account-key"), onDiagnostic }) }, () => modelGateway?.held() !== undefined) },
     ...(corpusReader === undefined ? {} : { corpusReader }),
     ...(config.corpus.canonicalNodeId === credential.nodeId ? { readCorpusSection: (frame) => CorpusReader.callSection({
       nodeId: credential.nodeId, canonicalNodeId: config.corpus.canonicalNodeId,

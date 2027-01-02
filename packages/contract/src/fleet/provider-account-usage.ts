@@ -1,5 +1,6 @@
 import { z as zod } from "zod";
 import { PAID_KEY_PREFIX } from "../provider-keys.ts";
+import { accountPlanSchema } from "./account-plan.ts";
 import { geminiUsageSchema, museUsageSchema } from "./gemini-usage.ts";
 
 export const PROVIDER_USAGE_VERSION = 2;
@@ -70,6 +71,7 @@ const accountSchema = zod.strictObject({
   displayLabel: displayLabelSchema,
   observedAt: timestampSchema,
   accountState: accountStateSchema,
+  plan: accountPlanSchema.optional(),
   fiveHour: sourceWindowSchema,
   weekly: sourceWindowSchema,
 });

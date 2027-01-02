@@ -248,6 +248,7 @@ export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "
 export { BALANCER_PAGES, type BalancerMachines } from "./balancer-pages.ts";
 export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 export * from "./fleet/gemini-usage.ts";
+export * from "./fleet/account-plan.ts";
 export * from "./fleet/provider-account-usage.ts";
 export * from "./fleet/usage-summary.ts";
 export * from "./launchd-missing.ts";
