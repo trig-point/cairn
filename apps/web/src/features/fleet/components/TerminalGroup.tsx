@@ -1,10 +1,10 @@
 import { UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { Link, useRouter } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
-import { useOptionalFleetSource } from "../../../shared/fleet/source.ts";
 import { terminalName, useTerminalClient, useTerminalView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
 import type { MachineFeed } from "../types.js";
+import { useConnectionMessage } from "./useConnectionMessage.ts";
 
 const buttonClass = "button-quiet pointer-coarse:min-h-[44px] shrink-0 disabled:opacity-50";
 
@@ -17,12 +17,12 @@ function TerminalLink({ id, children }: Readonly<{ id: string; children: React.R
     : <Link className={className} to="/terminals/$terminalId" params={{ terminalId: id }}>{children}</Link>;
 }
 
-function TerminalRow({ terminal, machineName, confirming, problem, disconnected, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
+function TerminalRow({ terminal, machineName, confirming, problem, connectionProblem, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
   terminal: Terminal;
   machineName: string;
   confirming: boolean;
   problem: string | undefined;
-  disconnected: boolean;
+  connectionProblem: string | undefined;
   takeFocus?: boolean;
   onAsk: () => void;
   onClose: () => void;
@@ -51,36 +51,33 @@ function TerminalRow({ terminal, machineName, confirming, problem, disconnected,
         </div>
       )}
       {problem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{problem}</p>}
-      {disconnected ? <p className="m-0 text-step--1 text-caution" role="alert">Not connected</p> : null}
+      {connectionProblem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{connectionProblem}</p>}
       {problem === UPDATE_RUNNING_CLOSE ? <button type="button" className={`${buttonClass} justify-self-start`} onClick={onStop}>Stop update</button> : null}
     </li>
   );
 }
 
 /** The operator's plain terminals. They are not agents, so they have no agent row, state or agent page. */
-export function TerminalGroup({ feeds }: Readonly<{ feeds: readonly MachineFeed[] }>): React.JSX.Element | null {
+export function TerminalGroup({ feeds, held = false }: Readonly<{ feeds: readonly MachineFeed[]; held?: boolean }>): React.JSX.Element | null {
   const client = useTerminalClient();
   const view = useTerminalView();
   if (client === undefined || view === undefined || (view.terminals.length === 0 && view.problem === undefined)) {
     return null;
   }
-  return <TerminalList client={client} view={view} feeds={feeds} />;
+  return <TerminalList client={client} view={view} feeds={feeds} held={held} />;
 }
 
 /** Holds what was asked of the rows, so it goes when they do. */
-function TerminalList({ client, view, feeds }: Readonly<{
+function TerminalList({ client, view, feeds, held }: Readonly<{
   client: TerminalClient;
+  held: boolean;
   view: NonNullable<TerminalView>;
   feeds: readonly MachineFeed[];
 }>): React.JSX.Element {
   const section = useRef<HTMLElement>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [problems, setProblems] = useState<Readonly<Record<string, string>>>({});
-  const [disconnectedId, setDisconnectedId] = useState<string | null>(null);
-  const source = useOptionalFleetSource();
-  useEffect(() => source?.subscribe((snapshot) => {
-    if (snapshot.transport.state === "live") setDisconnectedId(null);
-  }), [source]);
+  const { notice, allow } = useConnectionMessage<string>(held);
   const [cancelled, setCancelled] = useState<string | null>(null);
   const close = async (id: string, stopUpdate?: true): Promise<void> => {
     setConfirming(null);
@@ -95,12 +92,8 @@ function TerminalList({ client, view, feeds }: Readonly<{
     home.tabIndex = -1;
     home.focus({ preventScroll: true });
   };
-  const isConnected = (): boolean => source === null || source.snapshot().transport.state === "live";
   const tryClose = (id: string, stopUpdate?: true): void => {
-    if (!isConnected()) {
-      setDisconnectedId(id);
-      return;
-    }
+    if (!allow(id)) return;
     leaveGroup();
     void close(id, stopUpdate);
   };
@@ -111,10 +104,11 @@ function TerminalList({ client, view, feeds }: Readonly<{
         {view.terminals.map((terminal) => (
           <TerminalRow key={terminal.id} terminal={terminal}
             machineName={feeds.find((feed) => feed.machine === terminal.nodeId)?.machineName ?? terminal.nodeId}
-            confirming={confirming === terminal.id} problem={problems[terminal.id]} disconnected={disconnectedId === terminal.id}
+            confirming={confirming === terminal.id} problem={problems[terminal.id]}
+            connectionProblem={notice !== null && notice.key === terminal.id ? notice.text : undefined}
             takeFocus={cancelled === terminal.id}
             onAsk={() => {
-              if (!isConnected()) { setDisconnectedId(terminal.id); return; }
+              if (!allow(terminal.id)) return;
               setCancelled(null);
               setConfirming(terminal.id);
             }}

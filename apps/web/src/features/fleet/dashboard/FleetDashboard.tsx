@@ -419,6 +419,7 @@ export function FleetDashboard({
           <div className="group-box fleet-dashboard__new-group">
             <RailGroupNameField
               initialName=""
+              held={!railGroups.snapshot.writable}
               onCancel={() => onCreatingGroupChange(false)}
               onSubmit={(name) => {
                 onCreatingGroupChange(false);

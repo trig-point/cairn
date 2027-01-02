@@ -900,6 +900,7 @@ export function FleetRail({
       {railGroups !== undefined && creatingGroup ? (
         <RailGroupNameField
           initialName=""
+          held={!named.writable}
           onCancel={() => setCreatingGroup(false)}
           onSubmit={(name) => {
             setCreatingGroup(false);

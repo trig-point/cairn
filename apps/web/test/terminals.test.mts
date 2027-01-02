@@ -4,7 +4,7 @@ import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Page } from "playwright";
 
-import { UPDATE_RUNNING_CLOSE, clientMessageSchema, parseServerMessage, type ClientMessage } from "@cairn/contract";
+import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, UPDATE_RUNNING_CLOSE, clientMessageSchema, parseServerMessage, type ClientMessage } from "@cairn/contract";
 
 import { createTerminalTransport } from "../src/features/transport/terminals.ts";
 import type { TerminalClient } from "../src/shared/fleet/terminals.ts";
@@ -222,6 +222,10 @@ declare global {
     terminalFeedback: {
       drop: () => Promise<void>;
       reconnect: () => Promise<void>;
+      connectPending: () => Promise<void>;
+      fresh: () => Promise<void>;
+      connecting: () => Promise<void>;
+      pulse: () => Promise<void>;
       bounce: () => Promise<void>;
       closes: () => number;
       refuseClose: () => Promise<void>;
@@ -897,7 +901,7 @@ void test("terminal actions explain a lost connection without hiding update erro
   const page = await browser.newPage();
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`);
-  await page.evaluate(async ({ origin, row, updateClose }) => {
+  await page.evaluate(async ({ origin, row, updateClose, protocolMin, protocolMax }) => {
     const load = async <Module,>(path: string) => await import(`${origin}${path}`) as Module;
     const { act, createElement, createRoot } = await load<{
       act: (callback: () => void) => Promise<void>;
@@ -908,32 +912,55 @@ void test("terminal actions explain a lost connection without hiding update erro
     const { FleetSourceProvider } = await load<typeof import("../src/shared/fleet/source.ts")>("/src/shared/fleet/source.ts");
     const { TerminalProvider } = await load<typeof import("../src/shared/fleet/terminals.ts")>("/src/shared/fleet/terminals.ts");
     const { TerminalGroup } = await load<typeof import("../src/features/fleet/components/TerminalGroup.tsx")>("/src/features/fleet/components/TerminalGroup.tsx");
-    const { createTerminalTransport } = await load<typeof import("../src/features/transport/terminals.ts")>("/src/features/transport/terminals.ts");
+    const { createLiveFleetSocketBridge } = await load<typeof import("../src/features/transport/useLiveFleetSource.ts")>("/src/features/transport/useLiveFleetSource.ts");
     await load("/src/styles.css");
     const feeds = [{ machine: "mac", feed: "live" as const, since: null }];
     const source = new LiveFleetSource({ initialSnapshot: {
       agents: [], feeds, departures: [], transport: { state: "live", since: null, reason: null },
     } });
     const sent: ClientMessage[] = [];
-    const transport = createTerminalTransport((text) => sent.push(JSON.parse(text) as ClientMessage) > 0);
-    transport.connect();
-    await act(() => createRoot(document.getElementById("root")!).render(createElement(FleetSourceProvider, { source },
-      createElement(TerminalProvider, { value: transport.client }, createElement(TerminalGroup, { feeds })))));
-    const request = sent.findLast((message) => message.type === "terminal.list.subscribe");
-    if (request?.type !== "terminal.list.subscribe") throw new Error("Missing terminal list request");
-    await act(() => transport.receive({ type: "terminal.list", requestId: request.requestId, terminals: [row] } as never));
+    const send = (text: string) => sent.push(JSON.parse(text) as ClientMessage) > 0;
+    const bridge = createLiveFleetSocketBridge(source, { sendRef: { current: send }, closeForReconnectRef: { current: () => undefined } });
+    const receive = (message: object) => bridge.callbacks.onMessage({ data: JSON.stringify(message) } as MessageEvent);
+    const connect = () => {
+      bridge.callbacks.onOpen({} as Event, () => true, () => undefined);
+      const hello = sent.findLast((message) => message.type === "hello");
+      if (hello?.type !== "hello") throw new Error("Missing hello");
+      receive({ type: "hello.ack", requestId: hello.requestId, protocolVersion: protocolMax,
+        protocolVersions: { min: protocolMin, max: protocolMax }, capabilities: [], ownerId: "owner", nodeId: "host-a" });
+    };
+    let held = false;
+    const heldView = { terminals: [row] };
+    const client = { ...bridge.terminals, view: () => bridge.terminals.view() ?? (held ? heldView : undefined) };
+    const root = createRoot(document.getElementById("root")!);
+    const render = () => root.render(createElement(FleetSourceProvider, { source },
+      createElement(TerminalProvider, { value: client }, createElement(TerminalGroup, { feeds, held }))));
+    const reply = () => {
+      const request = sent.findLast((message) => message.type === "terminal.list.subscribe");
+      if (request?.type !== "terminal.list.subscribe") throw new Error("Missing terminal list request");
+      receive({ type: "terminal.list", requestId: request.requestId, terminals: [row] });
+      held = false;
+      render();
+    };
+    connect();
+    await act(() => render());
+    await act(() => reply());
     window.terminalFeedback = {
-      drop: () => act(() => source.markTransportUnavailable()),
-      reconnect: () => act(() => source.setTransportState("live")),
-      bounce: () => act(() => { source.setTransportState("live"); source.markTransportUnavailable(); }),
+      drop: () => act(() => { held = true; bridge.callbacks.onClose({} as CloseEvent); render(); }),
+      reconnect: () => act(() => { connect(); reply(); }),
+      connectPending: () => act(() => { connect(); render(); }),
+      fresh: () => act(() => reply()),
+      connecting: () => act(() => source.setTransportState("connecting")),
+      pulse: () => act(() => receive({ type: "agent.feed.status", nodeId: "mac", status: "feed-available" })),
+      bounce: () => act(() => { connect(); bridge.callbacks.onClose({} as CloseEvent); render(); }),
       closes: () => sent.filter((message) => message.type === "terminal.close").length,
       refuseClose: () => act(() => {
         const close = sent.findLast((message) => message.type === "terminal.close");
         if (close?.type !== "terminal.close") throw new Error("Missing terminal close request");
-        transport.receive({ type: "error", requestId: close.requestId, code: "validation-failed", message: updateClose });
+        receive({ type: "error", requestId: close.requestId, code: "validation-failed", message: updateClose });
       }),
     };
-  }, { origin: sharedWebTestServerUrl(), row: ROW, updateClose: UPDATE_RUNNING_CLOSE });
+  }, { origin: sharedWebTestServerUrl(), row: ROW, updateClose: UPDATE_RUNNING_CLOSE, protocolMin: PROTOCOL_VERSION_MIN, protocolMax: PROTOCOL_VERSION_MAX });
   try {
     const group = page.getByRole("region", { name: "Terminals" });
     const close = group.getByRole("button", { name: "Close build" });
@@ -951,9 +978,18 @@ void test("terminal actions explain a lost connection without hiding update erro
     await close.click();
     assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
     assert.equal(await group.getByText("Not connected").count(), 1);
+    await page.evaluate(() => window.terminalFeedback.connecting());
+    assert.equal(await group.getByText("Not connected").count(), 1);
     await page.evaluate(() => window.terminalFeedback.bounce());
     assert.equal(await group.getByText("Not connected").count(), 0);
-    await page.evaluate(() => window.terminalFeedback.reconnect());
+    await page.evaluate(() => window.terminalFeedback.connectPending());
+    await close.click();
+    assert.equal(await group.getByText("Not ready").count(), 1);
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
+    await page.evaluate(() => window.terminalFeedback.pulse());
+    assert.equal(await group.getByText("Not ready").count(), 1);
+    await page.evaluate(() => window.terminalFeedback.fresh());
+    assert.equal(await group.getByText("Not ready").count(), 0);
     await close.click();
     const confirm = group.getByRole("group", { name: "Close build" }).getByRole("button", { name: "Close", exact: true });
     const confirmElement = await confirm.elementHandle();
@@ -966,8 +1002,13 @@ void test("terminal actions explain a lost connection without hiding update erro
     await confirm.click();
     assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
     assert.equal(await group.getByText("Not connected").count(), 1);
-    await page.evaluate(() => window.terminalFeedback.reconnect());
+    await page.evaluate(() => window.terminalFeedback.connectPending());
     assert.equal(await group.getByText("Not connected").count(), 0);
+    await confirm.click();
+    assert.equal(await group.getByText("Not ready").count(), 1);
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
+    await page.evaluate(() => window.terminalFeedback.fresh());
+    assert.equal(await group.getByText("Not ready").count(), 0);
     await confirm.click();
     await page.evaluate(() => window.terminalFeedback.refuseClose());
     const stop = group.getByRole("button", { name: "Stop update" });
@@ -986,6 +1027,14 @@ void test("terminal actions explain a lost connection without hiding update erro
     assert.equal(await stop.count(), 1);
     await page.evaluate(() => window.terminalFeedback.bounce());
     assert.equal(await group.getByText("Not connected").count(), 0);
+    assert.equal(await stop.count(), 1);
+    await page.evaluate(() => window.terminalFeedback.connectPending());
+    await stop.click();
+    assert.equal(await group.getByText("Not ready").count(), 1);
+    assert.equal(await group.getByText(UPDATE_RUNNING_CLOSE).count(), 1);
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 1);
+    await page.evaluate(() => window.terminalFeedback.fresh());
+    assert.equal(await group.getByText("Not ready").count(), 0);
     assert.equal(await stop.count(), 1);
   } finally { await page.close(); }
 });

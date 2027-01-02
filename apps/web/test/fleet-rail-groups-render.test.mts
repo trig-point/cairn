@@ -244,6 +244,8 @@ declare global {
       drop: () => Promise<void>;
       reconnect: () => Promise<void>;
       reconnectAndDrop: () => Promise<void>;
+      pending: () => Promise<void>;
+      fresh: () => Promise<void>;
       sentCount: () => number;
     };
     railWire: {
@@ -895,6 +897,15 @@ async function groupNameAfterDrop(mode: "rename" | "create"): Promise<void> {
         source.setTransportState("live");
         source.markTransportUnavailable();
       }),
+      pending: () => harness.act(() => {
+        store.disconnect();
+        source.markTransportUnavailable();
+        source.setTransportState("live");
+        store.connect();
+      }),
+      fresh: () => harness.act(() => store.receive({
+        type: "fleet.rail-groups.snapshot", requestId: sent.at(-1)!.requestId, groups: [group],
+      })),
       sentCount: () => sent.length,
     };
   }, { origin, rows: orderedRows, machineFeeds: feeds, group: storedGroup });
@@ -928,8 +939,18 @@ async function groupNameAfterDrop(mode: "rename" | "create"): Promise<void> {
     assert.equal(await page.getByText("Not connected").count(), 0);
     await page.evaluate(() => window.nameFieldDrop.reconnect());
     await field.fill(draft);
+    if (mode === "create") {
+      await page.evaluate(() => window.nameFieldDrop.pending());
+      await field.press("Enter");
+      assert.equal(await field.count(), 1);
+      assert.equal(await field.inputValue(), draft);
+      assert.equal(await page.getByText("Not ready").count(), 1);
+      assert.equal(await page.evaluate(() => window.nameFieldDrop.sentCount()), 2);
+      await page.evaluate(() => window.nameFieldDrop.fresh());
+      assert.equal(await page.getByText("Not ready").count(), 0);
+    }
     await field.press("Enter");
-    assert.equal(await page.evaluate(() => window.nameFieldDrop.sentCount()), 2);
+    assert.equal(await page.evaluate(() => window.nameFieldDrop.sentCount()), mode === "create" ? 3 : 2);
   } finally { await page.context().close(); }
 }
 
