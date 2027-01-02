@@ -25,7 +25,8 @@ function parentAlive(parentPid: number): boolean {
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return code === "EPERM";
+    if (code === "EPERM") return true;
+    throw error;
   }
 }
 
@@ -41,7 +42,14 @@ async function main(): Promise<void> {
     await handle.stop();
   };
   const watch = setInterval(() => {
-    if (!parentAlive(parentPid)) void shutdown().finally(() => { process.exitCode = 0; });
+    let alive = false;
+    try {
+      alive = parentAlive(parentPid);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ESRCH") console.error(error);
+    }
+    if (!alive) void shutdown().finally(() => { process.exitCode = 0; });
   }, 500);
   watch.unref();
   process.on("disconnect", () => { void shutdown(); });
