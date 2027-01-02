@@ -8,12 +8,17 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createServer, type ViteDevServer } from "vite";
 
+import { launchBrowser, openCachedPage } from "./support/launched-browser.mts";
 import {
   createWebTestServerDiagnostics,
   createWebTestServerDiagnosticsPlugin,
+  createWebTestStaticCachePlugin,
   formatWebTestServerDiagnostics,
+  WEB_TEST_BLANK_PAGE_PATH,
   type WebTestServerDiagnostics,
 } from "./support/shared-web-test-server.mts";
+
+launchBrowser();
 
 interface RunningServer {
   readonly diagnostics: WebTestServerDiagnostics;
@@ -39,10 +44,24 @@ async function withServer(run: (running: RunningServer) => Promise<void>): Promi
     clearScreen: false,
     logLevel: "silent",
     plugins: [
+      createWebTestStaticCachePlugin(),
       createWebTestServerDiagnosticsPlugin(diagnostics),
       {
         name: "stream-until-closed",
         configureServer(viteServer) {
+          viteServer.middlewares.use("/cached-ok.js", (_request, response) => {
+            response.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache" });
+            response.end("export const ok = true;");
+          });
+          viteServer.middlewares.use("/missing.js", (_request, response) => {
+            response.setHeader("Cache-Control", "no-cache");
+            response.writeHead(404, { "content-type": "text/plain" });
+            response.end("missing");
+          });
+          viteServer.middlewares.use("/post-only", (_request, response) => {
+            response.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store" });
+            response.end("ok");
+          });
           viteServer.middlewares.use("/stream.js", (_request, response) => {
             response.writeHead(200, { "content-type": "text/javascript" });
             const chunk = Buffer.alloc(65_536, "a");
@@ -129,5 +148,71 @@ void test("EPIPE on a client socket that is still open still aborts the run", as
     assert.equal(diagnostics.failure.signal.aborted, true);
     assert.equal(diagnostics.goneClientCount, 0);
     assert.deepEqual(logLines, []);
+  });
+});
+
+void test("static cache plugin serves blank HTML and immutable OK GETs, leaving errors and POSTs uncached", async () => {
+  await withServer(async ({ port }) => {
+    const origin = `http://127.0.0.1:${String(port)}`;
+    const blank = await fetch(`${origin}${WEB_TEST_BLANK_PAGE_PATH}`);
+    assert.equal(blank.status, 200);
+    assert.equal(blank.headers.get("cache-control"), "public, max-age=3600, immutable");
+    assert.equal((await blank.text()).includes("main.tsx"), false);
+
+    const ok = await fetch(`${origin}/cached-ok.js`);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get("cache-control"), "public, max-age=3600, immutable");
+
+    const missing = await fetch(`${origin}/missing.js`);
+    assert.equal(missing.status, 404);
+    assert.equal((missing.headers.get("cache-control") ?? "").includes("immutable"), false);
+
+    const post = await fetch(`${origin}/post-only`, { method: "POST" });
+    assert.equal(post.status, 200);
+    assert.equal(post.headers.get("cache-control"), "no-store");
+  });
+});
+
+void test("openCachedPage clears cookies, storage, IndexedDB, and page routes between pages", async () => {
+  await withServer(async ({ port }) => {
+    const origin = `http://127.0.0.1:${String(port)}`;
+    const previousUrl = process.env.CAIRN_WEB_TEST_SERVER_URL;
+    process.env.CAIRN_WEB_TEST_SERVER_URL = origin;
+    try {
+      const first = await openCachedPage();
+      await first.route("**/cached-ok.js", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "export const ok = 'intercepted';" }));
+      await first.evaluate(async () => {
+        document.cookie = "leak=yes; path=/";
+        localStorage.setItem("leak", "yes");
+        sessionStorage.setItem("leak", "yes");
+        await new Promise<void>((resolve, reject) => {
+          const opening = indexedDB.open("leak-db", 1);
+          opening.onsuccess = () => { opening.result.close(); resolve(); };
+          opening.onerror = () => reject(opening.error ?? new Error("IndexedDB open failed"));
+        });
+      });
+      await first.close();
+
+      const second = await openCachedPage();
+      try {
+        const state = await second.evaluate(async () => {
+          const databases = await indexedDB.databases();
+          const fetched = await (await fetch("/cached-ok.js")).text();
+          return {
+            cookie: document.cookie,
+            local: localStorage.getItem("leak"),
+            session: sessionStorage.getItem("leak"),
+            databases: databases.map(({ name }) => name),
+            fetched,
+          };
+        });
+        assert.deepEqual(state, { cookie: "", local: null, session: null, databases: [], fetched: "export const ok = true;" });
+      } finally {
+        await second.close();
+      }
+    } finally {
+      if (previousUrl === undefined) delete process.env.CAIRN_WEB_TEST_SERVER_URL;
+      else process.env.CAIRN_WEB_TEST_SERVER_URL = previousUrl;
+    }
   });
 });

@@ -30,6 +30,53 @@ export interface WebTestServerDiagnostics {
   readonly errors: WebTestServerErrorObservation[];
 }
 
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=3600, immutable";
+export const WEB_TEST_BLANK_PAGE_PATH = "/__cairn-test-blank.html";
+const WEB_TEST_BLANK_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" /></head><body><div id="root"></div></body></html>';
+
+/** Serves a blank document without main.tsx and marks OK GET/HEAD assets immutable for the test run. */
+export function createWebTestStaticCachePlugin(): Plugin {
+  return {
+    name: "cairn-web-test-static-cache",
+    enforce: "pre",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        if (request.url?.split("?", 1)[0] === WEB_TEST_BLANK_PAGE_PATH) {
+          response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": IMMUTABLE_CACHE_CONTROL });
+          response.end(WEB_TEST_BLANK_PAGE_HTML);
+          return;
+        }
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          next();
+          return;
+        }
+        const setHeader = response.setHeader.bind(response);
+        const writeHead = response.writeHead.bind(response);
+        response.setHeader = (name: string, value: number | string | readonly string[]) => {
+          if (name.toLowerCase() === "cache-control") return setHeader(name, IMMUTABLE_CACHE_CONTROL);
+          return setHeader(name, value);
+        };
+        response.writeHead = (statusCode: number, ...rest: unknown[]) => {
+          const cacheable = statusCode === 200 || statusCode === 304;
+          const headersIndex = typeof rest[0] === "string" ? 1 : 0;
+          const headers = rest[headersIndex];
+          if (cacheable) {
+            setHeader("Cache-Control", IMMUTABLE_CACHE_CONTROL);
+            if (headers !== null && typeof headers === "object" && !Array.isArray(headers)) {
+              const filtered = Object.entries(headers as Record<string, unknown>).filter(([key]) => key.toLowerCase() !== "cache-control");
+              rest[headersIndex] = Object.fromEntries([...filtered, ["Cache-Control", IMMUTABLE_CACHE_CONTROL]]);
+            }
+          } else if (String(response.getHeader("Cache-Control") ?? "").includes("immutable")) {
+            response.removeHeader("Cache-Control");
+          }
+          return (writeHead as (...args: unknown[]) => typeof response)(statusCode, ...rest);
+        };
+        next();
+      });
+    },
+  };
+}
+
 export async function createSharedWebTestViteServer(
   webRoot: string,
   diagnostics: WebTestServerDiagnostics,
@@ -41,6 +88,7 @@ export async function createSharedWebTestViteServer(
     clearScreen: false,
     logLevel: "info",
     plugins: [
+      createWebTestStaticCachePlugin(),
       createWebTestServerDiagnosticsPlugin(diagnostics),
       ...createBrowserHarnessPlugins(),
     ],
