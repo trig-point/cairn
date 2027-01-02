@@ -21,7 +21,7 @@ import { BalancerKeyAdmin, type BalancerKeyAdminOptions } from "./balancer-keys.
 import { GatewayClientPorts, type ClientPortsOptions } from "./client-ports.ts";
 import { readPrivateClientKey } from "./client-key.ts";
 import { systemDockerRunner } from "./docker-exec.ts";
-import { installedGeminiKeys, installedGeminiManagement, installedMuseReader } from "./gemini-keys.ts";
+import { installedGeminiKeys, installedGeminiManagement, installedMuseReader, readGeminiUpdateRefusal } from "./gemini-keys.ts";
 import { createGatewayEndpoints, type GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
 import { createGatewayPaidKeys, createGatewayProviderKeys, type BalancerKeys } from "../uplink/gateway-provider-keys.ts";
 import { createGoogleAccounts, type GoogleAccountsPort } from "../uplink/google-accounts.ts";
@@ -106,6 +106,7 @@ export class ModelGateway {
   public readonly route: GatewayLaunchRoute;
   public readonly keys: GatewayKeyActions;
   public readonly endpoints: GatewayEndpointsPort | undefined;
+  public readonly geminiUpdateRefusal: ((signal: AbortSignal) => ReturnType<typeof readGeminiUpdateRefusal>) | undefined;
   public readonly providerKeys: BalancerKeys | undefined;
   public readonly googleAccounts: GoogleAccountsPort | undefined;
   public readonly grokAccounts: Readonly<{ open(signal: AbortSignal): Promise<ReturnType<typeof createCliproxyGrok> | undefined> }> | undefined;
@@ -149,6 +150,7 @@ export class ModelGateway {
     const recordPath = options.installRecordPath ??
       (() => resolveHostInstallPaths({ ...process.env, HOME: process.env.HOME ?? homedir() }, options.nodeId).recordPath);
     if (config.mode === "gateway" && config.gemini !== undefined) {
+      this.geminiUpdateRefusal = signal => readGeminiUpdateRefusal(recordPath, signal);
       this.endpoints = createGatewayEndpoints({ open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic });
       const keyStore = { open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic };
       this.grokAccounts = { open: async signal => {

@@ -1,4 +1,4 @@
-import { APP_AGENT_ACTIONS, type AppAgentRequest, type AppAgentResult } from "@cairn/contract/fleet";
+import { gatewayMoveOpen, APP_AGENT_ACTIONS, type AppAgentRequest, type AppAgentResult } from "@cairn/contract/fleet";
 import type { createAppAgentRelay } from "../app-agent/relay.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
@@ -569,6 +569,7 @@ export type ActionExecutorOptions = Readonly<{
   gatewaysMoving?: () => Promise<boolean | "unread">;
   /** Another machine carries the gateways, so no store of this one is read or changed. */
   gatewaysClosed?: () => boolean;
+  geminiUpdateRefusal?: NonNullable<import("../model-gateway/index.ts").ModelGateway["geminiUpdateRefusal"]>;
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
@@ -1449,6 +1450,7 @@ export class ActionExecutor {
   private readonly gatewayKeys: GatewayKeyActions | undefined;
   private readonly gatewaysMoving: ActionExecutorOptions["gatewaysMoving"];
   private readonly gatewaysClosed: ActionExecutorOptions["gatewaysClosed"];
+  private readonly geminiUpdateRefusal: ActionExecutorOptions["geminiUpdateRefusal"];
   private readonly providerAccounts: BalancerAccounts | undefined;
   private readonly grokWrite = accountWriteGuard();
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
@@ -1548,6 +1550,7 @@ export class ActionExecutor {
     this.gatewayKeys = options.gatewayKeys;
     this.gatewaysMoving = options.gatewaysMoving;
     this.gatewaysClosed = options.gatewaysClosed;
+    this.geminiUpdateRefusal = options.geminiUpdateRefusal;
     this.providerAccounts = options.providerAccounts;
     this.providerEndpoints = options.providerEndpoints;
     this.providerKeys = options.providerKeys;
@@ -2248,6 +2251,10 @@ export class ActionExecutor {
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await store.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    if (request.balancer !== "claude") {
+      const reason = await this.geminiUpdateRefusal?.(signal);
+      if (reason !== undefined) return { status: "unavailable", reason };
+    }
     if (request.op === "remove") return await stores[request.balancer]!.remove!(request.name, signal);
     if ("name" in request && request.name === GROK_ACCOUNT_NAME) return { status: "unavailable", reason: "name-taken" };
     const wrong = otherProvidersKey(request.balancer, request.key);
@@ -2268,7 +2275,8 @@ export class ActionExecutor {
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await port.list(signal);
     if (request.op === "usage") return await accounts.gemini!.usage(signal, request.limits, request.resetAccountIds);
-    if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    const refusal = await this.accountChangeRefusal(request, signal);
+    if (refusal !== undefined) return refusal;
     if (request.op === "muse-usage") {
       const reading = await accounts.gemini?.museUsage?.(signal, () => entry.deadline.remainingMs() - GATEWAY_REPLY_RESERVE_MS);
       if (reading === undefined || reading === "not-installed") return { status: "muse-usage", muse: { status: "not-installed" } };
@@ -2284,6 +2292,15 @@ export class ActionExecutor {
     return await accounts[request.balancer]!.signIn(request, signal);
   }
 
+  private async accountChangeRefusal(request: Pick<ProviderAccountsRequest, "balancer" | "op">, signal: AbortSignal): Promise<ProviderAccountsResult | undefined> {
+    if (request.op === "list") return undefined;
+    if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    if (request.balancer !== "gemini" || request.op === "muse-usage") return undefined;
+    const reason = await this.geminiUpdateRefusal?.(signal);
+    if (reason === undefined) return undefined;
+    return { status: "unavailable", reason: reason === "gateway-update-open" ? "busy" : reason };
+  }
+
   private async executeGrokAccounts(
     grok: BalancerAccounts["grok"],
     request: Extract<ProviderAccountsRequest, { op: "claim-grok" } | { account: string }>,
@@ -2291,7 +2308,8 @@ export class ActionExecutor {
   ): Promise<ProviderAccountsResult> {
     if (grok === undefined) return { status: "unavailable", reason: "not-in-gateway" };
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
-    if (request.op !== "list" && await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    const refusal = await this.accountChangeRefusal(request, signal);
+    if (refusal !== undefined) return refusal;
     try {
       const store = await grok.open(signal);
       if (store === undefined) return { status: "unavailable", reason: "not-in-gateway" };
@@ -2311,7 +2329,8 @@ export class ActionExecutor {
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await endpoints.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
-    return await endpoints.write(request, signal);
+    const reason = await this.geminiUpdateRefusal?.(signal);
+    return reason === undefined ? await endpoints.write(request, signal) : { status: "unavailable", reason };
   }
 
   /** A refusal carries only its code: nothing about a key reaches the reply or a diagnostic. */
@@ -11413,6 +11432,7 @@ export class ActionExecutor {
       detail = undefined;
     }
     const reason = codeOnlyRefusalReason(code);
+    if (request.action === "gateway.key.issue" && code === "gateway-update-open") return { code, cause: gatewayMoveOpen("gemini").message };
     // Every sidecar that knows the action reads its words.
     if (request.action === "agent.switch" || request.action === "agent.forget" || request.action === "agent.harness.end") {
       const words = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;

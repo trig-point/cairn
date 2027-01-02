@@ -18,6 +18,73 @@ export const MODEL_GATEWAY_VOLUME_NAMES: Readonly<Record<ModelBalancerId, string
 export const MODEL_GATEWAY_CONTAINER_NAMES = { claude: "teamclaude", codex: "codex-lb", gemini: "cliproxyapi" } as const;
 
 type GatewayImage = Readonly<{ reference: string; repoDigest: string }>;
+export type UpdatableGatewayKind = "claude" | "gemini";
+
+export const gatewayName = (kind: ModelBalancerId): string => kind === "claude" ? "TeamClaude" : MODEL_GATEWAY_CONTAINER_NAMES[kind];
+
+const GATEWAY_MOVE_STEPS = ["draining", "stopping", "renaming", "creating", "starting", "accepted", "returning"] as const;
+
+export type GatewayMoveAccount = Readonly<{ name: string; state: string; disabled: boolean }>;
+
+/** A gateway being replaced. An account's name can be an address, so only its SHA-256 is saved. */
+export type GatewayMove = Readonly<{
+  /** Absent means TeamClaude; only "gemini" is written for the second kind. */
+  kind?: Exclude<UpdatableGatewayKind, "claude">;
+  step: (typeof GATEWAY_MOVE_STEPS)[number];
+  oldId: string;
+  oldImage: string;
+  oldDigest: string;
+  newId?: string;
+  newImage: string;
+  newDigest: string;
+  accounts: readonly GatewayMoveAccount[];
+  /** The old server refused a wrong key, so the one kept must too. */
+  keyRequired: boolean;
+}>;
+
+export function gatewayMoveKind(move: Pick<GatewayMove, "kind">): UpdatableGatewayKind {
+  return move.kind ?? "claude";
+}
+
+/** Text and continuation command for an unfinished update of the saved kind. */
+export function gatewayMoveOpen(move: Pick<GatewayMove, "kind"> | UpdatableGatewayKind): Readonly<{ command: string; message: string }> {
+  const kind = typeof move === "string" ? move : gatewayMoveKind(move);
+  const command = kind === "claude" ? "cairn model-gateway update" : `cairn model-gateway update ${kind}`;
+  return { command, message: `A ${gatewayName(kind)} update is not finished. Run: ${command}` };
+}
+
+/** The move until its new container is accepted; until then nothing else may touch that gateway. */
+export function openGatewayMove(gateway: Readonly<{ move?: GatewayMove }> | undefined): GatewayMove | undefined {
+  return gateway?.move?.step === "accepted" ? undefined : gateway?.move;
+}
+
+export function validGatewayMove(move: unknown): move is GatewayMove {
+  if (!moveRecord(move) || (move.kind !== undefined && move.kind !== "gemini") || !GATEWAY_MOVE_STEPS.some((step) => step === move.step)) return false;
+  const ids = [move.oldId, ...(move.newId === undefined ? [] : [move.newId])];
+  return ids.every((id) => typeof id === "string" && validContainerId(id))
+    && [move.oldImage, move.oldDigest, move.newImage, move.newDigest].every((image) => typeof image === "string" && validImage(image))
+    && typeof move.keyRequired === "boolean" && Array.isArray(move.accounts) && move.accounts.every((account: unknown) => moveRecord(account)
+      && typeof account.name === "string" && /^[0-9a-f]{64}$/u.test(account.name) && typeof account.state === "string" && typeof account.disabled === "boolean");
+}
+
+export function validImage(value: string): boolean {
+  return value.length > 0 && value.length <= 256 && !/\s/u.test(value)
+    && ![...value].some((character) => character.charCodeAt(0) < 32);
+}
+
+export function validContainerId(value: string): boolean {
+  return /^[a-f0-9]{64}$/u.test(value);
+}
+
+function moveRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function gatewayUpdateBlocks(gateway: Readonly<{ move?: GatewayMove }> | undefined, kind: UpdatableGatewayKind): boolean {
+  const move = openGatewayMove(gateway);
+  return move !== undefined && gatewayMoveKind(move) === kind;
+}
+
 /** A pin an earlier release named; `keys` says whether Cairn may still work on machines' client keys there, not on the owner's Gemini keys. */
 export type EarlierGatewayPin = GatewayImage & Readonly<{ keys: boolean }>;
 
@@ -138,6 +205,7 @@ export const GATEWAY_KEY_REFUSAL_CODES = [
   "gateway-key-unwritable",
   // A balancer already holds the new key's name under another key, so the issue added nothing.
   "gateway-key-name-taken",
+  "gateway-update-open",
 ] as const;
 
 export type GatewayKeyIssueActionPayload = Readonly<{ nodeId: string; inUseFingerprint?: string; only?: "gemini" }>;
@@ -163,7 +231,7 @@ type GatewayCleanupDetails = Readonly<{
 /** An unavailable listing carries failure and unchecked cleanup targets, never a confirmed removal. */
 export type GatewayBalancerListing =
   | Readonly<{ available: true; keys: readonly GatewayListedKey[]; foreign?: readonly string[] } & GatewayCleanupDetails>
-  | Readonly<{ available: false } & GatewayCleanupDetails>;
+  | Readonly<{ available: false; writeRefusal?: string } & GatewayCleanupDetails>;
 /** Why a balancer's keys cannot be managed, as Fleet Health reports it. */
 export const GATEWAY_KEY_FAILURE_REASONS = [
   "no-answer", "refused", "unavailable", "install-unreadable", "container-unreachable", "container-mismatch", "store-unreadable", "delete-unconfirmed",

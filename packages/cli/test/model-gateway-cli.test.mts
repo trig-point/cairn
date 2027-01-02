@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { runModelGatewayCli } from "../src/model-gateway-cli.ts";
+import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { CLIPROXYAPI_HOST_PORT, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
+import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { listener } from "./support/otlp-listener.mts";
 
 const FINGERPRINT = "0123456789abcdef".repeat(4);
@@ -144,4 +148,77 @@ void test("an unreadable host record refuses a changing model-gateway command an
   await writeFile(recordPath, "{", { mode: 0o600 });
   await assertRefused(run, /^Can't read .*host-record\.json: /u);
   await assertPassed(run, GOING);
+});
+
+void test("Gemini CLI changes check the saved update before opening the gateway", async (context) => {
+  const { environment } = await machine(context);
+  const { recordPath } = resolveHostInstallPaths(environment, "");
+  const container = MODEL_GATEWAY_CONTAINER_NAMES.gemini;
+  const image = MODEL_GATEWAY_IMAGES.gemini.repoDigest;
+  const id = "a".repeat(64);
+  const imageId = "sha256:" + "b".repeat(64);
+  const volume = "fixture-gemini-data";
+  const update = { kind: "gemini", step: "starting", oldId: id, oldImage: image, oldDigest: image,
+    newImage: image, newDigest: image, accounts: [], keyRequired: true };
+  const save = (move: unknown) => writeFile(recordPath, JSON.stringify({
+    version: 1, services: {}, pendingRestarts: [], tunnelDigest: null, modelGateway: {
+      publicCaPath: resolve("/fixture/ca.pem"), balancers: ["gemini"], move,
+      resources: [{ kind: "container", name: container, image, containerId: id, volume, ports: [CLIPROXYAPI_HOST_PORT], created: true }],
+    },
+  }));
+  await mkdir(dirname(recordPath), { recursive: true });
+  const secret = "fixture-management-secret".repeat(2);
+  let config = "";
+  await writeInitialCliproxyConfig(secret, text => { config = text; return Promise.resolve(); });
+  const lines: string[] = [];
+  let calls = 0;
+  let refuseDocker = true;
+  const adapter: ModelGatewayDockerAdapter = {
+    hostPath: path => Promise.resolve(path),
+    run: (args) => {
+      calls++;
+      if (refuseDocker) return Promise.resolve({ exitCode: 1, stdout: "" });
+      const stdout = args[0] === "image" ? imageId
+        : args.includes("{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}") ? `${id}|${imageId}|true|bridge|/${container}`
+          : `${id}|/${container}|1|["ALL"]|["no-new-privileges"]|volume:${volume}:/data:true|true|2027-01-02T00:00:00.000000000Z`;
+      return Promise.resolve({ exitCode: 0, stdout });
+    },
+    runWithInput: (args, _input, _signal, output) => {
+      calls++;
+      output?.(args[args.indexOf("--network") + 1] === "none" ? `${secret}\0${config}` : `HTTP/1.1 200 OK\r\nETag: "${id}"\r\n\r\n{}`, "stdout");
+      return Promise.resolve({ exitCode: 0, stdout: "" });
+    },
+  };
+  const run = async (args: readonly string[]) => {
+    calls = 0;
+    lines.length = 0;
+    const output = context.mock.method(process.stdout, "write", (chunk: string) => { lines.push(chunk.trim()); return true; });
+    try {
+      return await runModelGatewayCli(["model-gateway", ...args], context.signal, { environment, createAdapter: () => adapter });
+    } finally { output.mock.restore(); }
+  };
+  const commands = CHANGING.filter(([action]) => action !== undefined && ["login", "open", "close", "remove", "replace", "endpoint"].includes(action))
+    .filter(args => args.length > 1).map(args => args.map(value => value === "not-a-url" ? "https://127.0.0.1/v1" : value));
+  for (const args of [...commands, ["grok", "claim"]]) {
+    await context.test(`refuses ${args[0]} ${args[1]} during a Gemini update`, async () => {
+      await save(update);
+      assert.equal(await run(args), 1);
+      assert.deepEqual(lines, ["A cliproxyapi update is not finished. Run: cairn model-gateway update gemini"]);
+      assert.equal(calls, 0);
+    });
+  }
+  refuseDocker = false;
+  for (const [title, move, args, expected, code] of [
+    ["reads endpoints during a Gemini update", update, ["endpoint", "list"], "No endpoints.", 0],
+    ["admits a change during a Claude update", { ...update, kind: undefined }, ["endpoint", "on", "one"], "No endpoint has that name.", 1],
+    ["admits a change after a Gemini update is accepted", { ...update, step: "accepted" }, ["endpoint", "on", "one"], "No endpoint has that name.", 1],
+    ["refuses a change with a malformed update", { ...update, oldId: null }, ["endpoint", "on", "one"], "Model gateway install record unavailable.", 1],
+  ] as const) {
+    await context.test(title, async () => {
+      await save(move);
+      assert.equal(await run(args), code);
+      assert.ok(lines.includes(expected), lines.join("\n"));
+      assert.equal(calls > 0, expected !== "Model gateway install record unavailable.");
+    });
+  }
 });

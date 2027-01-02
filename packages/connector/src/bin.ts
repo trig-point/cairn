@@ -271,6 +271,7 @@ export function gatewayOptions(modelGateway: ModelGateway | undefined, { provide
     ...(accounts === undefined ? {} : { providerAccounts: accounts }),
     ...(Object.keys(providerKeys).length === 0 ? {} : { providerKeys }),
     ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys, readPaidModel: modelGateway.readPaidModel.bind(modelGateway) }),
+    ...(modelGateway?.geminiUpdateRefusal === undefined ? {} : { geminiUpdateRefusal: modelGateway.geminiUpdateRefusal }),
     ...(modelGateway?.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }),
   };
 }

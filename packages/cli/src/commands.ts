@@ -14,7 +14,7 @@ import { WindowsPasteCancelled } from "./setup-handoffs.ts";
 import { receiptSite } from "./install-receipt-writes.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { memberGatewayRerunCommand } from "./install-command.ts";
-import { GATEWAY_LOGIN_COMMAND } from "./model-gateway-record.ts";
+import { GATEWAY_LOGIN_COMMAND, geminiUpdateRefusal } from "./model-gateway-record.ts";
 import type { DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import type { DashboardBrowser } from "./dashboard-browser.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
@@ -216,6 +216,8 @@ async function refusedForAccount(pool: NonNullable<Awaited<ReturnType<typeof ope
 
 async function openGeminiPool(record: Parameters<typeof loginGemini>[0],
   context: Parameters<typeof runModelGatewayLoginCommand>[1], progress: ReturnType<typeof bindInstallProgress>) {
+  const refusal = geminiUpdateRefusal(record);
+  if (refusal !== undefined) { context.print(refusal); return undefined; }
   if (!record?.balancers?.includes("gemini")) {
     context.print("Gemini gateway is not installed.");
     return undefined;

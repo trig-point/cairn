@@ -76,6 +76,17 @@ export { decodeSocketText } from "./fleet/socket-text.ts";
 export { LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, LANE_UPLINK_PATH, MAX_PROFILE_FRAME_BYTES, laneSenderSuffix, withLaneSender } from "./fleet/lane-socket.ts";
 export {
   GATEWAY_KEY_PLACEHOLDER_PREFIX,
+  gatewayName,
+  gatewayMoveKind,
+  gatewayMoveOpen,
+  openGatewayMove,
+  gatewayUpdateBlocks,
+  validGatewayMove,
+  validContainerId,
+  validImage,
+  type GatewayMove,
+  type GatewayMoveAccount,
+  type UpdatableGatewayKind,
   MODEL_GATEWAY_CONTAINER_NAMES,
   MODEL_GATEWAY_VOLUME_NAMES,
   MODEL_GATEWAY_IMAGES,

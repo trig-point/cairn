@@ -1,29 +1,55 @@
 import { readFile } from "node:fs/promises";
 import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
-import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
+import { findGatewayPin, gatewayUpdateBlocks, MODEL_GATEWAY_CONTAINER_NAMES, validGatewayMove } from "@cairn/contract/fleet";
 import type { openInstalledCliproxyClientKeys } from "@cairn/host-service/cliproxy-install";
 import type { CliproxyDocker } from "@cairn/host-service/cliproxy-management";
 import type { DockerRunner } from "./docker-exec.ts";
 
+type GeminiUpdateRefusal = "gateway-update-open" | "read-failed";
 type Install = NonNullable<Parameters<typeof openInstalledCliproxyClientKeys>[1]>;
 export type GeminiInstall = Readonly<{
   selected: boolean;
   port: number;
+  writeRefusal?: GeminiUpdateRefusal;
   open(signal: AbortSignal, remaining: () => number): ReturnType<typeof openInstalledCliproxyClientKeys>;
 }>;
 export type FindGemini = (signal: AbortSignal) => Promise<GeminiInstall | undefined>;
 
-type CheckedInstall = Readonly<{ selected: boolean; port: number; gateway: Install }>;
+type RecordPath = string | (() => string);
+type RecordedGemini = Install & { balancers?: readonly string[]; move?: unknown };
+type CheckedInstall = Readonly<{ selected: boolean; port: number; gateway: RecordedGemini }>;
 
-async function checkedInstall(recordPath: string | (() => string), name: string, signal: AbortSignal): Promise<CheckedInstall | undefined> {
+async function readGateway(recordPath: RecordPath, signal: AbortSignal): Promise<RecordedGemini | undefined> {
   const text = await readFile(typeof recordPath === "string" ? recordPath : recordPath(), { encoding: "utf8", signal }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT" || typeof recordPath === "string") throw error;
     return undefined;
   });
   if (text === undefined) return undefined;
-  const record = JSON.parse(text) as { version?: unknown; modelGateway?: Install & { balancers?: readonly string[] } };
-  if (record?.version !== 1) throw new Error("Invalid gateway install record.");
-  const gateway = record.modelGateway;
+  const record = JSON.parse(text) as { version?: unknown; modelGateway?: RecordedGemini };
+  if (record?.version !== 1 || (record.modelGateway !== undefined &&
+    (record.modelGateway === null || typeof record.modelGateway !== "object" || Array.isArray(record.modelGateway)))) {
+    throw new Error("Invalid gateway install record.");
+  }
+  return record.modelGateway;
+}
+
+function updateRefusal(move: unknown): GeminiUpdateRefusal | undefined {
+  if (move === undefined) return undefined;
+  if (!validGatewayMove(move)) return "read-failed";
+  return gatewayUpdateBlocks({ move }, "gemini") ? "gateway-update-open" : undefined;
+}
+
+export async function readGeminiUpdateRefusal(recordPath: RecordPath, signal: AbortSignal): Promise<GeminiUpdateRefusal | undefined> {
+  try { return updateRefusal((await readGateway(recordPath, signal))?.move); }
+  catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof Error) return "read-failed";
+    throw error;
+  }
+}
+
+async function checkedInstall(recordPath: RecordPath, name: string, signal: AbortSignal): Promise<CheckedInstall | undefined> {
+  const gateway = await readGateway(recordPath, signal);
   if (gateway === undefined) return undefined;
   if (!Array.isArray(gateway.resources) || (gateway.balancers !== undefined && !Array.isArray(gateway.balancers))) {
     throw new Error("Invalid gateway install record.");
@@ -47,7 +73,8 @@ export function installedGeminiKeys(docker: DockerRunner, recordPath: string | (
     const install = await checkedInstall(recordPath, name, signal);
     if (install === undefined) return undefined;
     const { selected, port, gateway } = install;
-    return { selected, port, open: async (deadline, remaining) => {
+    const writeRefusal = updateRefusal(gateway.move);
+    return { selected, port, ...(writeRefusal === undefined ? {} : { writeRefusal }), open: async (deadline, remaining) => {
       const { openInstalledCliproxyClientKeys } = await import("@cairn/host-service/cliproxy-install");
       return await openInstalledCliproxyClientKeys(adapterFor(docker, remaining), gateway, deadline, name);
     } };

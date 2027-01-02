@@ -459,6 +459,7 @@ export type FleetConnectorOptions = Readonly<{
   gatewayKeys?: GatewayKeyActions;
   gatewaysMoving?: ActionExecutorOptions["gatewaysMoving"];
   gatewaysClosed?: ActionExecutorOptions["gatewaysClosed"];
+  geminiUpdateRefusal?: ActionExecutorOptions["geminiUpdateRefusal"];
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
   providerKeys?: BalancerKeys;
@@ -599,11 +600,12 @@ function heldToSafeLink(accounts: BalancerAccounts, uplinkUrl: string): Balancer
   return accounts.gemini === undefined || isSecretSafeLink(uplinkUrl) ? accounts : { ...accounts, gemini: refusingSignIn(accounts.gemini) };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "gatewaysClosed" | "gatewaysMoving" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "gatewaysClosed" | "gatewaysMoving" | "geminiUpdateRefusal" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
   return {
     ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
     ...(options.gatewaysMoving === undefined ? {} : { gatewaysMoving: options.gatewaysMoving }),
     ...(options.gatewaysClosed === undefined ? {} : { gatewaysClosed: options.gatewaysClosed }),
+    ...(options.geminiUpdateRefusal === undefined ? {} : { geminiUpdateRefusal: options.geminiUpdateRefusal }),
     ...(options.providerAccounts === undefined ? {} : { providerAccounts: heldToSafeLink(options.providerAccounts, options.uplinkUrl) }),
     ...(options.providerEndpoints === undefined ? {} : { providerEndpoints: options.providerEndpoints }),
     // A key travels only where it cannot be read on the way.

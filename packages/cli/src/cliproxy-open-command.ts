@@ -1,3 +1,4 @@
+import { geminiUpdateRefusal } from "./model-gateway-record.ts";
 import { BALANCER_PAGES } from "@cairn/contract";
 import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
@@ -63,6 +64,11 @@ async function run(action: "open" | "close", context: Context): Promise<number> 
     const { modelGateway } = await readInstallRecord(paths.recordPath, problems);
     if (problems.length > 0 || !modelGateway?.balancers?.includes("gemini")) {
       context.print(problems.length > 0 ? "Model gateway install record unavailable." : "Gemini gateway is not installed.");
+      return 1;
+    }
+    const updateRefusal = geminiUpdateRefusal(modelGateway);
+    if (updateRefusal !== undefined) {
+      context.print(updateRefusal);
       return 1;
     }
     const { adapter, signal, containerName, prove = relayFilterProof(context.environment) } = context;

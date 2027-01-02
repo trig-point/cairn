@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { gatewayMoveOpen } from "./fleet/gateway-keys.ts";
 
 export const PROVIDER_ENDPOINTS_PATH = "/settings/provider-endpoints";
 
@@ -19,7 +20,7 @@ const endpoint = z.strictObject({
   name, baseUrl: z.string().max(2048), models: z.array(z.string().max(200)).max(MAX_ENDPOINT_MODELS), enabled: z.boolean(), revision,
 });
 const reason = z.enum([
-  "moving", "not-configured", "unreachable", "unsupported", "read-failed", "container-stopped", "too-large", "busy", "conflict",
+  "moving", "gateway-update-open", "not-configured", "unreachable", "unsupported", "read-failed", "container-stopped", "too-large", "busy", "conflict",
   "name-invalid", "name-reserved", "name-taken", "name-is-model", "write-refused", "not-saved",
 ]);
 
@@ -53,6 +54,7 @@ export type ProviderEndpointsUnavailable = z.infer<typeof reason>;
 /** What Settings and the director's tool say for each reason. */
 export const PROVIDER_ENDPOINTS_REASON_TEXT: Readonly<Record<ProviderEndpointsUnavailable, string>> = {
   moving: "Gateways are moving",
+  "gateway-update-open": gatewayMoveOpen("gemini").message,
   "not-configured": "Not configured",
   unreachable: "Gateway machine unreachable",
   unsupported: "Gateway machine needs an update",

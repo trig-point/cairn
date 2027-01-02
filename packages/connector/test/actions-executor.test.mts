@@ -65,6 +65,7 @@ import { configuredReviewRoundWriter, reviewRoundBasename, reviewRoundWriter } f
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, type DurableWriteOperations } from "../src/durable-write.ts";
 import { createGeminiAcpClient } from "../src/agent-session-clients.ts";
 import { GatewayLaunchRoute } from "../src/model-gateway/launch-route.ts";
+import { readGeminiUpdateRefusal } from "../src/model-gateway/gemini-keys.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import type { LocalResume } from "../src/local-resume.ts";
 import { launchArgsWith, ModelGateway } from "../src/model-gateway/index.ts";
@@ -352,7 +353,7 @@ function actionWorld(
     windowsPrivacy?: ActionExecutorOptions["windowsPrivacy"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
-    accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving" | "gatewaysClosed">;
+    accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving" | "gatewaysClosed" | "geminiUpdateRefusal">;
     platform?: NodeJS.Platform;
     attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
     geminiHome?: ActionExecutorOptions["geminiHome"];
@@ -9320,6 +9321,61 @@ void test("the old gateway machine refuses every change by its own record, howev
     { outcome: "ok", result: { status: "unavailable", reason: "name-taken" } });
   await ask("balancer.accounts", { balancer: "codex", op: "remove", handle });
   assert.deepEqual(reached, ["store", "list", "write"]);
+});
+
+void test("Gemini connector changes check each saved update and return a refusal before dispatch", async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-update-admission-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const record = join(root, "install.json");
+  const id = "a".repeat(64);
+  const image = "fixture/gateway:1";
+  const update = { kind: "gemini", step: "starting", oldId: id, oldImage: image, oldDigest: image,
+    newImage: image, newDigest: image, accounts: [], keyRequired: true };
+  const save = (move: unknown) => fsPromises.writeFile(record, JSON.stringify({ version: 1, modelGateway: { move } }));
+  const done = { status: "done" } as const;
+  const success = () => Promise.resolve(done);
+  const read = () => Promise.resolve({ status: "available" as const, accounts: [], observedAt: "2027-01-02T00:00:00Z" });
+  const keyRead = () => Promise.resolve({ status: "available" as const, fingerprints: [] });
+  const keyAdd = () => Promise.resolve({ status: "added" as const, fingerprint: id });
+  const world = actionWorld(new FakeDaemonClient(), { accounts: {
+    geminiUpdateRefusal: (signal) => readGeminiUpdateRefusal(record, signal),
+    providerAccounts: { gemini: { list: read, usage: read, write: success, signIn: success }, codex: { list: read, write: success, signIn: success },
+      grok: { open: () => Promise.resolve({ list: read, claim: success, remove: success }) } },
+    providerEndpoints: { list: () => Promise.resolve({ status: "available", endpoints: [] }), write: success },
+    providerKeys: { gemini: { add: keyAdd, list: keyRead }, claude: { add: keyAdd, list: keyRead },
+      codex: { add: keyAdd, remove: () => Promise.resolve({ status: "removed" }), list: keyRead } },
+  } });
+  const ask = asking(world, context.signal);
+  const key = "fixture".repeat(5);
+  const handle = "a".repeat(43);
+  const gemini = { balancer: "gemini" };
+  const endpoint = { balancer: "endpoints", name: "local", revision: handle };
+  const rows = [
+    ...(["add", "sign-in", "sign-in-code", "remove", "claim-grok", "remove-grok"] as const).map(op => ["balancer.accounts", { ...gemini, op: op === "remove-grok" ? "remove" : op,
+      ...(op === "remove-grok" ? { account: "grok", handle } : op === "sign-in-code" ? { attemptId: handle, code: "a".repeat(80) } : op === "sign-in" || op === "remove" ? { handle } : {}) }, "busy", op] as const),
+    ...(["rename", "on", "off", "remove"] as const).map(op => ["balancer.gatewayEndpoints", { ...endpoint, op, ...(op === "rename" ? { newName: "new" } : {}) }, "gateway-update-open", op] as const),
+    ["balancer.providerKeys", { ...gemini, op: "add", key }, "gateway-update-open", "Gemini add"],
+    ["balancer.providerKeys", { balancer: "codex", op: "add", name: "work", key: ["sk", "made", "up", "test", "key"].join("-") }, "gateway-update-open", "paid add"],
+    ["balancer.providerKeys", { balancer: "codex", op: "remove", name: "work" }, "gateway-update-open", "paid remove"],
+  ] as const;
+  for (const [action, payload, reason, label] of rows) {
+    await context.test(`refuses ${action} ${label} during a Gemini update`, async () => {
+      await save(update);
+      assert.partialDeepStrictEqual(await ask(action, payload), { outcome: "ok", result: { status: "unavailable", reason } });
+    });
+  }
+  for (const [title, move, action, payload, result] of [
+    ["reads accounts during a Gemini update", update, "balancer.accounts", { ...gemini, op: "list" }, { status: "available" }],
+    ["admits Codex sign-in during a Gemini update", update, "balancer.accounts", { balancer: "codex", op: "add" }, done],
+    ["admits Gemini sign-in during a Claude update", { ...update, kind: undefined }, "balancer.accounts", { ...gemini, op: "add" }, done],
+    ["admits Gemini sign-in after update acceptance", { ...update, step: "accepted" }, "balancer.accounts", { ...gemini, op: "add" }, done],
+    ["refuses Gemini sign-in with a malformed update", { ...update, oldId: null }, "balancer.accounts", { ...gemini, op: "add" }, { status: "unavailable", reason: "read-failed" }],
+  ] as const) {
+    await context.test(title, async () => {
+      await save(move);
+      assert.partialDeepStrictEqual(await ask(action, payload), { outcome: "ok", result });
+    });
+  }
 });
 
 void test("Grok removal waits for a new request while a claim is in flight", async (context) => {
