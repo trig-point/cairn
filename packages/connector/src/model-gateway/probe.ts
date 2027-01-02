@@ -168,8 +168,9 @@ function geminiCatalogReading(body: string): GatewayReach {
     return geminiProbeFailure("invalid Gemini model catalog");
   }
   // The catalog also lists endpoint models, which say nothing about Gemini's keys.
-  const gemini = (models as readonly Readonly<{ name: string }>[]).some(model => GEMINI_CATALOG_NAMES.has(model.name));
-  return gemini ? { reachable: true } : geminiProbeFailure(GEMINI_NO_UPSTREAM);
+  const gemini = (models as readonly Readonly<{ name: string }>[]).filter(model => GEMINI_CATALOG_NAMES.has(model.name))
+    .map(model => model.name.slice("models/".length));
+  return gemini.length > 0 ? { reachable: true, models: gemini } : geminiProbeFailure(GEMINI_NO_UPSTREAM);
 }
 
 function geminiProbeFailure(detail: string): GatewayReach {

@@ -171,7 +171,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
     ...parseStartedRole(record.started_role),
     ...parseLiveLaunch(record.live_launch),
     ...parseCodexSpeed(record.codex_speed),
-    ...(record.gemini_route === "gateway" ? { gemini_route: "gateway" as const } : {}),
+    ...(record.gemini_route === "gateway" || record.gemini_route === "own-login" ? { gemini_route: record.gemini_route } : {}),
     ...parseGitHubRepo(record.github_repo),
     ...(record.slash_commands === undefined ? {} : { slash_commands: agentStateSchema.shape.slashCommands.parse(record.slash_commands)! }),
     ...parseClaudeSessionStatus(record),

@@ -77,7 +77,7 @@ async function readHost(kind: SettingsKind, endpoint: PlaneEndpoint, signal: Abo
     if ((kind === "lane" && reply.type === "lane-model-settings.result") || (kind === "review" && reply.type === "review-model-settings.result")) {
       try {
         const answer = parse(kind, JSON.parse(reply.answer));
-        return answer.status === "refused" ? unreadable(answer.error) : answer;
+        return kind === "lane" && answer.status === "refused" ? unreadable(answer.error) : answer;
       } catch (error) {
         log(`Model settings reply invalid (${error instanceof Error ? error.name : typeof error})`);
         return unreadable(error instanceof SyntaxError ? "Invalid model settings JSON" : "Invalid model settings answer");

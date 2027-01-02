@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { defaultReviewModelSettings, REVIEW_MODEL_SETTINGS_FILE_NAME, reviewSeatIdentity } from "@cairn/contract";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -128,7 +130,7 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
     handles.push(handle);
     return handle;
   };
-  return { opened, send, databasePath, github, limits, reports, route, ask, record, rows, until,
+  return { opened, send, directory, databasePath, github, limits, reports, route, ask, record, rows, until,
     step: (milliseconds: number) => { riskNow += milliseconds; } };
 }
 
@@ -705,4 +707,18 @@ void test("host reviews find decisions under linked repository names and hide th
   assert.deepEqual(await decisions(host), [{ head, targetBranch }, { head, targetBranch }, null]);
   const disabled = setup(context, false, "README.md", host.databasePath);
   assert.deepEqual(await decisions(disabled), [null, null, null]);
+});
+
+void test("risk answers name the fast reviewers saved in Settings", async context => {
+  const host = setup(context, true);
+  const document = defaultReviewModelSettings();
+  document.fast = document.fast.map(row => row.provider === "codex" ? { ...row, effort: "high" } : row);
+  const file = join(host.directory, REVIEW_MODEL_SETTINGS_FILE_NAME);
+  writeFileSync(file, JSON.stringify({ document, savedBy: "fixture", savedAt: new Date().toISOString(), previous: null, saveId: randomUUID() }));
+  await host.ask({ commit: commit("a"), pr: 1 });
+  await host.until(() => host.rows().length === 1);
+  const expected = [...document.fast.map(row => reviewSeatIdentity("review", row.provider, row.model, row.effort).id), "conventions"];
+  assert.deepEqual((await host.ask({ commit: commit("a"), pr: 1 })).quickSeats, expected);
+  writeFileSync(file, "{invalid");
+  assert.equal((await host.ask({ commit: commit("a"), pr: 1 })).quickSeats, undefined);
 });

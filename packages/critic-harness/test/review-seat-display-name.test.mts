@@ -132,13 +132,33 @@ void test("full, cheap and fast defaults resolve to the existing reviewers", () 
   const conventions = reviewPanelRoster.find(seat => seat.kind === "conventions");
   assert.ok(conventions);
   const expected = {
-    full: reviewPanelRoster.filter(seat => seat.kind !== "conventions" && !pausedSeatIds.includes(seat.id)),
-    cheap: reviewPanelRoster.filter(seat => ["codex-gpt-6.2-sol", "sonnet", "neon-agy"].includes(seat.id)),
-    fast: reviewPanelRoster.filter(seat => ["codex-gpt-6.2-sol", "sonnet"].includes(seat.id)),
+    full: reviewPanelRoster.filter(seat => !pausedSeatIds.includes(seat.id)),
+    cheap: reviewPanelRoster.filter(seat => ["codex-gpt-6.2-sol", "sonnet", "conventions", "neon-agy"].includes(seat.id)),
+    fast: reviewPanelRoster.filter(seat => ["codex-gpt-6.2-sol", "sonnet", "conventions"].includes(seat.id)),
   };
   for (const list of ["full", "cheap", "fast"] as const) {
     const resolved = resolveReviewRoster(defaults[list], defaults.conventions);
-    assert.deepEqual(resolved.map(row => row.seat), [...expected[list], conventions], list);
+    const seats = resolved.map(row => row.seat);
+    assert.deepEqual(seats, expected[list], list);
+    const input = { seatIds: seats.map(seat => seat.id) };
+    assert.equal(reviewPanelProfile(input, seats).key, reviewPanelProfile(input).key, list);
     assert.equal(resolved.find(row => row.seat.kind === "conventions")?.selection, "default");
+  }
+});
+
+void test("changing a built-in review effort preserves the reviewer's other settings", () => {
+  const { full, conventions } = defaultReviewModelSettings();
+  for (const row of full) {
+    const effort = "low";
+    const original = resolveReviewRoster([row], conventions).find(entry => entry.seat.kind !== "conventions");
+    const changed = resolveReviewRoster([{ ...row, effort }], conventions).find(entry => entry.seat.kind !== "conventions");
+    assert.ok(original && changed);
+    const { id } = reviewSeatIdentity("review", row.provider, row.model, effort);
+    assert.deepEqual(changed.seat, { ...original.seat, id, effort, displayName: changed.seat.displayName }, row.model);
+    const before = contract.parseReviewSeatId(original.seat.id, "review");
+    const after = contract.parseReviewSeatId(id, "review");
+    assert.equal(before?.kind, "reviewer");
+    assert.deepEqual(after, { ...before, effort, ...(original.seat.id === "hydrogen-agy" && { name: GEMINI_HELIUM_MODEL }) }, row.model);
+    assert.equal(changed.selection, original.selection, row.model);
   }
 });

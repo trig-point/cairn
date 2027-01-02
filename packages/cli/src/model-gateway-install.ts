@@ -16,8 +16,8 @@ import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } 
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
-import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
-import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
+import { IMAGE_ID, receiptPath, type ReceiptItem } from "@cairn/contract/install-receipt";
+import { markInstallReceipt, receiptSite, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH, CAIRN_CREATED_LABEL, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayMoveKind, gatewayMoveOpen, gatewayPartlyCheckedLine, earlierGatewayPinLine, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import { runDockerStream } from "./model-gateway-stream.ts";
 import type { FilterProof, ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, DockerArgumentPrivacy, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
@@ -604,15 +604,77 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   } };
   if (inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "begin");
   await recordUnfinished(inputs, plan, preflight);
-  const problem = await provisionModelGatewayInstall(inputs, preflight);
+  const receiptGate = receiptEndGate(inputs.receipt);
+  await stageKeptMuseHelper(inputs, plan, preflight, () => receiptGate.hold());
+  const problem = await provisionModelGatewayInstall(inputs, preflight, () => receiptGate.hold());
   if (problem === undefined && inputs.record.modelGateway !== undefined) {
     inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
     await inputs.persist();
   }
   const removalProblem = problem ?? await removeDeselectedGemini(inputs, plan, removing);
-  if (removalProblem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
+  if (removalProblem === undefined) await receiptGate.end();
   if (removalProblem === undefined) (inputs.askForSignIn ? printSignInOutcome : printGatewaysRunning)(inputs, plan, preflight);
   return removalProblem;
+}
+
+function receiptEndGate(receipt: ReceiptSite | undefined) {
+  let pending = 1;
+  let closing = false;
+  let ended = false;
+  const finish = async (): Promise<void> => {
+    if (receipt === undefined || ended || pending > 0 || !closing) return;
+    ended = true;
+    await markInstallReceipt(receipt, "end");
+  };
+  return {
+    hold(): () => Promise<void> {
+      pending += 1;
+      let released = false;
+      return async () => {
+        if (released) return;
+        released = true;
+        pending -= 1;
+        await finish();
+      };
+    },
+    async end(): Promise<void> {
+      closing = true;
+      pending -= 1;
+      await finish();
+    },
+  };
+}
+
+async function stageKeptMuseHelper(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, preflight: ModelGatewayInstallPreflight,
+  holdReceipt: () => () => Promise<void>): Promise<void> {
+  if (!plan.balancers.includes("gemini") || preflight.plan.balancers.includes("gemini")) return;
+  // Keep fetching the optional Muse usage helper even when the Gemini container is left running.
+  const { stageMuseHelperImage } = await import("./cliproxy-install.ts");
+  stageMuseHelperImage(inputs.adapter, inputs.print, inputs.signal, holdReceipt());
+}
+
+const MUSE_IMAGE_WARNING = "Muse usage helper image is unavailable. Retry: cairn model-gateway login";
+
+/** Starts the optional Muse usage helper fetch for a host update that did not pass gateway flags. */
+export async function stageHostMuseHelper(inputs: Readonly<{ adapter: ModelGatewayDockerAdapter; record: InstallRecord; environment: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform; print: ((line: string) => void) | undefined; signal: AbortSignal | undefined }>): Promise<unknown> {
+  const { modelGateway } = inputs.record;
+  if (!modelGateway?.balancers?.includes("gemini") || openGatewayMove(modelGateway)) return undefined;
+  try {
+    if (await readGatewayMoveRefusal(inputs.environment) !== undefined || !await cliproxyDebugSafe()) return undefined;
+    const receipt = receiptPath(inputs.environment, inputs.platform) === undefined ? undefined : receiptSite(inputs.environment, inputs.platform, "model-gateway");
+    const adapter = receipt === undefined ? inputs.adapter : recordingDockerAdapter(inputs.adapter, receipt);
+    const { stageMuseHelperImage } = await import("./cliproxy-install.ts");
+    stageMuseHelperImage(adapter, inputs.print ?? (() => undefined), inputs.signal,
+      receipt === undefined ? undefined : () => markInstallReceipt(receipt, "end"));
+    return undefined;
+  } catch (error) {
+    // Keep the optional helper from failing a host update when setup before the pull throws.
+    if (inputs.signal?.aborted !== true) {
+      try { inputs.print?.(MUSE_IMAGE_WARNING); } catch (printError) { return { error, printError }; }
+    }
+    return { error };
+  }
 }
 
 /** The last step of every install and login, once this machine's connector is up. It prints a problem and never fails the run that called it. */
@@ -986,7 +1048,7 @@ async function checkCliproxyOwnership(inputs: GatewayPreflightInputs, plan: Mode
 }
 
 async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
-  preflight: ModelGatewayInstallPreflight): Promise<string | undefined> {
+  preflight: ModelGatewayInstallPreflight, holdReceipt: () => () => Promise<void>): Promise<string | undefined> {
   const { plan, existingContainers } = preflight;
   const initializeCaInContainerId = preflight.initializeCaInContainerId;
   if (initializeCaInContainerId !== undefined) {
@@ -1012,13 +1074,14 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
   if (codexContainer !== undefined) await recordFinished(inputs, "codex");
   if (!plan.balancers.includes("gemini")) return claude.signIn;
   const geminiProblem = await installWait(inputs, "checking CLIProxyAPI", inputs.clock ?? admissionClock,
-    endLine => provisionCliproxy(inputs, plan, existingContainers.get(plan.cliproxy.name), endLine));
+    endLine => provisionCliproxy(inputs, plan, existingContainers.get(plan.cliproxy.name), endLine, holdReceipt));
   if (geminiProblem === undefined) await recordFinished(inputs, "gemini");
   // Reported last, so it never hides a failure of another kind.
   return geminiProblem ?? claude.signIn;
 }
 
-async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void): Promise<string | undefined> {
+async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined,
+  endLine: () => void, holdReceipt: () => () => Promise<void>): Promise<string | undefined> {
   const { adapter, record, signal } = inputs;
   const target = plan.cliproxy;
   const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, refreshGeminiModels, retryCliproxyReadiness, stageMuseHelperImage } =
@@ -1034,7 +1097,7 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
     }
     await prepareCliproxyVolume(adapter, target, existing?.exists === true, signal);
     await ensureCliproxyHelperImage(adapter, signal);
-    stageMuseHelperImage(adapter, line => { endLine(); inputs.print(line); }, signal);
+    stageMuseHelperImage(adapter, line => { endLine(); inputs.print(line); }, signal, holdReceipt());
     const container = await ensureGatewayContainer(inputs, target, existing, plan.publicCaPath, endLine);
     if ("reason" in container) return container.reason;
     const clock = inputs.clock ?? admissionClock;

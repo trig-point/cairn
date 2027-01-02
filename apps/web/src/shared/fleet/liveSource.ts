@@ -1,7 +1,7 @@
-import type { AgentSpawnedMessage, FleetJoinResultMessage, ServerMessage, UpdateNoticeMessage } from "@cairn/contract";
+import type { AgentSpawnedMessage, AgentStateMessage, FleetJoinResultMessage, ServerMessage, UpdateNoticeMessage } from "@cairn/contract";
 import { JOIN_ANSWER_CAPABILITY } from "@cairn/contract";
 
-import type { DepartedAgent, FleetSnapshot, MachineFeed, FleetJoinRequestsState } from "./model.js";
+import type { AgentRow, DepartedAgent, FleetPicture, FleetSnapshot, MachineFeed, FleetJoinRequestsState } from "./model.js";
 import {
   hasDepartedLaunch,
   pendingAgentFromSpawn,
@@ -19,6 +19,7 @@ import { inputInferenceAvailable, withoutScreenInference } from "./inputReading.
 
 /** Cap for "Updating" when past update duration is unknown, so a stuck notice falls back to lost connection. */
 const UNKNOWN_UPDATE_NOTICE_MAX_MS = 10 * 60 * 1_000;
+const TRANSPORT_NOTICE_DELAY_MS = 5_000;
 
 export interface LiveFleetSourceOptions {
   initialSnapshot?: FleetSnapshot;
@@ -49,6 +50,11 @@ export class LiveFleetSource implements FleetSource {
   private hostNodeId: string | undefined;
   private readonly after: (milliseconds: number, run: () => void) => () => void;
   private cancelLate: (() => void) | undefined;
+  private cancelTransportNotice: (() => void) | undefined;
+  private noticeDeadline: number | undefined;
+  private readonly heldPicture = new Map<string, { agents: AgentRow[]; feed: MachineFeed }>();
+  private readonly lastReadings = new Map<string, { occurrenceId: string; at: string }>();
+  private readonly browserReplay = new Set<string>();
   private joinRequests: FleetJoinRequestsState = joinRequestsForConnection(undefined, []);
   private joinAnswerAvailable = false;
   private readonly joinAnswers = new Map<string, {
@@ -80,7 +86,7 @@ export class LiveFleetSource implements FleetSource {
   }
 
   /** The version the hello settled, or undefined while disconnected; republishes when it changes. */
-  public setNegotiatedVersion(version: number | undefined, capabilities: readonly string[] = []): void {
+  public setNegotiatedVersion(version: number | undefined, capabilities: readonly string[] = [], publication: "publish" | "defer" = "publish"): boolean {
     const trustedBefore = inputInferenceAvailable(this.negotiatedVersion);
     this.negotiatedVersion = version;
     this.joinAnswerAvailable = version !== undefined
@@ -91,9 +97,11 @@ export class LiveFleetSource implements FleetSource {
     const nextJoins = joinRequestsForConnection(version, capabilities);
     const joinsChanged = nextJoins.state !== this.joinRequests.state || this.joinRequests.requests.length > 0;
     this.joinRequests = nextJoins;
-    if (joinsChanged || (trustedBefore !== inputInferenceAvailable(version) && this.currentSnapshot.agents.length > 0)) {
+    const changed = joinsChanged || (trustedBefore !== inputInferenceAvailable(version) && this.currentSnapshot.agents.length > 0);
+    if (changed && publication === "publish") {
       this.publish();
     }
+    return changed;
   }
 
   public snapshot(): FleetSnapshot {
@@ -128,16 +136,20 @@ export class LiveFleetSource implements FleetSource {
     }
     const inferenceTrusted = !this.requireInputInference || inputInferenceAvailable(this.negotiatedVersion);
     const publishedAgents = agents.map((agent) => {
-      const row = this.carriedLaunches.has(agent.machine) ? { ...agent, rosterPending: true as const }
+      const carried = this.carriedLaunches.get(agent.machine);
+      const row = carried !== undefined ? { ...agent, rosterPending: true as const }
         : agentsChanged ? { ...agent } : agent;
-      return inferenceTrusted ? row : withoutScreenInference(row);
+      const unseen = this.browserReplay.has(agent.machine) && !carried?.has(launchKey(agent.id, agent.occurrenceId));
+      const held = this.heldPicture.get(agent.machine)?.agents.some((item) => item.id === agent.id && item.occurrenceId === agent.occurrenceId) === true;
+      return inferenceTrusted && !held && !unseen ? row : withoutScreenInference(row);
     });
-    return {
+    const snapshot: FleetSnapshot = {
       ...this.currentSnapshot,
       ...(this.localSignInRevision === 0 ? {} : { localSignInRevision: this.localSignInRevision }),
       agents: publishedAgents,
       feeds: this.currentSnapshot.feeds.map((machineFeed) => {
         const feed = { ...machineFeed };
+        if (this.browserReplay.has(feed.machine)) feed.rosterPending = true;
         if (feed.machine === this.hostNodeId) feed.isHost = true;
         else delete feed.isHost;
         return feed;
@@ -150,6 +162,7 @@ export class LiveFleetSource implements FleetSource {
         notices: [...this.joinAnswers].flatMap(([joinRequestId, answer]) => answer.text === undefined ? [] : [{ joinRequestId, text: answer.text }]),
       },
     };
+    return this.heldPicture.size === 0 ? snapshot : { ...snapshot, display: this.displayPicture(snapshot) };
   }
 
   public subscribe(listener: (snapshot: FleetSnapshot) => void): () => void {
@@ -167,6 +180,12 @@ export class LiveFleetSource implements FleetSource {
 
   public reset(): void {
     this.cancelLate?.();
+    this.cancelTransportNotice?.();
+    this.cancelTransportNotice = undefined;
+    this.noticeDeadline = undefined;
+    this.heldPicture.clear();
+    this.lastReadings.clear();
+    this.browserReplay.clear();
     this.hostNodeId = undefined;
     this.joinAnswers.clear();
     this.joinAnswerAvailable = false;
@@ -293,14 +312,18 @@ export class LiveFleetSource implements FleetSource {
     if (this.currentSnapshot.transport.update !== undefined) this.setUpdate(undefined);
   }
 
-  public setTransportState(state: FleetTransportState, reason?: string | null, options?: Readonly<{ clearUpdate?: boolean }>): void {
+  public setTransportState(state: FleetTransportState, reason?: string | null, options?: Readonly<{ clearUpdate?: boolean; picture?: FleetSnapshot | null }>): void {
     const currentTransport = this.currentSnapshot.transport;
     if (state === "live") {
       if (currentTransport.state === "live" && currentTransport.since === null && currentTransport.reason === null) return;
+      this.cancelTransportNotice?.();
+      this.cancelTransportNotice = this.heldPicture.size === 0 ? undefined : this.after(TRANSPORT_NOTICE_DELAY_MS, () => {
+        this.heldPicture.clear(); this.noticeDeadline = undefined; this.publish();
+      });
       // Coming back from a lost connection is the host answering again.
       const update = currentTransport.state === "live" ? currentTransport.update : undefined;
       if (update === undefined) { this.cancelLate?.(); this.cancelLate = undefined; }
-      this.currentSnapshot = { ...this.currentSnapshot, transport: { state: "live", since: null, reason: null, ...(update === undefined ? {} : { update }) } };
+      this.currentSnapshot = { ...this.currentSnapshot, transport: { state: "live", since: null, reason: null, ...(update === undefined ? {} : { update }), ...this.recoveryNotice(currentTransport) } };
       this.publish();
       return;
     }
@@ -310,6 +333,7 @@ export class LiveFleetSource implements FleetSource {
     if (dropUpdate) { this.cancelLate?.(); this.cancelLate = undefined; }
     const nextUpdate = dropUpdate ? undefined : currentTransport.update;
     if (currentTransport.state === state && currentTransport.since === since && currentTransport.reason === nextReason && currentTransport.update === nextUpdate) return;
+    const noticeFields = this.updateDisplayForTransport(state, currentTransport, options?.picture);
     this.currentSnapshot = {
       ...this.currentSnapshot,
       // A lost browser connection cannot establish that its last machine sample is still current.
@@ -321,9 +345,75 @@ export class LiveFleetSource implements FleetSource {
           ...(withdrawn.harness === undefined ? {} : { harness: { ...withdrawn.harness, freshness: "stale" } }),
         };
       }),
-      transport: { state, since, reason: nextReason, ...(nextUpdate === undefined ? {} : { update: nextUpdate }) },
+      transport: { state, since, reason: nextReason, ...(nextUpdate === undefined ? {} : { update: nextUpdate }), ...noticeFields },
     };
     this.publish();
+  }
+
+  private recoveryNotice(transport: FleetTransport): Partial<FleetTransport> {
+    return this.heldPicture.size > 0 && transport.noticeDelay !== undefined ? { noticeDelay: transport.noticeDelay } : {};
+  }
+
+  private updateDisplayForTransport(state: FleetTransportState, currentTransport: FleetTransport, picture: FleetSnapshot | null | undefined): Partial<FleetTransport> {
+    if (state === "unauthenticated") {
+      this.cancelTransportNotice?.();
+      this.cancelTransportNotice = undefined;
+      this.noticeDeadline = undefined;
+      this.heldPicture.clear();
+      this.browserReplay.clear();
+      this.lastReadings.clear();
+      return {};
+    }
+    if (currentTransport.state !== "live") return currentTransport.noticeDelay === undefined ? {} : { noticeDelay: currentTransport.noticeDelay };
+    if (this.heldPicture.size === 0) this.noticeDeadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
+    if (picture !== null) this.recordDisplayPicture(picture ?? this.snapshot());
+    this.scheduleTransportNotice();
+    return { noticeDelay: this.noticeDeadline !== undefined && this.monotonicNow() >= this.noticeDeadline ? "finished" : "waiting" };
+  }
+
+  private displayPicture(snapshot: FleetSnapshot): FleetPicture {
+    const held = this.heldPicture;
+    return { kind: "display", heldMachines: [...held.keys()],
+      agents: snapshot.agents.map((agent) => held.get(agent.machine)?.agents.find((row) => row.id === agent.id && row.occurrenceId === agent.occurrenceId) ?? agent),
+      feeds: snapshot.feeds.map((feed) => held.get(feed.machine)?.feed ?? feed),
+    };
+  }
+
+  private recordDisplayPicture(snapshot: FleetSnapshot): void {
+    for (const feed of snapshot.feeds) {
+      if (feed.feed !== "live") continue;
+      const previous = this.heldPicture.get(feed.machine);
+      this.browserReplay.add(feed.machine);
+      this.heldPicture.set(feed.machine, {
+        agents: snapshot.agents.filter((agent) => agent.machine === feed.machine).map((agent) => previous?.agents.find((row) => row.id === agent.id && row.occurrenceId === agent.occurrenceId) ?? this.agentAsLastRead(agent)),
+        feed: previous?.feed ?? { ...feed,
+          ...(feed.fleetSettings === undefined ? {} : { fleetSettings: { ...feed.fleetSettings, freshness: "stale" } }),
+          ...(feed.harness === undefined ? {} : { harness: { ...feed.harness, freshness: "stale" } }) },
+      });
+    }
+  }
+
+  private agentAsLastRead(agent: AgentRow): AgentRow {
+    const reading = this.lastReadings.get(`${agent.machine}\u0000${agent.id}`);
+    return reading !== undefined && reading.occurrenceId === agent.occurrenceId ? { ...agent, asOf: reading.at } : agent;
+  }
+
+  private recordReading(message: FleetFeedMessage, previous: readonly AgentRow[], observedAt: string): void {
+    if (message.nodeId === undefined || (message.type !== "agent.state" && message.type !== "agent.gone")) return;
+    const key = `${message.nodeId}\u0000${message.agentId}`;
+    if (message.type === "agent.gone") { if (this.lastReadings.get(key)?.occurrenceId === message.occurrenceId) this.lastReadings.delete(key); return; }
+    const row = this.currentSnapshot.agents.find((agent) => agent.machine === message.nodeId && agent.id === message.agentId);
+    const oldRow = previous.find((agent) => agent.machine === message.nodeId && agent.id === message.agentId);
+    if (row !== undefined && row !== oldRow && row.occurrenceId === message.occurrenceId) this.lastReadings.set(key, { occurrenceId: message.occurrenceId, at: observedAt });
+  }
+
+  private scheduleTransportNotice(): void {
+    this.cancelTransportNotice?.();
+    if (this.noticeDeadline === undefined || this.noticeDeadline <= this.monotonicNow()) { this.cancelTransportNotice = undefined; return; }
+    this.cancelTransportNotice = this.after(this.noticeDeadline - this.monotonicNow(), () => {
+      this.currentSnapshot = { ...this.currentSnapshot, transport: { ...this.currentSnapshot.transport, noticeDelay: "finished" } };
+      this.publish();
+    });
   }
 
   private receiveJoinResult(message: FleetJoinResultMessage): void {
@@ -370,22 +460,19 @@ export class LiveFleetSource implements FleetSource {
     try {
       const observedAt = this.now();
       const receivedAtMs = this.monotonicNow();
-      if (message.type === "agent.state" && message.nodeId !== undefined) {
-        const machine = message.nodeId;
-        if (!this.carriedLaunches.has(machine) && !this.currentSnapshot.feeds.some((feed) => feed.machine === machine)) {
-          this.carriedLaunches.set(machine, new Set());
-        }
-        this.carriedLaunches.get(machine)?.add(launchKey(message.agentId, message.occurrenceId));
-      }
+      if (message.type === "agent.state") this.recordReplayAgent(message);
       if (this.bufferReplayAgent(message, observedAt, receivedAtMs)) {
         return;
       }
+      const previousAgents = this.currentSnapshot.agents;
       this.currentSnapshot = reduceFleetMessage(
         this.currentSnapshot,
         message,
         observedAt,
         receivedAtMs,
       );
+      this.recordReading(message, previousAgents, observedAt);
+      this.releaseDisplay(message);
       switch (message.type) {
         case "agent.feed.status": {
           const nodeId = message.nodeId as string;
@@ -397,6 +484,7 @@ export class LiveFleetSource implements FleetSource {
               this.applyPendingReplayAgents(nodeId);
               this.dropUncarriedAgents(nodeId);
               this.settleMissingSuccessors(nodeId);
+              for (const key of this.lastReadings.keys()) if (!this.currentSnapshot.agents.some((agent) => `${agent.machine}\u0000${agent.id}` === key)) this.lastReadings.delete(key);
               break;
           }
           break;
@@ -408,10 +496,37 @@ export class LiveFleetSource implements FleetSource {
     }
   }
 
-  public markTransportUnavailable(): void {
+  private releaseDisplay(message: FleetFeedMessage): void {
+    const machine = message.nodeId;
+    if (machine === undefined) return;
+    if (message.type === "agent.feed.status") {
+      this.heldPicture.delete(machine);
+      this.browserReplay.delete(machine);
+      return;
+    }
+    const picture = this.heldPicture.get(machine);
+    if (picture !== undefined) picture.agents = picture.agents.filter((agent) => agent.id !== message.agentId || agent.occurrenceId !== message.occurrenceId);
+  }
+
+  private recordReplayAgent(message: AgentStateMessage): void {
+    const machine = message.nodeId;
+    if (machine === undefined) return;
+    if (!this.carriedLaunches.has(machine) && (this.browserReplay.has(machine) || !this.currentSnapshot.feeds.some((feed) => feed.machine === machine))) {
+      this.carriedLaunches.set(machine, new Set());
+    }
+    this.carriedLaunches.get(machine)?.add(launchKey(message.agentId, message.occurrenceId));
+  }
+
+  public markTransportUnavailable(holdPicture = true): void {
+    const picture = this.snapshot();
+    const clearedPicture = !holdPicture && this.heldPicture.size > 0;
+    if (!holdPicture) { this.heldPicture.clear(); this.browserReplay.clear(); this.lastReadings.clear(); }
     this.pendingReplayAgents.clear();
     this.carriedLaunches.clear();
-    this.setTransportState("down");
+    const currentTransport = this.currentSnapshot.transport;
+    const changed = this.setNegotiatedVersion(undefined, [], "defer");
+    this.setTransportState("down", undefined, { picture: holdPicture ? picture : null });
+    if ((changed || clearedPicture) && this.currentSnapshot.transport === currentTransport) this.publish();
   }
 
   public reportProtocolError(error: unknown): void {
@@ -511,12 +626,14 @@ export class LiveFleetSource implements FleetSource {
       return;
     }
     for (const pendingAgent of pendingAgents.values()) {
+      const previousAgents = this.currentSnapshot.agents;
       this.currentSnapshot = reduceFleetMessage(
         this.currentSnapshot,
         pendingAgent.message,
         pendingAgent.observedAt,
         pendingAgent.receivedAtMs,
       );
+      this.recordReading(pendingAgent.message, previousAgents, pendingAgent.observedAt);
     }
   }
 }
