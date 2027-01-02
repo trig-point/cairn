@@ -667,15 +667,18 @@ function useNamedGroups(
   groups: readonly AgentGroup[],
   railGroups: RailGroupsControls | undefined,
 ): NamedGroupsState {
-  // Local toggles apply only to the snapshot shown when the browser could not save them.
-  const [unsavedExpansion, setUnsavedExpansion] = useState<{
-    readonly snapshot: RailGroupsControls["snapshot"] | undefined;
-    readonly groups: ReadonlyMap<string, boolean>;
-  }>();
+  const [unsavedExpansion, setUnsavedExpansion] = useState<ReadonlyMap<string, { stored: boolean; expanded: boolean }>>(new Map());
   const snapshot = railGroups?.snapshot;
   const document = snapshot === undefined ? null : railGroupsDocument(snapshot);
   const writable = snapshot !== undefined && railGroupsWritable(snapshot);
-  const localExpansion = unsavedExpansion?.snapshot === snapshot ? unsavedExpansion?.groups : undefined;
+  useEffect(() => {
+    if (document === null) return;
+    setUnsavedExpansion((current) => {
+      const kept = new Map([...current].filter(([id, choice]) =>
+        document.groups.some((group) => group.id === id && group.expanded === choice.stored)));
+      return kept.size === current.size ? current : kept;
+    });
+  }, [document]);
   const placement = useMemo(() => placeRailGroups(groups, document), [groups, document]);
   const answers = useMemo(() => rowsByMemberId(groups.flatMap(groupRows)), [groups]);
   const placedHeads = new Map<AgentRow, PlacedRailGroup>();
@@ -699,16 +702,22 @@ function useNamedGroups(
       return row !== undefined && railGroupMoveReason(row, answers, writable) === null;
     },
     apply,
-    isExpanded: (groupId, stored) => localExpansion?.get(groupId) ?? stored,
+    isExpanded: (groupId, stored) => {
+      const choice = unsavedExpansion.get(groupId);
+      return choice?.stored === stored ? choice.expanded : stored;
+    },
     setExpanded: (groupId, expanded) => {
       if (writable) {
+        setUnsavedExpansion((current) => {
+          const next = new Map(current);
+          next.delete(groupId);
+          return next;
+        });
         apply({ kind: "set-expanded", groupId, expanded });
         return;
       }
-      setUnsavedExpansion((current) => ({
-        snapshot,
-        groups: new Map(current?.snapshot === snapshot ? current?.groups : undefined).set(groupId, expanded),
-      }));
+      const stored = document?.groups.find((group) => group.id === groupId)?.expanded;
+      if (stored !== undefined) setUnsavedExpansion((current) => new Map(current).set(groupId, { stored, expanded }));
     },
     groupItemsFor: (row) => {
       if (railGroups === undefined) {

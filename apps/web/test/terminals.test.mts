@@ -91,14 +91,16 @@ void test("a sign-in that ends takes the list away", () => {
 });
 
 void test("a closed terminal leaves the list", async () => {
-  const { sent, client, list, receive, lastId } = connected();
+  const { sent, transport, client, list, receive, lastId } = connected();
   list(ROW);
   const closing = client.close("one");
   assert.deepEqual(sent.at(-1), { type: "terminal.close", requestId: lastId(), id: "one" });
-  list();
   receive({ type: "terminal.closed", requestId: lastId(), id: "one", alreadyGone: false });
   assert.equal(await closing, null);
   assert.deepEqual(client.view(), { terminals: [] });
+  const dropped = { state: "down", since: null, reason: null, displayGrace: { drop: 1, active: [1] } } as const;
+  client.display.update(dropped); transport.disconnect();
+  assert.deepEqual(client.display.read(client.view(), dropped).value, { terminals: [] });
 });
 
 void test("an open sends the machine, the folder and the label only", async () => {

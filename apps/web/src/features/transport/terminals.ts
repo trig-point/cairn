@@ -142,6 +142,9 @@ export function createTerminalTransport(send: (text: string) => boolean) {
       }
       const request = pending.get(message.requestId);
       if (request === undefined) return message.type !== "error";
+      if (message.type === "terminal.closed" && view !== undefined) {
+        publish({ ...view, terminals: view.terminals.filter((terminal) => terminal.id !== message.id) });
+      }
       request.settle(message.type === "error" ? message.message : null);
       return true;
     },

@@ -240,7 +240,7 @@ after(async () => { await browser.close(); }, ceiling);
 
 declare global {
   interface Window {
-    railGrace: { drop: () => Promise<void>; reconnectEmpty: () => Promise<void>; reconnectGroup: () => Promise<void>; sent: () => number; refresh: () => Promise<void>; offscreenEmpty: () => Promise<void> };
+    railGrace: { drop: () => Promise<void>; reconnectEmpty: () => Promise<void>; reconnectGroup: () => Promise<void>; sent: () => number; refresh: () => Promise<void>; offscreenEmpty: () => Promise<void>; update: (expanded: boolean) => Promise<void> };
     railWire: {
       readonly sent: FleetRailGroupsRequestMessage[];
       readonly opened: string[];
@@ -889,6 +889,7 @@ void test("groups stay visible but cannot change during a short browser drop", c
       }),
       sent: () => sent.length,
       refresh: () => harness.act(() => source.setTransportState("down", "still disconnected")),
+      update: (expanded) => harness.act(() => store.receive({ type: "fleet.rail-groups.snapshot", groups: [{ ...group, expanded }] })),
       offscreenEmpty: async () => {
         await harness.act(() => show(false));
         await harness.act(() => { store.receive({ type: "fleet.rail-groups.snapshot", groups: [] }); store.disconnect(); source.markTransportUnavailable(); });
@@ -914,11 +915,20 @@ void test("groups stay visible but cannot change during a short browser drop", c
     assert.equal(await header.getAttribute("aria-expanded"), "false");
     await page.evaluate(() => window.railGrace.refresh());
     assert.equal(await header.getAttribute("aria-expanded"), "false");
+    await page.evaluate(() => window.railGrace.reconnectGroup());
+    assert.equal(await header.getAttribute("aria-expanded"), "false");
+    await header.click();
+    assert.equal(await header.getAttribute("aria-expanded"), "true");
+    await header.click();
+    await page.evaluate(() => window.railGrace.update(false));
+    await page.evaluate(() => window.railGrace.update(true));
+    assert.equal(await header.getAttribute("aria-expanded"), "true");
+    await page.evaluate(() => window.railGrace.drop());
     await page.clock.runFor(1_000);
     await page.evaluate(() => window.railGrace.reconnectEmpty());
     assert.equal(await group.count(), 0);
     await page.evaluate(() => window.railGrace.drop());
-    assert.equal(await page.evaluate(() => window.railGrace.sent()), 3);
+    assert.equal(await page.evaluate(() => window.railGrace.sent()), 5);
     await page.clock.runFor(5_000);
     assert.equal(await page.getByText("Groups unavailable").count(), 1);
   } finally { await page.context().close(); }
