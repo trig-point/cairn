@@ -72,6 +72,57 @@ const spacingTokens = [
   { name: "spacing-6", variable: "--spacing-6" },
 ] as const;
 
+const radiusTokens = [
+  { name: "radius", variable: "--radius" },
+  { name: "radius-control", variable: "--radius-control" },
+  { name: "radius-card", variable: "--radius-card" },
+  { name: "radius-pill", variable: "--radius-pill" },
+  { name: "diagram-action-radius", variable: "--diagram-action-radius" },
+  { name: "diagram-card-radius", variable: "--diagram-card-radius" },
+  { name: "diagram-chip-radius", variable: "--diagram-chip-radius" },
+] as const;
+
+const shadowTokens = [
+  { name: "shadow-xs", variable: "--shadow-xs" },
+  { name: "shadow-sm", variable: "--shadow-sm" },
+  { name: "shadow-md", variable: "--shadow-md" },
+  { name: "shadow-lg", variable: "--shadow-lg" },
+  { name: "shadow-floating", variable: "--shadow-floating" },
+  { name: "shadow-inset-accent", variable: "--shadow-inset-accent" },
+] as const;
+
+const layerTokens = [
+  { name: "z-sticky", variable: "--z-sticky", width: "16%" },
+  { name: "z-dropdown", variable: "--z-dropdown", width: "36%" },
+  { name: "z-overlay", variable: "--z-overlay", width: "48%" },
+  { name: "z-modal", variable: "--z-modal", width: "60%" },
+  { name: "z-toast", variable: "--z-toast", width: "72%" },
+  { name: "z-tooltip", variable: "--z-tooltip", width: "84%" },
+  { name: "z-progress", variable: "--z-progress", width: "100%" },
+] as const;
+
+const codeTokens = [
+  { name: "code-bg", variable: "--code-bg" },
+  { name: "code-fg", variable: "--code-fg" },
+  { name: "code-border", variable: "--code-border" },
+] as const;
+
+const diagramTokens = [
+  { name: "diagram-canvas", variable: "--diagram-canvas" },
+  { name: "diagram-dots", variable: "--diagram-dots" },
+  { name: "diagram-card", variable: "--diagram-card" },
+  { name: "diagram-card-border", variable: "--diagram-card-border" },
+  { name: "diagram-ink", variable: "--diagram-ink" },
+  { name: "diagram-edge", variable: "--diagram-edge" },
+  { name: "diagram-focus", variable: "--diagram-focus" },
+  { name: "diagram-critical", variable: "--diagram-critical" },
+  { name: "diagram-chip-neutral", variable: "--diagram-chip-neutral" },
+  { name: "diagram-chip-info", variable: "--diagram-chip-info" },
+  { name: "diagram-chip-success", variable: "--diagram-chip-success" },
+  { name: "diagram-chip-warning", variable: "--diagram-chip-warning" },
+  { name: "diagram-chip-critical", variable: "--diagram-chip-critical" },
+] as const;
+
 function getInitialTheme(): ThemeMode {
   return typeof document === "undefined" ? "light" : readResolvedTheme();
 }
@@ -105,8 +156,8 @@ export function TokenProof(): React.JSX.Element {
           <p className="eyebrow">{PRODUCT_NAME} visual layer</p>
           <h1>Settled shell token proof</h1>
           <p className="token-proof__intro">
-            Every semantic color, type, spacing, and radius token rendered in the
-            active browser theme.
+            Every semantic color, type, spacing, radius, shadow, layer, code,
+            and diagram token rendered in the active browser theme.
           </p>
         </div>
         <button
@@ -207,13 +258,104 @@ export function TokenProof(): React.JSX.Element {
         <section className="token-proof__group">
           <h2>Radius</h2>
           <div className="token-proof__items">
-            <div className="token-proof__item">
-              <div className="token-proof__radius-sample" aria-label="--radius" />
-              <div>
-                <div className="token-proof__label">radius</div>
-                <div className="token-proof__value">--radius</div>
+            {radiusTokens.map((radiusToken) => (
+              <div className="token-proof__item token-proof__item--radius" key={radiusToken.name}>
+                <div
+                  className="token-proof__radius-sample"
+                  style={{ borderRadius: `var(${radiusToken.variable})` }}
+                  aria-label={radiusToken.variable}
+                />
+                <div>
+                  <div className="token-proof__label">{radiusToken.name}</div>
+                  <div className="token-proof__value">{radiusToken.variable}</div>
+                </div>
               </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="token-proof__group">
+          <h2>Shadows</h2>
+          <div className="token-proof__items">
+            {shadowTokens.map((shadowToken) => (
+              <div className="token-proof__item" key={shadowToken.name}>
+                <div
+                  className="token-proof__shadow-sample"
+                  style={{ boxShadow: `var(${shadowToken.variable})` }}
+                  aria-label={shadowToken.variable}
+                />
+                <div>
+                  <div className="token-proof__label">{shadowToken.name}</div>
+                  <div className="token-proof__value">{shadowToken.variable}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="token-proof__group">
+          <h2>Layers</h2>
+          <div className="token-proof__items">
+            {layerTokens.map((layerToken) => (
+              <div className="token-proof__spacing-item" key={layerToken.name}>
+                <div
+                  className="token-proof__layer-bar"
+                  style={{ width: layerToken.width, zIndex: `var(${layerToken.variable})` }}
+                  aria-label={layerToken.variable}
+                />
+                <div>
+                  <div className="token-proof__label">{layerToken.name}</div>
+                  <div className="token-proof__value">{layerToken.variable}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="token-proof__group">
+          <h2>Code</h2>
+          <div className="token-proof__items">
+            <pre className="token-proof__code-sample">
+              <code>const theme = &quot;{themeMode}&quot;;</code>
+            </pre>
+            {codeTokens.map((codeToken) => (
+              <div className="token-proof__item" key={codeToken.name}>
+                <div
+                  className="token-proof__swatch"
+                  style={{ backgroundColor: `var(${codeToken.variable})` }}
+                  aria-label={codeToken.variable}
+                />
+                <div>
+                  <div className="token-proof__label">{codeToken.name}</div>
+                  <div className="token-proof__value">{codeToken.variable}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="token-proof__group">
+          <h2>Diagram</h2>
+          <div className="token-proof__items">
+            <div className="token-proof__diagram-preview">
+              <span className="token-proof__label">Node card preview</span>
+              <span className="token-proof__diagram-chip" style={{ color: "var(--diagram-critical)" }}>
+                Critical
+              </span>
             </div>
+            {diagramTokens.map((diagramToken) => (
+              <div className="token-proof__item" key={diagramToken.name}>
+                <div
+                  className="token-proof__swatch"
+                  style={{ backgroundColor: `var(${diagramToken.variable})` }}
+                  aria-label={diagramToken.variable}
+                />
+                <div>
+                  <div className="token-proof__label">{diagramToken.name}</div>
+                  <div className="token-proof__value">{diagramToken.variable}</div>
+                </div>
+              </div>
+            ))}
           </div>
         </section>
       </div>
