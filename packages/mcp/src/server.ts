@@ -31,7 +31,7 @@ import {createForwardRead} from "./forward/forward-read.ts";
 import {readLaneModelSettings} from "./lane-model-settings.ts";
 import {createPublicationReader} from "./publication.ts";
 import {resolveReadRoot, resolveReadRoute} from "./read-root.ts";
-import {createToolRegistrar} from "./tool-registrar.ts";
+import {createToolRegistrar, parseOnlyToolArg} from "./tool-registrar.ts";
 
 if (process.argv.length === 3 && process.argv[2] === "--read-lane-model-settings") {
 	const started = performance.now();
@@ -43,6 +43,14 @@ if (process.argv.length === 3 && process.argv[2] === "--read-lane-model-settings
 		.finally(() => clearInterval(progress));
 	await new Promise<void>(resolve => process.stdout.write(`${JSON.stringify(answer)}\n`, () => resolve()));
 	process.exit(answer.status === "unreadable" ? 1 : 0);
+}
+
+let onlyTool: string | undefined;
+try {
+	onlyTool = parseOnlyToolArg(process.argv.slice(2));
+} catch (error) {
+	console.error("[cairn-mcp] invalid arguments:", error);
+	process.exit(1);
 }
 
 try {
@@ -69,7 +77,7 @@ const server = new McpServer({
 // The child that publishes serves the connector, not an agent.
 }, process.env.CAIRN_PUBLISHER_LIFETIME_FD === undefined ? {instructions: agentInstructions()} : {});
 
-const registrar = createToolRegistrar(server, process.env);
+const registrar = createToolRegistrar(server, process.env, onlyTool);
 const checkBundleStaleness = createBundleStalenessCheck(BUILD_HASH);
 
 function isLocalCanonicalClient(): boolean {
