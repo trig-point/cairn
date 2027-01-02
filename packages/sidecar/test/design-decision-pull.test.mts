@@ -24,7 +24,7 @@ const google = repairSeats.find(seat => seat.kind === "neon" || seat.kind === "g
 function fixture(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "pull-decisions-"));
   const statePath = join(folder, "host"), proofsPath = statePath + DESIGN_DECISION_PROOFS_SUFFIX;
-  const state = { calls: [] as string[], prompts: [] as string[], deadlines: [] as { at: number; deadline: number }[], active: 0, maxActive: 0, files: [file("muse.ts", opposite), file("note.ts", injection)] as unknown[],
+  const state = { calls: [] as string[], prompts: [] as string[], deadlines: [] as { at: number; deadline: number }[], signals: [] as AbortSignal[], active: 0, maxActive: 0, files: [file("muse.ts", opposite), file("note.ts", injection)] as unknown[],
     mergeBase: base as string | undefined, seats: [openai, anthropic], authors: [] as string[], decisions: [decision] as CheckedDesignDecision[] | undefined,
     onConfirm: () => ({ state: "OPEN", headRefOid: head, baseRefName: "main" }) as unknown,
     login: { kind: "own" } as SeatLogin, observed: (model: string): string | undefined => model, clock: Date.parse("2026-12-31T13:00:00Z"), held: false, errors: [] as unknown[], onCache: () => undefined as void, vote: (() => ({ verdict: "against", quote: opposite })) as (model: string, ids: readonly string[]) => unknown };
@@ -32,19 +32,25 @@ function fixture(context: TestContext) {
   const decisions = () => state.decisions === undefined ? { kind: "unreadable" as const } : { kind: "read" as const, decisions: state.decisions };
   const compliance = designDecisionCompliance({ decisions, cache, diagnostics: () => undefined,
     inventory: () => ({ seats: state.seats, multipleCompanies: true, login: state.login }),
-    run: async ({ seat, prompt, deadline }) => {
+    run: async ({ seat, prompt, deadline, signal }) => {
       state.calls.push(seat.model);
       state.prompts.push(prompt);
       state.deadlines.push({ at: Date.now(), deadline });
+      state.signals.push(signal);
       assert.match(prompt, /<<<PULL REQUEST [\da-f-]+/u);
       const operatorIds = (JSON.parse(prompt.split("\n")[0]!) as { decisionId: string }[]).map(row => row.decisionId);
       state.active += 1;
       state.maxActive = Math.max(state.maxActive, state.active);
+      let rejectStopped: (error: Error) => void = () => undefined;
+      const stopped = new Promise<never>((_resolve, reject) => { rejectStopped = reject; });
+      const abort = () => rejectStopped(new Error("seat stopped"));
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
       try {
-        const vote = await state.vote(seat.model, operatorIds);
+        const vote = await Promise.race([Promise.resolve(state.vote(seat.model, operatorIds)), stopped]);
         const verdicts = Array.isArray(vote) ? vote : operatorIds.map(decisionId => ({ decisionId, ...vote as object }));
         return { exitCode: 0, observedModel: state.observed(seat.model), text: JSON.stringify(verdicts) };
-      } finally { state.active -= 1; }
+      } finally { state.active -= 1; signal.removeEventListener("abort", abort); }
     },
   });
   let pullText: { title: string; body: string };
@@ -412,13 +418,15 @@ void test("a pull flight outlives its caller and saves the reading for the next 
   const first = read({ signal: caller.signal });
   await secondPart.promise;
   caller.abort();
-  assert.equal((await first).reasons[0]?.kind, "design-decision-not-read");
+  const gaveUp = await first;
+  assert.equal(gaveUp.reasons[0]?.kind, "design-decision-not-read");
+  assert.equal(gaveUp.reasons[0]?.cause, "Design decisions are still being read. Try again in 1 minute");
   held.resolve(followsRows(["part-12"]));
   const saved = await read();
   assert.deepEqual(saved.reasons, []);
   assert.deepEqual([state.calls.length, candidates().length], [4, 13]);
   assert.equal(state.deadlines.length, 4);
-  assert.ok(state.deadlines.every(({ at, deadline }) => deadline - at > 240_000));
+  assert.ok(state.deadlines.every(({ at, deadline }) => deadline - at > 100_000));
 });
 
 void test("one failed part makes the whole pull reading not read and saves nothing", async context => {
@@ -438,7 +446,7 @@ void test("one failed part makes the whole pull reading not read and saves nothi
   assert.equal(candidates().length, 13);
 });
 
-void test("pull parts run two at a time with both models in each part", async context => {
+void test("pull parts run three at a time with both models in each part", async context => {
   const { state, read, candidates } = fixture(context);
   state.decisions = manyDecisions(37);
   state.vote = async (_model, ids) => {
@@ -448,7 +456,7 @@ void test("pull parts run two at a time with both models in each part", async co
   const result = await read();
   assert.deepEqual(result.reasons, []);
   assert.deepEqual([state.calls.length, candidates().length], [8, 37]);
-  assert.equal(state.maxActive, 4);
+  assert.equal(state.maxActive, 6);
 });
 
 void test("saved pull reading counts only for the same head, merge base, text and decisions", async context => {
@@ -477,4 +485,59 @@ void test("saved pull reading counts only for the same head, merge base, text an
   state.decisions = [decision];
   await read(baseRequest);
   assert.equal(state.calls.length, 10);
+});
+
+void test("a failed pull part stops the other parts at once", async context => {
+  const { state, read, candidates } = fixture(context);
+  state.decisions = manyDecisions(13);
+  const held = Promise.withResolvers<unknown>();
+  let invocations = 0;
+  state.vote = () => {
+    invocations += 1;
+    return invocations <= 2 ? held.promise : {};
+  };
+  const result = await read();
+  assert.equal(result.reasons[0]?.kind, "design-decision-not-read");
+  assert.deepEqual(candidates(), []);
+  assert.ok(state.signals.length >= 2 && state.signals.slice(0, 2).every(signal => signal.aborted));
+});
+
+void test("a decision added while a pull reading runs makes it not read", async context => {
+  const { state, read, candidates } = fixture(context);
+  state.decisions = manyDecisions(13);
+  const held = Promise.withResolvers<unknown>(), started = Promise.withResolvers<void>();
+  let invocations = 0;
+  state.vote = (_model, ids) => {
+    invocations += 1;
+    if (invocations === 3) started.resolve();
+    return held.promise.then(() => followsRows(ids));
+  };
+  const reading = read();
+  await started.promise;
+  state.decisions = [...manyDecisions(13), { ...decision, entry: { ...decision.entry, id: "part-13x" } }];
+  held.resolve(null);
+  const stale = await reading;
+  assert.equal(stale.reasons[0]?.kind, "design-decision-not-read");
+  assert.deepEqual(candidates(), []);
+  state.vote = (_model, ids) => followsRows(ids);
+  const fresh = await read();
+  assert.deepEqual(fresh.reasons, []);
+  assert.equal(candidates().length, 14);
+});
+
+void test("stopping the host ends running pull parts", async context => {
+  const { state, read, stop } = fixture(context);
+  state.decisions = manyDecisions(13);
+  const held = Promise.withResolvers<unknown>(), started = Promise.withResolvers<void>();
+  let invocations = 0;
+  state.vote = (_model, ids) => {
+    invocations += 1;
+    if (invocations === 3) started.resolve();
+    return held.promise.then(() => followsRows(ids));
+  };
+  const reading = read();
+  await started.promise;
+  await stop();
+  assert.equal((await reading).reasons[0]?.kind, "design-decision-not-read");
+  assert.ok(state.signals.length >= 3 && state.signals.every(signal => signal.aborted));
 });
