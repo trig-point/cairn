@@ -150,7 +150,7 @@ function withModel(source: AttributedAgentStateMessage, agentKind: AttributedAge
 void test("the model company wins over the program in the authorship answer", async context => {
   const { world, ask } = host(context);
   for (const [index, [kind, model, company]] of ([
-    ["codex", "gateway/grok-4.6", "xai"], ["muse", "grok", "xai"],
+    ["codex", "gateway/grok-4.6", "xai"], ["codex", "paid-grok/grok-4.7", "xai"], ["muse", "grok", "xai"],
     ["claude", "claude-opus-5-6", "anthropic"], ["codex", "gpt-6.2-sol", "openai"], ["gemini", "gemini-4-neon", "google"],
   ] as const).entries()) {
     const number = 40 + index;

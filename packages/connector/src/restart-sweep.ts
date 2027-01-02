@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, SWITCH_OPEN_REASON, WAITING_REASON } from "@cairn/contract";
+import { isGrokAccount, isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, SWITCH_OPEN_REASON, WAITING_REASON } from "@cairn/contract";
 import type { AgentNotBack, AgentRestartsResult, UplinkRefusalCode, RawAgentSnapshot } from "@cairn/contract/fleet";
 import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
@@ -614,7 +614,7 @@ export class RestartSweep {
       passes: (error) => !error.routeMissing && !error.final && !error.asks && !error.paid
         // Asked again: the session-live answer can be about the process that is just ending.
         && (PASSING_REFUSALS.has(error.code) || error.code === "session-live"),
-      refusalWords: (error) => error.asks ? "waiting for you" : error.paid ? "paid key" : error.routeMissing ? "no login route"
+      refusalWords: (error) => error.asks ? "waiting for you" : error.paid ? (error.refusalCause?.includes("Grok") ? "Grok account" : "paid key") : error.routeMissing ? "no login route"
         // The words Save refuses the same route with.
         : error.refusalCause === AGENT_SWITCH_REFUSALS.routeChanged ? error.refusalCause
         // The words the page already has for a terminal to leave for a new one.
@@ -862,7 +862,7 @@ export class RestartSweep {
     }
     if (error.paid) {
       const name = launchSettings?.paidKey;
-      return { terminalId, phase: "refused", reason: name === undefined ? "paid key" : `paid key ${name}` };
+      return { terminalId, phase: "refused", reason: isGrokAccount(name) ? "Grok account" : name === undefined ? "paid key" : `paid key ${name}` };
     }
     const verdict = agentKind === "gemini" ? geminiRefusalVerdict(error.code, error.refusalCause)
       : agentKind === "muse" ? museRefusalVerdict(error.code, error.refusalCause) : undefined;

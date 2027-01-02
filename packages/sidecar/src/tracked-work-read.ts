@@ -490,7 +490,7 @@ export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
   options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stalled?: ((store: TrackedWorkStore, input: PageInput, detail: SummaryDetail) => Exclude<SummaryDetail["stalled"], undefined>) | undefined; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined;
     knownRepository?: (repository: string, repositoryId?: number | null) => Promise<boolean>; mergeCheck?: Readonly<{ read: ReadPullNow; github: Pick<GitHubMergeReader, "keyFor"> }> | undefined }> = {},
-): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.pull-request.merge-check" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request" | "tracked-work.workflow-setting.request"> {
+): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.pull-request.merge-check" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.workflow.set" | "tracked-work.director.request" | "tracked-work.board-setting.request" | "tracked-work.workflow-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const hostStartedAt = monotonicNow();
@@ -525,6 +525,9 @@ export function createTrackedWorkDispositions(
     } },
     "tracked-work.orchestrator.set": { kind: "handler", handle({ requestId, itemId, name }, context) {
       context.send(setOrchestrator(requestId, itemId, name, context));
+    } },
+    "tracked-work.workflow.set": { kind: "handler", handle({ requestId, itemId, value }, context) {
+      context.send(setWorkflow(requestId, itemId, value, context));
     } },
     "tracked-work.director.request": { kind: "handler", async handle({ requestId, operation, paneId }, context) {
       const result = operation.action === "move-status"
@@ -1102,6 +1105,41 @@ export function createTrackedWorkDispositions(
     } catch (error) {
       diagnostics(`Tracked work orchestrator write failed: ${error instanceof Error ? error.message : String(error)}`);
       return refuse(requestId, "internal", "Orchestrator not saved");
+    }
+  }
+
+  /** Same connections as setOrchestrator; raw JSON lets workflowOverrideSchema name the invalid field. */
+  function setWorkflow(requestId: string, itemId: string, valueJson: string | null, context: RouterHandlerContext): Reply {
+    const allowed = () => isLiveOperator(context);
+    if (!allowed()) return refuse(requestId, "unauthorized", "Tracked work workflow denied");
+    const store = access?.store();
+    if (store === undefined) return unavailable(requestId, access);
+    let value: unknown = null;
+    if (valueJson !== null) {
+      try {
+        value = JSON.parse(valueJson);
+      } catch (error) {
+        diagnostics(`Tracked work workflow JSON parse failed: ${error instanceof Error ? error.message : String(error)}`);
+        return refuse(requestId, "validation-failed", "Not valid JSON", "value");
+      }
+    }
+    try {
+      const result = store.setWorkflowOverride(itemId, value, allowed);
+      switch (result.kind) {
+        case "saved": access?.refreshItem(itemId); return { type: "tracked-work.workflow.saved", requestId, itemId };
+        case "not-found": return refuse(requestId, "not-found", "No tracked project has this ID", "itemId");
+        case "invalid": {
+          const split = result.message.indexOf(": ");
+          const path = split === -1 ? "" : result.message.slice(0, split);
+          const message = split === -1 ? result.message : result.message.slice(split + 2);
+          return refuse(requestId, "validation-failed", message, path === "" ? "value" : path);
+        }
+        case "denied": return refuse(requestId, "unauthorized", "Tracked work workflow denied");
+        case "busy": return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing saved. Try again.");
+      }
+    } catch (error) {
+      diagnostics(`Tracked work workflow write failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(requestId, "internal", "Workflow setting not saved");
     }
   }
 

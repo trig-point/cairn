@@ -2190,6 +2190,8 @@ void test("a paid Codex launch without a gateway route is refused, never sent to
   const table = new LaunchRouteTable({ codex: { label: "codex-lb", modelProvider: "codex-lb" } });
   const outcome = await launchArgsBilling("work", table, undefined, "codex", "w1:p1", 1_000, paths.files, paths.root);
   assert.deepEqual([outcome.accepted, outcome.accepted ? "" : outcome.reason], [false, "A paid Codex key needs this machine's Gemini gateway route."]);
+  const grok = await launchArgsBilling("grok", table, undefined, "codex", "w1:p1", 1_000, paths.files, paths.root);
+  assert.deepEqual([grok.accepted, grok.accepted ? "" : grok.reason], [false, "The Grok account needs this machine's Gemini gateway route."]);
 });
 
 function assertHeliumSettings(text: string): void {
