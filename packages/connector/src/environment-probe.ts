@@ -139,7 +139,7 @@ function deadlineLeft(deadline: Deadline): boolean {
 
 type ListedWorkspace = Readonly<{ workspaceId: string; label: string; paneCount?: number }>;
 
-export type ListedJournalPane = Readonly<{ paneId: string; terminalId: string; workspaceId: string }>;
+type ListedJournalPane = Readonly<{ paneId: string; terminalId: string; workspaceId: string }>;
 
 export type WorkspaceJournalRecord = Readonly<{
   label: string;
@@ -177,7 +177,7 @@ function recoveryVerdict(record: Pick<WorkspaceJournalRecord, "label" | "workspa
     : { kind: "ambiguous", count: matching.length };
 }
 
-export function workspaceHasForeignPane(
+function workspaceHasForeignPane(
   record: Pick<WorkspaceJournalRecord, "paneId" | "terminalId">,
   panes: readonly ListedJournalPane[],
   paneCount?: number,
