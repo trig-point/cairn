@@ -43,7 +43,8 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
   } catch (error) {
-    void error;
+    const reason = error instanceof Error ? error.message : String(error);
+    console.error(`stand-in-model bad json: ${reason}`);
     return undefined;
   }
 }

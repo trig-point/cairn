@@ -24,7 +24,8 @@ function parentAlive(parentPid: number): boolean {
     process.kill(parentPid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "EPERM";
   }
 }
 

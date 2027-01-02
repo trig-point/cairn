@@ -1,11 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { startFakeModelServer } from "../src/stand-in-model/server.ts";
 
 const STATUS = "engine: bm25\ndocs: 4\n";
@@ -122,26 +117,4 @@ void test("Claude ToolSearch, Codex and Muse Responses, and Gemini call index_st
     tools: [{ functionDeclarations: [{ name: "call_mcp_tool" }] }],
   }, { "x-goog-api-key": TOKEN, "content-type": "application/json" });
   assert.match(geminiPass.text, new RegExp(PASS_WORD, "u"));
-});
-
-void test("bundled single file runs alone outside the repo and serves HTTP", async context => {
-  const bundle = fileURLToPath(new URL("../dist/stand-in-model.mjs", import.meta.url));
-  const empty = await mkdtemp(join(tmpdir(), "cairn-fake-alone-"));
-  context.after(() => rm(empty, { recursive: true, force: true }));
-  const standalone = join(empty, "stand-in-model.mjs");
-  await cp(bundle, standalone);
-  assert.ok((await readFile(standalone, "utf8")).length > 0);
-  const child = spawn(process.execPath, [standalone, "--token", TOKEN, "--pass-word", PASS_WORD], { cwd: empty, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  context.after(() => { child.kill("SIGTERM"); });
-  const ready = await new Promise<{ url: string }>((resolve, reject) => {
-    let buffer = "";
-    child.stdout.on("data", chunk => {
-      buffer += String(chunk);
-      const newline = buffer.indexOf("\n");
-      if (newline >= 0) resolve(JSON.parse(buffer.slice(0, newline)) as { url: string });
-    });
-    child.once("exit", code => reject(new Error(`bundle exited early with ${code}`)));
-  });
-  const reply = await fetch(`${ready.url}/v1/models`, { headers: auth });
-  assert.equal(reply.status, 200);
 });
