@@ -1,4 +1,4 @@
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { posix, win32 } from "node:path";
 import { CONFIG_HOME_FALLBACK_SEGMENTS, STATE_HOME_FALLBACK_SEGMENTS } from "@cairn/contract/config";
 import { pinnedMcpFolders } from "../mcp-registration.ts";
@@ -41,16 +41,17 @@ function requireNonEmpty(key: string, value: string): string {
   return value;
 }
 
-function agentTestDirectories(runDir: string, platform: NodeJS.Platform = process.platform) {
+function agentTestDirectories(runDir: string, nodeExecutable: string, platform: NodeJS.Platform = process.platform) {
   const paths = platform === "win32" ? win32 : posix;
   if (runDir.trim() === "" || !paths.isAbsolute(runDir)) throw new Error("Agent test run folder must be an absolute path");
   const root = paths.normalize(runDir);
   const museDir = paths.join(root, "muse");
   return {
-    root, home: paths.join(root, "home"), config: paths.join(root, "config"), cache: paths.join(root, "cache"),
-    data: paths.join(root, "data"), state: paths.join(root, "state"), tmp: paths.join(root, "tmp"),
-    work: paths.join(root, "work"), claudeConfig: paths.join(root, "claude"), codexHome: paths.join(root, "codex"),
-    codexSqlite: paths.join(root, "codex-sqlite"), museDir, museAuth: paths.join(museDir, "auth.json"),
+    root, bin: paths.join(root, "bin"), home: paths.join(root, "home"), config: paths.join(root, "config"),
+    cache: paths.join(root, "cache"), data: paths.join(root, "data"), state: paths.join(root, "state"),
+    tmp: paths.join(root, "tmp"), work: paths.join(root, "work"), claudeConfig: paths.join(root, "claude"),
+    codexHome: paths.join(root, "codex"), codexSqlite: paths.join(root, "codex-sqlite"), museDir,
+    museAuth: paths.join(museDir, "auth.json"), nodeExecutable: paths.normalize(nodeExecutable),
     ...(platform === "win32"
       ? { appData: paths.join(root, "appdata", "roaming"), localAppData: paths.join(root, "appdata", "local") }
       : {}),
@@ -86,15 +87,16 @@ function buildAgentPath(
   isWin: boolean,
   paths: typeof posix,
   realEnv: NodeJS.ProcessEnv,
+  binDir: string,
   agentExecutable: string,
   nodeExecutable: string,
 ): string {
-  const directories: string[] = [];
   for (const [label, candidate] of [["agentExecutable", agentExecutable], ["nodeExecutable", nodeExecutable]] as const) {
     const value = requireNonEmpty(label, typeof candidate === "string" ? candidate : "");
     if (!paths.isAbsolute(value)) throw new Error(`${label} must be an absolute path`);
-    directories.push(paths.dirname(paths.normalize(value)));
+    if ((isWin ? /["%!\r\n\0]/u : /[\r\n\0]/u).test(value)) throw new Error(`${label} contains unsupported characters`);
   }
+  const directories: string[] = [binDir];
   if (isWin) {
     const systemRoot = readEnv(realEnv, "SYSTEMROOT", true) ?? readEnv(realEnv, "WINDIR", true);
     if (systemRoot !== undefined && systemRoot.trim() !== "" && win32.isAbsolute(systemRoot)) {
@@ -144,14 +146,14 @@ export function buildAgentTestEnvironment(options: Readonly<{
   const platform = options.platform ?? process.platform;
   const isWin = platform === "win32";
   const paths = isWin ? win32 : posix;
-  const dirs = agentTestDirectories(options.runDir, platform);
+  const dirs = agentTestDirectories(options.runDir, typeof options.nodeExecutable === "string" ? options.nodeExecutable : "", platform);
   const mcpEnv = buildRealMcpEnv(options.realEnv, isWin, paths);
   const agent = new Map<string, string>(STATIC_TEST_ENV);
   for (const key of isWin ? WINDOWS_ALLOW : POSIX_ALLOW) {
     const value = readEnv(options.realEnv, key, isWin);
     if (value !== undefined && value.length > 0) agent.set(key, value);
   }
-  const agentPath = buildAgentPath(isWin, paths, options.realEnv, options.agentExecutable, options.nodeExecutable);
+  const agentPath = buildAgentPath(isWin, paths, options.realEnv, dirs.bin, options.agentExecutable, options.nodeExecutable);
   if (agentPath.length > 0) agent.set("PATH", agentPath);
   for (const [key, value] of isolatedEnvEntries(dirs, isWin, paths)) agent.set(key, value);
   for (const [key, value] of Object.entries(options.extra ?? {})) {
@@ -161,15 +163,23 @@ export function buildAgentTestEnvironment(options: Readonly<{
   return { dirs, agentEnv: Object.fromEntries(agent), mcpEnv };
 }
 
-/** Creates the isolated run folder tree and a repo boundary in work/ so parent instructions are never read. */
+/** Creates the isolated run folder tree, a repo boundary in work/, and the node shim in bin/. */
 export async function prepareAgentTestDirs(dirs: AgentTestDirectories, platform: NodeJS.Platform = process.platform): Promise<void> {
   const paths = platform === "win32" ? win32 : posix;
   const folders = [
-    dirs.root, dirs.home, dirs.config, dirs.cache, dirs.data, dirs.state, dirs.tmp,
+    dirs.root, dirs.bin, dirs.home, dirs.config, dirs.cache, dirs.data, dirs.state, dirs.tmp,
     dirs.work, paths.join(dirs.work, ".git"), dirs.claudeConfig, dirs.codexHome, dirs.codexSqlite, dirs.museDir,
     ...(dirs.appData === undefined ? [] : [dirs.appData]),
     ...(dirs.localAppData === undefined ? [] : [dirs.localAppData]),
   ];
   for (const folder of folders) await mkdir(folder, { recursive: true, mode: 0o700 });
-  if (platform !== "win32") await chmod(dirs.root, 0o700);
+  if (platform === "win32") {
+    // Plain .cmd wrapper forwards to the pinned node.exe without requiring Windows symlink rights.
+    await writeFile(paths.join(dirs.bin, "node.cmd"), `@echo off\r\n"${dirs.nodeExecutable}" %*\r\n`, "utf8");
+    return;
+  }
+  const nodeShim = paths.join(dirs.bin, "node");
+  await writeFile(nodeShim, `#!/bin/sh\nexec '${dirs.nodeExecutable.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o700 });
+  await chmod(nodeShim, 0o700);
+  await chmod(dirs.root, 0o700);
 }

@@ -9,8 +9,14 @@ import { ONLY_TOOL_ARG, readRealCorpusMcpEntry, restrictCorpusMcpEntry } from ".
 
 const FIXTURE_HOME = "/fixture/home";
 const WIN_FIXTURE_HOME = "D:\\fixture\\home";
-const POSIX_TOOLS = { agentExecutable: "/opt/agents/bin/claude", nodeExecutable: "/opt/node/bin/node" };
-const WIN_TOOLS = { agentExecutable: "D:\\tools\\agents\\claude.exe", nodeExecutable: "D:\\tools\\node\\node.exe" };
+const POSIX_TOOLS = {
+  agentExecutable: `${FIXTURE_HOME}/.local/bin/claude`,
+  nodeExecutable: `${FIXTURE_HOME}/.local/share/cairn/tools/node-v22/bin/node`,
+};
+const WIN_TOOLS = {
+  agentExecutable: `${WIN_FIXTURE_HOME}\\AppData\\Roaming\\npm\\claude.cmd`,
+  nodeExecutable: `${WIN_FIXTURE_HOME}\\.local\\node\\node.exe`,
+};
 const DIRECT_ENTRY = {
   command: "/opt/node/bin/node",
   args: ["/opt/cairn/packages/mcp/dist/server.mjs"],
@@ -75,7 +81,7 @@ void test("readRealCorpusMcpEntry separates missing, disabled, foreign and valid
 void test("buildAgentTestEnvironment isolates every home and temp variable inside runDir and passes real home only to MCP", async (context) => {
   const scratch = await mkdtemp(join(tmpdir(), "cairn-agent-test-env-"));
   context.after(() => rm(scratch, { recursive: true, force: true }));
-  const runDir = join(scratch, "run-1");
+  const posixRunDir = "/tmp/cairn-run-1";
   const realEnv = {
     PATH: `${FIXTURE_HOME}/.local/bin:/usr/bin:/bin`, SHELL: "/bin/zsh", SSL_CERT_FILE: "/etc/ssl/cert.pem",
     SSL_CERT_DIR: "/etc/ssl/certs", NODE_EXTRA_CA_CERTS: "/etc/ca.pem", HOME: FIXTURE_HOME,
@@ -85,7 +91,7 @@ void test("buildAgentTestEnvironment isolates every home and temp variable insid
     CODEX_HOME: `${FIXTURE_HOME}/.codex`, CODEX_SQLITE_HOME: `${FIXTURE_HOME}/.codex-sqlite`,
     MUSE_AUTH_PATH: `${FIXTURE_HOME}/.muse/auth.json`, ANTHROPIC_API_KEY: "secret-key",
   };
-  const { dirs, agentEnv, mcpEnv } = buildAgentTestEnvironment({ runDir, realEnv, platform: "darwin", ...POSIX_TOOLS });
+  const { dirs, agentEnv, mcpEnv } = buildAgentTestEnvironment({ runDir: posixRunDir, realEnv, platform: "darwin", ...POSIX_TOOLS });
   for (const [key, value] of Object.entries(agentEnv)) {
     assert.ok(value.length > 0, `${key} must be non-empty`);
     assert.equal(value.includes(FIXTURE_HOME), false, `${key} leaked real home`);
@@ -94,18 +100,26 @@ void test("buildAgentTestEnvironment isolates every home and temp variable insid
   for (const blocked of ["ANTHROPIC_API_KEY", "SHELL", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"]) {
     assert.equal(agentEnv[blocked], undefined);
   }
-  assert.equal(agentEnv.PATH, "/opt/agents/bin:/opt/node/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+  assert.equal(agentEnv.PATH, `${posixRunDir}/bin:/usr/bin:/bin:/usr/sbin:/sbin`);
   assert.equal(agentEnv.HOME, dirs.home);
   assert.equal(agentEnv.CODEX_HOME, dirs.codexHome);
   assert.equal(agentEnv.CLAUDE_CONFIG_DIR, dirs.claudeConfig);
   assert.equal(agentEnv.DISABLE_AUTOUPDATER, "1");
   const expectedMcp = { HOME: FIXTURE_HOME, XDG_CONFIG_HOME: `${FIXTURE_HOME}/.config`, XDG_STATE_HOME: `${FIXTURE_HOME}/.local/state` };
   assert.deepEqual(mcpEnv, expectedMcp);
-  assert.deepEqual(buildAgentTestEnvironment({ runDir, realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", ...POSIX_TOOLS }).mcpEnv, expectedMcp);
+  assert.deepEqual(buildAgentTestEnvironment({ runDir: posixRunDir, realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", ...POSIX_TOOLS }).mcpEnv, expectedMcp);
 
-  await prepareAgentTestDirs(dirs, process.platform);
-  assert.ok((await stat(join(dirs.work, ".git"))).isDirectory());
-  assert.ok((await stat(dirs.codexHome)).isDirectory());
+  const hostBuilt = buildAgentTestEnvironment({
+    runDir: join(scratch, "run-1"),
+    realEnv: { HOME: process.platform === "win32" ? WIN_FIXTURE_HOME : FIXTURE_HOME },
+    platform: process.platform,
+    ...(process.platform === "win32" ? WIN_TOOLS : POSIX_TOOLS),
+  });
+  await prepareAgentTestDirs(hostBuilt.dirs, process.platform);
+  assert.ok((await stat(join(hostBuilt.dirs.work, ".git"))).isDirectory());
+  assert.ok((await stat(hostBuilt.dirs.codexHome)).isDirectory());
+  const shimPath = join(hostBuilt.dirs.bin, process.platform === "win32" ? "node.cmd" : "node");
+  assert.ok((await readFile(shimPath, "utf8")).includes((process.platform === "win32" ? WIN_TOOLS : POSIX_TOOLS).nodeExecutable));
 
   const win = buildAgentTestEnvironment({
     runDir: "D:\\cairn\\runs\\run-1",
@@ -118,7 +132,8 @@ void test("buildAgentTestEnvironment isolates every home and temp variable insid
   assert.equal(win.agentEnv.USERPROFILE, "D:\\cairn\\runs\\run-1\\home");
   assert.equal(win.agentEnv.HOMEDRIVE, "D:");
   assert.equal(win.agentEnv.HOMEPATH, "\\cairn\\runs\\run-1\\home");
-  assert.equal(win.agentEnv.PATH, "D:\\tools\\agents;D:\\tools\\node;C:\\Windows\\System32;C:\\Windows");
+  assert.equal(win.agentEnv.PATH, "D:\\cairn\\runs\\run-1\\bin;C:\\Windows\\System32;C:\\Windows");
+  assert.equal(win.agentEnv.PATH.includes(WIN_FIXTURE_HOME), false);
   assert.deepEqual(win.mcpEnv, {
     HOME: "D:\\fixture\\home-first", USERPROFILE: "D:\\fixture\\home-first",
     XDG_CONFIG_HOME: "D:\\fixture\\home-first\\.config", XDG_STATE_HOME: "D:\\fixture\\home-first\\.local\\state",
@@ -128,7 +143,7 @@ void test("buildAgentTestEnvironment isolates every home and temp variable insid
 
 void test("buildAgentTestEnvironment refuses empty home, config, runDir and extra values", () => {
   assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: "" }, platform: "darwin", ...POSIX_TOOLS }), /missing or empty/u);
-  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { USERPROFILE: "" }, platform: "win32", ...WIN_TOOLS }), /missing or empty/u);
+  assert.throws(() => buildAgentTestEnvironment({ runDir: "D:\\cairn\\runs\\run-1", realEnv: { USERPROFILE: "" }, platform: "win32", ...WIN_TOOLS }), /missing or empty/u);
   assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME, XDG_CONFIG_HOME: "" }, platform: "darwin", ...POSIX_TOOLS }), /Empty environment value/u);
   assert.throws(() => buildAgentTestEnvironment({ runDir: "", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", ...POSIX_TOOLS }), /absolute path/u);
   assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", ...POSIX_TOOLS, extra: { HOME: "" } }), /Empty environment value|Cannot override/u);

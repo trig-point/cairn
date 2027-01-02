@@ -1,7 +1,9 @@
 import { posix, win32 } from "node:path";
+import { SETUP_CHECK_CORPUS_TOOL } from "@cairn/contract";
+import { CONFIG_HOME_FALLBACK_SEGMENTS } from "@cairn/contract/config";
 import { configFile, isCairnMcpLaunch, registeredEntry, switchedOff, type McpAgent } from "../mcp-registration.ts";
 
-export const ONLY_TOOL_ARG = "--only-tool=index_status";
+export const ONLY_TOOL_ARG = `--only-tool=${SETUP_CHECK_CORPUS_TOOL}`;
 export type AgentTestMcpKind = McpAgent | "muse";
 export type CorpusMcpEntry = Readonly<{
   command: string;
@@ -23,7 +25,7 @@ function realCorpusConfigFile(
   platform: NodeJS.Platform = process.platform,
 ): string {
   const paths = platform === "win32" ? win32 : posix;
-  if (kind === "muse") return paths.join(environment.XDG_CONFIG_HOME || paths.join(home, ".config"), "muse", "settings.json");
+  if (kind === "muse") return paths.join(environment.XDG_CONFIG_HOME || paths.join(home, ...CONFIG_HOME_FALLBACK_SEGMENTS), "muse", "settings.json");
   return configFile(kind, environment, home, paths);
 }
 
