@@ -98,7 +98,7 @@ async function gateway(context: TestContext, secondKey?: string) {
       assert.equal(body.includes("Authorization: Bearer " + management), true);
       assert.equal(body.includes('request = "GET"'), true);
       const path = [POOL, USAGE, CREDENTIALS].find(candidate => body.includes("/v8/management" + candidate + '"'));
-      if (path === undefined) throw new Error("Unexpected management read.");
+      if (path === undefined) { requests.push("unexpected"); throw new Error("Unexpected management read."); }
       requests.push(path);
       const response = responses.get(path);
       if (response === undefined) throw new Error("Missing fake response.");
@@ -324,7 +324,8 @@ void test("Gemini usage lists each Google account with its own state line", asyn
     name: "made-up-file", email: "made-up-address" };
   fixture.responses.set(CREDENTIALS, { status: 200, body: JSON.stringify({ files: [
     { ...account, ...capturedUsage },
-    { ...account, quota_blocked: true, next_retry_after: "2999-01-01T00:00:00Z", success: "many" },
+    { ...account, quota_blocked: true, next_retry_after: "2999-01-01T00:00:00Z", success: "many",
+      cooldowns: [{ scope: "model", model_key: "gemini-4-neon-high", reason: "quota", retry_at: "2999-01-01T00:00:00Z" }] },
     { ...account, quota_blocked: true, next_retry_after: "2000-01-01T00:00:00Z" },
     { ...account, quota_blocked: true, requires_sign_in: true },
     { ...account, quota_blocked: true, tos_appeal_url: "made-up-appeal" },
@@ -337,6 +338,7 @@ void test("Gemini usage lists each Google account with its own state line", asyn
   assert.deepEqual(fixture.stdout.filter(line => line.startsWith("  Status")), [
     "Active", "Paused by its quota until 2999-01-01T00:00:00.000Z", "Active", "Needs a new sign-in", "Blocked by Google", "State unknown",
   ].map(state => `  Status: ${state}.`));
+  assert.deepEqual(fixture.requests, [POOL, CREDENTIALS]);
   assert.doesNotMatch(fixture.stdout.join("\n"), /made-up/u);
 });
 

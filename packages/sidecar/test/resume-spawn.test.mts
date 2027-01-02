@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import test, { after } from "node:test";
 import type { AgentSpawnMessage, AgentSpawnedMessage, ServerMessage } from "@cairn/contract";
+import { CHECK_AGENT_MODELS } from "@cairn/contract";
 
 import { SpawnHandler, type SpawnRequester } from "../src/spawn/index.ts";
 import { operatorStartRole } from "../src/director-role.ts";
@@ -294,7 +295,7 @@ void test("only the operator's own page starts an orchestrator, and its role is 
       return reply.type === "error" ? reply.message : "orchestratorRole" in reply ? reply.orchestratorRole : "saved";
     };
     for (const sender of [lane, automation]) assert.equal(await said(fresh, sender), "Only your own page can start an orchestrator");
-    assert.equal(await said({ ...fresh, setupCheck: true, name: "setup-check-0123456789abcdef0123", workingDirectory: ".cairn/setup-check" }, setup),
+    assert.equal(await said({ ...fresh, setupCheck: true, name: "setup-check-0123456789abcdef0123", workingDirectory: ".cairn/setup-check", ...CHECK_AGENT_MODELS.claude }, setup),
       "Only your own page can start an orchestrator");
     for (const [change, why] of [[{ resumeSessionId: ENDED_SESSION }, "a resume cannot start an orchestrator"],
       [{ parentAgentId: "term-parent", oneShot: true }, "a one-shot lane cannot be an orchestrator"]] as const) {

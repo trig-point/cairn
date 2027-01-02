@@ -58,8 +58,23 @@ function sessionSender(...[agent, leaseState, sendTransport]: Parameters<typeof 
   return (command) => send(key, inputEpoch(leaseState), command);
 }
 
-export function agentIsIdle(agent: Pick<AgentRow, "assignment" | "liveness" | "questionId" | "background">): boolean {
+function agentIsIdle(agent: Pick<AgentRow, "assignment" | "liveness" | "questionId" | "background">): boolean {
   return agent.assignment === "waiting" && agent.liveness === "idle" && agent.questionId === null && agent.background !== true;
+}
+
+export function commandDisabledReason(
+  agent: Pick<AgentRow, "assignment" | "liveness" | "questionId" | "background">,
+  canSend: boolean, asking: boolean, inputReason: string | null,
+): string | undefined {
+  if (asking || agent.questionId !== null) return "Question open";
+  if (agent.background === true) return "Background work running";
+  if (agent.assignment === "question") return "Question open";
+  if (agent.assignment === "blocked") return "Agent blocked";
+  if (agent.assignment === "unknown" || agent.liveness === "unknown") return "Agent status unknown";
+  if (agent.liveness === "pending" || agent.liveness === "starting") return "Agent starting";
+  if (agent.assignment === "working") return "Agent is working";
+  if (!agentIsIdle(agent)) return "Agent not idle";
+  return canSend ? undefined : inputReason ?? "Input unavailable";
 }
 
 interface CommandRunOptions {

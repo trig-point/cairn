@@ -29,3 +29,5 @@
 - 2026-12-31 | 3.8 | added | operator | Fleet identifies lanes waiting for a merge batch.
 - 2027-01-01 | 1.4c | dependency | missed | The page shows the changing state and the way back that 1.4d brings.
 - 2027-01-01 | 1.4d | dependency | missed | It builds on the saved switch of 1.4b; the page follows it.
+- 2027-01-01 | 1.4c | dependency | shared-files | The page needs the restart with the old model from 1.4e. Task 1.12 changes the same control.
+- 2027-01-01 | 1.4e, 1.4f, 1.12, 1.13 | added | operator | Split 1.4e from 1.4d for size, add the live check in 1.4f, and record the bugs the operator reported on Jan 1 in 1.12 and 1.13.

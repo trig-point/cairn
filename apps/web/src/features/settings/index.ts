@@ -6,6 +6,7 @@ export {
 export type {
   ChatRefreshInterval,
 } from "./chatRefreshInterval.ts";
+export { showDesktopNotice, useAskNotificationSetting } from "./askNotifications.ts";
 export {
   applyStoredUiZoom,
   DEFAULT_UI_ZOOM_PERCENT,

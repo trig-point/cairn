@@ -1688,12 +1688,13 @@ async function composeStartedSidecar(
   let readSwitchDatabase: ReturnType<typeof operatorAskDisposition>["openDatabase"] = () => undefined;
   const successors = harnessSuccessors(() => readSwitchDatabase(), diagnostics);
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
-    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
+    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath, diagnostics);
     readDesignatedDirector = () => designation;
     return designation;
   };
   const senderIdentity = new SenderIdentityStore({
     path: `${statePath}.sender-identity.sqlite`,
+    successors,
     readDesignatedDirector: () => readDesignatedDirector(),
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
@@ -2197,6 +2198,7 @@ async function composeStartedSidecar(
   const trackedTeams: { lacks?: (teamKey: string) => Promise<boolean> } = {};
   const lacksTeam = (teamKey: string): Promise<boolean> => trackedTeams.lacks?.(teamKey) ?? Promise.resolve(false);
   const spawnRelay = new SpawnRelay({ updateHeldOn: () => updateHeld() ? hostNodeId : undefined, lacksTeam, director: directorStarts(directorRoleOptions), spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+    launchModelsFor: nodeId => uplink?.launchModelsFor(nodeId),
     parentAllowed: (nodeId, paneId, use = "a named parent") => terminals.current?.paneOpenToOthers(nodeId, paneId, use) === true,
     senders: senderIdentity,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
@@ -2412,7 +2414,7 @@ async function composeStartedSidecar(
   const trackedStore: { current?: () => TrackedWorkStore | undefined } = {};
   const asks = operatorAskDisposition(asksPath, { origin: pageOrigin, hostNodeId }, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
-      diagnostics, () => asks.readDirectedCrews()),
+      diagnostics, () => asks.readDirectedCrews(), successors),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed"),
       { readHostReview: readReviewHistory, reviewMembers }),
@@ -2447,10 +2449,12 @@ async function composeStartedSidecar(
       return SUPPORTED_AGENT_KINDS.filter(kind => presence?.[kind] === "present");
     },
     machineStatus: nodeId => {
+      const presence = uplink?.agentCliPresenceFor(nodeId);
       const build = reportedBuilds.get(nodeId);
       return { status: uplink?.hasControlLeg(nodeId) === true ? "feed-available" : "feed-unavailable",
         rosterComplete: consumer.listedAgents(nodeId) !== undefined,
-        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }) };
+        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }),
+        ...(presence === undefined ? {} : { agentCliPresence: presence }) };
     } });
   const stopUpdateRoster = consumer.onRosterComplete(nodeId => updates.statusChanged(nodeId));
   const stopUpdateStatus = consumer.subscribe(({ nodeId, message }) => {
@@ -2666,6 +2670,7 @@ async function composeStartedSidecar(
     path: `${statePath}${PULL_REQUEST_AGENTS_SUFFIX}`, afterOpen: defer, hosted: configuredUplink !== undefined, feed: consumer,
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
+    successor: successors.successor,
   });
   boardAgents.current = agentsForBoard(pullRequestAgents, configuredUplink);
   // One for Settings and the director's tool.
