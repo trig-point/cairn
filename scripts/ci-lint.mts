@@ -34,7 +34,7 @@ export function lintEngine(mode: "typed" | "full", cwd = process.cwd(), ignores:
     .map(([name]) => `@typescript-eslint/${name}`);
   return new ESLint({
     cwd,
-    ruleFilter: ({ ruleId, severity }) => (typedRules.includes(ruleId) && severity === 2) || ruleId === "cairn/web-node-import-closure",
+    ruleFilter: ({ ruleId, severity }) => (typedRules.includes(ruleId) && severity === 2) || ruleId === "cairn/web-node-import-closure" || ruleId === "cairn/no-rounded-ino",
     overrideConfig: { linterOptions: { reportUnusedDisableDirectives: "off" } },
   });
 }

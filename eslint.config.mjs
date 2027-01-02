@@ -122,7 +122,22 @@ export default typescriptEslint.config(
     plugins: { cairn: cairnPlugin },
     rules: {
       "cairn/no-swallowed-error": ["error", { allowances: swallowedErrorAllowances }],
+      "cairn/no-rounded-ino": "error",
       "preserve-caught-error": "error",
+    },
+  },
+  {
+    // macOS/Linux-only modules where ino fits within JS safe integer range.
+    files: [
+      "packages/cli/src/herdr-signing/discard.ts",
+      "packages/cli/src/herdr-signing/state.ts",
+      "packages/cli/src/herdr-signing/swap.ts",
+      "packages/cli/src/uninstall-herdr-signing.ts",
+      "packages/connector/src/claude-profile-install.ts",
+      "packages/critic-harness/src/judge-subscription-seat.ts",
+    ],
+    rules: {
+      "cairn/no-rounded-ino": "off",
     },
   },
   {

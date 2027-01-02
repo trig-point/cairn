@@ -8,17 +8,21 @@ function containsNumberType(type) {
   return (type.getFlags() & ts.TypeFlags.NumberLike) !== 0;
 }
 
-function isInoMember(node) {
-  if (node.computed) {
-    return node.property.type === "Literal" && node.property.value === "ino";
+function isInoKey(node) {
+  if (node.type === "Literal") return node.value === "ino";
+  if (node.type === "TemplateLiteral") {
+    return node.expressions.length === 0 && node.quasis[0]?.value.cooked === "ino";
   }
+  return false;
+}
+
+function isInoMember(node) {
+  if (node.computed) return isInoKey(node.property);
   return node.property.type === "Identifier" && node.property.name === "ino";
 }
 
 function isInoProperty(node) {
-  if (node.computed) {
-    return node.key.type === "Literal" && node.key.value === "ino";
-  }
+  if (node.computed) return isInoKey(node.key);
   return node.key.type === "Identifier" && node.key.name === "ino";
 }
 
@@ -37,7 +41,7 @@ const rule = {
     const services = context.sourceCode.parserServices;
     const checker = services?.program?.getTypeChecker();
     const toTsNode = services?.esTreeNodeToTSNodeMap;
-    // Untyped pre-push runs disable projectService; CI and full lint run with type information.
+    // Without type information (for example untyped pre-push lint), this rule cannot see any types and reports nothing.
     if (!checker || !toTsNode) return {};
 
     const reportIfNumber = (reportNode, typeNode) => {

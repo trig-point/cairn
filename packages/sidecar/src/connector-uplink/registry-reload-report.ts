@@ -434,6 +434,7 @@ function qualifiedFile(stats: Stats): boolean {
 }
 
 function sameFile(before: Stats, after: Stats): boolean {
+  // eslint-disable-next-line cairn/no-rounded-ino -- POSIX branch only; win32 uses readWindowsDocument with bigint stats.
   return qualifiedFile(after) && before.ino === after.ino && before.dev === after.dev
     && before.size === after.size && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs;
 }

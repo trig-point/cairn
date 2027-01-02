@@ -19,6 +19,7 @@ export async function removeStaleHerdrSocket(path: string): Promise<HerdrSocketS
   if (state !== "stale") return state;
   const after = await herdrSocketEntry(path);
   if (typeof after === "string") return after;
+  // eslint-disable-next-line cairn/no-rounded-ino -- Unix domain socket check (isSocket + getuid) is POSIX-only.
   if (after.dev !== entry.dev || after.ino !== entry.ino) return "other";
   try { await unlink(path); } catch (error) { return code(error) === "ENOENT" ? "absent" : "unreadable"; }
   return "stale";
