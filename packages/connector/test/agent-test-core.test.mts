@@ -9,6 +9,8 @@ import { ONLY_TOOL_ARG, readRealCorpusMcpEntry, restrictCorpusMcpEntry } from ".
 
 const FIXTURE_HOME = "/fixture/home";
 const WIN_FIXTURE_HOME = "D:\\fixture\\home";
+const POSIX_TOOLS = { agentExecutable: "/opt/agents/bin/claude", nodeExecutable: "/opt/node/bin/node" };
+const WIN_TOOLS = { agentExecutable: "D:\\tools\\agents\\claude.exe", nodeExecutable: "D:\\tools\\node\\node.exe" };
 const DIRECT_ENTRY = {
   command: "/opt/node/bin/node",
   args: ["/opt/cairn/packages/mcp/dist/server.mjs"],
@@ -83,9 +85,7 @@ void test("buildAgentTestEnvironment isolates every home and temp variable insid
     CODEX_HOME: `${FIXTURE_HOME}/.codex`, CODEX_SQLITE_HOME: `${FIXTURE_HOME}/.codex-sqlite`,
     MUSE_AUTH_PATH: `${FIXTURE_HOME}/.muse/auth.json`, ANTHROPIC_API_KEY: "secret-key",
   };
-  const { dirs, agentEnv, mcpEnv } = buildAgentTestEnvironment({
-    runDir, realEnv, platform: "darwin", agentExecutable: "/opt/agents/bin/claude", nodeExecutable: "/opt/node/bin/node",
-  });
+  const { dirs, agentEnv, mcpEnv } = buildAgentTestEnvironment({ runDir, realEnv, platform: "darwin", ...POSIX_TOOLS });
   for (const [key, value] of Object.entries(agentEnv)) {
     assert.ok(value.length > 0, `${key} must be non-empty`);
     assert.equal(value.includes(FIXTURE_HOME), false, `${key} leaked real home`);
@@ -101,7 +101,7 @@ void test("buildAgentTestEnvironment isolates every home and temp variable insid
   assert.equal(agentEnv.DISABLE_AUTOUPDATER, "1");
   const expectedMcp = { HOME: FIXTURE_HOME, XDG_CONFIG_HOME: `${FIXTURE_HOME}/.config`, XDG_STATE_HOME: `${FIXTURE_HOME}/.local/state` };
   assert.deepEqual(mcpEnv, expectedMcp);
-  assert.deepEqual(buildAgentTestEnvironment({ runDir, realEnv: { HOME: FIXTURE_HOME }, platform: "darwin" }).mcpEnv, expectedMcp);
+  assert.deepEqual(buildAgentTestEnvironment({ runDir, realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", ...POSIX_TOOLS }).mcpEnv, expectedMcp);
 
   await prepareAgentTestDirs(dirs, process.platform);
   assert.ok((await stat(join(dirs.work, ".git"))).isDirectory());
@@ -113,7 +113,7 @@ void test("buildAgentTestEnvironment isolates every home and temp variable insid
       Path: `${WIN_FIXTURE_HOME}\\bin;C:\\Windows\\System32`, SystemRoot: "C:\\Windows",
       HOME: "D:\\fixture\\home-first", USERPROFILE: WIN_FIXTURE_HOME, APPDATA: `${WIN_FIXTURE_HOME}\\AppData\\Roaming`,
     },
-    platform: "win32", agentExecutable: "D:\\tools\\agents\\claude.exe", nodeExecutable: "D:\\tools\\node\\node.exe",
+    platform: "win32", ...WIN_TOOLS,
   });
   assert.equal(win.agentEnv.USERPROFILE, "D:\\cairn\\runs\\run-1\\home");
   assert.equal(win.agentEnv.HOMEDRIVE, "D:");
@@ -127,13 +127,15 @@ void test("buildAgentTestEnvironment isolates every home and temp variable insid
 });
 
 void test("buildAgentTestEnvironment refuses empty home, config, runDir and extra values", () => {
-  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: "" }, platform: "darwin" }), /missing or empty/u);
-  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { USERPROFILE: "" }, platform: "win32" }), /missing or empty/u);
-  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME, XDG_CONFIG_HOME: "" }, platform: "darwin" }), /Empty environment value/u);
-  assert.throws(() => buildAgentTestEnvironment({ runDir: "", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin" }), /absolute path/u);
-  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", extra: { HOME: "" } }), /Empty environment value|Cannot override/u);
-  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", extra: { CODEX_HOME: `${FIXTURE_HOME}/.codex` } }), /Cannot override/u);
-  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", agentExecutable: "" }), /Empty environment value/u);
-  const { agentEnv } = buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME, LANG: "" }, platform: "darwin" });
+  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: "" }, platform: "darwin", ...POSIX_TOOLS }), /missing or empty/u);
+  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { USERPROFILE: "" }, platform: "win32", ...WIN_TOOLS }), /missing or empty/u);
+  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME, XDG_CONFIG_HOME: "" }, platform: "darwin", ...POSIX_TOOLS }), /Empty environment value/u);
+  assert.throws(() => buildAgentTestEnvironment({ runDir: "", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", ...POSIX_TOOLS }), /absolute path/u);
+  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", ...POSIX_TOOLS, extra: { HOME: "" } }), /Empty environment value|Cannot override/u);
+  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", ...POSIX_TOOLS, extra: { CODEX_HOME: `${FIXTURE_HOME}/.codex` } }), /Cannot override/u);
+  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", agentExecutable: "", nodeExecutable: POSIX_TOOLS.nodeExecutable }), /Empty environment value/u);
+  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", agentExecutable: undefined as unknown as string, nodeExecutable: POSIX_TOOLS.nodeExecutable }), /Empty environment value/u);
+  assert.throws(() => buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME }, platform: "darwin", agentExecutable: POSIX_TOOLS.agentExecutable, nodeExecutable: undefined as unknown as string }), /Empty environment value/u);
+  const { agentEnv } = buildAgentTestEnvironment({ runDir: "/tmp/run-1", realEnv: { HOME: FIXTURE_HOME, LANG: "" }, platform: "darwin", ...POSIX_TOOLS });
   assert.equal(agentEnv.LANG, undefined);
 });

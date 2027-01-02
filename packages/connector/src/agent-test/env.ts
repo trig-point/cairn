@@ -1,6 +1,6 @@
 import { chmod, mkdir } from "node:fs/promises";
-import { dirname, posix, relative, sep, win32 } from "node:path";
-import { accountConfigFolder, STATE_HOME_FALLBACK_SEGMENTS } from "@cairn/contract/config";
+import { posix, win32 } from "node:path";
+import { CONFIG_HOME_FALLBACK_SEGMENTS, STATE_HOME_FALLBACK_SEGMENTS } from "@cairn/contract/config";
 import { pinnedMcpFolders } from "../mcp-registration.ts";
 
 export type AgentTestDirectories = ReturnType<typeof agentTestDirectories>;
@@ -12,8 +12,6 @@ const WINDOWS_ALLOW = [
   "COMMONPROGRAMFILES", "PROGRAMDATA", "TERM", "TZ",
 ] as const;
 const POSIX_SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] as const;
-const HOST_ROOT = sep === "\\" ? "C:\\" : "/";
-const CONFIG_HOME_FALLBACK = relative(HOST_ROOT, dirname(accountConfigFolder(HOST_ROOT))).split(sep);
 
 const ISOLATED_KEYS = new Set([
   "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
@@ -77,7 +75,7 @@ function buildRealMcpEnv(realEnv: NodeJS.ProcessEnv, isWin: boolean, paths: type
   const pinned = pinnedMcpFolders(realEnv);
   entries.set("XDG_CONFIG_HOME", pinned.XDG_CONFIG_HOME !== undefined
     ? requireNonEmpty("XDG_CONFIG_HOME", pinned.XDG_CONFIG_HOME)
-    : paths.join(realHome, ...CONFIG_HOME_FALLBACK));
+    : paths.join(realHome, ...CONFIG_HOME_FALLBACK_SEGMENTS));
   entries.set("XDG_STATE_HOME", pinned.XDG_STATE_HOME !== undefined
     ? requireNonEmpty("XDG_STATE_HOME", pinned.XDG_STATE_HOME)
     : paths.join(realHome, ...STATE_HOME_FALLBACK_SEGMENTS));
@@ -88,15 +86,14 @@ function buildAgentPath(
   isWin: boolean,
   paths: typeof posix,
   realEnv: NodeJS.ProcessEnv,
-  agentExecutable: string | undefined,
-  nodeExecutable: string | undefined,
+  agentExecutable: string,
+  nodeExecutable: string,
 ): string {
   const directories: string[] = [];
   for (const [label, candidate] of [["agentExecutable", agentExecutable], ["nodeExecutable", nodeExecutable]] as const) {
-    if (candidate === undefined) continue;
-    requireNonEmpty(label, candidate);
-    if (!paths.isAbsolute(candidate)) throw new Error(`${label} must be an absolute path`);
-    directories.push(paths.dirname(paths.normalize(candidate)));
+    const value = requireNonEmpty(label, typeof candidate === "string" ? candidate : "");
+    if (!paths.isAbsolute(value)) throw new Error(`${label} must be an absolute path`);
+    directories.push(paths.dirname(paths.normalize(value)));
   }
   if (isWin) {
     const systemRoot = readEnv(realEnv, "SYSTEMROOT", true) ?? readEnv(realEnv, "WINDIR", true);
@@ -140,8 +137,8 @@ export function buildAgentTestEnvironment(options: Readonly<{
   runDir: string;
   realEnv: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
-  agentExecutable?: string;
-  nodeExecutable?: string;
+  agentExecutable: string;
+  nodeExecutable: string;
   extra?: Readonly<Record<string, string>>;
 }>): Readonly<{ dirs: AgentTestDirectories; agentEnv: Record<string, string>; mcpEnv: Record<string, string> }> {
   const platform = options.platform ?? process.platform;
