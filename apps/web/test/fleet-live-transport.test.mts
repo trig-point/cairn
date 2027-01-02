@@ -2978,12 +2978,13 @@ void test("list display grace keeps each drop deadline across reconnects", (cont
   const source = new LiveFleetSource({ initialSnapshot: new FixtureFleetSource("allLive").snapshot(), monotonicNow: () => Date.now() });
   source.markTransportUnavailable();
   const first = source.snapshot().transport.displayGrace?.drop;
-  assert.notEqual(first, undefined);
+  assert.ok(typeof first === "number");
   context.mock.timers.tick(4_000);
   source.beginTransportRecovery(); source.setTransportState("live");
   context.mock.timers.tick(500);
   source.markTransportUnavailable();
   const second = source.snapshot().transport.displayGrace?.drop;
+  assert.ok(typeof second === "number");
   assert.notEqual(second, first);
   const cases = [{ held: first, atFirstDeadline: false }, { held: second, atFirstDeadline: true }];
   context.mock.timers.tick(500);
