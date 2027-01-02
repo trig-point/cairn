@@ -22,6 +22,21 @@
   --color-caution: #8a6a12;
   --color-ok: #2b6b45;
 
+  --color-accent-fg: var(--color-surface);
+  --color-destructive-fg: #ffffff;
+  --color-needs-human-fg: var(--color-surface);
+  --color-caution-fg: var(--color-surface);
+  --color-ok-fg: var(--color-surface);
+
+  --color-surface-raised: var(--color-surface);
+  --color-backdrop: rgb(0 0 0 / 0.5);
+  --color-backdrop-strong: rgb(0 0 0 / 0.6);
+
+  --diff-add-bg: color-mix(in oklab, var(--color-ok) 16%, transparent);
+  --diff-add-fg: var(--color-ok);
+  --diff-remove-bg: color-mix(in oklab, var(--color-needs-human) 16%, transparent);
+  --diff-remove-fg: var(--color-needs-human);
+
   /* Terminal colors describe byte content, so they stay fixed across themes. */
   --color-term-bg: #16161a;
   --color-term-fg: #d8d8d2;
@@ -80,6 +95,14 @@
   --color-needs-human: var(--color-needs-human);
   --color-caution: var(--color-caution);
   --color-ok: var(--color-ok);
+  --color-accent-fg: var(--color-accent-fg);
+  --color-destructive-fg: var(--color-destructive-fg);
+  --color-needs-human-fg: var(--color-needs-human-fg);
+  --color-caution-fg: var(--color-caution-fg);
+  --color-ok-fg: var(--color-ok-fg);
+  --color-surface-raised: var(--color-surface-raised);
+  --color-backdrop: var(--color-backdrop);
+  --color-backdrop-strong: var(--color-backdrop-strong);
   --color-term-bg: var(--color-term-bg);
   --color-term-fg: var(--color-term-fg);
   --color-term-dim: var(--color-term-dim);
@@ -188,7 +211,7 @@ button:hover {
 .button-primary {
   border-color: var(--color-accent);
   padding: var(--spacing-2) var(--spacing-4);
-  color: var(--color-surface);
+  color: var(--color-accent-fg);
   background: var(--color-accent);
   font-size: var(--step-0);
 }
