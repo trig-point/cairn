@@ -708,7 +708,7 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests can ask for Gemini and Muse limits. The host ages each reading and omits Muse if adding it would exceed the snapshot cap. The router sends subscription updates and host update notices, and records transport drops once per outage for OTLP export. It routes fleet_agents_read, inbox reads of urgent reasons, and urgent sends.",
+      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests can ask for Gemini and Muse limits; the host ages readings and omits Muse over the cap. The router sends subscription updates and host update notices, records transport drops once per outage for OTLP export, and routes fleet_agents_read, inbox reads, urgent sends, and previous conversation reads.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -2787,6 +2787,10 @@
         },
         {
           "path": "packages/mcp/src/director-tools.ts",
+          "symbol": "registrar.registerTool(\"previous_conversation_read\""
+        },
+        {
+          "path": "packages/mcp/src/director-tools.ts",
           "symbol": "registrar.registerTool(\"review_model_settings_read\""
         },
         {
@@ -2974,7 +2978,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn agent list and inbox: read agents, ack entries",
+      "label": "cairn agent list, inbox and previous-conversation",
       "pointers": [
         {
           "path": "packages/cli/src/agent-inbox.ts",
@@ -2986,11 +2990,19 @@
         },
         {
           "path": "packages/cli/src/agent-inbox.ts",
+          "symbol": "type: \"agent.previous-conversation.request\""
+        },
+        {
+          "path": "packages/cli/src/agent-inbox.ts",
           "symbol": "message.type === \"agent.inbox.result\""
         },
         {
           "path": "packages/sidecar/src/director-inbox.ts",
           "symbol": "function dispatchAgentInbox("
+        },
+        {
+          "path": "packages/sidecar/src/previous-conversation.ts",
+          "symbol": "export function previousConversationDisposition("
         }
       ]
     },
