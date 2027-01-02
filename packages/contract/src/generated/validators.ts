@@ -2026,6 +2026,21 @@ export const trackedWorkMayStartGetSchema = zod.object({
 export const trackedWorkMayStartResultSchema = zod.object({
   "type": zod.literal("tracked-work.may-start.result"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "ticketFacts": zod.object({
+    "key": zod.string().min(1),
+    "project": zod.string().min(1).nullable(),
+    "stateType": zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]),
+    "labels": zod.array(zod.object({
+      "name": zod.string().min(1),
+      "group": zod.string().min(1).nullable(),
+    }).strip()).max(50),
+    "labelsIncomplete": zod.boolean(),
+    "blockers": zod.array(zod.object({
+      "key": zod.string().min(1),
+      "stateType": zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]),
+    }).strip()).max(50),
+    "blockersIncomplete": zod.boolean(),
+  }).strip().optional(),
   "answer": zod.discriminatedUnion("kind", [zod.object({
     "kind": zod.literal("ready"),
     "first": zod.object({

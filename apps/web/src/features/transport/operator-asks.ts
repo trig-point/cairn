@@ -1,4 +1,5 @@
 import type { AskOperation, AskResult, ClientMessage, DirectorSnapshot, ErrorMessage, ServerMessage } from "@cairn/contract";
+import { DisplayHold } from "../../shared/fleet/displayHold.ts";
 import { createClientRequestId } from "./hello.ts";
 
 type Pending = { settle: (result: AskResult | Error) => void };
@@ -16,6 +17,7 @@ let nextConnection = 0;
 
 export function createOperatorAskTransport(send: (text: string) => boolean) {
   const pending = new Map<string, Pending>();
+  const display = new DisplayHold<Readonly<{ openAsks: number; unreadAnswers: number }>>();
   const listeners = new Set<() => void>();
   const directorListeners = new Set<(snapshot: DirectorSnapshot) => void>();
   let connection = 0;
@@ -48,6 +50,7 @@ export function createOperatorAskTransport(send: (text: string) => boolean) {
   }
   return {
     client: {
+      display,
       subscribe: (listener: () => void) => {
         listeners.add(listener);
         return () => { listeners.delete(listener); };

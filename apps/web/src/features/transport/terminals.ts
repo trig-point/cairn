@@ -1,5 +1,6 @@
 import type { ClientMessage, ServerMessage } from "@cairn/contract";
 import type { TerminalClient, TerminalView } from "../../shared/fleet/terminals.ts";
+import { DisplayHold } from "../../shared/fleet/displayHold.ts";
 import { PaneRecentStore } from "../recent-history/index.ts";
 import { createClientRequestId } from "./hello.ts";
 
@@ -12,11 +13,16 @@ export function createTerminalTransport(send: (text: string) => boolean) {
   type Open = Readonly<{ id: string; end: (problem: string | null) => void }>;
   const opens = new Map<string, Open>();
   let view: TerminalView;
+  const display = new DisplayHold<NonNullable<TerminalView>>();
   let connected = false;
   let listRequestId: string | undefined;
   const publish = (next: TerminalView): void => {
     view = next;
+    if (next !== undefined) display.record(next);
     for (const listener of listeners) listener();
+  };
+  const removeClosed = (message: ServerMessage): void => {
+    if (message.type === "terminal.closed" && view !== undefined) publish({ ...view, terminals: view.terminals.filter((terminal) => terminal.id !== message.id) });
   };
   const post = (message: ClientMessage): boolean => {
     try {
@@ -66,6 +72,8 @@ export function createTerminalTransport(send: (text: string) => boolean) {
     } else if (message.type === "terminal.opened" && message.terminal.state === "open") open.end(null);
   };
   const client: TerminalClient = {
+    display,
+    canSend: () => connected && view !== undefined && view.denied !== true,
     recent: { store: recentStore, readRecent },
     subscribe(listener) {
       listeners.add(listener);
@@ -138,6 +146,7 @@ export function createTerminalTransport(send: (text: string) => boolean) {
       }
       const request = pending.get(message.requestId);
       if (request === undefined) return message.type !== "error";
+      removeClosed(message);
       request.settle(message.type === "error" ? message.message : null);
       return true;
     },

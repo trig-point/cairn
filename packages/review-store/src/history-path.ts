@@ -1,6 +1,6 @@
 import type { ReviewCompany } from "@cairn/contract/review-panel";
 import { accessSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import type { Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { accountCacheFolder } from "@cairn/contract/config";
@@ -54,7 +54,7 @@ function canonicalPath(path: string): string {
   }
 }
 
-export function sameFile(left: Stats, right: Stats): boolean {
+export function sameFile(left: BigIntStats, right: BigIntStats): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
@@ -66,13 +66,13 @@ export function inspectReviewHistory(options: ReviewHistoryOptions) {
     throw new ReviewHistoryError("conflicting-path", "Review history paths identify different files");
   }
 
-  const identity = statSync(path);
+  const identity = statSync(path, { bigint: true });
   if (!identity.isFile()) throw new ReviewHistoryError("invalid-path", "Review history is not a regular file");
 
   const header = Buffer.alloc(100);
   const file = openSync(path, "r");
   try {
-    if (!sameFile(identity, fstatSync(file))) {
+    if (!sameFile(identity, fstatSync(file, { bigint: true }))) {
       throw new ReviewHistoryError("invalid-path", "Review history file changed during open");
     }
     if (readSync(file, header, 0, header.length, 0) !== header.length ||

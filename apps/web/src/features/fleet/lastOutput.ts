@@ -128,6 +128,7 @@ interface Watcher {
 
 /** One read of a transcript, which may span several pages. */
 interface ReadProgress {
+  canRead?: () => boolean;
   pageNumber: number;
   cursor: string | undefined;
   tooSoonRetries: number;
@@ -169,7 +170,7 @@ export interface LastOutputStoreOptions {
 /**
  * Reads each visible agent's last line from its transcript. A row reads when it comes into view
  * with a feed state it has not read under, and again every LAST_OUTPUT_REFRESH_MS while it stays
- * visible and working, or if its last read failed. Unwatched rows and background tabs make no reads.
+ * visible and working, or if its last read failed. Only an in-flight reply may finish after its row leaves view.
  */
 export class LastOutputStore {
   readonly #transport: LastOutputStoreOptions["transport"];
@@ -220,12 +221,11 @@ export class LastOutputStore {
     this.#evaluate(entry);
     this.#pump();
     return () => {
-      if (!entry.watchers.delete(watcherId)) {
-        return;
-      }
-      if (entry.watchers.size === 0 && entry.read !== null && !entry.read.requestPending) {
-        this.#finish(entry, entry.read, { kind: "stopped" });
-        return;
+      const watcher = entry.watchers.get(watcherId);
+      if (watcher === undefined || !entry.watchers.delete(watcherId)) return;
+      if (entry.watchers.size === 0 && entry.read !== null) {
+        if (!entry.read.requestPending) { this.#finish(entry, entry.read, { kind: "stopped" }); return; }
+        entry.read.canRead = watcher.canRead;
       }
       this.#evaluate(entry);
       this.#prune();
@@ -336,7 +336,6 @@ export class LastOutputStore {
     }
   }
 
-  /** Sends the read's next page once the session's read floor has passed, as long as watchers remain. */
   #requestPage(entry: Entry, progress: ReadProgress): void {
     if (!this.#canRead(entry) || this.#visibility.hidden()) {
       this.#finish(entry, progress, { kind: "stopped" });
@@ -362,7 +361,7 @@ export class LastOutputStore {
       progress.requestPending = false;
       progress.cancelWait?.();
       progress.cancelWait = null;
-      if (!this.#canRead(entry)) { this.#finish(entry, progress, { kind: "stopped" }); return; }
+      if (!this.#readAllowed(entry, progress)) { this.#finish(entry, progress, { kind: "stopped" }); return; }
       this.#settlePage(entry, progress, outcome);
     };
     const requestId = this.#transport.readTranscript({
@@ -388,6 +387,10 @@ export class LastOutputStore {
 
   #canRead(entry: Entry): boolean {
     return [...entry.watchers.values()].some((watcher) => watcher.canRead());
+  }
+
+  #readAllowed(entry: Entry, progress: ReadProgress): boolean {
+    return entry.watchers.size === 0 ? progress.canRead?.() === true : this.#canRead(entry);
   }
 
   #settlePage(entry: Entry, progress: ReadProgress, outcome: TranscriptReadOutcome): void {

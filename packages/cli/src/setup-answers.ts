@@ -25,11 +25,11 @@ import type { SetupContext, SetupStep } from "./setup-runner.ts";
 const MAX_ANSWERS_BYTES = 16_384;
 export async function readSetupDocument(path: string, platform: NodeJS.Platform): Promise<unknown> {
   await requirePrivateFile(path, "CORPUS_CONFIG_UNSAFE", platform);
-  const before = await lstat(path);
-  requireSetup(before.size <= MAX_ANSWERS_BYTES && before.nlink === 1, "Unsafe answers file.");
+  const before = await lstat(path, { bigint: true });
+  requireSetup(before.size <= BigInt(MAX_ANSWERS_BYTES) && before.nlink === 1n, "Unsafe answers file.");
   const handle = await open(path, constants.O_RDONLY | (platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK));
   try {
-    const metadata = await handle.stat();
+    const metadata = await handle.stat({ bigint: true });
     requireSetup(metadata.isFile() && metadata.dev === before.dev && metadata.ino === before.ino, "Answers file changed.");
     const bytes = Buffer.alloc(MAX_ANSWERS_BYTES + 1);
     let length = 0;

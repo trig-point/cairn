@@ -54,7 +54,7 @@ function pidAlive(pid: number): boolean {
   catch (error) { return codeOf(error) !== "ESRCH"; }
 }
 
-type LockSnapshot = { inode: number; pid: number | undefined };
+type LockSnapshot = { inode: bigint; pid: number | undefined };
 
 /** The inode and the pid come from one open descriptor, so they always describe the same file. */
 function lockSnapshot(path: string): LockSnapshot | undefined {
@@ -63,7 +63,7 @@ function lockSnapshot(path: string): LockSnapshot | undefined {
   catch (error) { if (codeOf(error) === "ENOENT") return undefined; throw error; }
   try {
     const content = readFileSync(descriptor, "utf8");
-    return { inode: fstatSync(descriptor).ino, pid: /^[1-9][0-9]*$/u.test(content) ? Number(content) : undefined };
+    return { inode: fstatSync(descriptor, { bigint: true }).ino, pid: /^[1-9][0-9]*$/u.test(content) ? Number(content) : undefined };
   } finally { closeSync(descriptor); }
 }
 
@@ -88,7 +88,7 @@ function tryLock(path: string): Release | undefined {
   try {
     try { linkSync(temporary, path); }
     catch (error) { if (codeOf(error) === "EEXIST") return undefined; throw error; }
-    const inode = statSync(temporary).ino;
+    const inode = statSync(temporary, { bigint: true }).ino;
     return () => {
       const current = lockSnapshot(path);
       if (current?.inode === inode && current.pid === process.pid) discard(path);

@@ -210,6 +210,8 @@ void test("waiting start recovery keeps one start per source and remembers how i
     { name: "terminal replaced during read", state: "live", after: "replaced" },
     { name: "terminal gone", state: "gone" },
     { name: "folder refusal", refusal: AGENT_SWITCH_REFUSALS.folderUnavailable },
+    { name: "Codex folder mismatch", refusal: AGENT_SWITCH_REFUSALS.codexHomeMismatch },
+    { name: "unreadable Codex folder", refusal: AGENT_SWITCH_REFUSALS.codexHomeUnread },
     { name: "repository refusal", refusal: EXPECTED_REPOSITORY_REFUSALS.otherRepository },
   ] as const;
   await Promise.allSettled(rows.map(async row => {
@@ -866,7 +868,7 @@ void test("pre-start refusals close the empty pane and return their own error", 
     ["gemini-never-opened", `agy was never opened on ${SPAWN_NODE_ID}; run agy once`, undefined],
     ["claude-signed-out", `Claude Code is not signed in on ${SPAWN_NODE_ID}; run claude auth login`, undefined],
     ["gemini-signed-out", `Gemini is not signed in on ${SPAWN_NODE_ID}; run agy and sign in`, undefined],
-    ["claude-home-folder", "Claude lanes can't start in the home folder. Use a project folder.", undefined],
+    ["claude-home-folder", "Choose a folder inside your home folder", undefined],
     ["codex-version-mismatch", "Codex 0.175.0 or newer required, found 0.174.0.", undefined],
   ] as const) {
     const harness = spawnHarness();

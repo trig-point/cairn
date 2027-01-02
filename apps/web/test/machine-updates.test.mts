@@ -203,7 +203,7 @@ function notBehind(): FleetSnapshot {
     : { ...feed, harness: { ...feed.harness, drift: { ...feed.harness.drift, cairn: current } } }) };
 }
 
-async function withFleet(body: (page: Page) => Promise<void>, { saved, readOnly, clock, snapshot = fleet(), route = "/settings", width = 1280 }: Load = {}): Promise<void> {
+async function withFleet(body: (page: Page) => Promise<void>, { saved, readOnly, clock, snapshot = fleet(), route = "/agents/new", width = 1280 }: Load = {}): Promise<void> {
   const page = await openDashboardPage(browser, { width, height: 800 }, { route, asks: 0, snapshot,
     ...(saved === undefined && clock !== true ? {} : { prepare: async (context) => {
       if (clock === true) await context.clock.install();
@@ -277,6 +277,9 @@ void test("a Mac with system services shows why and the command, on its line and
     await line(page).getByText("Needs the Mac password").waitFor();
     assert.equal(await line(page).getByRole("button", { name: "Update", exact: true }).count(), 0);
     await line(page).getByRole("button", { name: "Copy update command" }).waitFor();
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Machines & Fleet", exact: true }).click();
     await page.getByRole("tab", { name: NODE }).click();
     await page.getByRole("tabpanel").getByText("Needs the Mac password").waitFor();
   }));

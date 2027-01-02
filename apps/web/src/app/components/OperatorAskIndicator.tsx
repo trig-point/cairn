@@ -25,7 +25,9 @@ function clearPinnedRow(row: HTMLParagraphElement): () => void {
 
 /** Open operator asks and unread answers where the operator watches agents. A confirmed zero and a first read still loading show nothing. */
 export function OperatorAskIndicator({ connecting, pinned = false }: OperatorAskIndicatorProps): React.JSX.Element | null {
-  const { openAsks, unreadAnswers = 0 } = useAskSession();
+  const session = useAskSession();
+  const openAsks = session.display?.openAsks ?? session.openAsks;
+  const unreadAnswers = session.display?.unreadAnswers ?? session.unreadAnswers ?? 0;
   const rowClassName = pinned ? `${ROW_CLASS_NAME} sticky top-0 z-10 bg-bg` : ROW_CLASS_NAME;
   const pinnedMark = pinned ? { "data-operator-asks-pinned": "", ref: clearPinnedRow } : {};
   if (openAsks === "unavailable") {

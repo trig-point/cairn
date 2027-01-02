@@ -1,4 +1,4 @@
-import { constants, type BigIntStats, type Stats } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { parseRevocationDocument, type RegistrySnapshot } from "./fleet-revocation-document.ts";
@@ -28,18 +28,18 @@ export async function readOwnerOnlyText(
   try {
     const directoryPath = dirname(path);
     await requireQualifiedDirectory(directoryPath, ownership);
-    const metadata = await lstat(path);
+    const metadata = await lstat(path, { bigint: true });
     if (!metadata.isFile() || !ownership(metadata, 0o600)) {
       return { kind: "unreadable" };
     }
     const handle = await open(path, platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
-      if (!sameFile(metadata, await handle.stat(), ownership)) {
+      if (!sameFile(metadata, await handle.stat({ bigint: true }), ownership)) {
         return { kind: "unreadable" };
       }
       const text = await handle.readFile("utf8");
       await requireQualifiedDirectory(directoryPath, ownership);
-      if (!sameFile(metadata, await lstat(path), ownership)) {
+      if (!sameFile(metadata, await lstat(path, { bigint: true }), ownership)) {
         return { kind: "unreadable" };
       }
       return { kind: "present", text };
@@ -71,7 +71,7 @@ export async function readRegistrySnapshot(
   }
 }
 
-type Ownership = (metadata: Stats | BigIntStats, mode: number) => boolean;
+type Ownership = (metadata: BigIntStats, mode: number) => boolean;
 const stat = (path: string): Promise<BigIntStats> => lstat(path, { bigint: true });
 
 async function requireQualifiedDirectory(path: string, ownership: Ownership): Promise<void> {
@@ -110,20 +110,20 @@ export async function qualifyDirectoryPath(
   }
 }
 
-function isOwnedMode(metadata: Stats | BigIntStats, mode: number): boolean {
+function isOwnedMode(metadata: BigIntStats, mode: number): boolean {
   return typeof process.getuid === "function"
     && Number(metadata.uid) === process.getuid()
     && (Number(metadata.mode) & 0o777) === mode;
 }
 
-function sameFile(before: Stats, after: Stats, ownership: Ownership): boolean {
+function sameFile(before: BigIntStats, after: BigIntStats, ownership: Ownership): boolean {
   return after.isFile()
     && ownership(after, 0o600)
     && before.dev === after.dev
     && before.ino === after.ino
     && before.size === after.size
-    && before.mtimeMs === after.mtimeMs
-    && before.ctimeMs === after.ctimeMs;
+    && before.mtimeNs === after.mtimeNs
+    && before.ctimeNs === after.ctimeNs;
 }
 
 function errorCode(error: unknown): string | undefined {

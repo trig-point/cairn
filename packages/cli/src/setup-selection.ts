@@ -69,13 +69,13 @@ export function keepInstalledGateways(saved: SetupSelection | undefined, install
 }
 
 async function readPrivateJson(path: string): Promise<unknown> {
-  const before = await lstat(path);
-  if (!before.isFile() || before.size > 16_384 || before.nlink !== 1 || (process.platform !== "win32" && (before.mode & 0o077) !== 0)) throw new Error("Unsafe saved selection.");
+  const before = await lstat(path, { bigint: true });
+  if (!before.isFile() || before.size > 16_384n || before.nlink !== 1n || (process.platform !== "win32" && (before.mode & 0o077n) !== 0n)) throw new Error("Unsafe saved selection.");
   const handle = await open(path, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK));
   try {
-    const current = await handle.stat();
-    if (current.dev !== before.dev || current.ino !== before.ino || current.size > 16_384
-      || (process.platform !== "win32" && ((current.mode & 0o077) !== 0 || (process.getuid !== undefined && current.uid !== process.getuid())))) throw new Error("Saved selection changed.");
+    const current = await handle.stat({ bigint: true });
+    if (current.dev !== before.dev || current.ino !== before.ino || current.size > 16_384n
+      || (process.platform !== "win32" && ((current.mode & 0o077n) !== 0n || (process.getuid !== undefined && current.uid !== BigInt(process.getuid()))))) throw new Error("Saved selection changed.");
     return JSON.parse(await handle.readFile("utf8"));
   } finally { await handle.close(); }
 }

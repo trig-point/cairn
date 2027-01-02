@@ -1766,6 +1766,21 @@ export type TrackedWorkMayStartGetMessage = {
 export type TrackedWorkMayStartResultMessage = {
   type: "tracked-work.may-start.result";
   requestId: string;
+  ticketFacts?: {
+    key: string;
+    project: string | null;
+    stateType: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled";
+    labels: Array<{
+      name: string;
+      group: string | null;
+    }>;
+    labelsIncomplete: boolean;
+    blockers: Array<{
+      key: string;
+      stateType: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled";
+    }>;
+    blockersIncomplete: boolean;
+  } | undefined;
   answer: ({
     kind: "ready";
     first?: {

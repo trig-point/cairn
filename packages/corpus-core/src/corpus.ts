@@ -108,8 +108,8 @@ interface DirEnt {
 }
 
 interface FileIdentity {
-	dev: number;
-	ino: number;
+	dev: bigint;
+	ino: bigint;
 }
 
 type TopicsDirectoryStatus = "present" | "missing" | "unavailable";
@@ -161,7 +161,7 @@ function hasSameFileIdentity(expectedIdentity: FileIdentity, actualIdentity: Fil
 
 async function readRootIdentity(root: string, coverageFailures: CorpusCoverageFailure[]): Promise<FileIdentity | null> {
 	try {
-		const rootInfo = await stat(root);
+		const rootInfo = await stat(root, {bigint: true});
 		if (!rootInfo.isDirectory()) {
 			recordRootFailure(root, coverageFailures, "not a directory");
 			return null;
@@ -179,7 +179,7 @@ async function confirmRootIdentity(
 	coverageFailures: CorpusCoverageFailure[],
 ): Promise<boolean> {
 	try {
-		const currentRootInfo = await stat(root);
+		const currentRootInfo = await stat(root, {bigint: true});
 		if (!currentRootInfo.isDirectory()) {
 			recordRootFailure(root, coverageFailures, "not a directory");
 			return false;

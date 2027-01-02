@@ -2,47 +2,65 @@ const ANSI_ESCAPE_CHARACTER = String.fromCharCode(27);
 const ANSI_BELL_CHARACTER = String.fromCharCode(7);
 const BACKSPACE_CHARACTER = String.fromCharCode(8);
 
-export type StyledCharacter = Readonly<{ character: string; bold: boolean; dim: boolean; reverse: boolean }>;
+export type StyledCharacter = Readonly<{ character: string } & SgrStyle>;
 
 const ANSI_ANY_SEQUENCE_AT_START = new RegExp(
   `^${ANSI_ESCAPE_CHARACTER}(?:\\][^${ANSI_BELL_CHARACTER}]*(?:${ANSI_BELL_CHARACTER}|${ANSI_ESCAPE_CHARACTER}\\\\)|\\[([0-?]*)[ -/]*([@-~]))`,
   "u",
 );
 
-type SgrStyle = { bold: boolean; dim: boolean; reverse: boolean };
+type SgrStyle = { bold: boolean; dim: boolean; reverse: boolean; foreground: string | undefined };
+
+function applyExtendedColor(style: SgrStyle, codes: readonly number[], index: number): number {
+  const mode = codes[index + 1];
+  const componentCount = mode === 5 ? 1 : mode === 2 ? 3 : 0;
+  if (codes[index] === 38) {
+    const components = codes.slice(index + 2, index + 2 + componentCount);
+    style.foreground = componentCount > 0 && components.length === componentCount
+      && components.every(component => Number.isInteger(component) && component >= 0 && component <= 255)
+      ? `${mode};${components.join(";")}` : undefined;
+  }
+  return 1 + componentCount;
+}
 
 /** Applies one SGR parameter list, stepping over extended colours so their 2 is never read as dim. */
 function applySgrParameters(style: SgrStyle, parameterText: string): void {
   const codes = (parameterText === "" ? "0" : parameterText).split(";").map((code) => code === "" ? 0 : Number(code));
   for (let codeIndex = 0; codeIndex < codes.length; codeIndex += 1) {
     const code = codes[codeIndex];
-    if (code === 38 || code === 48 || code === 58) {
-      codeIndex += codes[codeIndex + 1] === 5 ? 2 : codes[codeIndex + 1] === 2 ? 4 : 1;
-    } else if (code === 0) {
-      style.bold = false;
-      style.dim = false;
-      style.reverse = false;
-    } else if (code === 1) {
-      style.bold = true;
-    } else if (code === 2) {
-      style.dim = true;
-    } else if (code === 7) {
-      style.reverse = true;
-    } else if (code === 27) {
-      style.reverse = false;
-    } else if (code === 22) {
-      style.bold = false;
-      style.dim = false;
+    switch (code) {
+      case 38:
+      case 48:
+      case 58:
+        codeIndex += applyExtendedColor(style, codes, codeIndex);
+        break;
+      case 0:
+        style.bold = false;
+        style.dim = false;
+        style.reverse = false;
+        style.foreground = undefined;
+        break;
+      case 1: style.bold = true; break;
+      case 2: style.dim = true; break;
+      case 7: style.reverse = true; break;
+      case 22:
+        style.bold = false;
+        style.dim = false;
+        break;
+      case 27: style.reverse = false; break;
+      default:
+        if (code === undefined || code === 39 || !Number.isInteger(code)) style.foreground = undefined;
+        else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) style.foreground = String(code);
     }
   }
 }
 
 /**
- * The visible characters of one row with their bold, dim and reverse state. An escape
+ * The visible characters of one row with their bold, dim, reverse and foreground state. An escape
  * cut off mid-sequence returns undefined, because the style of what follows it is unknowable.
  */
 export function styledCharacters(rawLine: string): readonly StyledCharacter[] | undefined {
-  const style: SgrStyle = { bold: false, dim: false, reverse: false };
+  const style: SgrStyle = { bold: false, dim: false, reverse: false, foreground: undefined };
   const characters: StyledCharacter[] = [];
   let rest = rawLine;
   while (rest.length > 0) {

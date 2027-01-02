@@ -11,6 +11,7 @@ import { closeDashboardPage, openDashboardPage, storyFleet, workingLanesFleet, l
 import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { nextFrame, sentFrames, storedAsk, TEXT, TITLE, WHEN, withPage } from "./support/ask-page.mts";
 import { createOperatorAskTransport } from "../src/features/transport/operator-asks.ts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 let renderReply: typeof AskReply;
 let renderDirector: typeof DirectorRow;
@@ -772,3 +773,54 @@ void test("leaving a design decision while confirmation loads aborts its questio
     assert.equal(await outcome, "aborted");
     assert.equal(await page.getByRole("dialog", { name: "Confirm changing this design decision." }).count(), 0);
   }));
+
+void test("ask links stay in place during a short browser drop", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const page = await openDashboardPage(browser, { width: 1280, height: 900 }, { route: "/", wire: "fleet", asks: 1, answers: [storedAnswer] });
+  await page.clock.install();
+  try {
+    const waiting = page.locator('[data-operator-asks="waiting"]');
+    await waiting.waitFor();
+    const ask = waiting.getByRole("link", { name: "1 ask waiting" });
+    const answer = waiting.getByRole("link", { name: "1 new answer" });
+    await answer.waitFor();
+    const links = [await ask.elementHandle(), await answer.elementHandle()];
+    assert.ok(links[0] !== null && links[1] !== null);
+    const before = await Promise.all(links.map((link) => link!.evaluate((element) => [element.getAttribute("href"), getComputedStyle(element).opacity])));
+    assert.deepEqual(before.map((item) => item[0]), ["/operator-asks", "/operator-answers"]);
+    await ask.focus();
+    await page.evaluate(async () => { window.storyAsks!.disconnect(); await window.storyFleet!.disconnect(); });
+    assert.equal(await waiting.count(), 1);
+    assert.deepEqual(await Promise.all(links.map((link) => link!.evaluate((element) => [element.getAttribute("href"), getComputedStyle(element).opacity]))), before);
+    assert.deepEqual(await Promise.all(links.map((link) => link!.evaluate((element) => element.isConnected))), [true, true]);
+    assert.equal(await ask.evaluate((element) => document.activeElement === element), true);
+    await page.clock.runFor(1_000);
+    await page.evaluate(async () => { window.storyAsks!.set(0); window.storyAsks!.clearAnswers(); await window.storyFleet!.reconnect(); window.storyAsks!.connect(); });
+    await waiting.waitFor({ state: "hidden" });
+    await page.evaluate(async () => { window.storyAsks!.disconnect(); await window.storyFleet!.disconnect(); });
+    assert.equal(await waiting.count(), 0);
+    assert.equal(await page.locator('[data-operator-asks="unknown"]').count(), 0);
+    await page.clock.runFor(5_000);
+    assert.equal(await page.locator('[data-operator-asks="unknown"]').count(), 1);
+    await page.evaluate(async () => {
+      window.storyAsks!.set(1); await window.storyFleet!.reconnect(); window.storyAsks!.connect();
+    });
+    await waiting.waitFor();
+    await page.evaluate(() => window.storyAsks!.holdLists(true));
+    await page.clock.runFor(pollMilliseconds);
+    await page.waitForFunction(() => window.storyAsks!.sent.some((frame) => frame.type === "operator.ask.request"));
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    await page.locator('[data-operator-asks="unknown"]').waitFor();
+    await page.evaluate(() => window.storyFleet!.disconnect());
+    assert.equal(await waiting.count(), 1);
+    await page.evaluate(async () => {
+      window.storyAsks!.holdLists(false); await window.storyFleet!.reconnect(); window.storyAsks!.connect();
+    });
+    await waiting.waitFor();
+    await page.evaluate(() => window.storyAsks!.set("unreadable"));
+    await page.clock.runFor(pollMilliseconds);
+    await page.locator('[data-operator-asks="unknown"]').waitFor();
+    await page.evaluate(async () => { window.storyAsks!.disconnect(); await window.storyFleet!.disconnect(); });
+    assert.equal(await waiting.count(), 0);
+    assert.equal(await page.locator('[data-operator-asks="unknown"]').count(), 1);
+  } finally { await closeDashboardPage(page); }
+});

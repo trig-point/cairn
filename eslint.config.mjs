@@ -70,6 +70,9 @@ export default typescriptEslint.config(
       "**/node_modules/**",
       "**/.turbo/**",
       "**/storybook-static/**",
+      "apps/desktop-windows/target/**",
+      "apps/desktop-windows/app/**",
+      "apps/desktop-windows/gen/**",
       ...(includeWebBoundaryFixtures
         ? []
         : ["**/__boundary_fixtures__/**"]),
@@ -140,6 +143,7 @@ export default typescriptEslint.config(
             "apps/web/vite.config.ts",
             "apps/web/vite.shared.ts",
             "apps/web/product-name.vite.ts",
+            "apps/desktop-windows/build-app.mts",
           ],
         },
         tsconfigRootDir: import.meta.dirname,

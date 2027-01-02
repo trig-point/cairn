@@ -66,14 +66,16 @@
         "scripts/run-script-tests.mts",
         "scripts/test-process-guard.mts", // Every package's node --test script preloads it with --import; the Vitest suites do not.
         "scripts/**/*.test.mts",
-        "site/page-deploy/*.test.mts"
+        "site/page-deploy/*.test.mts",
+        "apps/desktop-windows/build-app.mts"
       ],
       "project": [
         "ci/install-stage-artifacts.mts",
         "ci/install-repository.mts",
         "ci/install-watch-evidence.mts",
         "scripts/**/*.mts",
-        "site/page-deploy/*.mts"
+        "site/page-deploy/*.mts",
+        "apps/desktop-windows/*.mts"
       ],
       "ignore": [
         "scripts/__boundary_fixtures__/**", // Illegal dependency fixtures run only in their boundary harness.

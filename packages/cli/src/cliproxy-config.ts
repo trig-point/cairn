@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { GATEWAY_KEY_PLACEHOLDER_PREFIX } from "@cairn/contract/fleet";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
-import { CLIPROXY_LOG_LIMIT_MB, PANEL_OFF } from "@cairn/host-service/cliproxy-install";
-import { CLIPROXY_LOG_LIMIT_KEY, validCliproxyManagementSecret } from "@cairn/host-service/cliproxy-management";
+import { CLIPROXY_LOG_LIMIT_MB, CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS, PANEL_OFF } from "@cairn/host-service/cliproxy-install";
+import { CLIPROXY_LOG_LIMIT_KEY, CLIPROXY_SHUTDOWN_TIMEOUT_KEY, validCliproxyManagementSecret } from "@cairn/host-service/cliproxy-management";
 
 /** Publish the credential-bearing config atomically before starting the listener. The page stays off until its file is in the volume. */
 export async function writeInitialCliproxyConfig(
@@ -12,7 +12,7 @@ export async function writeInitialCliproxyConfig(
   const placeholder = GATEWAY_KEY_PLACEHOLDER_PREFIX + randomBytes(32).toString("base64url");
   const config = {
     "config-version": 8,
-    server: { host: "", port: CLIPROXYAPI_HOST_PORT },
+    server: { host: "", port: CLIPROXYAPI_HOST_PORT, [CLIPROXY_SHUTDOWN_TIMEOUT_KEY]: CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS },
     management: { "secret-key": managementSecret, ...PANEL_OFF },
     access: { "api-keys": [placeholder] },
     "api-keys": { gemini: [] },

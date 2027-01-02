@@ -219,6 +219,10 @@ The five `muse-1.4.25-*-plain.txt` files come from Herdr visible-pane reads on t
 
 `muse-1.5.5-after-tool-idle-plain.txt` (empty prompt) and `muse-1.5.5-after-tool-working-plain.txt` (no match) are Herdr visible-pane reads (`herdr pane read <pane> --source visible --format text`) of one throwaway Muse 1.5.5 pane in bypass mode after a shell tool call added `· ctrl+o to expand` to the upper rule. The working screen captures a turn in progress showing `◆ Thinking (esc to interrupt)` above the empty composer. The shell launch line is removed and the folder reads `/tmp/project`.
 
+### Muse Code 1.5.5 on macOS, with a prompt tip
+
+`muse-1.5.5-mac-tip-ansi.txt`, `muse-1.5.5-mac-draft-ansi.txt`, and `muse-1.5.5-mac-partial-ansi.txt` are the composer and footer from Herdr ANSI reads of one disposable Muse pane using the echo provider. The tip appeared after a turn with `tui.prompt_hint_enabled=true`. The full and partial drafts were typed into the same pane. The scratch path is replaced with `/tmp/project`.
+
 ### Muse Code 1.4.28
 
 `muse-1.4.28-empty-plain.txt` comes from a Herdr visible-pane read on macOS in a throwaway pane launched with `--trust-workspace --model muse-wonder-full-1.0`. The shell prelude, telemetry notice, and scratch path are removed or normalized to `/tmp/project`.

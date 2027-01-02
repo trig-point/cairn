@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import fsPromises, { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveFleetStatePath, resolveMachineReportsPath } from "../src/config.ts";
 import { nodeConfigWriteOperations } from "../src/config-writer.ts";
+import { readOwnerOnlyText } from "../src/fleet-revocation-file.ts";
 import { hostStandingProblem, noteAnnouncedGateways, readAnnouncedRole, readGatewayStanding, readGatewayWritesPaused, readHostRefusal, readHostStanding, readMoveRefusal, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, saveRecordCopy, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
 
 const AT = "2027-01-15T18:30:00.000Z";
@@ -497,4 +498,62 @@ void test("gateway writes are paused while a gateways move is open or started, o
   const reported: Error[] = [];
   assert.equal(await readGatewayWritesPaused(environment, (error) => reported.push(error)), "unread");
   assert.equal(reported.length, 1);
+});
+
+void test("readOwnerOnlyText rejects a file replaced with an id differing only past MAX_SAFE_INTEGER", async (context) => {
+  const firstId = 6917529027654773621n;
+  const secondId = 6917529027654773622n;
+  const { recordPath, save } = await machine(context);
+  await save(recordPath, "secret");
+  const nativeLstat = fsPromises.lstat;
+  const nativeOpen = fsPromises.open;
+  context.mock.method(fsPromises, "lstat", async (...args: Parameters<typeof nativeLstat>) => {
+    const info = await nativeLstat(...args);
+    if (args[0] !== recordPath) return info;
+    return Object.assign(info, { ino: typeof info.ino === "bigint" ? firstId : Number(firstId) });
+  });
+  context.mock.method(fsPromises, "open", async (...args: Parameters<typeof nativeOpen>) => {
+    const file = await nativeOpen(...args);
+    if (args[0] !== recordPath) return file;
+    const readStat = file.stat.bind(file);
+    file.stat = ((options?: Parameters<typeof file.stat>[0]) =>
+      readStat(options).then((info) => Object.assign(info, { ino: typeof info.ino === "bigint" ? secondId : Number(secondId) }))) as typeof file.stat;
+    return file;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await readOwnerOnlyText(recordPath), { kind: "unreadable" });
+  } finally {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+void test("readOwnerOnlyText rejects a file whose mtime or ctime differs only below one millisecond", async (context) => {
+  const { recordPath, save } = await machine(context);
+  await save(recordPath, "secret");
+  const nativeLstat = fsPromises.lstat;
+  const nativeOpen = fsPromises.open;
+  const baseMs = 1_700_000_000_000n;
+  const baseNs = baseMs * 1_000_000n;
+  context.mock.method(fsPromises, "lstat", async (...args: Parameters<typeof nativeLstat>) => {
+    const info = await nativeLstat(...args);
+    if (args[0] !== recordPath) return info;
+    return Object.assign(info, { mtimeMs: baseMs, ctimeMs: baseMs, mtimeNs: baseNs, ctimeNs: baseNs });
+  });
+  context.mock.method(fsPromises, "open", async (...args: Parameters<typeof nativeOpen>) => {
+    const file = await nativeOpen(...args);
+    if (args[0] !== recordPath) return file;
+    const readStat = file.stat.bind(file);
+    file.stat = ((options?: Parameters<typeof file.stat>[0]) =>
+      readStat(options).then((info) => Object.assign(info, { mtimeMs: baseMs, ctimeMs: baseMs, mtimeNs: baseNs + 500_000n, ctimeNs: baseNs + 500_000n }))) as typeof file.stat;
+    return file;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await readOwnerOnlyText(recordPath), { kind: "unreadable" });
+  } finally {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });

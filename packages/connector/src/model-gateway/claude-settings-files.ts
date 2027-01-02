@@ -309,7 +309,7 @@ function agentRow(agents: readonly RawAgentSnapshot[], file: SettingsFile): RawA
 
 function directoryIdentity(path: string): string | undefined {
   try {
-    const stats = lstatSync(path);
+    const stats = lstatSync(path, { bigint: true });
     return stats.isDirectory() ? `${String(stats.dev)}:${String(stats.ino)}` : undefined;
   } catch {
     return undefined;
