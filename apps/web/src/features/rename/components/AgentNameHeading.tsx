@@ -20,6 +20,8 @@ export interface AgentNameHeadingProps {
   readonly displayName: string;
   readonly currentName: string | undefined;
   readonly canRename: boolean;
+  /** While the phase is not live, saving a rename refuses instead of starting. */
+  readonly held?: boolean | undefined;
 }
 
 /** The agent page's heading, with Rename beside it for touch and for discovery. */
@@ -28,6 +30,7 @@ export function AgentNameHeading({
   displayName,
   currentName,
   canRename,
+  held,
 }: AgentNameHeadingProps): React.JSX.Element {
   const commandTarget = useContext(RenameCommandTarget);
   const [editing, setEditing] = useState(() => openHeadingDraft(subject) !== undefined);
@@ -51,6 +54,7 @@ export function AgentNameHeading({
           onClose={stopEditing}
           initialDraft={openHeadingDraft(subject)}
           onDraftChange={onDraftChange}
+          held={held}
         />
       </span>
     );

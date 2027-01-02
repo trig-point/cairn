@@ -22,7 +22,7 @@ import { createPortal } from "react-dom";
 import { Square } from "lucide-react";
 
 import type { AnswerRecord } from "../../answer/index.ts";
-import { NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE } from "../../keyboard/index.ts";
+import { NOT_CONNECTED_NOTICE, NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE } from "../../keyboard/index.ts";
 import {
   createUnclaimedLeaseState,
   type LeaseState,
@@ -526,6 +526,8 @@ interface AgentSurfaceBaseProps {
   controlsUnavailableReason?: string | undefined;
   /** Drawn but inert while the host is not answering, so Kill keeps its place and cannot be pressed. */
   controlsHeld?: boolean | undefined;
+  /** True while the phase is not live: drawn controls refuse their presses with a line. */
+  sendHeld?: boolean | undefined;
   killAvailable?: boolean | undefined;
   /** A kill in flight from elsewhere or a refusal, in plain words; busy keeps Kill disabled. */
   killStatus?: { readonly notice: string; readonly busy: boolean } | null | undefined;
@@ -1837,6 +1839,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                 inputReason={headerInputReason}
                 canSend={question === null && headerInputReason === null}
                 noticeTarget={noticeTarget}
+                sendHeld={props.sendHeld === true}
                 stop={headerStop(boxHidden, stopIsVisible, keyboardPendingCount, onStop)}
               />
             </>}
@@ -1928,7 +1931,7 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, asking, inputReason = null, noticeTarget, stop }: {
+export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, asking, inputReason = null, noticeTarget, sendHeld = false, stop }: {
   agent: AgentSurfaceProps["agent"];
   actions: CommandActions | undefined;
   compact?: CompactControl | undefined;
@@ -1937,6 +1940,7 @@ export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, 
   asking: boolean;
   inputReason?: string | null;
   noticeTarget: HTMLElement | null;
+  sendHeld?: boolean;
   /** Stop for a view that has no message box to hold it. */
   stop?: Readonly<{ visible: boolean; pending: boolean; press: (() => boolean) | undefined }> | undefined;
 }): React.JSX.Element | null {
@@ -1956,7 +1960,7 @@ export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, 
       <AgentModelControl key={`model ${session}`} offer={modelSwitch}
         reason={reason} model={agent.model} modelSource={agent.modelSource} agent={agent} noticeTarget={noticeTarget} />
       {showsCodexSpeed(agent) ? (
-          <CodexSpeedControl agent={agent} disabled={reason !== undefined} />
+          <CodexSpeedControl agent={agent} disabled={reason !== undefined} held={sendHeld} />
         ) : null}
       {agent.agentKind !== "claude" ? null : (
         <AgentCommandControls
@@ -1973,17 +1977,18 @@ export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, 
   );
 }
 
-function CodexSpeedControl({ agent, disabled }: { agent: AgentRow; disabled: boolean }): React.JSX.Element {
+function CodexSpeedControl({ agent, disabled, held }: { agent: AgentRow; disabled: boolean; held: boolean }): React.JSX.Element {
   const restart = useAgentRestart(restartSubjectOf(agent));
+  const [heldNotice, setHeldNotice] = useState(false);
   const fast = agent.codexSpeed === "priority";
   const open = isOpenSwitch(agent.agentSwitch);
   const speedKnown = agent.codexSpeed !== undefined && agent.away !== true && agent.sessionId !== null;
   const saved = agent.agentSwitch?.codexSpeed === undefined ? undefined : switchReading(agent.agentSwitch, { running: agent.away !== true });
-  const notice = saved?.line ?? (restart.record?.codexSpeed === undefined ? null : restart.notice);
+  const notice = heldNotice ? NOT_CONNECTED_NOTICE : saved?.line ?? (restart.record?.codexSpeed === undefined ? null : restart.notice);
   return (
     <div className="flex flex-col items-start gap-1">
       <Button aria-pressed={speedKnown ? fast : undefined} disabled={disabled || restart.busy || open || !speedKnown}
-        onClick={() => restart.submitSpeed(fast ? "default" : "priority")} type="button" variant="outline">
+        onClick={() => held ? setHeldNotice(true) : restart.submitSpeed(fast ? "default" : "priority")} type="button" variant="outline">
         {speedKnown ? `Fast mode ${fast ? "on" : "off"}` : "Fast mode"}
       </Button>
       <span className="text-xs text-muted-foreground">Restarts in this conversation</span>

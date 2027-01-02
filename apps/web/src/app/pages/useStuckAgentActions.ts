@@ -18,6 +18,7 @@ import {
   useForgetTransport,
   type RenderedForgetState,
 } from "../../features/forget/index.ts";
+import type { ActPhase } from "../../shared/fleet/display.ts";
 import type { AgentRow, MachineFeed } from "../../shared/fleet/model.js";
 import { forgetStuckAgent } from "./agentSend.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
@@ -39,6 +40,7 @@ export function useStuckAgentActions(
   agent: AgentRow | undefined,
   nodeId: string,
   machineFeed: MachineFeed | undefined,
+  phase: ActPhase = "live",
 ): StuckAgentActions {
   const occurrenceId = agent?.occurrenceId;
   const sessionId = agent?.sessionId ?? null;
@@ -61,8 +63,8 @@ export function useStuckAgentActions(
     machineOffersForget(machineFeed),
   );
   const onForget = useCallback((): void => {
-    forgetStuckAgent(agent, nodeId, forget.canForget, forgetTransport);
-  }, [agent, forget.canForget, forgetTransport, nodeId]);
+    if (phase === "live") forgetStuckAgent(agent, nodeId, forget.canForget, forgetTransport);
+  }, [agent, forget.canForget, forgetTransport, nodeId, phase]);
 
   const killTarget = useMemo(
     () => (agent === undefined || agent.occurrenceId === undefined
@@ -86,10 +88,10 @@ export function useStuckAgentActions(
   );
   const { requestAndConfirm } = normalKill;
   const onKill = useCallback((): void => {
-    if (kill.canKill) {
+    if (phase === "live" && kill.canKill) {
       requestAndConfirm();
     }
-  }, [kill.canKill, requestAndConfirm]);
+  }, [kill.canKill, phase, requestAndConfirm]);
 
   // The screen shows plain words, so the typed refusal lives here.
   const refusalCode = killRecord?.status === "failed" ? killRecord.errorCode : undefined;

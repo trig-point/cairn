@@ -71,6 +71,12 @@ export interface StoryWire {
   /** Kills the page sent, with the session and occurrence each one named. */
   readonly kills: { sessionId: string; occurrenceId: string }[];
   readonly keys: SessionKeysMessage[];
+  /** Every frame the page sent on the wire, in order. */
+  readonly sent: Record<string, unknown>[];
+  /** Closes the keyboard wire socket, as a drop would. */
+  readonly drop: () => void;
+  /** Reopens the keyboard wire socket and answers its hello again. */
+  readonly reconnect: () => void;
   readonly replyToKey: (reply: Record<string, unknown>) => void;
   /** Grants the latest claim on that session. */
   readonly grant: (sessionId: string) => void;
@@ -242,6 +248,8 @@ export async function openDashboardPage(
     const claims: string[] = [];
     const sentRestarts: string[] = [];
     const keys: SessionKeysMessage[] = [];
+    const sentFrames: Record<string, unknown>[] = [];
+    const keyboardSocket: { drop?: () => void; reconnect?: () => void; source?: InstanceType<typeof harness.LiveFleetSource> } = {};
     let receive: StoryWire["replyToKey"] | undefined;
     const claimRequests = new Map<string, { nodeId: string; requestId: string }>();
     window.storyWire = {
@@ -249,6 +257,9 @@ export async function openDashboardPage(
       restarts: sentRestarts,
       kills: sentKills,
       keys,
+      sent: sentFrames,
+      drop: () => keyboardSocket.drop?.(),
+      reconnect: () => keyboardSocket.reconnect?.(),
       replyToKey: (reply) => receive?.(reply),
       grant: (sessionId) => {
         const request = claimRequests.get(sessionId);
@@ -337,12 +348,15 @@ export async function openDashboardPage(
       },
       restartAvailable: () => true,
     };
+    const shownFleet = snapshot ?? fleet.dashboardStorySnapshot();
     const keyboardTransport = wire === "keyboard" ? (() => {
       const send = storySendTransport();
       let helloId: string | undefined;
-      const bridge = harness.createLiveFleetSocketBridge(new harness.LiveFleetSource(), {
+      const keyboardSource = new harness.LiveFleetSource({ initialSnapshot: shownFleet, requireInputInference: true });
+      const bridge = harness.createLiveFleetSocketBridge(keyboardSource, {
         sendRef: { current: (payload) => {
           const frame = JSON.parse(payload) as SessionKeysMessage | { type: "hello"; requestId: string };
+          sentFrames.push(frame);
           if (frame.type === "hello") helloId = frame.requestId;
           if (frame.type === "session.keys") keys.push(frame);
           return true;
@@ -353,7 +367,13 @@ export async function openDashboardPage(
       bridge.callbacks.onOpen(new Event("open"), () => true, () => undefined);
       receive({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator", protocolVersion: protocolFloor, protocolVersions: { min: protocolFloor, max: protocolFloor }, capabilities: [] });
       if (!bridge.takeoverAvailable()) throw new Error("fixture did not negotiate takeover support");
-      return { ...send, sendKeys: bridge.sendKeys, takeoverAvailable: bridge.takeoverAvailable, effortKeysAvailable: bridge.effortKeysAvailable };
+      keyboardSocket.source = keyboardSource;
+      keyboardSocket.drop = () => bridge.callbacks.onClose({} as CloseEvent);
+      keyboardSocket.reconnect = () => {
+        bridge.callbacks.onOpen(new Event("open"), () => true, () => undefined);
+        receive?.({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator", protocolVersion: protocolMax, protocolVersions: { min: protocolFloor, max: protocolMax }, capabilities: [] });
+      };
+      return { ...send, sendKeys: bridge.sendKeys, sendPrompt: bridge.sendPrompt, sendInput: bridge.sendInput, sendTerminalReply: bridge.sendTerminalReply, sendAnswer: bridge.sendAnswer, sendSessionCommand: bridge.sendSessionCommand, sessionCommandsAvailable: bridge.sessionCommandsAvailable, clearInputLine: bridge.clearInputLine, cancelWaiting: bridge.cancelWaiting, compact: bridge.compact, attachmentsNegotiated: bridge.attachmentsNegotiated, takeoverAvailable: bridge.takeoverAvailable, effortKeysAvailable: bridge.effortKeysAvailable };
     })() : undefined;
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const container = document.getElementById("root");
@@ -361,7 +381,6 @@ export async function openDashboardPage(
       throw new Error("index.html has no #root");
     }
     const history = harness.createMemoryHistory({ initialEntries: [route] });
-    const shownFleet = snapshot ?? fleet.dashboardStorySnapshot();
     const fixtureSource = new fixtures.FixtureFleetSource("allLive", clearLineFinds === null ? shownFleet
       : { ...shownFleet, feeds: shownFleet.feeds.map((feed) => ({ ...feed, clearLine: true })) });
     function liveFleetFixture() {
@@ -373,7 +392,7 @@ export async function openDashboardPage(
       return { source, bridge };
     }
     const liveFleet = liveFleetFixture();
-    const fleetSource = liveFleet?.source ?? fixtureSource;
+    const fleetSource = liveFleet?.source ?? keyboardSocket.source ?? fixtureSource;
     const sessionCommandTransport = !sessionCommands ? undefined : { ...storySendTransport(), sessionCommandsAvailable: () => true, sendSessionCommand: () => Promise.resolve({ outcome: "refused" as const, reason: "story" }), compact: { available: () => true, request: () => Promise.resolve({ outcome: "refused" as const, reason: "story" }) } };
     const clearing = clearLineFinds === null ? undefined : { ...storySendTransport(), clearInputLine: (_key: unknown, _epoch: number, rows: readonly string[]) => {
       document.body.dataset["cleared"] = rows.join("/");

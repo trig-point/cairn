@@ -12,6 +12,7 @@ export { feedAsOfText } from "./rowReadings.ts";
 export {
   applyFeeds,
   dropUnreachable,
+  needsYouItems,
   selectAgent,
   sessionLeaseKeys,
   selectDeparture,

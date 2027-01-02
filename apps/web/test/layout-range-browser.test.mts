@@ -208,7 +208,7 @@ void test("the agent page keeps its look through a drop and refuses presses", ce
   });
 });
 
-async function openDropAgentPage(browser: Browser) {
+async function openDropAgentPage(browser: Browser, wire: "fleet" | "keyboard" = "fleet") {
   const original = dashboardStorySnapshot();
   const agents = original.agents.filter((agent) => ["claude-cairn-orch", "cairn-web-cai-2565"].includes(agent.name))
     .map((agent) => agent.name === "claude-cairn-orch" ? { ...agent, assignment: "working" as const, occurrenceId: "occurrence-working-one" } : agent);
@@ -218,7 +218,7 @@ async function openDropAgentPage(browser: Browser) {
   };
   const transcript = { sessionId: "session-claude-cairn-orch", page: transcriptPage([toolItem()], false, "older"), nextPage: transcriptPage([agentItem("Working on the drop.")]) };
   const page = await openDashboardPage(browser, { width: 1280, height: 900 }, {
-    route: "/agents/session-claude-cairn-orch", snapshot, wire: "fleet", transcript, sessionCommands: true,
+    route: "/agents/session-claude-cairn-orch", snapshot, wire, transcript, sessionCommands: wire === "fleet",
     heldLeases: [{ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "story-operator" }],
   });
   await page.clock.runFor(50);
@@ -281,6 +281,38 @@ void test("signing out and an answer from another host empty the held picture", 
       assert.equal(await signedOut.locator('[data-walk="agent-stop"]').count(), 0);
     } finally {
       await closeDashboardPage(signedOut);
+    }
+  });
+});
+
+void test("the real connection readings hold their look through a drop and presses send nothing", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDropAgentPage(browser, "keyboard");
+    try {
+      page.setDefaultTimeout(10_000);
+      const sent = () => page.evaluate(() => window.storyWire!.sent.filter((frame) => frame.type === "session.keys" || frame.type === "session.input").length);
+      const effortUp = page.locator('[aria-label="Raise effort"]');
+      const textarea = page.locator("[data-composer-slot] textarea").first();
+      assert.equal(await effortUp.count(), 1);
+      assert.equal(await textarea.isDisabled(), false);
+      const stopsBefore = await page.locator('[data-walk="agent-stop"]').count();
+      await page.evaluate(() => window.storyWire!.drop());
+      assert.equal(await effortUp.count(), 1);
+      assert.equal(await textarea.isDisabled(), false);
+      assert.equal(await page.locator('[data-walk="agent-stop"]').count(), stopsBefore);
+      const before = await sent();
+      await effortUp.click();
+      await page.getByText("Effort change not sent").waitFor();
+      await textarea.fill("hold this");
+      await textarea.press("Enter");
+      assert.equal(await textarea.inputValue(), "hold this");
+      assert.equal(await sent(), before);
+      await page.evaluate(() => window.storyWire!.reconnect());
+      await effortUp.click();
+      assert.equal(await sent(), before);
+      assert.equal(await textarea.isDisabled(), false);
+    } finally {
+      await closeDashboardPage(page);
     }
   });
 });
