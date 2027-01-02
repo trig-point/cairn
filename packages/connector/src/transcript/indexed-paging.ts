@@ -20,9 +20,9 @@ const FRAME_RESERVE_BYTES = 4_096;
 const ITEM_JOIN_SLACK_BYTES = 64;
 const ITEM_ID_HASH_CHARACTERS = 32;
 const INPUT_SUMMARY_CHARACTERS = 200;
-// 128 bits of the chained SHA-256, carried by a cursor.
-const CHECK_HEX_CHARACTERS = 32;
-const EMPTY_CHECK = "0".repeat(CHECK_HEX_CHARACTERS);
+// 128 bits of the preceding record's SHA-256, carried by a cursor.
+export const CHECK_HEX_CHARACTERS = 32;
+export const EMPTY_CHECK = "0".repeat(CHECK_HEX_CHARACTERS);
 const MAX_DROP_KINDS = 64;
 const KIND_NAME_PATTERN = /^[A-Za-z0-9_-]{1,40}$/u;
 const CHECK_BYTES = CHECK_HEX_CHARACTERS / 2;
@@ -59,6 +59,7 @@ interface IndexedTranscriptView<TItem extends PagedItem> {
   readonly items: readonly TItem[];
   readonly endOffset: number;
   readonly end: Position;
+  readonly complete?: boolean;
   isBoundary(offset: number): boolean;
   checkAt(offset: number): string | undefined;
   firstIndexAtOrAfter(position: Position): number;
@@ -91,19 +92,28 @@ class CheckStore {
 }
 
 /**
- * Tracks record byte offsets and a running chained SHA-256 over every indexed record, so rewriting
- * any earlier byte invalidates cursors and inline item re-reads.
+ * Tracks record byte offsets and each record's 128-bit SHA-256 prefix, so rewriting a record
+ * invalidates cursors and inline item re-reads while tail-only indexes mint identical cursors.
  */
 export class RecordChain {
-  public endOffset = 0;
+  public endOffset: number;
+  public readonly baseOffset: number;
+  private readonly baseCheck: string;
   private readonly recordStarts: number[] = [];
-  private chain = EMPTY_CHECK;
+  private lastCheck: string;
   private readonly checksAfter = new CheckStore();
+
+  public constructor(baseOffset = 0, baseCheck = EMPTY_CHECK) {
+    this.baseOffset = baseOffset;
+    this.endOffset = baseOffset;
+    this.baseCheck = baseCheck;
+    this.lastCheck = baseCheck;
+  }
 
   public append(startOffset: number, digest: string, nextOffset: number): void {
     this.recordStarts.push(startOffset);
-    this.chain = createHash("sha256").update(this.chain).update(digest).digest("hex").slice(0, CHECK_HEX_CHARACTERS);
-    this.checksAfter.push(this.chain);
+    this.lastCheck = digest.slice(0, CHECK_HEX_CHARACTERS);
+    this.checksAfter.push(this.lastCheck);
     this.endOffset = nextOffset;
   }
 
@@ -112,18 +122,21 @@ export class RecordChain {
   }
 
   public isBoundary(offset: number): boolean {
-    return offset === this.endOffset || (offset < this.endOffset && this.recordIndexAt(offset) !== -1);
+    return offset === this.endOffset
+      || offset === this.baseOffset
+      || (offset > this.baseOffset && offset < this.endOffset && this.recordIndexAt(offset) !== -1);
   }
 
   public checkAt(offset: number): string | undefined {
     if (offset === this.endOffset) {
-      return this.chain;
+      return this.lastCheck;
     }
+    if (offset === this.baseOffset) return this.baseCheck;
     const recordIndex = this.recordIndexAt(offset);
     if (recordIndex === -1) {
       return undefined;
     }
-    return recordIndex === 0 ? EMPTY_CHECK : this.checksAfter.at(recordIndex - 1);
+    return recordIndex === 0 ? this.baseCheck : this.checksAfter.at(recordIndex - 1);
   }
 
   public recordEndAt(offset: number): number | undefined {
@@ -133,12 +146,7 @@ export class RecordChain {
 
   public isIndexedRecord(offset: number, raw: string): boolean {
     const end = this.recordEndAt(offset);
-    const before = this.checkAt(offset);
-    if (end === undefined || before === undefined) {
-      return false;
-    }
-    const digest = createHash("sha256").update(raw).digest("hex");
-    return createHash("sha256").update(before).update(digest).digest("hex").slice(0, CHECK_HEX_CHARACTERS) === this.checkAt(end);
+    return end !== undefined && createHash("sha256").update(raw).digest("hex").slice(0, CHECK_HEX_CHARACTERS) === this.checkAt(end);
   }
 
   private recordIndexAt(offset: number): number {
@@ -316,7 +324,7 @@ export function pageBefore<TItem extends PagedItem>(
   return {
     entries,
     cursor: codec.encode(state, last?.position ?? from, watermark),
-    reachedEnd: below - entries.length === 0,
+    reachedEnd: below - entries.length === 0 && (index.complete ?? true),
   };
 }
 

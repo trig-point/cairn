@@ -43,6 +43,8 @@ type SessionOptions = Readonly<{
   now?: () => number;
   fileSystem?: ClaudeFileSystem;
   recordPageLimit?: number;
+  tailTargetItems?: number;
+  tailMaxRecords?: number;
   replyFrameBytes?: number;
   /** No start: the session's process is not known. */
   unknownStart?: true;
@@ -68,6 +70,8 @@ async function withSession(options: SessionOptions, run: (session: Session) => P
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
     ...(options.recordPageLimit === undefined ? {} : { recordPageLimit: options.recordPageLimit }),
+    ...(options.tailTargetItems === undefined ? {} : { tailTargetItems: options.tailTargetItems }),
+    ...(options.tailMaxRecords === undefined ? {} : { tailMaxRecords: options.tailMaxRecords }),
     ...(options.replyFrameBytes === undefined ? {} : { replyFrameBytes: options.replyFrameBytes }),
   });
   // The path is spliced into JSON text, so a Windows path needs its backslashes escaped.
@@ -1072,5 +1076,132 @@ void test("a start that cannot be read for one read builds nothing anew, and onl
       looks.push([(await reader.readQueue(SESSION_ID))?.waiting.length, builds()]);
     }
     assert.deepEqual(looks, [[1, 1], [undefined, 1], [1, 1], [1, 2]]);
+  });
+});
+
+function trackedFs(onRead?: (position: number | null) => Promise<void> | void): Readonly<{ fileSystem: ClaudeFileSystem; positions: number[]; reset: () => void }> {
+  const positions: number[] = [];
+  const fileSystem = {
+    readdir, lstat,
+    open: async (filePath: string) => {
+      const handle = await open(filePath, "r");
+      return {
+        stat: () => handle.stat({ bigint: true }), close: () => handle.close(),
+        read: async (buffer: Buffer, offset: number, length: number, position: number | null) => { if (position !== null) positions.push(position); await onRead?.(position); return await handle.read(buffer, offset, length, position); },
+      };
+    },
+  } as unknown as ClaudeFileSystem;
+  return { fileSystem, positions, reset: () => { positions.length = 0; } };
+}
+
+async function paddedTurns(count: number, tag: string): Promise<JsonRecord[]> {
+  const pad = "x".repeat(8_000);
+  const turns: JsonRecord[] = [];
+  for (let turn = 0; turn < count; turn += 1) turns.push(await prompt(`turn ${turn}`), await reply(`answer ${turn} ${turn < 10 ? pad : ""}`.trimEnd(), `msg_${tag}_${turn}`));
+  return turns;
+}
+
+void test("tail-first reading matches the full index across split tools, concurrent appends, replacements, orphans and stale cursors", async () => {
+  const scenarios = ["parity-and-full-fallback", "split-tool-across-border", "orphan-tool-capped", "append-and-abort-mid-build", "replace-mid-build", "stale-cursor-digest"] as const;
+  for (const scenario of scenarios) {
+    let paused = false;
+    let releasePause: (() => void) | undefined;
+    let pauseHit: (() => void) | undefined;
+    const hitPause = new Promise<void>((resolve) => { pauseHit = resolve; });
+    const waitGate = new Promise<void>((resolve) => { releasePause = resolve; });
+    const tracked = trackedFs(async (position) => {
+      if ((scenario === "append-and-abort-mid-build" || scenario === "replace-mid-build") && position === 0 && !paused) { paused = true; pauseHit?.(); await waitGate; }
+    });
+    await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 4, tailTargetItems: 4, tailMaxRecords: 16 }, async (session) => {
+      const { calls, results } = await toolCallTurn(2);
+      const turns = await paddedTurns(14, scenario);
+      const enqueued = { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` };
+      if (scenario === "split-tool-across-border") { turns.splice(22, 0, calls[0] as JsonRecord); turns.splice(27, 0, results[0] as JsonRecord); }
+      else if (scenario === "orphan-tool-capped") turns.push({ ...(results[1] as JsonRecord), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_never_existed", content: "orphan" }] } });
+      else if (scenario === "parity-and-full-fallback") { turns.splice(2, 0, calls[0] as JsonRecord, results[0] as JsonRecord); turns.push(calls[1] as JsonRecord, results[1] as JsonRecord, enqueued); }
+      const initial = chain(turns);
+      await session.write(initial);
+      const fullReader = new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: session.claudeHome, inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES, onDiagnostic: () => undefined, processStartedAt: () => Promise.resolve(0) });
+      await fullReader.readQueue(SESSION_ID);
+      const newestAfter = await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal });
+      const newestBefore = await session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal });
+      assert.deepEqual([newestBefore.reachedEnd, newestBefore.waiting, tracked.positions.includes(0)], [false, undefined, false], scenario);
+      if (scenario === "parity-and-full-fallback" || scenario === "split-tool-across-border" || scenario === "orphan-tool-capped") {
+        const [fullAfter, fullBefore] = [await fullReader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal }), await fullReader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal })];
+        assert.deepEqual([newestAfter.entries, newestAfter.cursor, newestBefore.entries, newestBefore.cursor], [fullAfter.entries, fullAfter.cursor, fullBefore.entries, fullBefore.cursor], scenario);
+        if (scenario !== "parity-and-full-fallback") return;
+        const allFull = await readAll(fullReader, 4);
+        assert.equal((await session.reader.readItem({ sessionId: SESSION_ID, itemId: allFull.find((item) => item.kind === "tool")!.itemId, offset: 0, maxBytes: 1024, signal })).bytes.toString("utf8"), "result 0");
+        assert.equal((await session.reader.readQueue(SESSION_ID))?.waiting.length, 1);
+        assert.deepEqual(await readAll(session.reader, 4), allFull);
+        return;
+      }
+      if (scenario === "stale-cursor-digest") {
+        const parts = newestAfter.cursor.split(".");
+        parts[6] = "f".repeat(32);
+        const oldFormatCursor = parts.join(".");
+        const coldReader = new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: session.claudeHome, inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES, onDiagnostic: () => undefined });
+        for (const reader of [session.reader, coldReader]) await assert.rejects(reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, cursor: oldFormatCursor, signal }), { code: "cursor-stale" });
+        return;
+      }
+      const olderBuild = session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, cursor: newestBefore.cursor, signal });
+      await hitPause;
+      if (scenario === "append-and-abort-mid-build") {
+        const aborting = new AbortController();
+        const abortedWaiter = session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, cursor: newestBefore.cursor, signal: aborting.signal });
+        aborting.abort(new Error("caller gave up"));
+        await assert.rejects(abortedWaiter, /caller gave up/u);
+        await session.append(chain([await prompt("added during build"), await reply("live reply", "msg_live")], (initial.at(-1) as JsonRecord).uuid as string));
+        assert.deepEqual(summary((await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 10, cursor: newestAfter.cursor, signal })).entries.map((entry) => entry.item)), ["you:added during build", "agent:live reply"]);
+        await session.reader.readLive(SESSION_ID);
+        releasePause?.();
+        assert.equal((await olderBuild).entries.length, 4);
+        assert.deepEqual(await readAll(session.reader, 4), await readAll(fullReader, 4));
+        return;
+      }
+      const replacement = `${session.sessionPath}.new`;
+      await writeFile(replacement, `${JSON.stringify(chain([await prompt("replaced session")])[0])}\n`);
+      await rename(replacement, session.sessionPath);
+      releasePause?.();
+      await assert.rejects(olderBuild, { code: "cursor-stale" });
+      assert.deepEqual(summary(await readAll(session.reader, 4)), ["you:replaced session"]);
+    });
+  }
+});
+
+void test("twenty sessions previewed and nine refreshed past the eight-session limit never trigger a full read", async () => {
+  const tracked = trackedFs();
+  let clock = 1_000;
+  await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 12, tailTargetItems: 20, now: () => clock }, async (session) => {
+    const projectDir = join(session.claudeHome, "projects", "test-project");
+    const sessionIds = Array.from({ length: 20 }, (_unused, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`);
+    const baseRecords = chain(await paddedTurns(25, "twenty"));
+    const baseText = baseRecords.map((record) => `${JSON.stringify(record)}\n`).join("");
+    for (const sessionId of sessionIds) await writeFile(join(projectDir, `${sessionId}.jsonl`), baseText);
+    for (const sessionId of sessionIds) {
+      const preview = await session.reader.read({ sessionId, direction: "before", limit: 20, signal });
+      assert.deepEqual([preview.entries.length, preview.reachedEnd], [20, false]);
+    }
+    assert.equal(tracked.positions.includes(0), false, "previewing 20 sessions never reads byte 0");
+    const orchestrators = sessionIds.slice(0, 9);
+    const cursors = new Map<string, string>();
+    for (const sessionId of orchestrators) cursors.set(sessionId, (await session.reader.read({ sessionId, direction: "after", limit: 20, signal })).cursor);
+    tracked.reset();
+    clock += 30_000;
+    for (const sessionId of orchestrators) {
+      const poll = await session.reader.read({ sessionId, direction: "after", limit: 20, cursor: cursors.get(sessionId)!, signal });
+      assert.deepEqual(poll.entries, []);
+      cursors.set(sessionId, poll.cursor);
+    }
+    assert.equal(tracked.positions.includes(0), false, "idle refreshing 9 orchestrators after 30s never reads byte 0");
+    tracked.reset();
+    clock += 30_000;
+    const tailUuid = (baseRecords.at(-1) as JsonRecord).uuid as string;
+    for (const sessionId of orchestrators) {
+      await appendFile(join(projectDir, `${sessionId}.jsonl`), `${JSON.stringify(chain([await prompt(`follow ${sessionId.slice(-2)}`)], tailUuid)[0])}\n`);
+      const poll = await session.reader.read({ sessionId, direction: "after", limit: 20, cursor: cursors.get(sessionId)!, signal });
+      assert.deepEqual(summary(poll.entries.map((entry) => entry.item)), [`you:follow ${sessionId.slice(-2)}`]);
+    }
+    assert.equal(tracked.positions.includes(0), false, "active refreshing 9 orchestrators after 30s never reads byte 0");
   });
 });

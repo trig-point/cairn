@@ -16,6 +16,7 @@ import {
   validateSessionId,
   readJsonlAfter,
   readJsonlBackwards,
+  readJsonlForward,
   type JsonlBackwardCursor,
   type JsonlFileReaderErrorCode,
   type JsonlFileSystem,
@@ -24,6 +25,7 @@ import {
   type OpenedJsonlSessionFile,
   type ReadJsonlAfterResult,
   type ReadJsonlBackwardsResult,
+  type ReadJsonlForwardResult,
 } from "../jsonl-file-reader.ts";
 
 export type ClaudeFileReaderErrorCode = JsonlFileReaderErrorCode;
@@ -39,6 +41,7 @@ export type ClaudeFileSystem = JsonlFileSystem;
 export type ClaudeRawRecord = JsonlRawRecord;
 export type ReadClaudeSessionBackwardsResult = ReadJsonlBackwardsResult;
 export type ReadClaudeSessionAfterResult = ReadJsonlAfterResult;
+export type ReadClaudeSessionForwardResult = ReadJsonlForwardResult;
 
 type ReadClaudeSessionBackwardsOptions = Readonly<{
   claudeHome: string;
@@ -56,6 +59,8 @@ type ReadClaudeSessionAfterOptions = Readonly<{
   blockSize?: number;
   fileSystem?: ClaudeFileSystem;
 }>;
+
+type ReadClaudeSessionForwardOptions = Omit<ReadClaudeSessionBackwardsOptions, "cursor" | "limit"> & Readonly<{ stepRecords?: number; onRecord: (record: ClaudeRawRecord, nextOffset: number) => void }>;
 
 export const CLAUDE_VENDOR_LABEL = "Claude";
 const makeError = (code: ClaudeFileReaderErrorCode, message: string): ClaudeFileReaderError =>
@@ -91,6 +96,16 @@ export async function readClaudeSessionAfter(
     openSessionFile: (fileSystem, missingCode) =>
       openSessionFile(options.claudeHome, options.sessionId, fileSystem, missingCode),
     makeError,
+  });
+}
+
+export async function readClaudeSessionForward(options: ReadClaudeSessionForwardOptions): Promise<ReadClaudeSessionForwardResult> {
+  return await readJsonlForward({
+    label: CLAUDE_VENDOR_LABEL, homePath: options.claudeHome, sessionId: options.sessionId, onRecord: options.onRecord,
+    ...(options.blockSize === undefined ? {} : { blockSize: options.blockSize }),
+    ...(options.stepRecords === undefined ? {} : { stepRecords: options.stepRecords }),
+    ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
+    openSessionFile: (fileSystem, missingCode) => openSessionFile(options.claudeHome, options.sessionId, fileSystem, missingCode), makeError,
   });
 }
 
