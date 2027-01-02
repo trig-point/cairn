@@ -595,7 +595,10 @@ export class TrackedWorkRefresher {
   #logHourlyUse(connectionIds: readonly string[]): void {
     const used = this.#quota?.usedByKind();
     if (connectionIds.length === 0 || used === undefined || used.poll.requests + used.single.requests === 0) return;
-    this.#diagnostics(`Tracked work: Linear used ${used.poll.requests} requests for polls (${used.poll.points} points) and ${used.single.requests} for single reads and writes (${used.single.points} points) in the last hour.`);
+    const single = this.#quota!.usedSingleByKind();
+    const named = (["ticket", "plan tickets", "project links", "moves", "other"] as const)
+      .map((kind) => `${kind} ${single[kind].requests} requests (${single[kind].points} points)`).join(", ");
+    this.#diagnostics(`Tracked work: Linear used ${used.poll.requests} requests for polls (${used.poll.points} points) and ${used.single.requests} for single reads and writes (${used.single.points} points: ${named}) in the last hour.`);
   }
 
   policyFor(connectionId: string, itemId?: string): ConnectionPolicy {

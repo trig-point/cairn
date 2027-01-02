@@ -11,7 +11,7 @@ import { DESCRIPTION_WAIT_EMPTY, parseDescriptionWait } from "../src/tracked-wor
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
-import { leavesContentUnquestioned, HOURLY_REQUEST_BUDGET, LinearQuota, type Spend } from "../src/tracked-work-linear-quota.ts";
+import { leavesContentUnquestioned, HOURLY_REQUEST_BUDGET, LinearQuota, type LinearSingleKind, type Spend } from "../src/tracked-work-linear-quota.ts";
 import type { MembershipBaseline, MembershipRead } from "../src/tracked-work-drivers.ts";
 import { PROJECT_UUID, captured, classCaptured, classLabel, fakeLinear, issue, move, notFound, type Call, type Source } from "./tracked-work-linear-fake.mts";
 
@@ -697,6 +697,97 @@ void test("CAI-5729: a project reply with no or null links keeps the project rea
     const result = await linear({ issues: [], respond: (call) => call.name === "ProjectIssues" ? project(links) : undefined }).read();
     assert.deepEqual([result.project.outcome, result.membership.outcome], ["failed", "failed"], JSON.stringify(links));
   }
+});
+
+const fillerLinks = Array.from({ length: 20 }, () => ({ label: "Spec", url: changeUrl("trig-point/cairn") }));
+const keelLink = { label: "Keel", url: changeUrl("trig-point/cairn/tree/main/openspec/changes/tracked-work-items") };
+const keelMain = { repository: "trig-point/cairn", changeId: "tracked-work-items", ref: "main" };
+
+void test("CAI-8406: a project Keel link past the first twenty links is found by reading on, an exhausted list is none, and a failed second page is not read", async () => {
+  const continuations = (calls: readonly Call[]) => calls.filter((call) => call.name === "ProjectLinkPages").length;
+  const first = linear({ issues: [], externalLinks: [keelLink] });
+  const firstRead = await first.read();
+  assert.deepEqual(firstRead.project.outcome === "read" && firstRead.project.snapshot.keelSource, keelMain);
+  assert.equal(continuations(first.calls), 0, "a link on the first page asks for nothing more");
+  assert.match(first.calls[0]!.query, /externalLinks\(first: 20\)/u);
+  const found = linear({ issues: [], externalLinks: [...fillerLinks, keelLink] });
+  const foundRead = await found.read();
+  assert.deepEqual(foundRead.project.outcome === "read" && foundRead.project.snapshot.keelSource, keelMain);
+  assert.equal(continuations(found.calls), 1, "the twenty-first link needs one more page");
+  const exhausted = linear({ issues: [], externalLinks: [...fillerLinks, ...fillerLinks.slice(0, 3)] });
+  const exhaustedRead = await exhausted.read();
+  assert.equal(exhaustedRead.project.outcome === "read" && exhaustedRead.project.snapshot.keelSource, null, "a list read to its end has no Keel link");
+  assert.equal(continuations(exhausted.calls), 1);
+  const failed = linear({ issues: [], externalLinks: [...fillerLinks, keelLink],
+    respond: (call) => call.name === "ProjectLinkPages" ? { errors: [{ message: "boom" }], data: null } : undefined });
+  const failedRead = await failed.read();
+  assert.deepEqual([failedRead.project.outcome, failedRead.membership.outcome,
+    failedRead.project.outcome === "read" && failedRead.project.snapshot.keelSource], ["read", "read", undefined],
+    "a failed second page is not read, never none");
+});
+
+void test("CAI-8406: a ticket read finds its project Keel link on the second page, and a failed second page leaves the link unread", async () => {
+  const replyWith = (externalLinks: object) => () => ({ data: { issue: {
+    identifier: "CAI-1", previousIdentifiers: [], title: "T", updatedAt: "2026-12-05T11:00:00.000Z", trashed: null,
+    state: { name: "Backlog", type: "backlog" }, project: { id: PROJECT_UUID, slugId: "slug", name: "Board", externalLinks },
+  } } });
+  const firstPage = { nodes: fillerLinks, pageInfo: { hasNextPage: true, endCursor: "p1" } };
+  const secondPage = { nodes: [keelLink], pageInfo: { hasNextPage: false, endCursor: null } };
+  const found = linear({ issues: [], respond: (call) => call.name === "TicketByKey" ? replyWith(firstPage)()
+    : call.name === "ProjectLinkPages" ? { data: { project: { externalLinks: secondPage } } } : undefined });
+  const read = await found.ticket("CAI-1");
+  assert.equal(read.kind, "read");
+  if (read.kind === "read") assert.deepEqual(read.project?.link, { keelSource: keelMain });
+  assert.deepEqual(found.calls.map((call) => call.name), ["TicketByKey", "ProjectLinkPages"]);
+  assert.match(found.calls[0]!.query, /externalLinks\(first: 20\)/u);
+  const failed = linear({ issues: [], respond: (call) => call.name === "TicketByKey" ? replyWith(firstPage)()
+    : call.name === "ProjectLinkPages" ? { errors: [{ message: "boom" }], data: null } : undefined });
+  const failedRead = await failed.ticket("CAI-1");
+  assert.equal(failedRead.kind, "read");
+  if (failedRead.kind === "read") assert.deepEqual(failedRead.project?.link, {}, "an unread link is not read, never none");
+});
+
+void test("CAI-8406: a project link batch reads on for one project only, and a failed second page fails that project alone", async () => {
+  const respond = (failSecond: boolean) => (call: Call) => {
+    if (call.name === "ProjectLinks") return { data: {
+      project0: { externalLinks: { nodes: fillerLinks, pageInfo: { hasNextPage: true, endCursor: "p1" } } },
+      project1: { externalLinks: { nodes: [keelLink], pageInfo: { hasNextPage: false, endCursor: null } } },
+    } };
+    if (call.name === "ProjectLinkPages") return failSecond ? { errors: [{ message: "boom" }], data: null }
+      : { data: { project: { externalLinks: { nodes: [keelLink], pageInfo: { hasNextPage: false, endCursor: null } } } } };
+    return undefined;
+  };
+  const found = linear({ issues: [], respond: respond(false) });
+  const reads = await found.driver.readProjectLinks(["proj-a", "proj-b"], new AbortController().signal);
+  assert.deepEqual(reads.get("proj-a"), { kind: "answered", link: { keelSource: keelMain } });
+  assert.deepEqual(reads.get("proj-b"), { kind: "answered", link: { keelSource: keelMain } });
+  assert.deepEqual(found.calls.filter((call) => call.name === "ProjectLinkPages").map((call) => call.variables), [{ id: "proj-a", after: "p1" }],
+    "only the project without a link on its first page is read again");
+  const failed = linear({ issues: [], respond: respond(true) });
+  const failedReads = await failed.driver.readProjectLinks(["proj-a", "proj-b"], new AbortController().signal);
+  assert.equal(failedReads.get("proj-a")?.kind, "failed", "an incomplete list is not read for that project");
+  assert.deepEqual(failedReads.get("proj-b"), { kind: "answered", link: { keelSource: keelMain } });
+});
+
+void test("CAI-8406: the hourly single share is told apart by what each send was for", () => {
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  const settle = (kind: "poll" | "single", detail: LinearSingleKind | undefined, points: number) => {
+    const admission = quota.admit(kind, detail);
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, points);
+  };
+  settle("single", "ticket", 100);
+  settle("single", "plan tickets", 250);
+  settle("single", "project links", 30);
+  settle("single", "project links", 20);
+  settle("single", "moves", 50);
+  settle("single", undefined, 7);
+  settle("poll", "ticket", 999);
+  assert.deepEqual(quota.usedSingleByKind(), {
+    ticket: { requests: 1, points: 100 }, "plan tickets": { requests: 1, points: 250 },
+    "project links": { requests: 2, points: 50 }, moves: { requests: 1, points: 50 }, other: { requests: 1, points: 7 },
+  });
+  assert.deepEqual(quota.usedByKind(), { poll: { requests: 1, points: 999 }, single: { requests: 6, points: 457 } });
 });
 
 void test("CAI-7358: an initiative read asks for archived and child initiatives' projects, and a completed, canceled, archived or trashed one reads as finished", async () => {

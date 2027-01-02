@@ -5064,7 +5064,7 @@ void test("a round over three projects with nothing changed reads the labels and
   const asked = (name: string) => calls.filter((call) => call.name === name).length;
   assert.deepEqual([asked("ProjectIssues"), asked("ClassLabels"), asked("WorkspaceStates"), asked("IssueDetails")], [3, 1, 1, 0]);
   // Three project pages at 442 points; the labels, the states and three blocker batches at 100.
-  assert.ok(diagnostics.includes("Tracked work: Linear used 8 requests for polls (1826 points) and 1 for single reads and writes (7 points) in the last hour."), inspect(diagnostics));
+  assert.ok(diagnostics.includes("Tracked work: Linear used 8 requests for polls (1826 points) and 1 for single reads and writes (7 points: ticket 0 requests (0 points), plan tickets 0 requests (0 points), project links 0 requests (0 points), moves 0 requests (0 points), other 1 requests (7 points)) in the last hour."), inspect(diagnostics));
 });
 
 void test("sixty finished tickets due for their links make three link requests", async () => {

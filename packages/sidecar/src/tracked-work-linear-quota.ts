@@ -25,7 +25,9 @@ export const leavesContentUnquestioned = (failure: string | null): boolean => fa
 
 /** One send in the hourly ledger; its points are the reserve until `settle` replaces them with the reported cost. */
 export type LinearQuotaKind = "poll" | "single";
-export type Spend = { readonly at: number; readonly kind: LinearQuotaKind; points: number };
+/** What a single send was for, named in the hourly log so its cost can be told apart. */
+export type LinearSingleKind = "ticket" | "plan tickets" | "project links" | "moves" | "other";
+export type Spend = { readonly at: number; readonly kind: LinearQuotaKind; readonly detail: LinearSingleKind; points: number };
 export type Admission = Readonly<{ spend: Spend }> | Readonly<{ refusal: string }>;
 
 /**
@@ -43,12 +45,12 @@ export class LinearQuota {
     this.#now = now;
   }
 
-  admit(kind: LinearQuotaKind = "poll"): Admission {
+  admit(kind: LinearQuotaKind = "poll", detail: LinearSingleKind | undefined = "other"): Admission {
     const short = this.#short(kind, 1);
     if (short !== null) return { refusal: short };
     const now = this.#now().getTime();
     this.#spends = this.#spends.filter((spend) => spend.at > now - HOUR_MS);
-    const spend = { at: now, kind, points: RESERVED_SEND_POINTS };
+    const spend = { at: now, kind, detail, points: RESERVED_SEND_POINTS };
     this.#spends.push(spend);
     return { spend };
   }
@@ -77,6 +79,21 @@ export class LinearQuota {
       if (spend.at <= since) continue;
       totals[spend.kind].requests += 1;
       totals[spend.kind].points += spend.points;
+    }
+    return totals;
+  }
+
+  /** The single share of the last hour by what each send was for. */
+  usedSingleByKind(): Readonly<Record<LinearSingleKind, Readonly<{ requests: number; points: number }>>> {
+    const since = this.#now().getTime() - HOUR_MS;
+    const totals: Record<LinearSingleKind, { requests: number; points: number }> = {
+      ticket: { requests: 0, points: 0 }, "plan tickets": { requests: 0, points: 0 },
+      "project links": { requests: 0, points: 0 }, moves: { requests: 0, points: 0 }, other: { requests: 0, points: 0 },
+    };
+    for (const spend of this.#spends) {
+      if (spend.at <= since || spend.kind !== "single") continue;
+      totals[spend.detail].requests += 1;
+      totals[spend.detail].points += spend.points;
     }
     return totals;
   }
