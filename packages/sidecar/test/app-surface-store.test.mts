@@ -7,6 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { HOST_STATE, unlistedHostState } from "@cairn/contract/host-state-list";
+import { APP_SETTINGS_SCHEMAS } from "@cairn/contract/config";
+import { mintKey } from "../src/app-surface/auth.ts";
 import { openAppSurfaceStore } from "../src/app-surface/store.ts";
 
 async function migrateVersionFour(context: TestContext) {
@@ -120,4 +122,37 @@ async function reopenAppState(context: TestContext) {
 await withSharedPowerShell(async () => {
   await test("opening a version 4 database adds image usage without changing the version", migrateVersionFour);
   await test("app state keeps ownership, event counters, and pending purges across reopen", reopenAppState);
+  await test("managed key last use is throttled and cannot advance after expiry or revocation", async context => {
+    const directory = await mkdtemp(join(tmpdir(), "app-surface-managed-"));
+    const state = join(directory, "private", "fleet");
+    context.after(() => rm(directory, { recursive: true, force: true }));
+    const time = (seconds: number) => new Date(Date.UTC(2026, 11, 31, 12, 0, seconds));
+    const settings = APP_SETTINGS_SCHEMAS.managedKey.parse({ name: "Test key", expiresAt: time(120).toISOString() });
+    const store = await openAppSurfaceStore(state);
+    let keyId: string;
+    try {
+      const minted = mintKey(settings, time(0), record => store.addManagedKey(record));
+      assert.ok(minted);
+      keyId = minted.keyId;
+      assert.equal(store.getManagedKey(keyId)?.lastUsedAt, null);
+      assert.equal(store.recordManagedKeyUse("missing", time(0)), false);
+      assert.equal(store.recordManagedKeyUse(keyId, time(0)), true);
+      assert.equal(store.recordManagedKeyUse(keyId, time(59)), false);
+      assert.equal(store.getManagedKey(keyId)?.lastUsedAt, time(0).toISOString());
+      assert.equal(store.recordManagedKeyUse(keyId, time(60)), true);
+      assert.equal(store.recordManagedKeyUse(keyId, time(120)), false);
+      assert.equal(store.revokeManagedKey(keyId, time(120).toISOString()), true);
+    } finally { store.close(); }
+    const reopened = await openAppSurfaceStore(state);
+    try {
+      assert.equal(reopened.getManagedKey(keyId)?.revokedAt, time(120).toISOString());
+      assert.equal(reopened.getManagedKey(keyId)?.lastUsedAt, time(60).toISOString());
+      assert.equal(reopened.editManagedKey(keyId, { ...settings, expiresAt: null }), false);
+      assert.equal(reopened.getKey(keyId), null);
+      const live = mintKey({ ...settings, expiresAt: null }, time(120), record => reopened.addManagedKey(record));
+      assert.ok(live);
+      assert.equal(reopened.revokeManagedKey(live.keyId, time(120).toISOString()), true);
+      assert.equal(reopened.recordManagedKeyUse(live.keyId, time(121)), false);
+    } finally { reopened.close(); }
+  });
 });

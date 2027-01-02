@@ -26,6 +26,7 @@ export const CHANGE_APP_SECTION = "change-app-section";
 export const CHANGE_APP_DEFINITION = "change-app-definition";
 export const IMPORT_APP_DEFINITION = "import-app-definition";
 export const MINT_APP_KEY = "mint-app-key";
+export const EDIT_APP_KEY = "edit-app-key";
 export const REVOKE_APP_KEY = "revoke-app-key";
 export const STOP_APP_CONVERSATION = "stop-app-conversation";
 export const PURGE_APP_CONVERSATIONS = "purge-app-conversations";
