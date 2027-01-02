@@ -16,6 +16,20 @@ export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
 /** In the last line of an install that asked nobody; setup leaves that line out, because it names its own next step. */
 export const ADD_ACCOUNTS_WITH = ". Add accounts with: ";
 export const ADD_GEMINI_KEY_WITH = "Add a Gemini key with: ";
+
+export function geminiSettingWarning(label: string, rerunCommand: string): string {
+  return `Gemini ${label} could not be confirmed. Run again: ${rerunCommand}`;
+}
+
+export function createGeminiSettingWarner(rerunCommand: string, print: (line: string) => void) {
+  const warned = new Set<string>();
+  return (endLine: () => void) => (label: string): void => {
+    if (warned.has(label)) return;
+    warned.add(label);
+    endLine();
+    print(geminiSettingWarning(label, rerunCommand));
+  };
+}
 /** The pause between two asks while the host is still reading the gateway's accounts. */
 export const GEMINI_ACCOUNT_POLL_MILLISECONDS = 1_000;
 
