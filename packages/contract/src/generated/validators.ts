@@ -901,7 +901,7 @@ export const agentPreviousConversationResultSchema = zod.object({
     "reachedEnd": zod.boolean(),
   }).strict(), zod.object({
     "kind": zod.literal("error"),
-    "code": zod.enum(["unauthenticated", "caller-not-live", "no-predecessor", "record-unreadable", "operator-only", "visibility-unreadable", "machine-not-connected", "not-found", "reader-unavailable"]),
+    "code": zod.enum(["unauthenticated", "caller-not-live", "identity-unproven", "no-predecessor", "record-unreadable", "operator-only", "visibility-unreadable", "machine-not-connected", "not-found", "reader-unavailable"]),
     "detail": zod.string().min(1),
   }).strict()]),
 }).strip();

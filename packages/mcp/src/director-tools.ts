@@ -1206,7 +1206,6 @@ async function pullRequestAgent(options: SessionToolOptions, input: PullRequestA
 }
 
 const [inboxRead, inboxAck] = agentInboxRequestSchema.shape.operation.options;
-const previousConversationInput = agentPreviousConversationRequestSchema.pick({cursor: true});
 
 function readPreviousConversation(options: SessionToolOptions, cursor?: string) {
 	if (isSharedToolServer(options.environment)) {
@@ -1272,7 +1271,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("previous_conversation_read", {
 		roles: CAIRN_TOOLS.previous_conversation_read.listing.roles, title: "Read previous conversation",
 		description: "Reads a page of your direct predecessor's saved conversation, newest first. Pass cursor for the next older page.",
-		annotations: {readOnlyHint: true}, inputSchema: previousConversationInput,
+		annotations: {readOnlyHint: true}, inputSchema: agentPreviousConversationRequestSchema.pick({cursor: true}),
 	}, input => readPreviousConversation(options, input.cursor));
 	registrar.registerTool("lane_model_settings_read", {
 		roles: CAIRN_TOOLS.lane_model_settings_read.listing.roles,

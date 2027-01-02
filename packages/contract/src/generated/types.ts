@@ -612,7 +612,7 @@ export type AgentPreviousConversationResultMessage = {
     reachedEnd: boolean;
   } | {
     kind: "error";
-    code: "unauthenticated" | "caller-not-live" | "no-predecessor" | "record-unreadable" | "operator-only" | "visibility-unreadable" | "machine-not-connected" | "not-found" | "reader-unavailable";
+    code: "unauthenticated" | "caller-not-live" | "identity-unproven" | "no-predecessor" | "record-unreadable" | "operator-only" | "visibility-unreadable" | "machine-not-connected" | "not-found" | "reader-unavailable";
     detail: string;
   });
 };

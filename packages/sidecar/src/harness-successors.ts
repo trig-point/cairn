@@ -42,17 +42,14 @@ function validRef(ref: StableRef | undefined): boolean {
   return (ref?.kind === "cairn" || ref?.kind === "session") && typeof ref.node === "string" && typeof ref.value === "string";
 }
 
-function sessionPairOf(identity: Identity): readonly [vendor: SupportedAgentKind, sessionId: string] {
+function sessionOf(identity: Identity): string {
   const { ref, sessionRef } = identity;
   const session: unknown = JSON.parse(sessionRef.value);
-  const vendor = Array.isArray(session) && typeof session[0] === "string" ? supportedAgentKindFor(session[0]) : undefined;
   if (!validRef(ref) || sessionRef.kind !== "session" || sessionRef.node !== ref.node || !Array.isArray(session) || session.length !== 2
-    || vendor === undefined || typeof session[1] !== "string" || !session[1]
+    || typeof session[0] !== "string" || supportedAgentKindFor(session[0]) === undefined || typeof session[1] !== "string" || !session[1]
     || (ref.kind === "session" && ref.value !== sessionRef.value)) throw new Error("Invalid harness switch identity");
-  return [vendor, session[1]];
+  return session[1];
 }
-
-const sessionOf = (identity: Identity): string => sessionPairOf(identity)[1];
 
 export type DirectPredecessorResult = Readonly<{ kind: "none" } | { kind: "unreadable" }
   | { kind: "found"; nodeId: string; vendor: SupportedAgentKind; sessionId: string; agentId: string; operatorOnly: boolean; handedOverAt: string }>;
@@ -147,7 +144,7 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     const rows = links();
     return rows.flatMap(({ predecessor }) => {
       const successor = follow(rows, predecessor.ref);
-      return successor !== undefined && matchesSuccessor(successor, keys) ? [[predecessor.ref, predecessor.sessionRef]] : [];
+      return successor !== undefined && keys.includes(refKey(successor.ref)) ? [[predecessor.ref, predecessor.sessionRef]] : [];
     });
   }
 
@@ -168,7 +165,9 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
       if (matched.length === 0) return { kind: "none" };
       const found = matched[0]!;
       if (matched.length > 1 || typeof found.predecessor.operatorOnly !== "boolean" || !validUtcIso(found.handedOverAt)) return { kind: "unreadable" };
-      const [vendor, sessionId] = sessionPairOf(found.predecessor);
+      const [kind, sessionId] = JSON.parse(found.predecessor.sessionRef.value) as [string, string];
+      const vendor = supportedAgentKindFor(kind);
+      if (vendor === undefined) return { kind: "unreadable" };
       return { kind: "found", nodeId: found.predecessor.sessionRef.node, vendor, sessionId, agentId: typeof found.predecessor.agentId === "string" ? found.predecessor.agentId : "", operatorOnly: found.predecessor.operatorOnly, handedOverAt: found.handedOverAt };
     },
   };
