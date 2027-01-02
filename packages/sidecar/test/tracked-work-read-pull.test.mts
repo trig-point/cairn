@@ -75,7 +75,7 @@ function sizeResponse(address: string, size: SizeFixture | undefined, baseTip: s
 }
 
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
-  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; hangHead?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[];
+  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; hangHead?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[]; hangSize?: boolean; hangFinalRules?: boolean;
   omitLinear?: boolean; nothingRequired?: boolean; inQueue?: boolean; headCommit?: string; targetBranch?: string; pullNumber?: number;
   baseTips?: readonly [string, string, string?];
   verificationPackets?: Parameters<typeof createReadPullNow>[0]["verificationPackets"];
@@ -156,7 +156,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   };
   const answerRules = async (signal: AbortSignal | null | undefined) => {
     rulesEntered.resolve();
-    if (options.hangRules) return new Promise<Response>((_resolve, reject) => {
+    if (options.hangRules || (options.hangFinalRules && ++ruleReads > 1)) return new Promise<Response>((_resolve, reject) => {
       assert.ok(signal);
       signal.addEventListener("abort", () => reject(new Error("Fixture request aborted", { cause: signal.reason })), { once: true });
     });
@@ -191,6 +191,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       if (address.endsWith("/rulesets")) return rulesets();
       if (address.includes("/branches/")) return Response.json({ protection: { enabled: false } });
       if (address.includes("/actions/runs")) return Response.json({ total_count: 0, workflow_runs: [] });
+      if (options.hangSize && address.includes("/contents/")) return hangUntilAbort(init?.signal);
       const diff = sizeResponse(address, options.size, baseTips[Number(heads > 1)]);
       if (diff !== undefined) return diff;
       const { query, variables } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Record<string, unknown> };
@@ -390,7 +391,7 @@ void test("Keeps a late ticket when the review hangs and verifies within ten sec
   world.advance(8_000);
   const answer = await pending;
   assert.equal(answer.kind, "reading");
-  assert.deepEqual(answer.review, { kind: "not-read", reason: "Read timed out" });
+  assert.deepEqual(answer.review, { kind: "not-read", reason: "Read timed out during the review" });
   assert.equal(answer.checks.kind, "read");
   assert.equal(answer.ticket.kind, "read");
   assert.equal(answer.ticket.value.kind, "linked");
@@ -405,7 +406,7 @@ void test("Verifies the head even when the required check list hangs", async (co
   world.advance(8_000);
   const answer = await pending;
   assert.equal(answer.kind, "reading");
-  assert.deepEqual(answer.required, { kind: "not-read", reason: "Read timed out during the branch rules" });
+  assert.deepEqual(answer.required, { kind: "not-read", reason: "Read timed out during the review, the ticket and the branch rules" });
   assert.deepEqual(answer.checks, answer.required);
   assert.equal(answer.ticket.kind, "read");
   assert.equal(answer.review.kind, "read");
@@ -442,7 +443,7 @@ void test("Names the branch rules step in a merge check when time runs out there
   const pending = world.reader(REPO, 1, undefined, undefined, HEAD);
   await world.rulesEntered.promise;
   world.advance(8_000);
-  assert.deepEqual(await pending, { kind: "not-read", reason: "Read timed out during the branch rules" });
+  assert.deepEqual(await pending, { kind: "not-read", reason: "Read timed out during the review and the branch rules" });
 });
 
 void test("Returns changed when final verification sees a push in the last second", async (context) => {
@@ -612,7 +613,7 @@ void test("Final verification bypasses a late key lookup and another reading for
     world.advance(8_000);
     const reading = await first;
     assert.equal(reading.kind, "reading");
-    assert.deepEqual(reading.required, { kind: "not-read", reason: "Read timed out during the branch rules" });
+    assert.deepEqual(reading.required, { kind: "not-read", reason: "Read timed out during the review, the comparison, the ticket and the branch rules" });
     assert.equal((await second).kind, "not-read");
   } finally {
     world.releaseAccess.resolve();
@@ -643,6 +644,54 @@ void test("An unknown mergeable wait honours the source timeout and leaves no ti
   assert.equal(answer.kind, "reading");
   assert.deepEqual(answer.checks, { kind: "not-read", reason: "Read timed out during the last check" });
   assert.equal(world.deadlines.size, 0);
+});
+
+void test("Names the comparison when the size read hangs and the review is missing", async (context) => {
+  const world = fixture(context, { omitLinear: true, hangSize: true, reviewDown: true });
+  const pending = world.read();
+  await world.rulesEntered.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  world.advance(8_000);
+  const answer = await pending;
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.review, { kind: "not-read", reason: "data-host-unavailable" });
+  const sizeReason = answer.rawReasons?.find(({ kind }) => kind === "pr-size-not-read");
+  assert.ok(sizeReason);
+  assert.match(JSON.stringify(sizeReason), /Read timed out during the comparison/u);
+});
+
+void test("Names the design decisions when they hang after the checks ran out of time", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-read-pull-scope-"));
+  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
+  context.after(async () => { lifts.close(); await rm(folder, { recursive: true, force: true }); });
+  const designEntered = Promise.withResolvers<void>();
+  const world = fixture(context, { omitLinear: true, lifts, mergeable: ["UNKNOWN", "MERGEABLE"], baseTips: ["c".repeat(40), "d".repeat(40)],
+    designDecision: ({ signal }) => {
+      designEntered.resolve();
+      return new Promise<never>((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("Design read aborted")), { once: true }));
+    },
+    merge: { app: () => Promise.resolve(17), switchEnabled: () => true,
+      kept: () => ({ answer: "waits", ruleVersion: 4, factsAt: STORED_AT, reasons: [] }), decisionsHash: () => "hash" } });
+  const pending = world.reader(REPO, 1, undefined, undefined, HEAD);
+  await world.mergeableWaitEntered.promise;
+  world.advance(8_000);
+  await designEntered.promise;
+  world.advance(73_000);
+  assert.deepEqual(await pending, { kind: "not-read", reason: "Read timed out during the design decisions" });
+});
+
+void test("Names the final re-reading when its branch rules hang in a merge check", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-read-pull-final-"));
+  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
+  context.after(async () => { lifts.close(); await rm(folder, { recursive: true, force: true }); });
+  const world = fixture(context, { omitLinear: true, lifts, hangFinalRules: true, merge: {
+    app: () => Promise.resolve(17), switchEnabled: () => true,
+    kept: () => ({ answer: "waits", ruleVersion: 4, factsAt: STORED_AT, reasons: [] }), decisionsHash: () => "hash" } });
+  const pending = world.reader(REPO, 1, undefined, undefined, HEAD);
+  await world.rulesEntered.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  world.advance(73_000);
+  assert.deepEqual(await pending, { kind: "not-read", reason: "Read timed out during the final re-reading" });
 });
 
 void test("Fresh pull request reads apply active merge lifts only for the exact pull request, target branch and commit", async (context) => {

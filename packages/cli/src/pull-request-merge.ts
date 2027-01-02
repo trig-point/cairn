@@ -2,12 +2,12 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { parseArgs, promisify } from "node:util";
 import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT, githubPullRequestRequestSchema,
-  MAY_MERGE_RULE_VERSION, PULL_REQUEST_MERGE_MAX_REPLY_BYTES, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS, githubMergeShaSchema, PULL_REQUEST_MERGE_CHECK_DEADLINE_MS, pullRequestReasonText, pullTitleBodyDigest, type MergeCheckAnswer } from "@cairn/contract";
+  MAY_MERGE_RULE_VERSION, PULL_REQUEST_MERGE_MAX_REPLY_BYTES, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS, githubMergeShaSchema, PULL_REQUEST_MERGE_CHECK_DEADLINE_MS, pullRequestAnswerOf, pullRequestConnectReason, pullRequestReasonText, pullTitleBodyDigest, type MergeCheckAnswer } from "@cairn/contract";
 import { loadConfig } from "@cairn/contract/config";
 import { mergeDecisionLines } from "@cairn/contract/lifted-stops";
 import { laneGitHubCli } from "@cairn/connector";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { loadLanePlaneEndpoint, openPlaneConnection, sendAndWait } from "@cairn/host-service/plane-client";
+import { loadLanePlaneEndpoint, openPlaneConnection, planeConnectFailure, sendAndWait } from "@cairn/host-service/plane-client";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -72,7 +72,11 @@ async function readLedger(context: Context, { repository, number, headSha }: Req
   const plane = await openPlaneConnection(endpoint, signal);
   try {
     const reply = await sendAndWait(plane, { type: "tracked-work.pull-request.merge-check", requestId: randomUUID(), repository, number, headSha }, signal);
-    if (reply.type !== "tracked-work.pull-request.merge-check.result") throw new Error(LEDGER_UNREAD);
+    if (reply.type !== "tracked-work.pull-request.merge-check.result") {
+      const answered = pullRequestAnswerOf(reply);
+      if (answered.kind === "not-read") return answered;
+      throw new Error(LEDGER_UNREAD);
+    }
     return reply.answer;
   } finally { plane.close("terminate"); }
 }
@@ -143,10 +147,8 @@ function ledgerDetail(ledger: MergeCheckAnswer | { kind: "failed"; error: unknow
   if (ledger.kind === "repository-not-connected") return PULL_REQUEST_REPOSITORY_NOT_CONNECTED;
   if (ledger.kind === "failed") {
     const error = ledger.error;
-    const text = error instanceof Error ? error.message
-      : typeof error === "string" ? error
-      : typeof error === "object" && error !== null && "message" in error && typeof error.message === "string" ? error.message : "";
-    return text !== "" && text !== LEDGER_UNREAD ? text : undefined;
+    if (error instanceof Error && error.message === LEDGER_UNREAD) return undefined;
+    return pullRequestConnectReason(planeConnectFailure(error));
   }
   return undefined;
 }

@@ -267,6 +267,7 @@ export {
   PULL_REQUEST_READ_UNREACHABLE,
   PULL_REQUEST_REPOSITORY_NOT_CONNECTED,
   PULL_REQUEST_REVIEW_NO_TARGET_BRANCH,
+  pullRequestAnswerOf,
   pullRequestConnectReason,
   pullRequestNotRead,
   pullRequestReadPayload,

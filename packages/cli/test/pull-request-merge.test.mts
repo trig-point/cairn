@@ -46,13 +46,16 @@ async function fixture(context: TestContext, hosted = false) {
   const secret = randomBytes(32).toString("base64url");
   const nodeId = hosted ? "standalone" : REMOTE_NODE;
   let answer: MergeCheckAnswer = verdict;
+  let hostErrorCode: string | undefined;
   const calls: string[] = [];
   const plane = await startFakePlane({ statuses: [], path: LANE_UPLINK_PATH, protocols: machineSubprotocols(secret),
     trackedWorkReplies: message => {
       if (message.type !== "tracked-work.pull-request.merge-check") return assert.fail(message.type);
       assert.deepEqual({ repository: message.repository, number: message.number, headSha: message.headSha }, { repository: "acme/app", number: 42, headSha: head });
       calls.push("ledger");
-      return [{ type: "tracked-work.pull-request.merge-check.result", requestId: message.requestId, answer }];
+      return hostErrorCode === undefined
+        ? [{ type: "tracked-work.pull-request.merge-check.result", requestId: message.requestId, answer }]
+        : [{ type: "error", code: hostErrorCode, message: "Too many reads", requestId: message.requestId }];
     },
   });
   let closed = false;
@@ -71,8 +74,9 @@ async function fixture(context: TestContext, hosted = false) {
   return {
     close,
     async run(this: void, next: MergeCheckAnswer, options: { get?: typeof get; put?: typeof merged | Error; age?: number;
-      readAge?: number; debug?: string; args?: string[]; plain?: boolean; method?: string } = {}) {
+      readAge?: number; debug?: string; args?: string[]; plain?: boolean; method?: string; hostErrorCode?: string } = {}) {
       answer = next;
+      hostErrorCode = options.hostErrorCode;
       calls.length = 0;
       const out: string[] = [], err: string[] = [];
       const code = await runPullRequestCommand(options.args ?? ["merge", "Acme/App", "42", head, ...(options.plain ? [] : ["--json"]),
@@ -237,4 +241,22 @@ void test("merge rejects invalid operands and options before any connection", bo
   assert.equal(json.code, 64);
   assert.equal(json.result?.outcome, "refused");
   assert.match(String(json.result?.message), /^Usage:/u);
+});
+
+void test("merge prints the host words when the host answers with an error", bounds, async context => {
+  const { run } = await fixture(context);
+  const ownLine = "Ledger can't be read, merges wait";
+  const busy = await run(verdict, { hostErrorCode: "too-soon" });
+  assert.deepEqual([busy.code, busy.calls, busy.result?.message], [1, ["ledger"], `${ownLine}\nHost is busy`]);
+  const limited = await run(verdict, { hostErrorCode: "forbidden-origin" });
+  assert.deepEqual([limited.code, limited.result?.message], [1, `${ownLine}\nHost answered forbidden-origin`]);
+});
+
+void test("merge says plain words when the connection to the host breaks", bounds, async context => {
+  const { run, close } = await fixture(context);
+  await close();
+  const broken = await run(verdict);
+  assert.equal(broken.code, 1);
+  assert.equal(broken.result?.message, "Ledger can't be read, merges wait\nCannot reach the host");
+  assert.deepEqual(broken.calls, []);
 });
