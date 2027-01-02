@@ -410,7 +410,9 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
         return;
       }
       // A refused poll was not a poll: it is still due, and only the floor holds it back.
-      if (purpose === "poll" && outcome.kind === "refused" && outcome.code === "too-soon") lastPollSentAt = previousPollSentAt;
+      if (purpose === "poll" && outcome.kind === "refused" && outcome.code === "too-soon") {
+        lastPollSentAt = previousPollSentAt;
+      }
       settle(purpose, byOperator, outcome, sentHeadCursor, sentTailCursor);
       notifyOpening();
       publishFilling();
@@ -470,8 +472,12 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       stopInFlight = null;
       inFlight = null;
       notifyOpening();
-      if (purpose === "poll") lastPollSentAt = previousPollSentAt;
-      if (byOperator) publish({ loadingOlder: false });
+      if (purpose === "poll") {
+        lastPollSentAt = previousPollSentAt;
+      }
+      if (byOperator) {
+        publish({ loadingOlder: false });
+      }
     };
   }
 
@@ -649,17 +655,22 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
         // keeps a hidden transcript current may finish too; nothing else may.
         if (inFlight !== "older" && backgroundIntervalMs === null) {
           stopInFlight?.();
+        } else {
+          notifyOpening();
         }
-        notifyOpening();
         pump();
         return;
       }
       // Opening the chat refreshes it at once, and reads again a transcript whose last read failed.
-      if (state.status === "failed") retryFailed();
+      if (state.status === "failed") {
+        retryFailed();
+      }
       jumpToNewest = newestLoaded;
       lastPollSentAt = null;
       retryNotBefore = null;
-      if (inFlight === "newest") armHedge?.();
+      if (inFlight === "newest") {
+        armHedge?.();
+      }
       notifyOpening();
       pump();
     },
