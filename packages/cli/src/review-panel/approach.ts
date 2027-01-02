@@ -67,16 +67,18 @@ function askedIds(option: readonly string[] | undefined, ids: readonly string[],
 /** The reviewers Settings chose for this request, or why none can start. */
 export function resolveApproachSeats(options: ApproachOptions, roster: readonly ResolvedApproachRow[]): { seats: readonly ApproachSeat[]; notRun: readonly string[] } {
   const byId = new Map(roster.map(row => [row.seat.id, row]));
+  const known = roster.map(row => row.seat.id).join(", ");
   for (const id of options.includeIds) {
     const row = byId.get(id);
-    if (row === undefined) throw new Error("--include requires unique approach seat IDs");
+    if (row === undefined) throw new Error(`Unknown approach seat in --include: ${id}. Approach seats: ${known}`);
     if (row.selection === "off") throw new Error(`Approach seat ${id} is off`);
   }
   const seats = roster.filter(row => options.includeIds.includes(row.seat.id)).map(row => row.seat);
   if (seats.length > approachMaxSeats) throw new Error(`An approach check can run at most ${approachMaxSeats} reviewers (selected ${seats.length})`);
   if (options.includeIds.includes("claude-opus") && options.includeIds.includes("claude-fable")) throw new Error("Choose one Claude seat");
   const asked = options.askedIds ?? options.includeIds;
-  if (asked.some(id => !byId.has(id))) throw new Error("--asked requires unique approach seat IDs, the --include seats among them");
+  const unknownAsked = asked.find(id => !byId.has(id));
+  if (unknownAsked !== undefined) throw new Error(`Unknown approach seat in --asked: ${unknownAsked}. Approach seats: ${known}`);
   if (options.repository && seats.every(seat => seat.kind === "gateway" || seat.kind === "gemini")) throw new Error("Repository evidence needs a CLI seat");
   return { seats, notRun: asked.filter(id => !options.includeIds.includes(id)).sort() };
 }

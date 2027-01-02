@@ -27,6 +27,7 @@ export interface ApproachSeat {
   /** "gemini" takes the gateway too, at the Gemini port instead of the one the round was started with. */
   kind: "codex" | "claude" | "muse" | "gateway" | "gemini";
   tokens?: number;
+  temperature?: number;
 }
 
 export const approachSeats: readonly ApproachSeat[] = [
@@ -216,6 +217,7 @@ async function apiSeat(input: ApproachSeatInput, route: SeatProviderRoute): Prom
     const response = await request(endpoint.href, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: seat.model, messages, stream: true, stream_options: { include_usage: true },
         ...(seat.effort !== "default" && { reasoning_effort: seat.effort }),
+        ...(seat.temperature !== undefined && { temperature: seat.temperature }),
         max_completion_tokens: seat.tokens }) });
     if (!response.ok) throw new SeatUnavailable(`Gateway answered HTTP ${response.status} for model ${seat.model}`);
     const assembly = assembleStreamedResponse(await response.text(), { model: seat.model, answerLimit: approachAnswerLimit });
@@ -255,6 +257,7 @@ async function harnessSeat(input: ApproachSeatInput, route: SeatProviderRoute, v
       input: { prompt: text }, provider: seat.id, model: seat.model, route,
       providerUrls: { gateway: base },
       maxCompletionTokens: tokens, reasoningEffort: seat.effort, requireServedModel: true, stream: true,
+      ...(seat.temperature !== undefined && { temperature: seat.temperature }),
       signal: input.signal, processGate: input.processGate, preparationGate: input.preparationGate,
       // What is left of the round, so neither the first call nor the follow-up gets a fresh budget.
       timeoutMs: Math.max(1, Math.floor(input.deadline - Date.now())) });

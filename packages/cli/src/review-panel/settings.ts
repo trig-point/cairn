@@ -21,20 +21,26 @@ const approachBilling: Readonly<Record<ApproachSeat["kind"], string>> = {
   gemini: "Gemini gateway", gateway: "yo gateway",
 };
 
-function resolveApproachList(rows: ReviewModelSettings["approach"]): readonly ResolvedApproachRow[] {
+const defaultModelSettings = defaultReviewModelSettings();
+
+function resolveApproachList(rows: ReviewModelSettings["approach"], defaultRows: ReviewModelSettings["approach"]): readonly ResolvedApproachRow[] {
+  // A seat the defaults ship switched off (the second Claude seat) stays namable; switching a default-on or added seat off refuses it.
+  const offInDefaults = new Set(defaultRows.filter(row => !row.on).map(row => JSON.stringify([row.provider, row.model, row.effort])));
   return rows.map(({ provider, model, effort, on }) => {
-    const { id } = reviewSeatIdentity("approach", provider, model, effort);
+    const { id, temperature } = reviewSeatIdentity("approach", provider, model, effort);
     const kind = provider;
     const seat: ApproachSeat = { id, kind, model, effort, billing: approachBilling[kind],
+      ...(temperature !== undefined && { temperature }),
       ...(kind === "gemini" ? { tokens: geminiReviewAnswerTokenLimit }
         : kind === "gateway" ? { tokens: gatewayAnswerTokenLimit } : {}) };
-    return { seat, selection: on ? "default" as const : "off" as const, provider };
+    const selection = on || offInDefaults.has(JSON.stringify([provider, model, effort])) ? "default" as const : "off" as const;
+    return { seat, selection, provider };
   });
 }
 
 const fallbackApproachRoster: readonly ResolvedApproachRow[] =
   approachSeats.map(seat => ({ seat, selection: "default" as const, provider: seat.kind }));
-const fallbackCrucibleRoster = resolveApproachList(defaultReviewModelSettings().crucible);
+const fallbackCrucibleRoster = resolveApproachList(defaultModelSettings.crucible, defaultModelSettings.crucible);
 
 export function resolveSettings(answer: ReviewModelSettingsAnswer) {
   if (answer.status === "unreadable" || answer.status === "refused") {
@@ -50,7 +56,8 @@ export function resolveSettings(answer: ReviewModelSettingsAnswer) {
   const { full, fast, conventions } = reading.document;
   const fastRoster = resolveReviewRoster(fast, conventions);
   return { roster: resolveReviewRoster(full, conventions), fastRoster, fastSeatIds: enabledReviewSeats(fastRoster).map(seat => seat.id), modelSettings,
-    approach: resolveApproachList(reading.document.approach), crucible: resolveApproachList(reading.document.crucible) };
+    approach: resolveApproachList(reading.document.approach, defaultModelSettings.approach),
+    crucible: resolveApproachList(reading.document.crucible, defaultModelSettings.crucible) };
 }
 
 export async function readReviewRosterSettings(environment = process.env, read = readReviewModelSettings, report?: (line: string) => void) {

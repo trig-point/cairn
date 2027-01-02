@@ -11,6 +11,7 @@ import { type AddressInfo } from "node:net";
 import { type CairnConfig } from "@cairn/contract/config";
 import test, { type TestContext } from "node:test";
 import { defaultReviewModelSettings, reviewSeatIdentity, type ReviewModelSettingsAnswer } from "@cairn/contract";
+import { deepseekReviewModelId } from "@cairn/contract/review-panel";
 import { approachRequirements, approachVerdict, ReviewAdmission } from "@cairn/critic-harness";
 import { approachCallerFingerprint, parseApproachOptions, prepareApproach, readApproachRun, resolveApproachSeats,
   type ResolvedApproachOptions } from "../src/review-panel/approach.ts";
@@ -707,4 +708,82 @@ void test("a Settings read error starts no approach reviewer", posix, async cont
     openAdmission: () => assert.fail("Admission opened"),
   });
   assert.equal(code, 2);
+});
+
+void test("a seat off in the default list stays usable when named and reset keeps it so", context => {
+  const { prompt } = requestSandbox(context);
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const reading = { status: "fresh", revision: "2".repeat(64), readAt, savedAt: readAt, savedBy: "fixture", document: defaultReviewModelSettings(), previous: null } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
+  const saved = resolveSettings({ status: "saved-copy", copy: reading });
+  const fable = parseApproachOptions([...approachArgs(prompt, "approach-fable").slice(0, -1), "claude-fable"]);
+  if (fable === "help") assert.fail("Expected approach options");
+  assert.deepEqual(resolveApproachSeats(fable, saved.approach).seats.map(seat => [seat.id, seat.effort]), [["claude-fable", "xhigh"]]);
+  const paired = parseApproachOptions([...approachArgs(prompt, "approach-fable-pair").slice(0, -1), "claude-opus,claude-fable"]);
+  if (paired === "help") assert.fail("Expected approach options");
+  assert.throws(() => resolveApproachSeats(paired, saved.approach), /Choose one Claude seat/u);
+  const reset = resolveSettings({ status: "not-set", revision: "unset", previous: null, readAt });
+  assert.deepEqual(resolveApproachSeats(fable, reset.approach).seats.map(seat => seat.id), ["claude-fable"]);
+  const unknownInclude = parseApproachOptions([...approachArgs(prompt, "approach-unknown").slice(0, -1), "nobody"]);
+  if (unknownInclude === "help") assert.fail("Expected approach options");
+  assert.throws(() => resolveApproachSeats(unknownInclude, saved.approach),
+    /Unknown approach seat in --include: nobody\. Approach seats: codex, claude-opus, claude-fable, gemini-neon, muse-ember, qwen3\.8/u);
+  const unknownAsked = parseApproachOptions([...secondRound(prompt, "approach-unknown-asked", "--asked", "qwen3.8,nobody")]);
+  if (unknownAsked === "help") assert.fail("Expected approach options");
+  assert.throws(() => resolveApproachSeats(unknownAsked, saved.approach),
+    /Unknown approach seat in --asked: nobody\. Approach seats:/u);
+});
+
+void test("a request ID held by a failed pull request review is refused as a different review", posix, async context => {
+  const { prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const admission = await ReviewAdmission.open(directory, fixtureHost());
+  const id = "approach-clash";
+  admission.admit(id, "fixture", `review-caller-v2:${"a".repeat(64)}`);
+  await admission.grant(id, new AbortController().signal);
+  await admission.finish(id, true, { exitCode: 2, stdout: "", stderr: "failed review" });
+  admission.close();
+  const errors: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { errors.push(String(chunk)); return true; });
+  const code = await runReviewPanelCommand(approachArgs(prompt, id), () => assert.fail("Stored run replayed"), {
+    openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), admissionDirectory: directory, readSettings: noCairnSettings });
+  assert.equal(code, 2);
+  assert.match(errors.join(""), /Request ID was used for a different review/u);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), id)), false);
+});
+
+void test("an added DeepSeek approach reviewer starts at temperature 1 over a repository view", posix, async context => {
+  const { prompt, scratch } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const bodies: { model: string; temperature?: number }[] = [];
+  const server = createHttpServer((request, response) => {
+    void text(request).then(body => {
+      const parsed = JSON.parse(body) as { model: string; temperature?: number };
+      bodies.push(parsed);
+      response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(parsed.model, "APPROVE"));
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeGatewayHeader(scratch, baseUrl);
+  const document = defaultReviewModelSettings();
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const reading = { status: "fresh", revision: "3".repeat(64), readAt, savedAt: readAt, savedBy: "fixture", previous: null,
+    document: { ...document, approach: [...document.approach, { provider: "gateway" as const, model: deepseekReviewModelId, effort: "high", on: true }] } } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
+  const readSettings = () => Promise.resolve<ReviewModelSettingsAnswer>({ status: "saved-copy", copy: reading });
+  const derivedId = reviewSeatIdentity("approach", "gateway", deepseekReviewModelId, "high").id;
+  const checkout = join(scratch, "plan");
+  mkdirSync(checkout);
+  gitIn(checkout, ["init", "--quiet"]);
+  writeFileSync(join(checkout, "plan.md"), "The judged plan.\n");
+  gitIn(checkout, ["add", "plan.md"]);
+  gitIn(checkout, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "plan"]);
+  const commit = gitIn(checkout, ["rev-parse", "HEAD"]).trim();
+  const output: string[] = [];
+  const code = await runReviewPanelCommand([...approachArgs(prompt, "approach-deepseek").slice(0, -1), `${derivedId},muse-ember`, "--repo", checkout, "--commit", commit],
+    line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), admissionDirectory: directory, readSettings });
+  assert.equal(code, 0, output.join(""));
+  assert.equal(bodies[0]?.model, deepseekReviewModelId);
+  assert.equal(bodies[0]?.temperature, 1);
 });

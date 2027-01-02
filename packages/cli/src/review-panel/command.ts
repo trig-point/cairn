@@ -38,7 +38,7 @@ import { DELIVERY_LIMIT_MILLISECONDS, deliverPanelRuns, draftPanelRun, nameRecor
 import { defaultReviewSettingsUsed, readReviewRosterSettings } from "./settings.ts";
 import { recordFindings } from "./record-findings.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
-import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
+import { ensureReviewRunDirectory, finishReviewRunManifest, readReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
 
 type PanelOptions = Exclude<ReturnType<typeof parseReviewPanelOptions>, "help">;
@@ -1375,7 +1375,10 @@ async function runApproachPanel(options: ApproachOptions, brief: ReturnType<type
   const root = execution.artifactRoot ?? resolveReviewRunsRoot();
   const callerPrint = approachCallerFingerprint(options, brief.digest, root);
   const prior = await ReviewAdmission.requestFingerprint(options.requestId, execution.admissionDirectory).catch((error: unknown) => ({ error }));
-  const replayPrint = typeof prior === "string" ? (prior.startsWith(APPROACH_CALLER_PREFIX) ? callerPrint : prior) : undefined;
+  // A fingerprint without our prefix is an old approach run only when its stored manifest says approach; anything else falls through to the admission refusal.
+  const storedRun = typeof prior === "string" && !prior.startsWith(APPROACH_CALLER_PREFIX) ? readReviewRunManifest(join(root, options.requestId)) : undefined;
+  const replayPrint = typeof prior !== "string" ? undefined : prior.startsWith(APPROACH_CALLER_PREFIX) ? callerPrint
+    : storedRun?.kind === "ok" && storedRun.manifest.mode === "approach" ? prior : undefined;
   if (replayPrint !== undefined) {
     removeEndedSeatScratch(reviewSeatScratchRoot());
     const admission = await (execution.openAdmission?.() ?? ReviewAdmission.open(execution.admissionDirectory));
