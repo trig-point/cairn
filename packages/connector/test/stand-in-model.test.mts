@@ -45,7 +45,7 @@ function parseSseData(text: string): Record<string, unknown>[] {
 }
 
 void test("missing or wrong token gets 401 while health stays open", async context => {
-  const server = await startFakeModelServer({ token: TOKEN, passWord: PASS_WORD });
+  const server = await startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "codex" });
   context.after(() => server.stop());
   assert.equal((await fetch(`${server.url}/health`)).status, 200);
   const body = { model: "stand-in", input: [{ role: "user", content: "hi" }], tools: [] };
@@ -55,7 +55,7 @@ void test("missing or wrong token gets 401 while health stays open", async conte
 });
 
 void test("Claude ToolSearch, Codex and Muse Responses, and Gemini call index_status and pass only on both status lines", async context => {
-  const server = await startFakeModelServer({ token: TOKEN, passWord: PASS_WORD });
+  const server = await startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "codex" });
   context.after(() => server.stop());
 
   const side = await post(server.url, "/v1/messages", { model: "claude", messages: [{ role: "user", content: "title" }], tools: [] });

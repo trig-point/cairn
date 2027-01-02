@@ -3,7 +3,7 @@ import { LLMock } from "@copilotkit/aimock";
 import { fakeModelTestAnswer, type AgentTestAnswer, type AgentTestMessage } from "@cairn/contract";
 
 export type FakeModelKind = "claude" | "codex" | "gemini" | "muse";
-export type FakeModelOptions = { port?: number; host?: string; token: string; passWord: string; server?: string; tool?: string; kind?: FakeModelKind };
+export type FakeModelOptions = { port?: number; host?: string; token: string; passWord: string; server?: string; tool?: string; kind: FakeModelKind };
 export type FakeModelHandle = { url: string; port: number; toolCalled: () => boolean; toolPassed: () => boolean; requests: () => number; stop: () => Promise<void> };
 
 function addSequenceNumbers(stream: string): string {
@@ -57,7 +57,7 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
   if (options.token.trim().length === 0) throw new Error("Fake model token must not be empty");
   const serverName = options.server ?? "cairn-corpus";
   const toolName = options.tool ?? "index_status";
-  const kind = options.kind ?? "codex";
+  const kind = options.kind;
   let requestCount = 0;
   let sawToolCall = false;
   let passedTool = false;
