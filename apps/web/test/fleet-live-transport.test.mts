@@ -1006,7 +1006,7 @@ for (const [version, label] of [[PROTOCOL_VERSION_MAX, "negotiated"], [AGENT_REP
   });
 }
 
-void test("Fleet Health correlates replies across authenticated reconnects", context => {
+void test("Fleet Health and questions follow the authenticated host", context => {
   let now = 0;
   const harness = createFleetHelloHarness(() => now);
   const { fleetHealth, callbacks } = harness.bridge;
@@ -1017,6 +1017,10 @@ void test("Fleet Health correlates replies across authenticated reconnects", con
 
   openFleetHello(harness);
   acknowledgeFleetHello(harness);
+  harness.source.receive({ type: "agent.feed.status", nodeId: "node-a", status: "feed-available" });
+  harness.source.receive({ type: "agent.state", nodeId: "node-a", agentId: "agent-a", name: "agent-a", sessionId: "session-a",
+    paneId: "pane-a", parentAgentId: null, occurrenceId: "run-a", questionId: "question-a", state: "question" });
+  assert.equal(needsYouForDisplay(harness.source.snapshot()).some((item) => item.id === "agent-a"), true);
   assert.equal(request().type, "fleet.health.get");
   const count = harness.sentPayloads.length;
   fleetHealth.refresh();
@@ -1056,6 +1060,8 @@ void test("Fleet Health correlates replies across authenticated reconnects", con
   openFleetHello(harness);
   acknowledgeFleetHello(harness, "next-host");
   assert.deepEqual(fleetHealth.read(), { kind: "loading" });
+  assert.equal(needsYouForDisplay(harness.source.snapshot()).some((item) => item.id === "agent-a"), false);
+  assert.equal(harness.source.snapshot().agents.some((agent) => agent.id === "agent-a"), true);
 });
 
 void test("join snapshots stay separate from agents and clear on disconnect, host change and unsupported negotiation", () => {

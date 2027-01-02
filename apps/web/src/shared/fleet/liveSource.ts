@@ -181,7 +181,6 @@ export class LiveFleetSource implements FleetSource {
     const changed = this.hostNodeId !== undefined;
     if (this.hostNodeId !== undefined) {
       this.heldPicture.clear();
-      this.browserReplay.clear();
       this.lastReadings.clear();
       this.dropSequence = 0;
       this.displayDeadlines.clear();

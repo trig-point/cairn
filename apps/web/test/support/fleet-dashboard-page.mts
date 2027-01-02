@@ -113,6 +113,7 @@ export type StoryAskFeed = number | "unreadable";
 /** The page's ask feed, so a test can post or answer asks between polls. */
 export interface StoryAsks {
   readonly set: (feed: StoryAskFeed) => void;
+  readonly holdLists: (hold: boolean) => void;
   readonly clearAnswers: () => void;
   /** Sets the asks that the next list request returns. */
   readonly list: (asks: NonNullable<DashboardPageOptions["listedAsks"]>) => void;
@@ -511,6 +512,7 @@ export async function openDashboardPage(
     updateBridge?.connect();
     const operatorAsks = asks === null ? undefined : await import(`${harnessOrigin}/src/features/transport/operator-asks.ts`).then(module => {
       let feed: StoryAskFeed = asks;
+      let holdLists = false;
       let stored = answers ?? [];
       let details = askDetails;
       let answered = 0;
@@ -540,6 +542,10 @@ export async function openDashboardPage(
           return true;
         }
         const { requestId, operation } = frame;
+        if (operation.action === "list" && holdLists) {
+          sent.push(frame);
+          return true;
+        }
         if (operation.action === "answer") { sent.push(frame); if (reads === "hold") return true; }
         if (operation.action === "get" && reads !== "answer") {
           unanswered += 1;
@@ -564,6 +570,7 @@ export async function openDashboardPage(
       const fail = (requestId: string) => { bridge.receive({ type: "error", requestId, code: "internal", message: "Ask store unreadable" }); };
       bridge.connect();
       window.storyAsks = { set: (next) => { feed = next; }, clearAnswers: () => { stored = []; }, list: (next) => { listed = next; }, disconnect: () => { bridge.disconnect(); }, connect: () => { bridge.connect(); },
+        holdLists: (hold) => { holdLists = hold; },
         reconnectUpdates: () => harness.act(() => { updateBridge?.disconnect(); updateBridge?.connect(); }), answered: () => answered,
         replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); },
         sent, refuseAnswers: message => { answerRefusal = message; }, unanswered: () => unanswered,

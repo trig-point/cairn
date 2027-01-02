@@ -801,5 +801,26 @@ void test("ask links stay in place during a short browser drop", { timeout: WEB_
     assert.equal(await page.locator('[data-operator-asks="unknown"]').count(), 0);
     await page.clock.runFor(5_000);
     assert.equal(await page.locator('[data-operator-asks="unknown"]').count(), 1);
+    await page.evaluate(async () => {
+      window.storyAsks!.set(1); await window.storyFleet!.reconnect(); window.storyAsks!.connect();
+    });
+    await waiting.waitFor();
+    await page.evaluate(() => window.storyAsks!.holdLists(true));
+    await page.clock.runFor(pollMilliseconds);
+    await page.waitForFunction(() => window.storyAsks!.sent.some((frame) => frame.type === "operator.ask.request"));
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    await page.locator('[data-operator-asks="unknown"]').waitFor();
+    await page.evaluate(() => window.storyFleet!.disconnect());
+    assert.equal(await waiting.count(), 1);
+    await page.evaluate(async () => {
+      window.storyAsks!.holdLists(false); await window.storyFleet!.reconnect(); window.storyAsks!.connect();
+    });
+    await waiting.waitFor();
+    await page.evaluate(() => window.storyAsks!.set("unreadable"));
+    await page.clock.runFor(pollMilliseconds);
+    await page.locator('[data-operator-asks="unknown"]').waitFor();
+    await page.evaluate(async () => { window.storyAsks!.disconnect(); await window.storyFleet!.disconnect(); });
+    assert.equal(await waiting.count(), 0);
+    assert.equal(await page.locator('[data-operator-asks="unknown"]').count(), 1);
   } finally { await closeDashboardPage(page); }
 });

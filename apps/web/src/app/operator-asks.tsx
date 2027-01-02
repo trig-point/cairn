@@ -29,10 +29,15 @@ export function useAskList(client: OperatorAskClient | undefined, connection: nu
     queryKey: [...askQueryKey(connection), "list", offset], enabled: connection !== 0 && client !== undefined,
     retry: false, refetchInterval: poll ? ASK_POLL_MILLISECONDS : false, refetchIntervalInBackground: pollWhileHidden,
     queryFn: async () => {
-      const result = await client?.request({ action: "list", offset });
-      if (result?.kind !== "list") throw new Error("Ask list unavailable");
-      if (offset === 0) client?.display.record({ openAsks: result.openCount, unreadAnswers: result.unreadAnswers ?? 0 });
-      return result;
+      try {
+        const result = await client?.request({ action: "list", offset });
+        if (result?.kind !== "list") throw new Error("Ask list unavailable");
+        if (offset === 0) client?.display.record({ openAsks: result.openCount, unreadAnswers: result.unreadAnswers ?? 0 });
+        return result;
+      } catch (error) {
+        if (offset === 0 && client?.connection() === connection) client.display.clear();
+        throw error;
+      }
     },
   });
 }
