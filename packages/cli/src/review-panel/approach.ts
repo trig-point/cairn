@@ -27,7 +27,7 @@ const artifactLimit = approachAnswerLimit + 4_096;
 type Routes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 
 export type ApproachList = "approach" | "crucible";
-export const approachMaxSeats = 20;
+const approachMaxSeats = 20;
 export const APPROACH_CALLER_PREFIX = "approach-caller-v1:";
 
 /** What the caller asked for, before Settings resolves it to reviewers. */

@@ -21,10 +21,10 @@ const approachBilling: Readonly<Record<ApproachSeat["kind"], string>> = {
   gemini: "Gemini gateway", gateway: "yo gateway",
 };
 
-export function resolveApproachList(rows: ReviewModelSettings["approach"]): readonly ResolvedApproachRow[] {
+function resolveApproachList(rows: ReviewModelSettings["approach"]): readonly ResolvedApproachRow[] {
   return rows.map(({ provider, model, effort, on }) => {
     const { id } = reviewSeatIdentity("approach", provider, model, effort);
-    const kind: ApproachSeat["kind"] = provider === "gateway" ? "gateway" : provider === "gemini" ? "gemini" : provider;
+    const kind = provider;
     const seat: ApproachSeat = { id, kind, model, effort, billing: approachBilling[kind],
       ...(kind === "gemini" ? { tokens: geminiReviewAnswerTokenLimit }
         : kind === "gateway" ? { tokens: gatewayAnswerTokenLimit } : {}) };
