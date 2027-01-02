@@ -1,8 +1,13 @@
+import { defaultReviewModelSettings, REVIEW_MODEL_SETTINGS_CACHE_PREFIX } from "@cairn/contract";
+import { readReviewModelSettings } from "../src/model-settings-reader.ts";
+import { authorizedReviewCapacity } from "../src/uplink/review-capacity-worker.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import threads, { Worker, type WorkerOptions } from "node:worker_threads";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { EventEmitter, once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type Server as TcpServer, Socket } from "node:net";
@@ -10,11 +15,14 @@ import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import test from "node:test";
 import {
-  CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, decodeSocketText, parseConnectorFrame, serializeFrame,
+  LANE_UPLINK_PATH, CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, decodeSocketText, parseConnectorFrame, serializeFrame,
   FLEET_REFUSAL_HEADER, FLEET_REFUSAL_REVOKED,
   type AgentProfileResult, type ConnectorHelloAckFrame, type MachineCredential,
 } from "@cairn/contract/fleet";
 import type { MachineSlashCommands } from "@cairn/contract";
+import { resolveFleetStatePath } from "@cairn/contract/config";
+import { buildMemberInstallConfig } from "@cairn/contract/install-config";
+import { provisionReviewAdmission, ReviewAdmission, reviewPanelProfile } from "@cairn/critic-harness";
 import { WebSocket, WebSocketServer } from "ws";
 import { ConnectorLockCompromisedError, ConnectorRevokedError, FleetConnector, type FleetConnectorOptions } from "../src/connector.ts";
 import { readVerifiedAgentProfile } from "../src/agent-profile-store.ts";
@@ -755,6 +763,115 @@ void test("gateway heartbeat probes only after the current gateway acknowledgeme
     await connector.stop();
     await closePeer(peer);
   }
+});
+
+void test("a model or effort change invalidates capacity measured with the default roster", { skip: process.platform === "win32" }, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-capacity-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_STATE_HOME: join(root, "state"), XDG_CONFIG_HOME: root };
+  context.mock.property(process, "env", { ...process.env, ...environment });
+  const directory = join(root, "admission");
+  const uid = process.geteuid?.();
+  assert.ok(uid !== undefined);
+  const nodeId = "capacity-fixture";
+  const uplinkUrl = "ws://127.0.0.1:9/connector";
+  const profile = { seatIds: ["qwen3.8-gw"], gatewayUrl: "http://127.0.0.1:9/v1" };
+  const service = { directory, uid, nodeId, profile };
+  const { workloadVersion, rosterVersion } = reviewPanelProfile(profile);
+  const evidence = Buffer.from("fixture approval");
+  const hash = (input: string | Buffer) => createHash("sha256").update(input).digest("hex");
+  const measurement = { workloadVersion, rosterVersion, maxConcurrentPanels: 2, minStartSpacingMs: 10,
+    measuredAt: Date.now(), expiresAt: Date.now() + 60_000, evidenceRef: hash(evidence) };
+  await provisionReviewAdmission(nodeId, directory);
+  const admission = await ReviewAdmission.open(directory);
+  try { admission.activateCalibration(service, { nodeId, profile, measurement, measurementDigest: hash(JSON.stringify(measurement)) }, evidence); }
+  finally { admission.close(); }
+  writeFileSync(join(directory, "publication.json"), JSON.stringify({ version: 1, ...service }), { mode: 0o600 });
+  const state = dirname(resolveFleetStatePath(undefined, environment));
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  const config = buildMemberInstallConfig({ nodeId, uplinkUrl, environment, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "fixture" });
+  assert.equal((await authorizedReviewCapacity(service)).calibration, null, "no configuration");
+  mkdirSync(join(root, "cairn"), { mode: 0o700 });
+  writeFileSync(join(root, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
+  assert.equal((await authorizedReviewCapacity(service)).calibration, null, "no cached settings");
+  const cache = join(state, `${REVIEW_MODEL_SETTINGS_CACHE_PREFIX}${hash(JSON.stringify(new URL(LANE_UPLINK_PATH, uplinkUrl).href))}.json`);
+  const defaults = defaultReviewModelSettings();
+  const readAt = new Date().toISOString();
+  const save = (document: typeof defaults) => writeFileSync(cache, JSON.stringify({ status: "saved-copy", copy: {
+    status: "fresh", revision: "a".repeat(64), readAt, savedAt: readAt, previous: null, savedBy: "fixture", document,
+  } }), { mode: 0o600 });
+  writeFileSync(cache, JSON.stringify({ status: "saved-copy", copy: { status: "not-set", revision: "unset", readAt, previous: null } }), { mode: 0o600 });
+  assert.deepEqual((await authorizedReviewCapacity(service)).calibration, measurement, "confirmed unset");
+  writeFileSync(cache, "{invalid", { mode: 0o600 });
+  assert.equal((await authorizedReviewCapacity(service)).calibration, null, "invalid saved copy");
+  save(defaults);
+  assert.deepEqual((await authorizedReviewCapacity(service)).calibration, measurement);
+  // The worker has its own fixture home. The runner preload would replace it.
+  const WorkerThread = Worker;
+  context.mock.property(threads, "Worker", class extends WorkerThread {
+    constructor(file: string | URL, options?: WorkerOptions) {
+      super(file, { ...options, execArgv: ["--experimental-strip-types"] });
+    }
+  });
+  syncBuiltinESMExports();
+  const publisher = new AdmissionReviewCapacityPublisher(service, 1_000, message => context.diagnostic(message));
+  context.after(() => { publisher.close(); context.mock.restoreAll(); syncBuiltinESMExports(); });
+  publisher.admit(nodeId);
+  let published: ReturnType<typeof publisher.sample> | undefined;
+  assert.ok(await waitUntil(() => {
+    const sample = publisher.sample();
+    if (sample.activity?.observation?.activePanelCount !== 0) return false;
+    published = sample;
+    return true;
+  }, CONNECTOR_TEST_HANG_CEILING_MS));
+  assert.deepEqual(published?.calibration?.measurement, measurement, "worker reads XDG_STATE_HOME");
+  publisher.close();
+
+  const changes = {
+    "full effort": { full: defaults.full.map(row => row.provider === "codex" ? { ...row, effort: "high" } : row) },
+    "fast effort": { fast: defaults.fast.map(row => row.provider === "codex" ? { ...row, effort: "high" } : row) },
+    "model only": { full: defaults.full.map(row => row.model === "gpt-6.2-sol" ? { ...row, model: "gpt-6.1-sol" } : row) },
+  };
+  for (const [label, change] of Object.entries(changes)) {
+    save({ ...defaults, ...change });
+    const capacity = await authorizedReviewCapacity(service);
+    assert.equal(capacity.calibration, null, label);
+    assert.equal(capacity.activity?.activePanelCount, 0, label);
+  }
+});
+
+
+void test("a silent settings host distinguishes a missing saved copy from an invalid one", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-copy-")));
+  const environment = { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: root, XDG_STATE_HOME: root };
+  const server = new WebSocketServer({ host: LOOPBACK_HOST, port: 0 });
+  context.after(async () => {
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  });
+  server.on("connection", socket => socket.close(1000, "no settings answer"));
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const uplinkUrl = `ws://${LOOPBACK_HOST}:${address.port}`;
+  const config = buildMemberInstallConfig({ nodeId: CREDENTIAL.nodeId, uplinkUrl, environment, repositoryRoot: root,
+    nodeProgram: process.execPath, connectorLabel: "fixture" });
+  assert.ok(config.connector);
+  mkdirSync(dirname(config.connector.uplink.credentialPath), { recursive: true, mode: 0o700 });
+  writeFileSync(config.connector.uplink.credentialPath, JSON.stringify(CREDENTIAL), { mode: 0o600 });
+  mkdirSync(join(root, "cairn"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
+  const missing = await readReviewModelSettings(environment, () => undefined);
+  assert.equal(missing.status, "unreadable");
+  assert.match(missing.error, /no saved copy yet/u);
+  const state = dirname(resolveFleetStatePath(undefined, environment));
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  const hash = createHash("sha256").update(JSON.stringify(new URL(LANE_UPLINK_PATH, uplinkUrl).href)).digest("hex");
+  writeFileSync(join(state, `${REVIEW_MODEL_SETTINGS_CACHE_PREFIX}${hash}.json`), "{invalid", { mode: 0o600 });
+  const invalid = await readReviewModelSettings(environment, () => undefined);
+  assert.equal(invalid.status, "unreadable");
+  assert.match(invalid.error, /saved copy is invalid/u);
 });
 
 type UpgradeAction = "hold" | "upgrade" | "revoke";

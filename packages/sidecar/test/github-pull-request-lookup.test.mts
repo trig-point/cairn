@@ -243,10 +243,16 @@ void test("where GitHub refuses each check, the newest run of each workflow deci
     got.push([name, response.outcome === "read" ? response.pullRequest.checks : response.reason]);
   }
   assert.deepEqual(got, rows.map(([name, , checks]) => [name, checks]));
-  const lookup = setup({ respond: (count) => (count === 1 ? Response.json(refused()) : answered()) });
-  await lookup.answer();
+  const clock = { now: 0 };
+  const lookup = setup({ clock, respond: (count) => count % 2 === 1 ? Response.json(refused())
+    : count === 2 ? newest({ status: "in_progress", conclusion: null })() : answered() });
+  const first = await lookup.answer();
   const head = commitOf(captured.merged).oid as string;
   assert.deepEqual(lookup.urls.slice(1), [`${GITHUB_API_ORIGIN}/repos/trig-point/cairn/actions/runs?head_sha=${head}&per_page=100`]);
+  assert.equal(first.outcome === "read" && first.pullRequest.checks.state, "running");
+  clock.now += 60_000;
+  const next = await lookup.answer();
+  assert.equal(next.outcome === "read" && next.pullRequest.checks.state, "passed");
 });
 
 void test("a job the newer run has not created yet does not leave the replaced run's failure", () => {
@@ -256,7 +262,7 @@ void test("a job the newer run has not created yet does not leave the replaced r
   });
   const nodes = [run("route", 1, "CANCELLED"), run("ci-result", 1, "FAILURE"), run("route", 2, null)];
   assert.deepEqual(headChecksOf({ state: "FAILURE", contexts: { totalCount: nodes.length, nodes } }),
-    { state: "running", counts: { passed: 0, failed: 0, skipped: 0, running: 1 } });
+    { state: "running", counts: { passed: 0, failed: 0, skipped: 0, running: 1 }, activity: "running", wakeResult: "unknown" });
 });
 
 void test("each way GitHub or the vault can refuse has its own reason", async () => {

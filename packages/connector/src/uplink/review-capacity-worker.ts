@@ -1,13 +1,39 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { defaultReviewModelSettings, type ReviewModelSettings } from "@cairn/contract";
 import type { ReviewCredentials } from "@cairn/contract/fleet";
 import { parentPort, workerData } from "node:worker_threads";
-import { readReviewCredentials, privateCredentialDirectory, resolveQualifiedMuse, ReviewAdmission, verifyPrivateAccess,
+import { enabledReviewSeats, readReviewCredentials, resolveReviewRoster, privateCredentialDirectory, resolveQualifiedMuse, ReviewAdmission, verifyPrivateAccess,
   type ReviewAdmissionService, type ReviewCapacitySnapshot, type ReviewProfileInput } from "@cairn/critic-harness";
+
+import { readSavedReviewModelSettings } from "../model-settings-reader.ts";
 
 const maxPolicyBytes = 16_384;
 const unknownCapacity = { activity: null, calibration: null };
+
+function sameReviewCapacityRoster(document: ReviewModelSettings): boolean {
+  const defaults = defaultReviewModelSettings();
+  const workloads = (settings: ReviewModelSettings, list: "full" | "fast") =>
+    JSON.stringify(enabledReviewSeats(resolveReviewRoster(settings[list], settings.conventions)));
+  return workloads(document, "full") === workloads(defaults, "full") && workloads(document, "fast") === workloads(defaults, "fast");
+}
+
+let settingsReadReported = false;
+
+async function capacityMatchesSettings(): Promise<boolean> {
+  try {
+    const answer = await readSavedReviewModelSettings(process.env);
+    settingsReadReported = false;
+    return answer?.status === "saved-copy" && (answer.copy.status === "not-set" || sameReviewCapacityRoster(answer.copy.document));
+  } catch (error) {
+    if (!settingsReadReported && !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      settingsReadReported = true;
+      process.emitWarning(`Review capacity settings could not be read (${error instanceof Error ? error.name : "unknown error"})`);
+    }
+    return false;
+  }
+}
 
 export async function authorizedReviewCapacity(service: ReviewAdmissionService): Promise<ReviewCapacitySnapshot> {
   const path = join(service.directory, "publication.json");
@@ -32,10 +58,11 @@ export async function authorizedReviewCapacity(service: ReviewAdmissionService):
       const available = muse === undefined || typeof muse === "string" && resolveQualifiedMuse(service.directory, [dirname(muse)]) === muse;
       const { directory, uid, nodeId } = service;
       const snapshot = await ReviewAdmission.readCapacity({ directory, uid, nodeId, ...(available && profile !== undefined && { profile }) });
+      const calibration = snapshot.calibration !== null && await capacityMatchesSettings() ? snapshot.calibration : null;
       const current = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const after = await current.stat({ bigint: true });
-        return before.dev === after.dev && before.ino === after.ino && before.ctimeNs === after.ctimeNs ? snapshot : unknownCapacity;
+        return before.dev === after.dev && before.ino === after.ino && before.ctimeNs === after.ctimeNs ? { ...snapshot, calibration } : unknownCapacity;
       } finally { await current.close(); }
     } finally { await file.close(); }
   } catch { return unknownCapacity; }
