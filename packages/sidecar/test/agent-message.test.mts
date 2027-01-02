@@ -123,6 +123,14 @@ const LANE = "a lane writes only up its chain";
 const UNTOLD = "the host can't tell now who is under whom; try again";
 const ORCHESTRATOR = "an orchestrator writes only down its chain and to other orchestrators";
 
+void test("a shared session cannot grant orchestrator message rights", async context => {
+  const { listed, send, world } = host(context);
+  listed("lead").session = "s-a-orch";
+  listed("helper").session = "s-a-orch";
+  world.sessionRole = "orchestrator";
+  assert.equal((await send("lead", { agent: "b-orch" })).outcome, "refused");
+});
+
 void test("a queued parent message waits for its successor to appear in the completed roster", async context => {
   const { world, listed, send, recheck } = host(context);
   const lane = listed("lane-a"), parent = listed("a-orch");

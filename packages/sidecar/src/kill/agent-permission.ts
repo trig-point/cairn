@@ -1,4 +1,3 @@
-import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { fleetParentRefFromWire, fleetParentRefKey, roleForAgentName, type AgentKillMessage, type AgentRole, type FleetParentRef } from "@cairn/contract";
 
 import { herdrName, isDirectedCrew, listedAgents, parentChain, parentWalk, type ListedAgent } from "../agent-chain.ts";
@@ -19,7 +18,7 @@ export type OrchestratorStop = Readonly<{
     readDirectedCrews(): readonly string[];
     crewTakenOff(agents: Parameters<typeof crewTakenOff>[1]): boolean;
   }>;
-  identities: DirectorPorts["identities"] & Pick<SenderIdentityStore, "startedByDirector" | "storedRoleForStop">;
+  identities: DirectorPorts["identities"] & Pick<SenderIdentityStore, "startedByDirector" | "roleForRefs">;
   machines?(): readonly string[];
 }>;
 export type StopPermission = (Readonly<{ refused: string }> | Readonly<{ actor?: string }>)
@@ -38,11 +37,15 @@ export function agentStopPermission(message: AgentKillMessage, context: RouterHa
     && entry.message.occurrenceId === message.occurrenceId && entry.message.paneId === message.paneId);
   const row = roster[target];
   if (row === undefined) return { refused: "the target agent list is unavailable" };
+  if (identityUnread(row.message.cairnAgentIdStatus)) return { refused: ROLE_RECORD_UNREADABLE };
   const refs = agentRefs(toGroupable(row));
+  if (sharedStopRef(refs, [...listedAgents(roster), ...feed.getUnlistedAgents()])) return { refused: "the agent role reference is shared" };
+  const designation = readStopDesignation(ports, refs, diagnostics);
+  if ("refused" in designation) return designation;
+  const { value } = designation;
   let role;
   try {
-    if (identityUnread(row.message.cairnAgentIdStatus)) throw new Error(`${PRODUCT_NAME} agent identity is unavailable`);
-    role = ports === undefined ? row.message.role : ports.identities.storedRoleForStop(refs);
+    role = ports === undefined ? row.message.role : ports.identities.roleForRefs(refs, value);
   } catch (error: unknown) {
     diagnostics(error);
     return { refused: ROLE_RECORD_UNREADABLE };
@@ -55,13 +58,11 @@ export function agentStopPermission(message: AgentKillMessage, context: RouterHa
       return { refused: "cannot stop yourself" };
     }
     if (role === "director") return { refused: "cannot stop a director" };
-    const designation = readStopDesignation(ports, refs, diagnostics);
-    if ("refused" in designation) return designation;
     const checkPorts = ports === undefined ? undefined
-      : { ...ports, asks: { ...ports.asks, readDirectorDesignation: () => designation.value } };
+      : { ...ports, asks: { ...ports.asks, readDirectorDesignation: () => value } };
     if (role !== "orchestrator") {
       const name = herdrName(row) ?? row.message.name;
-      if (/(?:^|[-_])director$/u.test(name.toLowerCase())) return { refused: "cannot stop a director" };
+      if (role === undefined && /(?:^|[-_])director$/u.test(name.toLowerCase())) return { refused: "cannot stop a director" };
       if (crewStop && checkPorts !== undefined && message.callerPaneId !== undefined) {
         return directorStopPermission(feed, context, message, message.callerPaneId, checkPorts, diagnostics, { name, role });
       }
@@ -143,6 +144,8 @@ function directorStopRefusal(feed: Roster, ports: OrchestratorStop, crew: CrewSt
   // Unlisted agents count toward safety checks without granting crew authority.
   const unlisted = feed.getUnlistedAgents();
   const safetyAgents = [...agents, ...unlisted];
+  if (ancestry.chain.some(index => index !== crew.caller && sharedStopRef(agentRefs(agents[index]!), safetyAgents)))
+    return "the agent role reference is shared";
   const safetyWalk = (index: number) => parentWalk(safetyAgents, index, index < agents.length ? parentAbsent : undefined);
   const targetSafety = ancestry.end === "top" && unlisted.length > 0 ? safetyWalk(target) : ancestry;
   const unsafe = unreadParentLinks(diagnostics, () => lane === undefined
@@ -162,6 +165,11 @@ function identityUnread(status: ReturnType<typeof toGroupable>["cairnAgentIdStat
   return status === "unproven" || status === "store-unreadable";
 }
 
+function sharedStopRef(refs: readonly AgentRoleRef[], agents: readonly ListedAgent[]): boolean {
+  return refs.some(ref => agents.filter(agent => agentRefs(agent).some(candidate =>
+    candidate.node === ref.node && candidate.kind === ref.kind && candidate.value === ref.value)).length > 1);
+}
+
 function directorCrewRefusal(ports: OrchestratorStop, { director, agents, caller, crews, lane }: CrewStopCheck,
   { chain, departedParentRef }: Ancestry, diagnostics: (error: unknown) => void): string | undefined {
   const refused = lane === undefined ? "you do not direct this orchestrator" : "you do not direct this agent";
@@ -172,7 +180,7 @@ function directorCrewRefusal(ports: OrchestratorStop, { director, agents, caller
   try {
     const identities: CrewIdentity[] = crewAgents.map(agent => {
       const refs = agentRefs(agent);
-      const role = ports.identities.storedRoleForStop(refs);
+      const role = ports.identities.roleForRefs(refs, ports.asks.readDirectorDesignation());
       const leadsCrew = role === "orchestrator" || (role === undefined && roleForAgentName(agent.herdrName ?? "") === "orchestrator");
       return { name: leadsCrew ? agent.herdrName : undefined, refs };
     });
@@ -202,7 +210,7 @@ function directorCrewRefusal(ports: OrchestratorStop, { director, agents, caller
 }
 
 function storedOrchestrator(ports: OrchestratorStop, agent: ListedAgent): boolean {
-  return !identityUnread(agent.cairnAgentIdStatus) && ports.identities.storedRoleForStop(agentRefs(agent)) === "orchestrator";
+  return !identityUnread(agent.cairnAgentIdStatus) && ports.identities.roleForRefs(agentRefs(agent), ports.asks.readDirectorDesignation()) === "orchestrator";
 }
 
 function historicalCrewPermission(ports: OrchestratorStop, director: AgentRoleRef, agents: readonly ListedAgent[],

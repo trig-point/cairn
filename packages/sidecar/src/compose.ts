@@ -3890,19 +3890,19 @@ function parentCandidates(consumer: FeedConsumer,
     if (key !== undefined) sessionCounts.set(key, (sessionCounts.get(key) ?? 0) + 1);
     return { entry, session, key };
   });
-  return roster.flatMap(({ entry, session, key }) => {
+  return roster.map(({ entry, session, key }) => {
     const { nodeId, message: { parentRef, role, ...message } } = entry;
     const agent = { ...message, nodeId, name: message.agentName ?? "" };
     const ref = stableAgentRef(agent);
     const uniqueSession = key !== undefined && sessionCounts.get(key) === 1;
-    if (ref?.kind === "session" && !uniqueSession) return [];
-    const stored = readRoles([ref, ref?.kind === "cairn" && uniqueSession ? session : undefined].filter(candidate => candidate !== undefined));
+    const stored = readRoles([ref?.kind === "cairn" ? ref : undefined, uniqueSession ? session : undefined]
+      .filter(candidate => candidate !== undefined));
     const parentRole = stored === "unreadable" ? role : stored ?? role;
-    return [{
+    return {
       ...agent,
       ...(parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(parentRef) }),
       ...(parentRole === undefined ? {} : { role: parentRole }),
-    }];
+    };
   });
 }
 

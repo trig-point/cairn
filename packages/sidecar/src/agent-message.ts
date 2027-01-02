@@ -92,6 +92,12 @@ function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, d
   uniqueSessions = false, extraAgents: readonly ListedAgent[] = [], sessionRosterKnown: (node: string) => boolean = () => true): Row[] {
   // The connector reads no parent for a row without a name, so none there says nothing.
   const agents = withStallSection("agent-list", () => listedAgents(roster, (entry) => entry.message.agentName === undefined || fleet.feed.parentRosterUnread(entry.nodeId, entry.message.agentId)));
+  const sessionCounts = new Map<string, number>();
+  const sessionKey = (agent: ListedAgent, kind = agent.agentKind) => JSON.stringify([agent.nodeId, kind, agent.sessionId]);
+  for (const agent of [...agents, ...extraAgents]) {
+    const key = sessionKey(agent);
+    sessionCounts.set(key, (sessionCounts.get(key) ?? 0) + 1);
+  }
   return agents.map((row, index) => {
     const entry = roster[index]!;
     const hidden = hiddenEntry(fleet, entry);
@@ -105,11 +111,14 @@ function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, d
     if (hidden === false && neverNamed(fleet, entry)) {
       agent.nameless = `the agent in pane ${entry.message.paneId} on ${entry.nodeId} has no name in Herdr`;
     }
-    const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
+    const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })].filter(ref => ref !== undefined);
     try {
-      const role = fleet.savedRole(refs.filter(ref => ref !== undefined).filter(ref => !uniqueSessions || ref.kind !== "session"
-        || (sessionRosterKnown(ref.node) && [...agents, ...extraAgents].filter(other => other.nodeId === ref.node
-          && other.sessionId === agent.sessionId && (other.agentKind === undefined || other.agentKind === agent.agentKind)).length === 1)));
+      const proven = refs.filter(ref => ref.kind !== "session"
+        || (sessionRosterKnown(ref.node) && sessionCounts.get(sessionKey(agent)) === 1
+          && !sessionCounts.has(JSON.stringify([agent.nodeId, null, agent.sessionId]))));
+      const role = fleet.savedRole(proven);
+      if (role === undefined && !uniqueSessions && refs.length > proven.length)
+        return { ...agent, role: "lane" };
       if (role !== undefined) return { ...agent, role };
       const status = agent.cairnAgentIdStatus;
       return status === "unproven" || status === "store-unreadable" ? { ...agent, roleUnread: true } : agent;

@@ -1088,7 +1088,6 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     return resolveFleetParentRef(rows, fleetParentRefFromWire(director)) !== undefined;
   };
 
-  /** Posting goes by the sender's role, never by who the named director is. */
   function checkPoster(node: string, paneId: string): Refusal | { kind: "poster"; ref: AgentRoleRef; director: AgentRoleRef; crew: string | undefined } {
     const roster = options.feed.getRoster({ completedOnly: true });
     const caller = options.identities.resolvePaneIdentity(node, paneId, roster);

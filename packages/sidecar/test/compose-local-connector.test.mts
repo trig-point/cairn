@@ -894,6 +894,10 @@ void test("a plain lane with no role record is refused as a parent", async () =>
   await assertLocalSpawn(false, { parentName: "plain-lane", refusal: "Parent agent plain-lane is not an orchestrator and sits under none, so nothing can group beneath it" });
 });
 
+void test("a shared-session lane stays in its parent chain", async () => {
+  await assertLocalSpawn(false, { parentName: "plain-lane", underLeader: true, sharedSession: true });
+});
+
 void test("the composed host stores the selected role once per fresh start", async () => {
   await assertLocalSpawn(false, { startRole: "lane" });
   await assertLocalSpawn(false, { startRole: "orchestrator" });
@@ -935,6 +939,7 @@ type LocalSpawnOptions = {
   startRole?: "lane" | "orchestrator";
   managed?: "explicit" | "automatic";
   underLeader?: true;
+  sharedSession?: true;
   refusal?: string;
   failingStore?: "designation" | "roles";
   remoteLeader?: true;
@@ -984,7 +989,10 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
       pane_id: "local-parent-pane",
       workspace_id: "local-parent-workspace",
       agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: parentSession },
-    }, ...(options.underLeader && !options.remoteLeader ? [leader] : [])];
+    }, ...(options.underLeader && !options.remoteLeader ? [leader] : []), ...(options.sharedSession ? [{
+      terminal_id: "peer", agent_status: "working", agent: "codex", name: "peer", pane_id: "peer-pane",
+      workspace_id: "peer-workspace", agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: parentSession },
+    }] : [])];
     const daemon = new CompositionFeedServer(world.daemonSocketPath, { agents: options.remoteLeader ? [] : rosterAgents });
     await inPhase("daemon.ready", async () => (daemon.ready()));
     const rosterPath = join(world.root, "dispatch-roster.json");
@@ -1167,7 +1175,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
           browser.messages.find(
             (message) => message.type === "agent.state" && message.agentId === parentAgentId,
           )?.role,
-          options.roleSeed === "designated" || options.roleSeed === "recorded"
+          options.sharedSession ? undefined : options.roleSeed === "designated" || options.roleSeed === "recorded"
             ? "director"
             : parentName === leaderName ? "orchestrator" : "lane",
         );
