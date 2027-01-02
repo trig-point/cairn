@@ -34,6 +34,7 @@ export type CliproxyNumberSetting = Readonly<{
   settingPath: typeof CLIPROXY_LOG_LIMIT_PATH | typeof CLIPROXY_SHUTDOWN_TIMEOUT_PATH;
   key: typeof CLIPROXY_LOG_LIMIT_KEY | typeof CLIPROXY_SHUTDOWN_TIMEOUT_KEY;
   defaultValue: number;
+  applyOnHealthy: boolean;
   keep: (value: number) => boolean;
   unconfirmed: string;
   badResponse: string;
@@ -45,6 +46,7 @@ const LOG_LIMIT_SETTING: CliproxyNumberSetting = {
   settingPath: CLIPROXY_LOG_LIMIT_PATH,
   key: CLIPROXY_LOG_LIMIT_KEY,
   defaultValue: CLIPROXY_LOG_LIMIT_MB,
+  applyOnHealthy: false,
   keep: value => value !== 0,
   unconfirmed: LOG_LIMIT_UNCONFIRMED,
   badResponse: BAD_LOG_SETTINGS,
@@ -56,6 +58,7 @@ const SHUTDOWN_TIMEOUT_SETTING: CliproxyNumberSetting = {
   settingPath: CLIPROXY_SHUTDOWN_TIMEOUT_PATH,
   key: CLIPROXY_SHUTDOWN_TIMEOUT_KEY,
   defaultValue: CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS,
+  applyOnHealthy: true,
   keep: value => value > 0,
   unconfirmed: SHUTDOWN_TIMEOUT_UNCONFIRMED,
   badResponse: BAD_SERVER_SETTINGS,
@@ -116,8 +119,10 @@ export function applyCliproxyShutdownTimeout(manage: CliproxyManagement, signal?
 
 export async function applyCliproxyNumberSettings(
   manage: CliproxyManagement, signal?: AbortSignal, onFailure?: (setting: CliproxyNumberSetting) => void,
+  healthyOnly = false,
 ): Promise<void> {
-  for (const setting of CLIPROXY_NUMBER_SETTINGS) {
+  const settings = healthyOnly ? CLIPROXY_NUMBER_SETTINGS.filter(setting => setting.applyOnHealthy) : CLIPROXY_NUMBER_SETTINGS;
+  for (const setting of settings) {
     try {
       await applyCliproxyNumberSetting(manage, setting, signal);
     } catch (error) {

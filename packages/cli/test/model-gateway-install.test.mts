@@ -3839,9 +3839,9 @@ void test("setup's host-gateway step writes missing Gemini settings on a healthy
   const first = await runOnce();
   assert.equal(first.result.exitCode, 0, first.result.reason);
   assert.ok(first.lines.includes("host-gateway: Checked"));
-  assert.deepEqual(state.settingWrites, ["logs-max-total-size-mb", "shutdown-timeout"]);
+  assert.deepEqual(state.settingWrites, ["shutdown-timeout"]);
   const after = JSON.parse(state.config) as { server: Record<string, unknown>; observability: { logs: Record<string, unknown> } };
-  assert.equal(after.observability.logs["logs-max-total-size-mb"], 12);
+  assert.equal(after.observability.logs["logs-max-total-size-mb"], undefined);
   assert.equal(after.server["shutdown-timeout"], 25);
   assert.equal(docker.calls.some(({ argumentsList }) => argumentsList[0] === "container" && ["stop", "restart", "rm", "create"].includes(argumentsList[1]!)), false);
   state.settingWrites.length = 0;
@@ -3882,7 +3882,9 @@ void test("setup's host-gateway step stays checked and warns when a Gemini setti
   assert.equal(result.exitCode, 0, result.reason);
   assert.ok(lines.includes("host-gateway: Checked"));
   assert.ok(serverCalls >= 1);
-  assert.deepEqual(state.settingWrites, ["logs-max-total-size-mb"]);
+  assert.deepEqual(state.settingWrites, []);
+  const after = JSON.parse(state.config) as { observability: { logs: Record<string, unknown> } };
+  assert.equal(after.observability.logs["logs-max-total-size-mb"], undefined);
   assert.ok(lines.some(line => line.startsWith("Gemini shutdown timeout could not be confirmed. Run again: ")), lines.join("\n"));
   assert.equal(docker.containers.get("cliproxyapi")?.running, true);
 }));

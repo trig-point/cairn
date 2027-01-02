@@ -1863,7 +1863,7 @@ async function inspectGeminiPool(inputs: GatewayInspectionInputs, adapter: Model
   try {
     const pool = await openInstalledGeminiPool(adapter, inputs.record.modelGateway, inputs.signal, name);
     await pool.list(cliproxyDeadline(inputs.signal));
-    if (inputs.onSettingFailure !== undefined) await pool.applyNumberSettings(inputs.signal, inputs.onSettingFailure);
+    if (inputs.onSettingFailure !== undefined) await pool.applyNumberSettings(inputs.signal, inputs.onSettingFailure, true);
     return { state: "done-and-ours" };
   } catch (error) {
     inputs.signal.throwIfAborted();

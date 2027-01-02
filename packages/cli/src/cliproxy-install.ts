@@ -149,8 +149,8 @@ export function createCliGeminiPool(manage: CliproxyManagement) {
     ...pool,
     usage: (signal?: AbortSignal) => readCliproxyGeminiUsage(manage, pool.list, signal),
     applyModelNames: (signal?: AbortSignal) => applyGoogleModelNames(manage, signal),
-    applyNumberSettings: (signal?: AbortSignal, onFailure?: (label: string) => void) =>
-      applyCliproxyNumberSettings(manage, signal, onFailure === undefined ? undefined : setting => onFailure(setting.label)),
+    applyNumberSettings: (signal?: AbortSignal, onFailure?: (label: string) => void, healthyOnly = false) =>
+      applyCliproxyNumberSettings(manage, signal, onFailure === undefined ? undefined : setting => onFailure(setting.label), healthyOnly),
     holdsAccount: async (signal?: AbortSignal) => (await readGoogleAccounts(manage, signal)).length > 0,
   };
 }
