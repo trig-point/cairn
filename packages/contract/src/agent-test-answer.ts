@@ -3,7 +3,8 @@ import { SETUP_CHECK_CORPUS_TOOL } from "./corpus-mcp-tools.ts";
 const ENGINE_LINE = /^engine: \S/mu;
 const DOCS_LINE = /^docs: \d+$/mu;
 const CLAUDE_TOOL_LOADER = "ToolSearch";
-const AGY_MCP_TOOL = "call_mcp_tool";
+// Same stripping rule as packages/journeys/support/stand-in-model.mts.
+const CLAUDE_NOTES = /<system-reminder>.*?<\/system-reminder>|\[Request interrupted by user(?: for tool use)?\]|^Tool loaded\.$/gmsu;
 
 export function hasCorpusStatusLines(text: string): boolean {
   return ENGINE_LINE.test(text) && DOCS_LINE.test(text);
@@ -35,37 +36,18 @@ function isTargetToolName(name: string | undefined, tool: string, server: string
     || name === `${server}__${tool}`;
 }
 
-function parseJsonObject(text: string): Record<string, unknown> | undefined {
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown> : undefined;
-  } catch (error) {
-    console.error(`agent-test-answer bad json: ${error instanceof Error ? error.message : String(error)}`);
-    return undefined;
-  }
+function userText(content: unknown): string {
+  const parts = typeof content === "string" ? [content]
+    : Array.isArray(content) ? content.flatMap((part: { text?: unknown }) => typeof part?.text === "string" ? [part.text] : []) : [];
+  return parts.map(text => text.replaceAll(CLAUDE_NOTES, "").trim()).filter(Boolean).join("\n");
 }
 
-function isTargetAgyCall(rawArgs: string | undefined, tool: string, server: string): boolean {
-  if (rawArgs === undefined) return false;
-  const rec = parseJsonObject(rawArgs);
-  return rec?.ServerName === server && rec?.ToolName === tool;
-}
-
-/** Flattens a string or content-part list from Claude, Codex, Gemini or Muse tool results. */
 function readToolContent(content: unknown): string {
-  if (typeof content === "string") {
-    // aimock's Gemini adapter JSON-stringifies `{ output: "..." }` functionResponse objects.
-    const parsed = content.startsWith("{") ? parseJsonObject(content) : undefined;
-    return typeof parsed?.output === "string" ? parsed.output : content;
-  }
+  if (typeof content === "string") return content;
   if (Array.isArray(content)) {
     return content.map((part: { text?: unknown }) => typeof part?.text === "string" ? part.text : "").join("\n");
   }
-  if (content !== null && typeof content === "object") {
-    const output = (content as { output?: unknown }).output;
-    return typeof output === "string" ? output : JSON.stringify(content);
-  }
+  if (content !== null && typeof content === "object") return JSON.stringify(content);
   if (typeof content === "number" || typeof content === "boolean") return String(content);
   return "";
 }
@@ -75,16 +57,11 @@ function pickToolReply(
   server: string,
   tool: string,
   callName: string | undefined,
-  kind: "claude" | "codex" | "gemini" | "muse",
 ): AgentTestAnswer {
   const claudeName = `mcp__${server}__${tool}`;
   const codexGroup = `mcp__${server.replaceAll("-", "_")}`;
-  const museDotted = `${codexGroup}.${tool}`;
   const direct = tools.find(({ namespace, function: offer }) =>
     offer?.name === claudeName || (offer?.name === tool && namespace === codexGroup));
-  const hasDotted = tools.some(({ namespace, function: offer }) =>
-    offer?.name === museDotted || (offer?.name === tool && namespace === codexGroup));
-  if (kind === "muse" && hasDotted) return { toolCalls: [{ name: museDotted, arguments: "{}" }] };
   if (direct?.function?.name !== undefined) {
     return {
       toolCalls: [{
@@ -94,29 +71,19 @@ function pickToolReply(
       }],
     };
   }
-  if (hasDotted) return { toolCalls: [{ name: museDotted, arguments: "{}" }] };
-  if (tools.some(({ function: offer }) => offer?.name === AGY_MCP_TOOL)) {
-    return {
-      toolCalls: [{
-        name: AGY_MCP_TOOL,
-        arguments: JSON.stringify({ ServerName: server, ToolName: tool, Arguments: {} }),
-      }],
-    };
-  }
   if (callName === CLAUDE_TOOL_LOADER || !tools.some(({ function: offer }) => offer?.name === CLAUDE_TOOL_LOADER)) {
     return { content: "The tool is not offered." };
   }
   return { toolCalls: [{ name: CLAUDE_TOOL_LOADER, arguments: JSON.stringify({ query: `select:${claudeName}`, max_results: 1 }) }] };
 }
 
-/** Picks the next reply for a standalone fake-model run whose pass word is never in the prompt. */
+/** Picks the next reply for a standalone fake-model run; a result counts only for the newest question's call. */
 export function fakeModelTestAnswer(
   messages: readonly AgentTestMessage[],
   tools: readonly AgentTestTool[],
   server: string,
   tool: string,
   passWord: string,
-  kind: "claude" | "codex" | "gemini" | "muse",
 ): AgentTestAnswer {
   if (tools.length === 0) return { content: "READY" };
   let callId: string | undefined;
@@ -124,14 +91,18 @@ export function fakeModelTestAnswer(
   let callTarget = false;
   let toolResult: string | undefined;
   for (const message of messages) {
-    if (message.role === "assistant" && message.tool_calls?.[0] !== undefined) {
+    if (message.role === "user" && userText(message.content).length > 0) {
+      callId = undefined;
+      callName = undefined;
+      callTarget = false;
+      toolResult = undefined;
+    } else if (message.role === "assistant" && message.tool_calls?.[0] !== undefined) {
       const first = message.tool_calls[0];
       callId = first.id;
       const rawName = first.function?.name;
       callName = first.namespace !== undefined && rawName !== undefined && !rawName.includes(".")
         ? `${first.namespace}.${rawName}` : rawName;
-      callTarget = isTargetToolName(callName, tool, server)
-        || (callName === AGY_MCP_TOOL && isTargetAgyCall(first.function?.arguments, tool, server));
+      callTarget = isTargetToolName(callName, tool, server);
       toolResult = undefined;
     } else if (message.role === "tool" && callId !== undefined && message.tool_call_id === callId && callTarget) {
       toolResult = readToolContent(message.content);
@@ -142,5 +113,5 @@ export function fakeModelTestAnswer(
   if (toolResult !== undefined && callName !== CLAUDE_TOOL_LOADER) {
     return { content: hasCorpusStatusLines(toolResult) ? passWord : "The tool did not answer." };
   }
-  return pickToolReply(tools, server, tool, callName, kind);
+  return pickToolReply(tools, server, tool, callName);
 }

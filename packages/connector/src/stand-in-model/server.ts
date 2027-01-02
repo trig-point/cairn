@@ -3,32 +3,31 @@ import { buffer } from "node:stream/consumers";
 import { LLMock } from "@copilotkit/aimock";
 import { fakeModelTestAnswer } from "@cairn/contract";
 
-export type FakeModelKind = "claude" | "codex" | "gemini" | "muse";
-export type FakeModelOptions = { port?: number; host?: string; token: string; passWord: string; server?: string; tool?: string; kind: FakeModelKind };
+export type FakeModelKind = "claude" | "codex";
+type TimeoutClock = { setTimeout: (callback: () => void, ms: number) => unknown; clearTimeout: (handle: unknown) => void };
+export type FakeModelOptions = {
+  port?: number; host?: string; token: string; passWord: string; kind: FakeModelKind; requestTimeoutMs?: number; clock?: TimeoutClock;
+};
 export type FakeModelHandle = { url: string; port: number; toolCalled: () => boolean; toolPassed: () => boolean; requests: () => number; stop: () => Promise<void> };
 
-function addSequenceNumbers(stream: string): string {
-  let sequence = 0;
-  return stream.split("\n\n").map(frame =>
-    frame.replace(/^data: (\{.*\})$/mu, (_match, raw: string) =>
-      `data: ${JSON.stringify({ ...JSON.parse(raw) as Record<string, unknown>, sequence_number: sequence++ })}`),
-  ).join("\n\n");
-}
+const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_CLOCK: TimeoutClock = {
+  setTimeout: (callback, ms) => setTimeout(callback, ms),
+  clearTimeout: handle => { clearTimeout(handle as ReturnType<typeof setTimeout>); },
+};
 
-function fixGeminiRequest(body: Buffer): Buffer {
+export async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  clock: TimeoutClock = DEFAULT_CLOCK,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = clock.setTimeout(() => { controller.abort(); }, timeoutMs);
   try {
-    const parsed = JSON.parse(body.toString("utf8")) as { contents?: { role?: string; parts?: { functionResponse?: unknown }[] }[] };
-    if (!Array.isArray(parsed.contents)) return body;
-    // aimock's dist/gemini.js:69-72 drops functionResponse parts unless role === "user".
-    for (const content of parsed.contents) {
-      if (content.role === "model" && Array.isArray(content.parts) && content.parts.some(part => part?.functionResponse !== undefined)) {
-        content.role = "user";
-      }
-    }
-    return Buffer.from(JSON.stringify(parsed), "utf8");
-  } catch (error) {
-    console.error(`stand-in-model bad gemini json: ${error instanceof Error ? error.message : String(error)}`);
-    return body;
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clock.clearTimeout(timer);
   }
 }
 
@@ -47,17 +46,11 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(text);
 }
 
-/**
- * Loopback fake model backed by `@copilotkit/aimock@1.47.0` for Claude, Codex, Gemini and Muse.
- * Gaps handled here:
- * - `GET /muse-code/models` missing from `dist/route-registry.js`; auth delegates to `GET /v1/models` (`dist/server.js:2113-2114`).
- * - `/v1/responses` SSE omits `sequence_number` (`dist/responses.js:333,448,757,1156,1724`), rejected by Muse 1.5.5.
- * - Gemini `dist/gemini.js:69-72` drops `role: "model"` `functionResponse`; `dist/gemini.js:343,387,423,504,551,585,598` emits `FUNCTION_CALL`, rejected by agy 1.6.7.
- */
+/** Loopback fake model backed by `@copilotkit/aimock@1.47.0` for Claude and Codex. */
 export async function startFakeModelServer(options: FakeModelOptions): Promise<FakeModelHandle> {
   if (options.token.trim().length === 0) throw new Error("Fake model token must not be empty");
-  const serverName = options.server ?? "cairn-corpus";
-  const toolName = options.tool ?? "index_status";
+  const timeoutMs = options.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const clock = options.clock ?? DEFAULT_CLOCK;
   let requestCount = 0;
   let sawToolCall = false;
   let passedTool = false;
@@ -65,9 +58,7 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
   const mock = new LLMock({ port: 0, host: "127.0.0.1", logLevel: "silent", responsesTools: "extended", auth: { apiKeys: [options.token] } });
   mock.on({}, request => {
     requestCount += 1;
-    const answer = fakeModelTestAnswer(
-      request.messages, request.tools ?? [], serverName, toolName, options.passWord, options.kind,
-    );
+    const answer = fakeModelTestAnswer(request.messages, request.tools ?? [], "cairn-corpus", "index_status", options.passWord);
     if ("toolCalls" in answer && answer.toolCalls.some(call => call.name !== "ToolSearch")) sawToolCall = true;
     if ("content" in answer && answer.content === options.passWord && request.messages.some(msg => msg.role === "tool")) passedTool = true;
     return answer;
@@ -81,43 +72,42 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
       writeJson(res, 200, { ok: true, toolCalled: sawToolCall, toolPassed: passedTool, requests: requestCount });
       return;
     }
-    const headers = forwardHeaders(req);
-    if (req.method === "GET" && pathname === "/muse-code/models") {
-      const authCheck = await fetch(`${mock.url}/v1/models`, { headers });
-      if (!authCheck.ok) { writeJson(res, authCheck.status, JSON.parse(await authCheck.text()) as unknown); return; }
-      writeJson(res, 200, { data: [{ id: "muse-spark-1.1" }] });
+    if (pathname.startsWith("/__aimock") || pathname === "/v1/_requests" || pathname === "/metrics" || pathname === "/ready") {
+      writeJson(res, 404, { error: { message: "Not found" } });
       return;
     }
-    const isGemini = pathname.includes(":generateContent") || pathname.includes(":streamGenerateContent");
-    const rawBody = req.method === "GET" || req.method === "HEAD" ? undefined : await buffer(req);
-    const body = rawBody !== undefined && isGemini ? fixGeminiRequest(rawBody) : rawBody;
-    const upstream = await fetch(`${mock.url}${targetPath}`, {
+    const headers = forwardHeaders(req);
+    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await buffer(req);
+    const upstream = await fetchWithTimeout(`${mock.url}${targetPath}`, {
       ...(req.method === undefined ? {} : { method: req.method }),
       headers,
       ...(body === undefined ? {} : { body }),
-    });
+    }, timeoutMs, clock);
     const contentType = upstream.headers.get("content-type") ?? "application/json";
-    const text = await upstream.text();
-    const out = pathname === "/v1/responses" && contentType.includes("text/event-stream")
-      ? addSequenceNumbers(text)
-      : isGemini ? text.replaceAll('"finishReason":"FUNCTION_CALL"', '"finishReason":"STOP"') : text;
+    const out = await upstream.text();
     res.writeHead(upstream.status, { "content-type": contentType, "content-length": Buffer.byteLength(out) });
     res.end(out);
   };
   const proxy = createServer((req, res) => {
     void handleProxy(req, res).catch((error: unknown) => {
       console.error(`stand-in-model proxy error: ${error instanceof Error ? error.message : String(error)}`);
-      if (!res.headersSent) writeJson(res, 502, { error: { message: "Proxy error" } });
-      else res.end();
+      if (res.headersSent) { res.end(); return; }
+      const timedOut = error instanceof Error && error.name === "AbortError";
+      writeJson(res, timedOut ? 504 : 502, { error: { message: timedOut ? "Upstream request timed out" : "Proxy error" } });
     });
   });
 
-  await new Promise<void>((resolve, reject) => {
-    proxy.once("error", reject);
-    proxy.listen(options.port ?? 0, options.host ?? "127.0.0.1", () => { proxy.off("error", reject); resolve(); });
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      proxy.once("error", reject);
+      proxy.listen(options.port ?? 0, options.host ?? "127.0.0.1", () => { proxy.off("error", reject); resolve(); });
+    });
+  } catch (error) {
+    await mock.stop();
+    throw error;
+  }
   const address = proxy.address();
-  if (address === null || typeof address === "string") throw new Error("Fake model did not bind a TCP port");
+  if (address === null || typeof address === "string") { await mock.stop(); throw new Error("Fake model did not bind a TCP port"); }
   return {
     url: `http://127.0.0.1:${address.port}`, port: address.port,
     toolCalled: () => sawToolCall, toolPassed: () => passedTool, requests: () => requestCount,

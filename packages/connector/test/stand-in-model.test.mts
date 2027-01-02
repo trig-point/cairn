@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import { parseFakeModelArgs } from "../src/stand-in-model/bin.ts";
-import { startFakeModelServer } from "../src/stand-in-model/server.ts";
+import { fetchWithTimeout, startFakeModelServer } from "../src/stand-in-model/server.ts";
 
 const STATUS = "engine: bm25\ndocs: 4\n";
 const TOKEN = "test-random-token";
@@ -14,16 +15,8 @@ async function post(url: string, path: string, body: unknown, headers: Record<st
   return { status: response.status, text: await response.text() };
 }
 
-const geminiCallBody = (args: unknown, role = "model") => ({
-  contents: [
-    { role: "user", parts: [{ text: "go" }] },
-    { role: "model", parts: [{ functionCall: { id: "g1", name: "call_mcp_tool", args } }] },
-    { role, parts: [{ functionResponse: { id: "g1", name: "call_mcp_tool", response: { output: STATUS } } }] },
-  ],
-  tools: [{ functionDeclarations: [{ name: "call_mcp_tool" }] }],
-});
-const responsesCallBody = (call: Record<string, unknown>, model = "stand-in") => ({
-  model,
+const responsesCallBody = (call: Record<string, unknown>) => ({
+  model: "stand-in",
   input: [{ role: "user", content: "go" }, { type: "function_call", call_id: "c1", ...call, arguments: "{}" }, { type: "function_call_output", call_id: "c1", output: STATUS }],
   tools: [{ type: "namespace", name: "mcp__cairn_corpus", tools: [{ type: "function", name: "index_status" }] }],
 });
@@ -37,24 +30,18 @@ const claudeCallBody = (name: string, content: string, tools: unknown[]) => ({
   tools,
 });
 
-function parseSseData(text: string): Record<string, unknown>[] {
-  return text.split(/\n\n/u).flatMap(frame => {
-    const line = frame.split("\n").find(part => part.startsWith("data: "));
-    return line === undefined ? [] : [JSON.parse(line.slice(6)) as Record<string, unknown>];
-  });
-}
-
-void test("missing or wrong token gets 401 while health stays open", async context => {
+void test("missing or wrong token gets 401 while health stays open and control paths 404", async context => {
   const server = await startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "codex" });
   context.after(() => server.stop());
   assert.equal((await fetch(`${server.url}/health`)).status, 200);
+  assert.equal((await fetch(`${server.url}/__aimock/health`, { headers: auth })).status, 404);
+  assert.equal((await fetch(`${server.url}/v1/_requests`, { headers: auth })).status, 404);
   const body = { model: "stand-in", input: [{ role: "user", content: "hi" }], tools: [] };
   assert.equal((await post(server.url, "/v1/responses", body, { "content-type": "application/json" })).status, 401);
   assert.equal((await post(server.url, "/v1/responses", body, { authorization: "Bearer wrong", "content-type": "application/json" })).status, 401);
-  assert.equal((await fetch(`${server.url}/muse-code/models`, { headers: { authorization: "Bearer wrong" } })).status, 401);
 });
 
-void test("Claude ToolSearch, Codex and Muse Responses, and Gemini call index_status and pass only on both status lines", async context => {
+void test("Claude ToolSearch and Codex Responses call index_status and pass only on the newest question's status lines", async context => {
   const server = await startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "codex" });
   context.after(() => server.stop());
 
@@ -80,13 +67,8 @@ void test("Claude ToolSearch, Codex and Muse Responses, and Gemini call index_st
   assert.equal((JSON.parse(spoof.text) as { content: { type: string }[] }).content[0]?.type, "tool_use");
   assert.equal(server.toolPassed(), false);
 
-  for (const [path, body, headers] of [
-    ["/v1/responses", responsesCallBody({ namespace: "mcp__other", name: "index_status" }), auth],
-    ["/v1/responses", responsesCallBody({ name: "index_status" }), auth],
-    ["/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
-      geminiCallBody({ ServerName: "other", ToolName: "index_status", Arguments: {} }), { "x-goog-api-key": TOKEN, "content-type": "application/json" }],
-  ] as const) {
-    const spoofCall = await post(server.url, path, body, headers);
+  for (const call of [{ namespace: "mcp__other", name: "index_status" }, { name: "index_status" }]) {
+    const spoofCall = await post(server.url, "/v1/responses", responsesCallBody(call));
     assert.doesNotMatch(spoofCall.text, new RegExp(PASS_WORD, "u"));
     assert.equal(server.toolPassed(), false);
   }
@@ -95,41 +77,45 @@ void test("Claude ToolSearch, Codex and Muse Responses, and Gemini call index_st
   assert.equal((JSON.parse(partial.text) as { content: { text: string }[] }).content[0]?.text, "The tool did not answer.");
   assert.equal(server.toolPassed(), false);
 
-  const museServer = await startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "muse" });
-  context.after(() => museServer.stop());
-  const museCall = await post(museServer.url, "/v1/responses", {
-    model: "muse-spark-1.1",
-    stream: true,
-    input: [{ role: "user", content: "go" }],
-    tools: [{ type: "namespace", name: "mcp__cairn_corpus", tools: [{ type: "function", name: "index_status" }] }],
+  const stale = await post(server.url, "/v1/messages", {
+    model: "claude",
+    messages: [
+      { role: "user", content: "first" },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "mcp__cairn-corpus__index_status", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: STATUS }] },
+      { role: "user", content: "second" },
+    ],
+    tools: [{ name: "mcp__cairn-corpus__index_status" }],
   });
-  const museEvents = parseSseData(museCall.text);
-  assert.deepEqual(museEvents.map(event => event.sequence_number), museEvents.map((_event, index) => index));
-  const added = museEvents.find(event => event.type === "response.output_item.done") as { item: { name: string } };
-  assert.equal(added.item.name, "mcp__cairn_corpus.index_status");
+  assert.doesNotMatch(stale.text, new RegExp(PASS_WORD, "u"));
+  assert.equal(server.toolPassed(), false);
 
-  const musePass = await post(museServer.url, "/v1/responses", responsesCallBody({ name: "mcp__cairn_corpus.index_status" }, "muse-spark-1.1"));
-  assert.match(musePass.text, new RegExp(PASS_WORD, "u"));
-  assert.equal(museServer.toolPassed(), true);
-
-  assert.equal((await fetch(`${museServer.url}/muse-code/models`, { headers: auth })).status, 200);
-  assert.equal((await fetch(`${museServer.url}/muse-code/config?channel=public`, { headers: auth })).status, 404);
-
-  const geminiCall = await post(server.url, "/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse", {
-    contents: [{ role: "user", parts: [{ text: "go" }] }],
-    tools: [{ functionDeclarations: [{ name: "call_mcp_tool" }] }],
-  }, { "x-goog-api-key": TOKEN, "content-type": "application/json" });
-  assert.match(geminiCall.text, /"name":"call_mcp_tool"/u);
-  assert.match(geminiCall.text, /"finishReason":"STOP"/u);
-
-  const geminiPass = await post(server.url, "/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
-    geminiCallBody({ ServerName: "cairn-corpus", ToolName: "index_status", Arguments: {} }, "model"), { "x-goog-api-key": TOKEN, "content-type": "application/json" });
-  assert.match(geminiPass.text, new RegExp(PASS_WORD, "u"));
+  const codexPass = await post(server.url, "/v1/responses", responsesCallBody({ namespace: "mcp__cairn_corpus", name: "index_status" }));
+  assert.match(codexPass.text, new RegExp(PASS_WORD, "u"));
+  assert.equal(server.toolPassed(), true);
 });
 
-void test("missing or unknown kind and missing token fail argument parsing", () => {
+void test("hanging upstream request aborts on a stepped clock and taken port rejects cleanly", async context => {
+  const blocker = createServer(() => { /* intentionally never responds */ });
+  await new Promise<void>(resolve => { blocker.listen(0, "127.0.0.1", resolve); });
+  context.after(() => new Promise<void>(resolve => { blocker.close(() => { resolve(); }); }));
+  const port = (blocker.address() as { port: number }).port;
+  await assert.rejects(() => startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "codex", port }), /EADDRINUSE/u);
+
+  let fire: (() => void) | undefined;
+  const clock = { setTimeout: (callback: () => void) => { fire = callback; return 1; }, clearTimeout: () => { /* fake */ } };
+  const pending = fetchWithTimeout(`http://127.0.0.1:${port}/hang`, {}, 1_000, clock);
+  assert.ok(fire !== undefined);
+  fire();
+  await assert.rejects(pending, { name: "AbortError" });
+});
+
+void test("missing, unknown, or deferred kind, missing token, and equals flags fail without leaking values", () => {
   assert.throws(() => parseFakeModelArgs(["--token", TOKEN], {}), /--kind/u);
   assert.throws(() => parseFakeModelArgs(["--kind", "other", "--token", TOKEN], {}), /--kind/u);
+  assert.throws(() => parseFakeModelArgs(["--kind", "gemini", "--token", TOKEN], {}), /not included yet/u);
+  assert.throws(() => parseFakeModelArgs(["--kind", "muse", "--token", TOKEN], {}), /not included yet/u);
   assert.throws(() => parseFakeModelArgs(["--kind", "claude"], {}), /--token/u);
-  assert.equal(parseFakeModelArgs(["--kind", "muse", "--token", TOKEN], {}).kind, "muse");
+  assert.throws(() => parseFakeModelArgs(["--token=topsecret", "--kind", "claude"], {}), error => error instanceof Error && error.message === "Invalid argument: --token");
+  assert.equal(parseFakeModelArgs(["--kind", "codex", "--token", TOKEN], {}).kind, "codex");
 });

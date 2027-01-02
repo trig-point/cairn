@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { fstatSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { startFakeModelServer, type FakeModelKind } from "./server.ts";
 
-const VALID_KINDS = new Set<FakeModelKind>(["claude", "codex", "gemini", "muse"]);
+const VALID_KINDS = new Set<FakeModelKind>(["claude", "codex"]);
 
 export function parseFakeModelArgs(
   argv: readonly string[],
@@ -13,14 +13,17 @@ export function parseFakeModelArgs(
   for (let index = 0; index < argv.length; index += 2) {
     const flag = argv[index];
     const value = argv[index + 1];
-    if (flag === undefined || !flag.startsWith("--") || value === undefined) {
-      throw new Error(`Invalid argument: ${flag ?? ""}`);
+    if (flag === undefined || !flag.startsWith("--") || flag.includes("=") || value === undefined) {
+      throw new Error(`Invalid argument: ${flag?.split("=")[0] ?? ""}`);
     }
     options.set(flag.slice(2), value);
   }
   const rawKind = options.get("kind");
+  if (rawKind === "gemini" || rawKind === "muse") {
+    throw new Error(`${rawKind} support is not included yet; --kind must be claude or codex`);
+  }
   if (rawKind === undefined || !VALID_KINDS.has(rawKind as FakeModelKind)) {
-    throw new Error(`--kind must be one of claude, codex, gemini, muse; got ${rawKind ?? "missing"}`);
+    throw new Error(`--kind must be claude or codex; got ${rawKind ?? "missing"}`);
   }
   const token = options.get("token") ?? env.CAIRN_FAKE_MODEL_TOKEN;
   if (token === undefined || token.trim().length === 0) {
@@ -43,6 +46,16 @@ function parentAlive(parentPid: number): boolean {
   }
 }
 
+function isParentInputPipe(): boolean {
+  try {
+    const stat = fstatSync(0);
+    return stat.isFIFO() || stat.isSocket();
+  } catch (error) {
+    console.error(`stand-in-model stdin check: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
 async function main(): Promise<void> {
   const { token, passWord, kind, port } = parseFakeModelArgs(process.argv.slice(2));
   const handle = await startFakeModelServer({ token, passWord, kind, port });
@@ -53,6 +66,7 @@ async function main(): Promise<void> {
     stopping = true;
     clearInterval(watch);
     await handle.stop();
+    if (process.connected) process.disconnect();
   };
   const watch = setInterval(() => {
     let alive = false;
@@ -64,6 +78,12 @@ async function main(): Promise<void> {
     if (!alive) void shutdown().finally(() => { process.exitCode = 0; });
   }, 500);
   watch.unref();
+  if (isParentInputPipe()) {
+    process.stdin.once("end", () => { void shutdown(); });
+    process.stdin.once("close", () => { void shutdown(); });
+    process.stdin.resume();
+    process.stdin.unref();
+  }
   process.on("disconnect", () => { void shutdown(); });
   process.once("SIGTERM", () => { void shutdown(); });
   process.once("SIGINT", () => { void shutdown(); });
