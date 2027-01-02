@@ -52,6 +52,9 @@ export class LiveFleetSource implements FleetSource {
   private cancelLate: (() => void) | undefined;
   private cancelTransportNotice: (() => void) | undefined;
   private noticeDeadline: number | undefined;
+  private recoveryDeadline: number | undefined;
+  private dropSequence = 0;
+  private readonly displayDeadlines = new Map<number, number>();
   private readonly heldPicture = new Map<string, { agents: AgentRow[]; feed: MachineFeed }>();
   private readonly lastReadings = new Map<string, { occurrenceId: string; at: string }>();
   private readonly browserReplay = new Set<string>();
@@ -155,7 +158,7 @@ export class LiveFleetSource implements FleetSource {
         return feed;
       }),
       departures: this.currentSnapshot.departures.map((departure) => ({ ...departure })),
-      transport: { ...this.currentSnapshot.transport },
+      transport: { ...this.currentSnapshot.transport, ...(this.dropSequence === 0 ? {} : { displayGrace: { drop: this.dropSequence, active: [...this.displayDeadlines.keys()] } }) },
       joinRequests: { ...this.joinRequests, requests: this.joinRequests.requests.map((request) => ({ ...request })) },
       joinAnswers: {
         sending: [...this.joinAnswers].filter(([, answer]) => answer.sending).map(([joinRequestId]) => joinRequestId),
@@ -183,6 +186,9 @@ export class LiveFleetSource implements FleetSource {
     this.cancelTransportNotice?.();
     this.cancelTransportNotice = undefined;
     this.noticeDeadline = undefined;
+    this.recoveryDeadline = undefined;
+    this.dropSequence = 0;
+    this.displayDeadlines.clear();
     this.heldPicture.clear();
     this.lastReadings.clear();
     this.browserReplay.clear();
@@ -316,14 +322,12 @@ export class LiveFleetSource implements FleetSource {
     const currentTransport = this.currentSnapshot.transport;
     if (state === "live") {
       if (currentTransport.state === "live" && currentTransport.since === null && currentTransport.reason === null) return;
-      this.cancelTransportNotice?.();
-      this.cancelTransportNotice = this.heldPicture.size === 0 ? undefined : this.after(TRANSPORT_NOTICE_DELAY_MS, () => {
-        this.heldPicture.clear(); this.noticeDeadline = undefined; this.publish();
-      });
+      this.recoveryDeadline = this.heldPicture.size === 0 ? undefined : this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
       // Coming back from a lost connection is the host answering again.
       const update = currentTransport.state === "live" ? currentTransport.update : undefined;
       if (update === undefined) { this.cancelLate?.(); this.cancelLate = undefined; }
       this.currentSnapshot = { ...this.currentSnapshot, transport: { state: "live", since: null, reason: null, ...(update === undefined ? {} : { update }), ...this.recoveryNotice(currentTransport) } };
+      this.scheduleTransportNotice();
       this.publish();
       return;
     }
@@ -347,6 +351,7 @@ export class LiveFleetSource implements FleetSource {
       }),
       transport: { state, since, reason: nextReason, ...(nextUpdate === undefined ? {} : { update: nextUpdate }), ...noticeFields },
     };
+    this.scheduleTransportNotice();
     this.publish();
   }
 
@@ -359,6 +364,9 @@ export class LiveFleetSource implements FleetSource {
       this.cancelTransportNotice?.();
       this.cancelTransportNotice = undefined;
       this.noticeDeadline = undefined;
+      this.recoveryDeadline = undefined;
+      this.dropSequence = 0;
+      this.displayDeadlines.clear();
       this.heldPicture.clear();
       this.browserReplay.clear();
       this.lastReadings.clear();
@@ -366,8 +374,11 @@ export class LiveFleetSource implements FleetSource {
     }
     if (currentTransport.state !== "live") return currentTransport.noticeDelay === undefined ? {} : { noticeDelay: currentTransport.noticeDelay };
     if (this.heldPicture.size === 0) this.noticeDeadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
-    if (picture !== null) this.recordDisplayPicture(picture ?? this.snapshot());
-    this.scheduleTransportNotice();
+    this.recoveryDeadline = undefined;
+    if (picture !== null) {
+      this.displayDeadlines.set(++this.dropSequence, this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS);
+      this.recordDisplayPicture(picture ?? this.snapshot());
+    }
     return { noticeDelay: this.noticeDeadline !== undefined && this.monotonicNow() >= this.noticeDeadline ? "finished" : "waiting" };
   }
 
@@ -409,9 +420,21 @@ export class LiveFleetSource implements FleetSource {
 
   private scheduleTransportNotice(): void {
     this.cancelTransportNotice?.();
-    if (this.noticeDeadline === undefined || this.noticeDeadline <= this.monotonicNow()) { this.cancelTransportNotice = undefined; return; }
-    this.cancelTransportNotice = this.after(this.noticeDeadline - this.monotonicNow(), () => {
-      this.currentSnapshot = { ...this.currentSnapshot, transport: { ...this.currentSnapshot.transport, noticeDelay: "finished" } };
+    const now = this.monotonicNow();
+    const deadlines = [...this.displayDeadlines.values()];
+    if (this.currentSnapshot.transport.state !== "live" && this.noticeDeadline !== undefined && this.noticeDeadline > now) deadlines.push(this.noticeDeadline);
+    if (this.recoveryDeadline !== undefined) deadlines.push(this.recoveryDeadline);
+    if (deadlines.length === 0) { this.cancelTransportNotice = undefined; return; }
+    this.cancelTransportNotice = this.after(Math.max(0, Math.min(...deadlines) - now), () => {
+      const observed = this.monotonicNow();
+      for (const [drop, deadline] of this.displayDeadlines) if (deadline <= observed) this.displayDeadlines.delete(drop);
+      if (this.currentSnapshot.transport.state !== "live" && this.noticeDeadline !== undefined && this.noticeDeadline <= observed) {
+        this.currentSnapshot = { ...this.currentSnapshot, transport: { ...this.currentSnapshot.transport, noticeDelay: "finished" } };
+      }
+      if (this.recoveryDeadline !== undefined && this.recoveryDeadline <= observed) {
+        this.heldPicture.clear(); this.noticeDeadline = undefined; this.recoveryDeadline = undefined;
+      }
+      this.scheduleTransportNotice();
       this.publish();
     });
   }
@@ -519,8 +542,12 @@ export class LiveFleetSource implements FleetSource {
 
   public markTransportUnavailable(holdPicture = true): void {
     const picture = this.snapshot();
-    const clearedPicture = !holdPicture && this.heldPicture.size > 0;
-    if (!holdPicture) { this.heldPicture.clear(); this.browserReplay.clear(); this.lastReadings.clear(); }
+    const clearedPicture = !holdPicture && (this.heldPicture.size > 0 || this.dropSequence !== 0);
+    if (!holdPicture) {
+      this.heldPicture.clear(); this.browserReplay.clear(); this.lastReadings.clear();
+      this.dropSequence = 0; this.displayDeadlines.clear(); this.recoveryDeadline = undefined; this.noticeDeadline = undefined;
+      this.scheduleTransportNotice();
+    }
     this.pendingReplayAgents.clear();
     this.carriedLaunches.clear();
     const currentTransport = this.currentSnapshot.transport;

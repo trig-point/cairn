@@ -1446,6 +1446,7 @@ void test("clears a prior hello reason after success and reconnects after an aut
     since: "2026-09-10T12:00:00.000Z",
     reason: "authenticated socket dropped",
     noticeDelay: "waiting",
+    displayGrace: { drop: 2, active: [1, 2] },
   });
 });
 
@@ -2969,4 +2970,42 @@ void test("held needs-you rows use their last reading time when known", (context
   observedAt = "2027-01-01T20:05:00.000Z";
   source.markTransportUnavailable(); context.mock.timers.tick(5_000);
   assert.deepEqual(needsYouForDisplay(source.snapshot()).filter((item) => ["atlas-orch", "lattice-orch"].includes(item.id)).map((item) => [item.id, item.asOf]), [["atlas-orch", "2027-01-01T20:00:00.000Z"], ["lattice-orch", null]]);
+});
+
+void test("list display grace keeps each drop deadline across reconnects", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const source = new LiveFleetSource({ initialSnapshot: new FixtureFleetSource("allLive").snapshot(), monotonicNow: () => Date.now() });
+  source.markTransportUnavailable();
+  const first = source.snapshot().transport.displayGrace?.drop;
+  assert.notEqual(first, undefined);
+  context.mock.timers.tick(4_000);
+  source.beginTransportRecovery(); source.setTransportState("live");
+  context.mock.timers.tick(500);
+  source.markTransportUnavailable();
+  const second = source.snapshot().transport.displayGrace?.drop;
+  assert.notEqual(second, first);
+  const cases = [{ held: first, atFirstDeadline: false }, { held: second, atFirstDeadline: true }];
+  context.mock.timers.tick(500);
+  for (const entry of cases) assert.equal(source.snapshot().transport.displayGrace?.active.includes(entry.held), entry.atFirstDeadline);
+  context.mock.timers.tick(4_500);
+  assert.deepEqual(source.snapshot().transport.displayGrace?.active, []);
+  source.reset();
+});
+
+void test("a signed-out close clears the list display grace", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const source = new LiveFleetSource({ initialSnapshot: new FixtureFleetSource("allLive").snapshot(), monotonicNow: () => Date.now() });
+  source.markTransportUnavailable();
+  assert.notEqual(source.snapshot().transport.displayGrace, undefined);
+  source.markTransportUnavailable(false);
+  assert.equal(source.snapshot().transport.displayGrace, undefined);
+  source.reset();
+  const empty = new LiveFleetSource({ initialSnapshot: { agents: [], feeds: [], departures: [], transport: { state: "live", since: null, reason: null } }, monotonicNow: () => Date.now() });
+  empty.markTransportUnavailable();
+  let publications = 0;
+  empty.subscribe(() => { publications += 1; });
+  empty.markTransportUnavailable(false);
+  assert.equal(publications, 1);
+  assert.equal(empty.snapshot().transport.displayGrace, undefined);
+  empty.reset();
 });

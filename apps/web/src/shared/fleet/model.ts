@@ -97,7 +97,7 @@ export function machineUnavailableLabel(state: MachineUnavailableState): string 
 }
 
 export type FleetTransportState = "connecting" | "live" | "down" | "unauthenticated";
-export type DisplayGrace = "waiting" | "expired";
+export type DisplayGrace = Readonly<{ drop: number; active: readonly number[] }>;
 
 export interface FleetTransport {
   state: FleetTransportState;
