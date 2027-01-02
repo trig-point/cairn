@@ -64,7 +64,7 @@ export function RailGroupNameField({ initialName, onSubmit, onCancel }: RailGrou
           onSubmit(name);
         }}
       />
-      {notConnected && !connected ? <span role="alert">Not connected</span> : null}
+      {notConnected && !connected ? <span className="ml-2 shrink-0 text-step--1 text-caution" role="alert">Not connected</span> : null}
     </div>
   );
 }
