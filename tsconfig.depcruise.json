@@ -113,6 +113,7 @@
       "@cairn/contract/keel": ["packages/contract/src/keel.ts"],
       "@cairn/contract/keel-log": ["packages/contract/src/keel-log.ts"],
       "@cairn/contract/tracked-work-page": ["packages/contract/src/tracked-work-page.ts"],
+      "@cairn/contract/theme": ["packages/contract/src/theme.ts"],
       "@cairn/corpus-core/agent-profile": ["packages/corpus-core/src/agent-profile.ts"],
       "@cairn/corpus-core/redact": ["packages/corpus-core/src/redact.ts"],
       "@cairn/corpus-core/snapshot/current-pointer": ["packages/corpus-core/src/snapshot/current-pointer.mts"],
