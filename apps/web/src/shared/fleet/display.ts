@@ -1,7 +1,6 @@
 import type { LeaseState } from "../../features/lease/state.ts";
 import { applyFeeds, dropUnreachable, fleetForDisplay, needsYouForDisplay } from "./derive.ts";
 import type { AgentRow, FleetSnapshot, MachineFeed, NeedsYouItem, SessionAgentRow } from "./model.ts";
-/** The picture the screens draw: the held rows during a drop, the live rows otherwise. */
 export interface DisplayPicture {
   readonly picture: FleetSnapshot;
   readonly attentionItems: readonly NeedsYouItem[];
@@ -28,7 +27,6 @@ function actPhaseFor(snapshot: FleetSnapshot | undefined, machine: string | null
   if (mayActOnMachine(snapshot, machine)) return "live";
   return snapshot?.transport.noticeDelay === "waiting" ? "waiting" : "finished";
 }
-/** The pane's phase, from the shown agent while its session is replaced. */
 export function paneActPhase(snapshot: FleetSnapshot | undefined, agent: AgentRow | null | undefined, shown: SessionAgentRow | null | undefined): ActPhase {
   const target = agent ?? shown ?? null;
   if (target === null) return "finished";

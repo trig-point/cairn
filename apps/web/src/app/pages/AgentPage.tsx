@@ -278,7 +278,6 @@ function terminalProtocolError(
     : { line: formatMachineFailure("transport-failed").line, details: `Agent feed is ${feedState}.` };
 }
 
-/** A session command refused in the page's own words while the host is not answering. */
 const refusingCommand: SendCommand = () => Promise.resolve({ outcome: "refused", reason: NOT_CONNECTED_NOTICE });
 type HeldTerminalLine = { frameState: ReturnType<typeof useTerminalPane>["frameState"]; protocolError: ReturnType<typeof useTerminalPane>["protocolError"]; notConnected: ReturnType<typeof useTerminalPane>["notConnected"] };
 const heldTerminalLines = new Map<string, HeldTerminalLine>();
@@ -326,7 +325,6 @@ function compactFor(agent: SessionAgentRow, machineFeed: MachineFeed, sendTransp
 function stopSenderFor(agent: SessionAgentRow, machineFeed: MachineFeed, stopControl: StopControl): (() => boolean) | undefined {
   return !usesGuardedStop(agent.agentKind) || machineFeed.guardedStop === true ? stopControl.onStop : undefined;
 }
-/** Stop's sender by phase: live sends, waiting refuses in the notice line, finished is unreachable behind the disabled look. */
 function stopSenderForPhase(agent: SessionAgentRow, machineFeed: MachineFeed, stopControl: StopControl, sendTransport: SendTransportContextValue, phase: ActPhase): (() => boolean) | undefined {
   if (phase === "live") return stopSenderFor(agent, machineFeed, stopControl);
   if (phase === "finished") return () => false;
@@ -335,7 +333,6 @@ function stopSenderForPhase(agent: SessionAgentRow, machineFeed: MachineFeed, st
     return false;
   };
 }
-/** The surface's senders, built from the held row so they stay drawn, and refusing unless the phase is live. */
 function surfaceSenders(
   agent: SessionAgentRow,
   machineFeed: MachineFeed,
@@ -606,7 +603,6 @@ export function agentNavigator(
   };
 }
 
-/** The feed a legacy claim may use: the agent's own only while acting is allowed. */
 function startingMachineReady(actable: boolean, feed: MachineFeed | undefined): boolean {
   return actable && machineCanStreamPanes(feed);
 }
@@ -872,7 +868,6 @@ function settlingAwareLeaseState(
   return leaseState === undefined ? undefined : withResumeSettling(leaseState, resumeSettling);
 }
 
-/** Pane typing and paste for the shown agent; both refuse while the host is not answering for its machine. */
 function usePaneKeySenders(
   paneAgent: SessionAgentRow | null,
   paneLeaseState: LeaseState | undefined,

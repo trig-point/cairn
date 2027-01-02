@@ -87,11 +87,9 @@ async function openDropAgentPage(browser: Browser, wire: "fleet" | "keyboard" = 
   if (route.startsWith("/agents/")) await page.locator("[data-composer-slot] textarea").first().waitFor();
   return page;
 }
-
 async function navigateTo(page: Page, path: string): Promise<void> {
   await page.evaluate((target) => window.dashboardHistory?.push(target), path);
 }
-
 void test("an ended agent does not come back when the page returns during a drop", ceiling, async () => {
   await withBrowser(async (browser) => {
     const page = await openDropAgentPage(browser);
@@ -143,7 +141,6 @@ void test("commands offered before the drop stay drawn while waiting, and their 
     }
   });
 });
-
 void test("signing out empties the held picture", ceiling, async () => {
   await withBrowser(async (browser) => {
     const page = await openDropAgentPage(browser);
@@ -158,7 +155,6 @@ void test("signing out empties the held picture", ceiling, async () => {
     }
   });
 });
-
 void test("the real connection readings hold their look through a drop and presses send nothing", ceiling, async () => {
   await withBrowser(async (browser) => {
     const page = await openDropAgentPage(browser, "keyboard");
@@ -190,7 +186,6 @@ void test("the real connection readings hold their look through a drop and press
     }
   });
 });
-
 void test("opening an idle agent page during a drop from home keeps its controls", ceiling, async () => {
   await withBrowser(async (browser) => {
     const page = await openDropAgentPage(browser, "keyboard", "idle", "/");
@@ -206,7 +201,6 @@ void test("opening an idle agent page during a drop from home keeps its controls
     }
   });
 });
-
 void test("a touch drag across the 44 px resize handle changes the rail width without scrolling the page or selecting text", ceiling, async () => {
   await withBrowser(async (browser) => {
     const handle = ".fleet-rail__resize-handle";

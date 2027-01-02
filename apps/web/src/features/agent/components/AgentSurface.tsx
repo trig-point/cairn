@@ -977,7 +977,6 @@ function canControlStop(agent: AgentRow, leaseState: LeaseState | undefined, tak
   return leaseState?.kind === "yours" || (usesGuardedStop(agent.agentKind) && takeoverAvailable === true);
 }
 
-/** Whether Stop has a place on this surface at all, before the keyboard's own reading. */
 function stopHasPlace(agent: AgentRow, feedState: FeedState, leaseState: LeaseState | undefined, takeoverAvailable: boolean | undefined, onStop: (() => boolean) | undefined): boolean {
   return stopsWithInterrupt(agent) && feedState === "live" && canControlStop(agent, leaseState, takeoverAvailable) && onStop !== undefined;
 }

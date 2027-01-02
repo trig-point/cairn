@@ -193,7 +193,6 @@ export interface DashboardPageOptions {
   readonly roles?: boolean;
   /** Leases held before the page opens; needs `wire`. The operator's own owner id is `story-operator`. */
   readonly heldLeases?: readonly StoryHeldLease[];
-  /** Session commands are offered (Model, New conversation); the story answers them refused. */
   readonly sessionCommands?: boolean;
 }
 
