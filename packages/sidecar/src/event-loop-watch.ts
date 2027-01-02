@@ -4,6 +4,7 @@ type RecordedStallSection = StallSection | "unnamed";
 type StallCause = "busy" | "low processor use";
 
 export const UNNAMED_SECTION = "unnamed";
+/** The length counts from the start of the poll, so a standstill up to one interval shorter than the threshold is recorded too; one interval is the accuracy. */
 export const EVENT_LOOP_LAG_THRESHOLD_MS = 2_000;
 const EVENT_LOOP_WATCH_INTERVAL_MS = 100;
 export const EVENT_LOOP_RATE_LIMIT_MS = 60_000;
