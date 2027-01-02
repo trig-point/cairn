@@ -476,7 +476,7 @@ The ledger's merge answer SHALL distinguish `"may-merge"`, `"waits"`, and `"inco
 
 ### Requirement: Verification adapters are language-agnostic and base-ref trusted
 
-Repository verification adapters SHALL be declared in `.cairn/workflow.json` (`version: 1`, strictly rejecting unknown keys inside `verification.*` while reserving optional `postMerge` and `triggers`), read strictly from the verified base tip, with zero Node-only or Harborwall-only assumptions in the core schema. Commands MUST be `argv` arrays (never shell strings) with repo-relative paths. PR-head commands SHALL NOT execute on the operator host; adapters run in CI or an isolated runner without host credentials, and the host SHALL assign provenance tiers (`forge-attested`, `isolated-runner`, or `agent-submitted`) strictly from the authenticated ingestion channel. `agent-submitted` reports SHALL always mint `"inconclusive"` (`unverified-receipt`). The host SHALL normalize `cairn-adapter/v1` and bucket-reconciled CTRF reports across stacks, promoting zero-selected tests (unless explicitly opted in), disallowed skips/pending/other, count mismatches, timeouts, and runner crashes to `"inconclusive"`, while preserving confirmed test failures as `"fail"`.
+Repository verification adapters SHALL be declared in `.cairn/workflow.json` (`version: 1`, strictly rejecting unknown keys inside `verification.*` while reserving optional `postMerge`, `firstReview`, and `triggers`), read strictly from the verified base tip, with zero Node-only or Harborwall-only assumptions in the core schema. Commands MUST be `argv` arrays (never shell strings) with repo-relative paths. PR-head commands SHALL NOT execute on the operator host; adapters run in CI or an isolated runner without host credentials, and the host SHALL assign provenance tiers (`forge-attested`, `isolated-runner`, or `agent-submitted`) strictly from the authenticated ingestion channel. `agent-submitted` reports SHALL always mint `"inconclusive"` (`unverified-receipt`). The host SHALL normalize `cairn-adapter/v1` and bucket-reconciled CTRF reports across stacks, promoting zero-selected tests (unless explicitly opted in), disallowed skips/pending/other, count mismatches, timeouts, and runner crashes to `"inconclusive"`, while preserving confirmed test failures as `"fail"`.
 
 #### Scenario: An agent submits a self-certified passing report
 
@@ -487,3 +487,19 @@ Repository verification adapters SHALL be declared in `.cairn/workflow.json` (`v
 
 - **WHEN** a CTRF report declares `summary.failed: 0` while `results.tests[]` contains a failed, pending, or other entry or disagrees in length
 - **THEN** the normalizer rejects the pass and records `"inconclusive"` (or `"fail"` when confirmed failures exist)
+
+### Requirement: Real-run proof packets and default-branch firstReview policy
+
+Before a pull request's first review, `.cairn/workflow.json` (`version: 1`) MAY declare an optional `firstReview` list of path rules using the risk map match kinds (`path`, `prefix`, `component`, `name`) and a requirement (`any`, `none`, or `github` naming a repo-relative workflow file with optional `repository`, `job`, and `step`). Unlike `verification.*`, `firstReview` SHALL be read from the repository's default branch rather than the pull request base tip, and SHALL be parsed apart from `postMerge` with its own result so a malformed `firstReview` section never makes `postMerge` unreadable.
+
+Proof of a real run SHALL be stored as a `real_run` verification packet with a 30-day freshness window, `observedAt` set to the end of the run and never later than the host clock, and a subject carrying a lowercase `repository`, a positive `pullNumber`, and no `targetBranch`. `hostFacts` SHALL carry `kind: "real_run"` with a closed `source` of `github`, `command`, or `exception`. Exceptions SHALL record outcome `"inconclusive"` with reason `"real-run-exception"` and SHALL never be accepted as `"pass"`. Command proofs SHALL carry `"the host saw only this machine's message"` in `notProven` of `scope`. Lookup by pull request number and lowercase repository names (including former names) SHALL return the newest row per `stepKey` across all heads, failures included, re-verifying each row against its own payload subject and four subject columns, and returning `"storage-unreadable"` if the store cannot be read.
+
+#### Scenario: Broken firstReview does not block postMerge
+
+- **WHEN** `.cairn/workflow.json` has a valid `postMerge` block and a malformed `firstReview` section
+- **THEN** `postMerge` still parses cleanly for existing readers while the separate `firstReview` parser returns an invalid result
+
+#### Scenario: Real-run lookup spans heads and repository renames
+
+- **WHEN** a pull request has `real_run` packets recorded across multiple head commits or under a former repository name, followed by a newer failure for the same `stepKey`
+- **THEN** lookup by pull request number and all known repository names returns the newest packet per `stepKey`, including failures, and rejects any row whose subject columns disagree with its signed payload

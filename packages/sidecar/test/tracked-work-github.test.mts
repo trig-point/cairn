@@ -808,6 +808,18 @@ void test("a failed plan read does not discard a valid workflow", async () => {
   assert.deepEqual(read.workflow, { outcome: "read", snapshot: { version: 1 }, readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null });
 });
 
+void test("a broken firstReview section leaves postMerge readable in workflow reads", async () => {
+  const postMerge = { statuses: ["Waiting"], onMerge: "Done" };
+  const response = keelReply(blob()) as { data: { repository: Record<string, unknown> } };
+  Object.assign(response.data.repository, {
+    defaultRevision: { oid: "a".repeat(40) },
+    workflow: blob(JSON.stringify({ version: 1, postMerge, firstReview: [{ match: "segment", pattern: "src/", requirement: { kind: "any" } }] })),
+  });
+  const { reader } = setup({ respond: () => Response.json(response) });
+  const read = await reader.readKeelAndWorkflow(KEEL_SOURCE, new AbortController().signal);
+  assert.deepEqual(read.workflow, { outcome: "read", snapshot: { version: 1, postMerge }, readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null });
+});
+
 void test("CAI-5426: a keel read is one GraphQL blob read of tasks.md at the default branch and keeps the file's facts only", async () => {
   const { reader, calls } = setup({ respond: () => Response.json(keelReply(blob())) });
   const { result, record } = await readKeelFile(reader);

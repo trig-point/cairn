@@ -34,6 +34,13 @@ function subjectKey(subject: VerificationSubject) {
   return [subject.repository, subject.pullNumber ?? 0, subject.headSha, subject.baseTip] as const;
 }
 
+function rowSubject(row: Row): VerificationSubject | undefined {
+  if (typeof row.repository !== "string" || row.repository.length === 0 ||
+    typeof row.pull_number !== "number" || !Number.isSafeInteger(row.pull_number) || row.pull_number < 1 ||
+    typeof row.head_sha !== "string" || typeof row.base_tip !== "string") return undefined;
+  return { repository: row.repository, pullNumber: row.pull_number, headSha: row.head_sha, baseTip: row.base_tip };
+}
+
 function rejected(nonEvidence: NonEvidence): Reading {
   return { accepted: false, nonEvidence };
 }
@@ -131,6 +138,32 @@ export class VerificationPacketsStore {
         return expectedDigests.map(ref => {
           const row = byDigest.get(ref);
           return row === undefined ? rejected(absent(ref, "No packet for the requested subject")) : readRow(row, subject, now);
+        });
+      }, "BEGIN");
+    } catch (error) {
+      return [rejected(malformed("verification-packets", "storage-unreadable", error instanceof Error ? error.message : "Packet store unavailable"))];
+    }
+  }
+
+  readRealRuns(pullNumber: number, repositories: readonly string[]): readonly Reading[] {
+    try {
+      return this.#transaction(() => {
+        checkSchema(this.#database);
+        const names = [...new Set(repositories.map(name => name.toLowerCase()).filter(name => name.length > 0))];
+        if (!Number.isSafeInteger(pullNumber) || pullNumber < 1 || names.length === 0) return [];
+        const now = this.#now();
+        const placeholders = names.map(() => "?").join(", ");
+        const rows = this.#database.prepare(`SELECT * FROM (SELECT *,
+          row_number() OVER (PARTITION BY step_key ${MOST_RECENT}) AS position
+          FROM verification_packets
+          WHERE step_kind = 'real_run' AND pull_number = ? AND lower(repository) IN (${placeholders}))
+          WHERE position = 1 ORDER BY step_key`).all(pullNumber, ...names);
+        return rows.map(row => {
+          const subject = rowSubject(row);
+          if (subject === undefined) {
+            return rejected(malformed(String(row.packet_digest), "field-type", "Verification packet row subject is invalid"));
+          }
+          return readRow(row, subject, now);
         });
       }, "BEGIN");
     } catch (error) {

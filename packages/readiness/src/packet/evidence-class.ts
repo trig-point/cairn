@@ -8,6 +8,7 @@ export const VERIFICATION_STEP_KINDS = [
   "operator_acknowledgement",
   "repo_recon_receipt",
   "research_fanout_receipt",
+  "real_run",
 ] as const;
 
 export const EVIDENCE_CLASSES = [
@@ -77,6 +78,7 @@ export const EVIDENCE_CLASS_DECLARATIONS: Readonly<
   operator_acknowledgement: declare("operator_acknowledgement", 90 * DAY_MS, Object.freeze([...BASE_IDENTITY_ROLES, "operatorId"])),
   repo_recon_receipt: declare("repo_recon_receipt", 7 * DAY_MS, BASE_IDENTITY_ROLES),
   research_fanout_receipt: declare("research_fanout_receipt", 7 * DAY_MS, BASE_IDENTITY_ROLES),
+  real_run: declare("real_run", 30 * DAY_MS, BASE_IDENTITY_ROLES),
 });
 
 function isMemberOf<Member extends string>(

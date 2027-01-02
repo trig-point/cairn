@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  digestRef, mintPacket, mintVerificationPacket, verifyVerificationPacket,
-  type VerificationPayload,
+  digestRef, mintPacket, mintVerificationPacket, REAL_RUN_COMMAND_NOT_PROVEN, REAL_RUN_EXCEPTION_REASON,
+  verifyVerificationPacket, type VerificationPayload,
 } from "../src/index.ts";
 
 const january = "2026-01-01T00:00:00.000Z";
@@ -66,4 +66,96 @@ void test("binds the envelope, subject and identities and requires an operator i
   assert.throws(() => mintVerificationPacket(ack, input), /requires a non-empty operatorId/u);
   const signed = mintVerificationPacket(ack, { ...input, identities: { ...input.identities, operatorId: "operator" } });
   assert.equal(verifyVerificationPacket(signed.wireBytes, signed.payloadBytes, { subject: ack.subject, now: expected.now }).accepted, true);
+});
+
+const realRunSubject = { repository: "example/repo", pullNumber: 12, headSha: "head", baseTip: "base" } as const;
+const realRunBase = {
+  payloadType: "cairn.readiness.verification-payload/v1", stepKind: "real_run", stepKey: "rule-way-back",
+  claim: "Real run observed", outcome: "pass", inconclusiveReasons: [], subject: realRunSubject,
+  ruleVersion: 1, harnessDigest: digestRef(Buffer.from("harness")),
+  scope: { tools: [], excludedChecks: [], excludedPaths: [], assumptions: [], notProven: [] },
+  replay: { kind: "host-lookup", target: "github-actions", id: "run-99" }, evidenceDigests: [],
+} as const;
+
+void test("round-trips real_run proofs for github, command and exception within 30 days and lifts NAME=value only on command fields", () => {
+  assert.equal(REAL_RUN_COMMAND_NOT_PROVEN, "the host saw only this machine's message");
+  assert.equal(REAL_RUN_EXCEPTION_REASON, "real-run-exception");
+  const githubProof: VerificationPayload = {
+    ...realRunBase, hostFacts: { kind: "real_run", source: {
+      kind: "github", workflowRepository: "trig-point/cairn-install-ops", workflowFile: ".github/workflows/way-back.yml",
+      runId: 53212764192, attempt: 1, job: "way-back", step: "Run rehearsal", testedCommit: "head", changesWorkflow: false,
+    } },
+  };
+  const commandProof: VerificationPayload = {
+    ...realRunBase, stepKey: "rule-cli",
+    scope: { ...realRunBase.scope, notProven: [REAL_RUN_COMMAND_NOT_PROVEN] },
+    replay: { kind: "command", argv: ["node", "MODE=real", "--flag"], cwd: ".", envKeys: ["PATH"] },
+    hostFacts: { kind: "real_run", source: {
+      kind: "command", machine: "m1", argv: ["node", "MODE=real"], expectedText: "RESULT=ok",
+      exitCode: 0, outputTail: "NODE_ENV=test RESULT=ok", system: "darwin", homeSet: true, ghSignedIn: false,
+    } },
+  };
+  const missingOutputCommand: VerificationPayload = {
+    ...commandProof, hostFacts: { kind: "real_run", source: {
+      kind: "command", machine: "m1", argv: ["node", "check.mjs"], exitCode: 0,
+      outputMissingReason: "empty", system: "darwin", homeSet: false, ghSignedIn: true,
+    } },
+  };
+  const exceptionProof: VerificationPayload = {
+    ...realRunBase, stepKey: "rule-exception", outcome: "inconclusive", inconclusiveReasons: [REAL_RUN_EXCEPTION_REASON],
+    hostFacts: { kind: "real_run", source: { kind: "exception", who: "mike", role: "operator", reason: "docs only" } },
+  };
+  for (const proof of [githubProof, commandProof, missingOutputCommand, exceptionProof]) {
+    const packet = mintVerificationPacket(proof, input);
+    const atLimit = verifyVerificationPacket(packet.wireBytes, packet.payloadBytes, { subject: realRunSubject, now: "2026-01-31T00:00:00.000Z" });
+    assert.ok(atLimit.accepted);
+    assert.deepEqual(atLimit.payload, proof);
+    const expired = verifyVerificationPacket(packet.wireBytes, packet.payloadBytes, { subject: realRunSubject, now: "2026-01-31T00:00:00.001Z" });
+    assert.equal(expired.accepted === false && expired.nonEvidence.state, "stale");
+  }
+  assert.throws(() => mintVerificationPacket(githubProof, { ...input, observedAt: "2026-01-01T00:00:00.001Z" }), /incoherent-timestamps/u);
+});
+
+void test("refuses invalid real_run subjects, exception passes, missing command notice, and secrets or leaked assignments", () => {
+  const commandSource = {
+    kind: "command", machine: "m1", argv: ["node", "check.mjs"], expectedText: "ok",
+    exitCode: 0, outputTail: "ok", system: "darwin", homeSet: true, ghSignedIn: false,
+  } as const;
+  const commandProof: VerificationPayload = {
+    ...realRunBase,
+    scope: { ...realRunBase.scope, notProven: [REAL_RUN_COMMAND_NOT_PROVEN] },
+    replay: { kind: "command", argv: ["node", "check.mjs"], cwd: ".", envKeys: ["PATH"] },
+    hostFacts: { kind: "real_run", source: commandSource },
+  };
+  const githubSource = {
+    kind: "github", workflowRepository: "org/repo", workflowFile: ".github/workflows/run.yml",
+    runId: 10, attempt: 1, testedCommit: "head", changesWorkflow: false,
+  } as const;
+  const githubProof: VerificationPayload = { ...realRunBase, hostFacts: { kind: "real_run", source: githubSource } };
+  const exceptionSource = { kind: "exception", who: "mike", role: "operator", reason: "emergency" } as const;
+  const fakeKey = ["ghp", "A".repeat(36)].join("_");
+  for (const invalid of [
+    { ...githubProof, subject: { ...realRunSubject, targetBranch: "main" } },
+    { ...githubProof, subject: { ...realRunSubject, repository: "Example/Repo" } },
+    { ...githubProof, subject: { repository: "example/repo", headSha: "head", baseTip: "base" } },
+    { ...realRunBase },
+    { ...githubProof, hostFacts: { kind: "real_run", source: { ...githubSource, runId: 0 } } },
+    { ...githubProof, hostFacts: { kind: "real_run", source: { ...githubSource, attempt: 0 } } },
+    { ...githubProof, hostFacts: { kind: "real_run", source: { ...githubSource, workflowFile: "/abs/run.yml" } } },
+    { ...realRunBase, outcome: "pass", inconclusiveReasons: [REAL_RUN_EXCEPTION_REASON], hostFacts: { kind: "real_run", source: exceptionSource } },
+    { ...realRunBase, outcome: "fail", inconclusiveReasons: [REAL_RUN_EXCEPTION_REASON], hostFacts: { kind: "real_run", source: exceptionSource } },
+    { ...realRunBase, outcome: "inconclusive", inconclusiveReasons: ["evidence-missing"], hostFacts: { kind: "real_run", source: exceptionSource } },
+    { ...commandProof, scope: { ...realRunBase.scope, notProven: [] } },
+    { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, argv: [] } } },
+    { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, outputMissingReason: "empty" } } },
+    { ...commandProof, hostFacts: { kind: "real_run", source: { kind: "command", machine: "m1", argv: ["node"], exitCode: 0, system: "darwin", homeSet: true, ghSignedIn: false } } },
+    { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, outputTail: fakeKey } } },
+    { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, expectedText: fakeKey } } },
+    { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, argv: ["node", fakeKey] } } },
+    { ...commandProof, replay: { kind: "command", argv: ["node", fakeKey], cwd: ".", envKeys: [] } },
+    { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, machine: "HOST=m1" } } },
+    { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, system: "OS=mac" } } },
+    { ...commandProof, claim: "RUN=1" },
+    { ...realRunBase, outcome: "inconclusive", inconclusiveReasons: [REAL_RUN_EXCEPTION_REASON], hostFacts: { kind: "real_run", source: { ...exceptionSource, reason: "WHY=1" } } },
+  ]) assert.throws(() => mintVerificationPacket(invalid as VerificationPayload, input), TypeError);
 });
