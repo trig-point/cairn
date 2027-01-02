@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { loadImportScanner, readNightlyEntries, touchedNightlyFiles, type ImportScanner, type NightlyEntry } from "./ci-nightly-selection.mts";
 import { isMainModule } from "./main-module.mts";
@@ -18,7 +19,7 @@ export function ciEvent(environment = process.env): CiEvent {
   return { eventName: environment.GITHUB_EVENT_NAME, ref: environment.GITHUB_REF, headRef: environment.GITHUB_HEAD_REF };
 }
 
-type MergeQueueSettings = { quickPullRequests: boolean; mergeTogether: string[] };
+type MergeQueueSettings = { quickPullRequests: boolean; quickImportedTests: boolean; mergeTogether: string[] };
 const PROTECTED_QUEUE_PATHS = [".github/workflows/ci.yml", ".mergify.yml", MERGE_QUEUE_SETTINGS_PATH, "package.json"];
 
 export function parseMergeQueueSettings(source: string): MergeQueueSettings {
@@ -28,13 +29,18 @@ export function parseMergeQueueSettings(source: string): MergeQueueSettings {
     || !settings.mergeTogether.every((pattern: unknown): pattern is string => typeof pattern === "string" && pattern.length > 0)) {
     throw new Error("Merge queue settings require quickPullRequests and nonempty mergeTogether patterns");
   }
+  const hasImportedSetting = "quickImportedTests" in settings;
+  const quickImportedTests = hasImportedSetting ? (settings as { quickImportedTests: unknown }).quickImportedTests : false;
+  if (typeof quickImportedTests !== "boolean") {
+    throw new Error("Merge queue settings require quickImportedTests to be a boolean");
+  }
   for (const pattern of settings.mergeTogether) {
     const matcher = new RegExp("^(?:" + pattern + ")");
     if (PROTECTED_QUEUE_PATHS.some(path => matcher.test(path))) {
       throw new Error("A mergeTogether pattern matches a protected queue path: " + pattern);
     }
   }
-  return { quickPullRequests: settings.quickPullRequests, mergeTogether: settings.mergeTogether };
+  return { quickPullRequests: settings.quickPullRequests, quickImportedTests, mergeTogether: settings.mergeTogether };
 }
 
 export function canShareBundle(paths: string[], settings: MergeQueueSettings): boolean {
@@ -178,20 +184,184 @@ export async function selectNightlyTouched(eventName: string | undefined, paths:
   return touchedNightlyFiles(paths, entries, readText, await loadScanner());
 }
 
+const QUICK_TEST_FILE = /\.test\.(?:[cm]?[jt]s|[jt]sx)$/u;
+const CODE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
+const SKIPPED_PACKAGE_DIRECTORIES = new Set(["node_modules", "dist", ".turbo", "storybook-static", "__boundary_fixtures__", "smoke"]);
+const EXTENSION_CANDIDATES = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
+export type ValueImportScanner = (filePath: string, text: string) => string[];
+export type QuickFileSelection = { touched: string[]; added: string[]; scannedPackages: number };
+
+/** Loads the route job's TypeScript parser on demand so route works before workspace installation. */
+export async function loadValueImportScanner(modulePath: string | undefined = process.env.CAIRN_SELECTOR_TYPESCRIPT): Promise<ValueImportScanner> {
+  const specifier = modulePath === undefined || modulePath === "" ? "typescript" : pathToFileURL(modulePath).href;
+  const { default: typescript } = await import(specifier) as { default: typeof import("typescript") };
+  const scriptKindFor = (filePath: string) => filePath.endsWith(".tsx") ? typescript.ScriptKind.TSX
+    : filePath.endsWith(".jsx") ? typescript.ScriptKind.JSX
+    : /\.[cm]?js$/u.test(filePath) ? typescript.ScriptKind.JS : typescript.ScriptKind.TS;
+  return (filePath, text) => {
+    const sourceFile = typescript.createSourceFile(filePath, text, typescript.ScriptTarget.Latest, false, scriptKindFor(filePath));
+    const specifiers: string[] = [];
+    const visitStatement = (node: import("typescript").Statement): void => {
+      if (typescript.isImportDeclaration(node)) {
+        const clause = node.importClause;
+        const hasValue = clause === undefined || (!clause.isTypeOnly && (
+          clause.name !== undefined || clause.namedBindings === undefined
+          || typescript.isNamespaceImport(clause.namedBindings)
+          || clause.namedBindings.elements.length === 0
+          || clause.namedBindings.elements.some(element => !element.isTypeOnly)
+        ));
+        if (hasValue && typescript.isStringLiteralLike(node.moduleSpecifier)) specifiers.push(node.moduleSpecifier.text);
+      } else if (typescript.isExportDeclaration(node)) {
+        const clause = node.exportClause;
+        const hasValue = !node.isTypeOnly && (
+          clause === undefined || typescript.isNamespaceExport(clause)
+          || clause.elements.some(element => !element.isTypeOnly)
+        );
+        if (hasValue && node.moduleSpecifier !== undefined && typescript.isStringLiteralLike(node.moduleSpecifier)) {
+          specifiers.push(node.moduleSpecifier.text);
+        }
+      } else if (typescript.isImportEqualsDeclaration(node)) {
+        if (!node.isTypeOnly && typescript.isExternalModuleReference(node.moduleReference)
+          && typescript.isStringLiteralLike(node.moduleReference.expression)) {
+          specifiers.push(node.moduleReference.expression.text);
+        }
+      }
+    };
+    const visitCalls = (node: import("typescript").Node): void => {
+      if (typescript.isTypeNode(node)) return;
+      if (typescript.isCallExpression(node)) {
+        const firstArgument = node.arguments[0];
+        const isLoader = node.expression.kind === typescript.SyntaxKind.ImportKeyword
+          || (typescript.isIdentifier(node.expression) && node.expression.text === "require");
+        if (isLoader && firstArgument !== undefined && typescript.isStringLiteralLike(firstArgument)) {
+          specifiers.push(firstArgument.text);
+        }
+      }
+      typescript.forEachChild(node, visitCalls);
+    };
+    for (const statement of sourceFile.statements) visitStatement(statement);
+    // Skip deep AST traversal when the file cannot hold a dynamic import() or require() call.
+    if (/\b(?:import|require)\s*\(/u.test(text)) typescript.forEachChild(sourceFile, visitCalls);
+    return specifiers;
+  };
+}
+
+function listPackageCodeFiles(root: string, directory: string): string[] {
+  const files: string[] = [];
+  const walk = (relativeDirectory: string): void => {
+    for (const entry of readdirSync(resolve(root, relativeDirectory), { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (!SKIPPED_PACKAGE_DIRECTORIES.has(entry.name)) walk(`${relativeDirectory}/${entry.name}`);
+      } else if (entry.isFile() && CODE_FILE.test(entry.name)) {
+        files.push(`${relativeDirectory}/${entry.name}`);
+      }
+    }
+  };
+  walk(directory);
+  return files;
+}
+
+function resolveSamePackageSpecifier(importer: string, specifier: string, packageDirectory: string, knownFiles: ReadonlySet<string>): string | undefined {
+  const cleaned = specifier.split(/[?#]/u)[0] ?? specifier;
+  let joined: string;
+  if (cleaned === "." || cleaned === ".." || cleaned.startsWith("./") || cleaned.startsWith("../")) {
+    joined = posix.normalize(posix.join(posix.dirname(importer), cleaned));
+  } else if (packageDirectory === "apps/web" && cleaned.startsWith("@/")) {
+    joined = posix.normalize(`apps/web/src/${cleaned.slice(2)}`);
+  } else {
+    return undefined;
+  }
+  if (joined !== packageDirectory && !joined.startsWith(`${packageDirectory}/`)) return undefined;
+  if (knownFiles.has(joined)) return joined;
+  const jsExtension = /\.[cm]?jsx?$/u.exec(joined)?.[0];
+  if (jsExtension !== undefined) {
+    const stem = joined.slice(0, -jsExtension.length);
+    const mapped = jsExtension === ".mjs" ? [".mts", ".mjs"]
+      : jsExtension === ".cjs" ? [".cts", ".cjs"]
+      : jsExtension === ".jsx" ? [".tsx", ".jsx"]
+      : [".ts", ".tsx", ".mts", ".js", ".jsx"];
+    return mapped.map(extension => `${stem}${extension}`).find(candidate => knownFiles.has(candidate));
+  }
+  for (const extension of EXTENSION_CANDIDATES) {
+    if (knownFiles.has(`${joined}${extension}`)) return `${joined}${extension}`;
+  }
+  for (const extension of EXTENSION_CANDIDATES) {
+    if (knownFiles.has(`${joined}/index${extension}`)) return `${joined}/index${extension}`;
+  }
+  return undefined;
+}
+
 export function touchedQuickFiles(paths: string[], entries: NightlyEntry[], packages: WorkspacePackage[], exists: (path: string) => boolean) {
   const nightly = new Set(entries.map(({ file }) => file));
-  return paths.filter(path => /\.test\.(?:[cm]?[jt]s|[jt]sx)$/u.test(path)
+  return paths.filter(path => QUICK_TEST_FILE.test(path)
     && packages.some(({ directory }) => path.startsWith(`${directory}/`)) && !nightly.has(path) && exists(path));
+}
+
+export function selectQuickFiles(
+  paths: string[],
+  entries: NightlyEntry[],
+  packages: WorkspacePackage[],
+  exists: (path: string) => boolean,
+  imported?: { listFiles: (directory: string) => string[]; readText: (path: string) => string; scanValueImports: ValueImportScanner },
+): QuickFileSelection {
+  const touched = touchedQuickFiles(paths, entries, packages, exists);
+  if (imported === undefined) return { touched, added: [], scannedPackages: 0 };
+  const byLongestDirectory = [...packages].sort((left, right) => right.directory.length - left.directory.length);
+  const changedByPackage = new Map<string, string[]>();
+  for (const path of paths) {
+    if (QUICK_TEST_FILE.test(path) || !CODE_FILE.test(path)) continue;
+    const owner = byLongestDirectory.find(({ directory }) => path.startsWith(`${directory}/`));
+    if (owner === undefined) continue;
+    const segments = path.slice(owner.directory.length + 1).split("/");
+    if (segments.some(segment => SKIPPED_PACKAGE_DIRECTORIES.has(segment))) continue;
+    const changed = changedByPackage.get(owner.directory) ?? [];
+    changed.push(path);
+    changedByPackage.set(owner.directory, changed);
+  }
+  const nightly = new Set(entries.map(({ file }) => file));
+  const touchedSet = new Set(touched);
+  const added = new Set<string>();
+  for (const [directory, changedSources] of changedByPackage) {
+    const packageFiles = imported.listFiles(directory);
+    const knownFiles = new Set([...packageFiles, ...changedSources]);
+    const importersByTarget = new Map<string, string[]>();
+    for (const file of packageFiles) {
+      for (const specifier of imported.scanValueImports(file, imported.readText(file))) {
+        const target = resolveSamePackageSpecifier(file, specifier, directory, knownFiles);
+        if (target === undefined || target === file) continue;
+        const importers = importersByTarget.get(target) ?? [];
+        importers.push(file);
+        importersByTarget.set(target, importers);
+      }
+    }
+    const reached = new Set<string>(changedSources);
+    const queue = [...changedSources];
+    for (let index = 0; index < queue.length; index += 1) {
+      for (const importer of importersByTarget.get(queue[index]!) ?? []) {
+        if (reached.has(importer)) continue;
+        reached.add(importer);
+        queue.push(importer);
+      }
+    }
+    for (const file of reached) {
+      if (QUICK_TEST_FILE.test(file) && !touchedSet.has(file) && !nightly.has(file) && exists(file)) added.add(file);
+    }
+  }
+  return { touched, added: [...added].sort(), scannedPackages: changedByPackage.size };
 }
 
 export async function routedSelection(root: string, environment = process.env): Promise<Record<string, string>> {
   const event = ciEvent(environment);
   const base = ciBase(root, event);
   const paths = changedPaths(root, undefined, base);
+  let quickImportedTests = false;
   const settings = () => {
-    const { quickPullRequests } = parseMergeQueueSettings(readFileSync(resolve(root, MERGE_QUEUE_SETTINGS_PATH), "utf8"));
+    const headSettings = parseMergeQueueSettings(readFileSync(resolve(root, MERGE_QUEUE_SETTINGS_PATH), "utf8"));
+    quickImportedTests = headSettings.quickImportedTests;
     if (!base) throw new Error("Cannot read the quick CI policy without a comparison base");
-    return JSON.stringify({ ...parseMergeQueueSettings(readQueueSettingsAt(root, base)), quickPullRequests });
+    const baseSettings = parseMergeQueueSettings(readQueueSettingsAt(root, base));
+    return JSON.stringify({ ...baseSettings, quickPullRequests: headSettings.quickPullRequests, quickImportedTests });
   };
   const form = selectCiForm(event, environment.MERGE_QUEUE, paths, settings);
   if (form === "queue") assertQueueDiff(root, base, paths);
@@ -204,10 +374,21 @@ export async function routedSelection(root: string, environment = process.env): 
   const selection = selectPackages(paths, packages);
   const outputs: Record<string, string> = { ...selectionOutputs(paths, selection, nightly), form, base: base ?? "" };
   if (form !== "quick") return outputs;
-  const files = touchedQuickFiles(paths!, entries, packages, path => statSync(resolve(root, path), { throwIfNoEntry: false })?.isFile() === true);
+  const fileExists = (path: string) => statSync(resolve(root, path), { throwIfNoEntry: false })?.isFile() === true;
+  const searchStarted = performance.now();
+  const quickFiles = selectQuickFiles(paths!, entries, packages, fileExists, quickImportedTests ? {
+    listFiles: directory => listPackageCodeFiles(root, directory),
+    readText: read,
+    scanValueImports: await loadValueImportScanner(environment.CAIRN_SELECTOR_TYPESCRIPT),
+  } : undefined);
+  if (quickImportedTests) {
+    const elapsedMs = Math.round(performance.now() - searchStarted);
+    process.stderr.write(`Quick imported test search: ${quickFiles.added.length} added across ${quickFiles.scannedPackages} packages in ${elapsedMs}ms\n`);
+  }
+  const serializedFiles = quickFiles.added.length === 0 ? quickFiles.touched : { touched: quickFiles.touched, added: quickFiles.added };
   const deferredReason = (selected: string | undefined, reason?: string) => selected === "true" ? LEFT_FOR_QUEUE : reason || "not-affected";
   return {
-    ...outputs, quick_selection: JSON.stringify(selection), quick_files: JSON.stringify(files),
+    ...outputs, quick_selection: JSON.stringify(selection), quick_files: JSON.stringify(serializedFiles),
     cli_reason: deferredReason(outputs.cli_test, outputs.cli_reason),
     sidecar_reason: deferredReason(outputs.sidecar_test, outputs.sidecar_reason),
     build_reason: deferredReason(outputs.build_test, outputs.build_reason),

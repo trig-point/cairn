@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { assertQueueDiff, changedPaths, ciBase, selectCiForm, touchedQuickFiles, packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
+import { assertQueueDiff, changedPaths, ciBase, loadValueImportScanner, parseMergeQueueSettings, selectCiForm, selectQuickFiles, touchedQuickFiles, packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
 
 const packages: WorkspacePackage[] = [
   { name: "@cairn/contract", directory: "packages/contract", dependencies: [] },
@@ -273,4 +273,75 @@ void test("a merge bundle rejects missing, invalid or overbroad path policies", 
 
 void test("changing the JUnit reporter selects Windows", () => {
   assert.equal(selectPlatforms(["scripts/test-file-junit.mts"]).windows, true);
+});
+
+void test("imported quick tests follow same-package value imports and skip type-only, cross-package and nightly files", async () => {
+  const scanner = await loadValueImportScanner();
+  const filesByPackage: Record<string, Record<string, string>> = {
+    "packages/connector": {
+      "packages/connector/src/core.ts": "export const run = () => 1; export type Core = number;",
+      "packages/connector/src/barrel.ts": 'export { run, type Core } from "./core.ts";',
+      "packages/connector/src/type-barrel.ts": 'export type { Core } from "./core.ts"; export const other = 2;',
+      "packages/connector/test/direct.test.mts": 'import { run } from "../src/core.ts"; void run;',
+      "packages/connector/test/transitive.test.mts": 'import { run } from "../src/barrel.ts"; void run;',
+      "packages/connector/test/dynamic.test.mts": 'export async function load() { return import("../src/core.js"); }',
+      "packages/connector/test/type-only.test.mts": 'import type { Core } from "../src/core.ts"; import { type Core as Alias } from "../src/core.ts"; export type Both = Core | Alias;',
+      "packages/connector/test/via-type-barrel.test.mts": 'import { other } from "../src/type-barrel.ts"; void other;',
+      "packages/connector/test/nightly.test.mts": 'import { run } from "../src/core.ts"; void run;',
+      "packages/connector/test/touched.test.mts": 'import { run } from "../src/core.ts"; void run;',
+    },
+    "packages/contract": {
+      "packages/contract/test/cross.test.mts": 'import { run } from "@cairn/connector"; void run;',
+    },
+  };
+  const scanned: string[] = [];
+  const entries = [{ file: "packages/connector/test/nightly.test.mts", prCheck: "build-test-rest", platform: "win32" as const }];
+  const paths = ["packages/connector/src/core.ts", "packages/connector/test/touched.test.mts"];
+  const allFiles = Object.assign({}, ...Object.values(filesByPackage)) as Record<string, string>;
+  const exists = (path: string) => Object.hasOwn(allFiles, path);
+
+  const whenOff = selectQuickFiles(paths, entries, packages, exists);
+  assert.deepEqual(whenOff, { touched: ["packages/connector/test/touched.test.mts"], added: [], scannedPackages: 0 });
+
+  const whenOn = selectQuickFiles(paths, entries, packages, exists, {
+    listFiles: directory => {
+      scanned.push(directory);
+      return Object.keys(filesByPackage[directory] ?? {});
+    },
+    readText: path => allFiles[path]!,
+    scanValueImports: scanner,
+  });
+  assert.deepEqual(scanned, ["packages/connector"]);
+  assert.deepEqual(whenOn, {
+    touched: ["packages/connector/test/touched.test.mts"],
+    added: [
+      "packages/connector/test/direct.test.mts",
+      "packages/connector/test/dynamic.test.mts",
+      "packages/connector/test/transitive.test.mts",
+    ],
+    scannedPackages: 1,
+  });
+});
+
+void test("quickImportedTests is optional, defaults to off, commits off and falls back to full CI when invalid", () => {
+  const pull = { eventName: "pull_request" };
+  const paths = ["packages/cli/src/main.ts"];
+  const raw = readFileSync("ci/merge-queue.json", "utf8");
+  const committed = parseMergeQueueSettings(raw);
+  assert.equal(committed.quickImportedTests, false);
+
+  const baseCopy = JSON.parse(raw) as Record<string, unknown>;
+  delete baseCopy.quickImportedTests;
+  assert.equal(parseMergeQueueSettings(JSON.stringify(baseCopy)).quickImportedTests, false);
+  assert.equal(selectCiForm(pull, "on", paths, () => JSON.stringify({ ...baseCopy, quickPullRequests: true })), "quick");
+  assert.equal(parseMergeQueueSettings(JSON.stringify({ ...baseCopy, quickImportedTests: false })).quickImportedTests, false);
+  assert.equal(selectCiForm(pull, "on", paths, () => JSON.stringify({ ...baseCopy, quickPullRequests: true, quickImportedTests: false })), "quick");
+  assert.equal(parseMergeQueueSettings(JSON.stringify({ ...baseCopy, quickImportedTests: true })).quickImportedTests, true);
+  assert.equal(selectCiForm(pull, "on", paths, () => JSON.stringify({ ...baseCopy, quickPullRequests: true, quickImportedTests: true })), "quick");
+
+  for (const invalid of ["true", 1, null, {}]) {
+    const broken = () => JSON.stringify({ ...baseCopy, quickPullRequests: true, quickImportedTests: invalid });
+    assert.throws(() => parseMergeQueueSettings(broken()), /quickImportedTests/u);
+    assert.equal(selectCiForm(pull, "on", paths, broken), "full");
+  }
 });
