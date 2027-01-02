@@ -31,20 +31,15 @@ const HEADER_VALUE_PATTERNS: readonly (readonly [RegExp, HeaderFieldKey, ((raw: 
 
 async function readBoundedText(response: Response, limit: number): Promise<string | undefined> {
   const declared = response.headers.get("content-length");
-  if (declared !== null) {
-    const length = Number(declared);
-    if (!Number.isSafeInteger(length) || length < 0 || length > limit) { await response.body?.cancel(); return undefined; }
-  }
+  if (declared !== null && (!Number.isSafeInteger(Number(declared)) || Number(declared) < 0 || Number(declared) > limit)) { await response.body?.cancel(); return undefined; }
   if (response.body === null) { const text = await response.text(); return Buffer.byteLength(text) <= limit ? text : undefined; }
   const reader = response.body.getReader(), chunks: Uint8Array[] = [];
   let total = 0;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      total += next.value.byteLength;
       if (total > limit) { await reader.cancel(); return undefined; }
-      chunks.push(value);
+      chunks.push(next.value);
     }
   } finally { reader.releaseLock(); }
   return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, total));
@@ -79,11 +74,8 @@ function parseHunk(lines: readonly string[], startIndex: number, endIndex: numbe
     ? { hunk: { oldStart, oldCount, newStart, newCount, lines: body }, nextIndex: cursor } : undefined;
 }
 
-function setOnce(fields: HeaderFields, key: HeaderFieldKey, value: string): boolean {
-  if (fields[key] !== undefined) return false;
-  fields[key] = value;
-  return true;
-}
+const setOnce = (fields: HeaderFields, key: HeaderFieldKey, value: string): boolean =>
+  fields[key] === undefined ? ((fields[key] = value), true) : false;
 
 function applyHeaderLine(fields: HeaderFields, line: string): boolean {
   for (const [pattern, key, transform] of HEADER_VALUE_PATTERNS) {
@@ -116,22 +108,15 @@ function resolveSectionPaths(rest: string, fields: HeaderFields): readonly [stri
   return minusPath !== "/dev/null" && minusPath === plusPath ? [minusPath, plusPath] : undefined;
 }
 
-function hasValidHeaderPaths(fields: HeaderFields, oldPath: string, newPath: string): boolean {
-  const validMinus = fields.minusPath === undefined || fields.minusPath === (fields.isNew ? "/dev/null" : oldPath);
-  const validPlus = fields.plusPath === undefined || fields.plusPath === (fields.isDeleted ? "/dev/null" : newPath);
-  return validMinus && validPlus;
-}
+const hasValidHeaderPaths = (fields: HeaderFields, oldPath: string, newPath: string): boolean =>
+  (fields.minusPath === undefined || fields.minusPath === (fields.isNew ? "/dev/null" : oldPath)) &&
+  (fields.plusPath === undefined || fields.plusPath === (fields.isDeleted ? "/dev/null" : newPath));
 
 function resolveHeaderKind(fields: HeaderFields): FileChangeKind | undefined {
-  const renamed = fields.renameFrom !== undefined || fields.renameTo !== undefined;
-  const copied = fields.copyFrom !== undefined || fields.copyTo !== undefined;
-  if ((fields.renameFrom !== undefined) !== (fields.renameTo !== undefined)) return undefined;
-  if ((fields.copyFrom !== undefined) !== (fields.copyTo !== undefined)) return undefined;
+  const renamed = fields.renameFrom !== undefined || fields.renameTo !== undefined, copied = fields.copyFrom !== undefined || fields.copyTo !== undefined;
+  if ((fields.renameFrom !== undefined) !== (fields.renameTo !== undefined) || (fields.copyFrom !== undefined) !== (fields.copyTo !== undefined)) return undefined;
   if ([fields.isNew, fields.isDeleted, renamed, copied].filter(Boolean).length > 1) return undefined;
-  if (fields.isNew) return "added";
-  if (fields.isDeleted) return "deleted";
-  if (renamed) return "renamed";
-  return copied ? "copied" : "modified";
+  return fields.isNew ? "added" : fields.isDeleted ? "deleted" : renamed ? "renamed" : copied ? "copied" : "modified";
 }
 
 function resolveHeaderModes(fields: HeaderFields): readonly [string | undefined, string | undefined] | undefined {
@@ -186,21 +171,28 @@ function parseSection(lines: readonly string[], startIndex: number, endIndex: nu
   } else if (oldMode === undefined && newMode === undefined) return undefined;
   return { ...parsed.section, hunks };
 }
-function parseDiff(diff: string, allowEmpty: boolean): readonly DiffSection[] | undefined {
+function headerTouchesReviewed(header: string, reviewedPaths: ReadonlySet<string>): boolean {
+  const rest = header.slice("diff --git ".length);
+  return [...reviewedPaths].some(path => rest.startsWith(`a/${path} `) || rest.endsWith(` b/${path}`) || rest.includes(`"a/${path}"`) || rest.includes(`"b/${path}"`));
+}
+function parseDiff(diff: string, allowEmpty: boolean, reviewedPaths?: ReadonlySet<string>): readonly DiffSection[] | undefined {
   if (diff === "") return allowEmpty ? [] : undefined;
   if (!diff.endsWith("\n")) return undefined;
   const lines = diff.slice(0, -1).split("\n"), sections: DiffSection[] = [], seen = new Set<string>();
   if (!lines[0]!.startsWith("diff --git ")) return undefined;
+  let sectionCount = 0;
   for (let startIndex = 0; startIndex < lines.length;) {
     let endIndex = startIndex + 1;
     while (endIndex < lines.length && !lines[endIndex]!.startsWith("diff --git ")) endIndex++;
+    sectionCount++;
+    if (reviewedPaths !== undefined && !headerTouchesReviewed(lines[startIndex]!, reviewedPaths)) { startIndex = endIndex; continue; }
     const section = parseSection(lines, startIndex, endIndex);
     if (section === undefined) return undefined;
     const key = `${section.oldPath}\0${section.newPath}`;
     if (seen.has(key)) return undefined;
     seen.add(key); sections.push(section); startIndex = endIndex;
   }
-  return sections.length < GITHUB_COMPARE_FILE_LIMIT ? sections : undefined;
+  return sectionCount < GITHUB_COMPARE_FILE_LIMIT ? sections : undefined;
 }
 function extractAtomicEdits(hunks: readonly Hunk[]): readonly AtomicEdit[] {
   const edits: AtomicEdit[] = [];
@@ -334,8 +326,11 @@ async function fetchDiffs(
   }
   const [reviewedText, deliveredText, betweenText] = await Promise.all(responses.map(reply => reply === undefined ? Promise.resolve(undefined) : readBoundedText(reply, DIFF_BYTE_LIMIT)));
   if (reviewedText === undefined || deliveredText === undefined || (mergeBase !== parent && betweenText === undefined)) return undefined;
-  const reviewed = parseDiff(reviewedText, false), delivered = parseDiff(deliveredText, false), between = betweenText === undefined ? [] : parseDiff(betweenText, true);
-  return reviewed !== undefined && delivered !== undefined && between !== undefined && reviewed.length === files && delivered.length === commitFiles ? { reviewed, between, delivered } : undefined;
+  const reviewed = parseDiff(reviewedText, false), delivered = parseDiff(deliveredText, false);
+  if (reviewed === undefined || delivered === undefined || reviewed.length !== files || delivered.length !== commitFiles) return undefined;
+  const reviewedPaths = new Set(reviewed.flatMap(section => [section.oldPath, section.newPath]));
+  const between = betweenText === undefined ? [] : parseDiff(betweenText, true, reviewedPaths);
+  return between === undefined ? undefined : { reviewed, between, delivered };
 }
 function validDeliveryInputs(repository: string, pull: { head: string; merge: string }, mergeBase: string, files: number): string | undefined {
   const repo = normalizeRepositoryKey(repository);

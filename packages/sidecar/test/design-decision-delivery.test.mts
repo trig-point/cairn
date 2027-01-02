@@ -109,6 +109,13 @@ void test("accepts a valid hunk shift from an earlier base-to-parent insertion a
   assert.equal(await validShift.read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), true);
   assert.equal(validShift.requests.length, 6);
 
+  const unrelatedMainNoise = "diff --git a/docs/old.md b/docs/new.md\nsimilarity index 100%\nrename from docs/old.md\nrename to docs/new.md\n" +
+    "diff --git a/vendor/sub b/vendor/sub\nindex 1111111..2222222 160000\n--- a/vendor/sub\n+++ b/vendor/sub\n@@ -1 +1 @@\n-Subproject commit 1\n+Subproject commit 2\n" +
+    `diff --git "a/docs/caf\\303\\251.md" "b/docs/caf\\303\\251.md"\nindex 1111111..2222222 100644\n@@ -1 +1 @@\n-a\n+b\n${between}`;
+  assert.equal(await createReader({ parents: [PARENT], reviewed: fileDiff("src/policy.ts", 20), between: unrelatedMainNoise, delivered: fileDiff("src/policy.ts", 23) }).read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), true);
+  const reviewedMainRename = "diff --git a/src/policy.ts b/src/moved.ts\nsimilarity index 100%\nrename from src/policy.ts\nrename to src/moved.ts\n";
+  assert.equal(await createReader({ parents: [PARENT], reviewed: fileDiff("src/policy.ts", 20), between: reviewedMainRename, delivered: fileDiff("src/policy.ts", 20) }).read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), undefined);
+
   const wrongShift = createReader({ parents: [PARENT], reviewed: fileDiff("src/policy.ts", 20), between, delivered: fileDiff("src/policy.ts", 24) });
   assert.equal(await wrongShift.read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), false);
 });
@@ -154,9 +161,8 @@ void test("returns undefined for multi-commit rebase-and-merge, mergeBase mismat
   assert.equal(await createReader({ parents: [PARENT], betweenMergeBase: OTHER, reviewed: fileDiff("src/a.ts", 1), between: "", delivered: fileDiff("src/a.ts", 1) }).read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), undefined);
 
   const renamedReviewed = "diff --git a/src/old.ts b/src/new.ts\nsimilarity index 70%\nrename from src/old.ts\nrename to src/new.ts\nindex 1111111..2222222 100644\n--- a/src/old.ts\n+++ b/src/new.ts\n@@ -1 +1 @@\n-old\n+new\n";
-  const splitDelivered = "diff --git a/src/old.ts b/src/old.ts\ndeleted file mode 100644\nindex 3333333..0000000\n--- a/src/old.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-main\ndiff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\nindex 0000000..2222222\n--- /dev/null\n+++ b/src/new.ts\n@@ -0,0 +1 @@\n+new\n";
-  const mainEditedOld = "diff --git a/src/old.ts b/src/old.ts\nindex 1111111..3333333 100644\n--- a/src/old.ts\n+++ b/src/old.ts\n@@ -1 +1 @@\n-old\n+main\n";
-  assert.equal(await createReader({ parents: [PARENT], commitFiles: 2, reviewed: renamedReviewed, between: mainEditedOld, delivered: splitDelivered }).read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), undefined);
+  const splitDelivered = "diff --git a/src/old.ts b/src/old.ts\ndeleted file mode 100644\nindex 3333333..0000000\n--- a/src/old.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\ndiff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\nindex 0000000..2222222\n--- /dev/null\n+++ b/src/new.ts\n@@ -0,0 +1 @@\n+new\n";
+  assert.equal(await createReader({ parents: [BASE], commitFiles: 2, reviewed: renamedReviewed, delivered: splitDelivered }).read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), undefined);
 });
 
 void test("returns undefined for overlapping base edits, binary diffs, oversized diffs, pagination headers, missing tokens, and sanitized errors", async () => {
