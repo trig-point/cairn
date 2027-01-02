@@ -1,4 +1,4 @@
-import { defaultReviewModelSettings, reviewSeatIdentity } from "@cairn/contract";
+import { defaultReviewModelSettings, reviewModelSettingsSchema, reviewSeatIdentity } from "@cairn/contract";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +6,7 @@ import { delimiter, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { riskReadReply, type PanelRunWrite } from "@cairn/contract/review-history-tools";
-import { fallbackReviewRoster, pausedSeatIds } from "@cairn/critic-harness";
+import { apiStageBudgetMs, fallbackReviewRoster, pausedSeatIds, ReviewAdmission } from "@cairn/critic-harness";
 import { runPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions, quickPanelSeats } from "../src/review-panel/options.ts";
 import { decidePanel } from "../src/review-panel/panel-choice.ts";
@@ -438,5 +438,38 @@ void test("automatic review uses the saved fast roster instead of the host's old
   assert.deepEqual(fixture.sent[0]?.arguments.fastSeatIds, expected);
   assert.equal(fixture.sent[0]?.arguments.modelSettings?.source, "host");
   assert.deepEqual(fixture.sent[0]?.arguments.setUp?.map(row => row.seatId).sort(),
-    [...fullPanelIds, "codex-gpt-6.1-terra", "opus", "hydrogen-agy", expected[0]].sort());
+    [...fullPanelIds, "codex-gpt-6.1-terra", "opus", "hydrogen-agy"].sort());
+});
+
+
+void test("automatic review checks the timeout against the fast reviewers it will launch", posix, async context => {
+  const { auto, beforeGrant, execution, prompt, says } = await autoFixture(context);
+  const defaults = defaultReviewModelSettings();
+  const gateway = defaults.full.find(row => row.provider === "gateway" && row.on);
+  assert.ok(gateway);
+  const cliFull = [...defaults.cheap, ...["gpt-6.1-sol", "gpt-6.0-astra"].map(model =>
+    ({ provider: "codex" as const, model, effort: "xhigh", on: true }))];
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const settings = (input: typeof defaults) => {
+    const document = reviewModelSettingsSchema.parse(input);
+    return () => Promise.resolve({ status: "fresh" as const, revision: "a".repeat(64), savedAt: readAt,
+      readAt, savedBy: "fixture", previous: null, notOffered: [], document });
+  };
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:9/v1";
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prompt;
+  const flags = ["--timeout-ms", String(apiStageBudgetMs + 1)];
+  const configured = { readSettings: settings(defaults) };
+  const quick = await auto("long-cli-fast", configured, ...flags);
+  assert.deepEqual([quick.exitCode, quick.seats], [0, quickPanelIds], quick.said);
+
+  const refused = async (id: string, readSettings: ReturnType<typeof settings>) => {
+    const result = await auto(id, { readSettings, openAdmission: beforeGrant(() => assert.fail("Review reached admission grant")) }, ...flags);
+    assert.deepEqual([result.exitCode, result.output], [2, []]);
+    assert.ok(result.said.includes(`--timeout-ms must be between 1 and ${apiStageBudgetMs}`), result.said);
+    assert.equal(await ReviewAdmission.requestFingerprint(id, execution.admissionDirectory), undefined);
+  };
+  says({ level: "full" });
+  await refused("long-gateway-full", configured.readSettings);
+  says({});
+  await refused("long-gateway-fast", settings({ ...defaults, full: cliFull, fast: [...defaults.fast, gateway] }));
 });

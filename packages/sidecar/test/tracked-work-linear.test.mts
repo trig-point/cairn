@@ -999,6 +999,29 @@ void test("a ticket read asks for no description or comment and carries the key 
   assert.deepEqual([calls.length, calls[0]!.variables, /description|comment/u.test(calls[0]!.query)], [1, { id: "CAI-1" }, false]);
 });
 
+void test("a start ticket read asks for labels and blockers once and marks omitted or paged lists incomplete", async () => {
+  const full = linear({ issues: [], respond: ticketReply({
+    id: "issue-1", description: null,
+    labels: { nodes: [{ name: "standard", parent: { name: "Complexity" } }, { name: "bug", parent: null }], pageInfo: { hasNextPage: true } },
+    inverseRelations: { nodes: [{ type: "blocks", issue: { id: "b1", identifier: "CAI-9", state: { name: "Done", type: "completed" } } }], pageInfo: { hasNextPage: false } },
+  }) });
+  const read = await full.driver.readTicket("CAI-1", new AbortController().signal, true);
+  assert.equal(read.kind, "read");
+  if (read.kind === "read") {
+    assert.deepEqual(read.start?.facts, {
+      key: "OPS-7", project: null, stateType: "canceled",
+      labels: [{ name: "bug", group: null }, { name: "standard", group: "Complexity" }], labelsIncomplete: true,
+      blockers: [{ key: "CAI-9", stateType: "completed" }], blockersIncomplete: false,
+    });
+  }
+  assert.deepEqual([full.calls.length, /labels\(first: 50\)/u.test(full.calls[0]!.query), /parent \{ name \}/u.test(full.calls[0]!.query)], [1, true, true]);
+  const missing = await linear({ issues: [], respond: ticketReply({ id: "issue-1", description: null }) }).driver.readTicket("CAI-1", new AbortController().signal, true);
+  assert.equal(missing.kind, "read");
+  if (missing.kind === "read") {
+    assert.deepEqual(missing.start?.facts, { key: "OPS-7", project: null, stateType: "canceled", labels: [], labelsIncomplete: true, blockers: [], blockersIncomplete: true });
+  }
+});
+
 void test("poll pressure counts scheduled sends separately from reserved sends", () => {
   const quotas = [new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z")), new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"))];
   for (const [index, quota] of quotas.entries()) {

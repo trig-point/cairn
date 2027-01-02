@@ -36,7 +36,7 @@ import { deriveTrackedWork } from "../src/tracked-work-state.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
-import { startTrackedWork, TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
+import { startTrackedWork, TrackedWorkRefresher, type TrackedWorkRefresherOptions } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { WebhookStore } from "../src/webhook-store.ts";
 import { busyStoreSetup, holdReadTransaction } from "./support/tracked-work-busy-store.mts";
@@ -660,7 +660,7 @@ const present = ({ id, completedAt, category, classLabels, blockers }: Linked) =
   descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; staleAfterMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
+function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; staleAfterMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources; checkWakeAgents?: TrackedWorkRefresherOptions["checkWakeAgents"] } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -743,7 +743,7 @@ function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetRead
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
-  const refresher = new TrackedWorkRefresher({ store, catchUpOnStart: options.catchUpOnStart, policies: new Map([["linear-work", { derive, staleAfterMs: options.staleAfterMs ?? null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ hasTeam: () => true, store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
+  const refresher = new TrackedWorkRefresher({ store, catchUpOnStart: options.catchUpOnStart, policies: new Map([["linear-work", { derive, staleAfterMs: options.staleAfterMs ?? null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ hasTeam: () => true, store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, checkWakeAgents: options.checkWakeAgents, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
   const pass = (minutes: number) => {
     clock = new Date(NOW.getTime() + minutes * MINUTE);
     return refresher.passConnection("linear-work");
@@ -2537,6 +2537,33 @@ void test("draft and head changes reset failure confirmation and closed PRs wait
   await run.poll(30);
   assert.equal(sends, 6);
   await run.refresher.stop();
+});
+
+void test("one check wake is logged for a pull request shared by two tickets", async context => {
+  let rollup = "PENDING";
+  let replyDelay = 0;
+  const run = mergeSetup({ caps: { pointsSharePercent: 100 }, status: () => {
+    run.delayReply(replyDelay);
+    return Promise.resolve(statusReply(rollup));
+  },
+    checkWakeAgents: () => () => ({ state: "worker", agents: [{ name: "app-lane", node: "host" }] }) });
+  context.after(() => run.refresher.stop());
+  run.link("first", [cairnPr(1)], X, "started");
+  run.link("second", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  const logs = () => run.diagnostics.filter(line => String(line).includes("PR check wake"));
+  for (const minute of [2, 8, 10, 12]) {
+    if (minute === 8) rollup = "SUCCESS";
+    if (minute === 12) rollup = "PENDING";
+    replyDelay = minute === 8 ? 1_000 : 0;
+    run.tick(minute, 2);
+    await run.refresher.idle();
+  }
+  const log = 'Tracked work: PR check wake trig-point/cairn#1 aaaaaaa passed, "app-lane" (log only).';
+  assert.deepEqual(logs(), [log]);
+  const restarts = run.diagnostics.filter(line => String(line).includes("PR checks restarted"));
+  assert.equal(restarts.length, 1);
+  assert.match(String(restarts[0]), /^Tracked work: PR checks restarted trig-point\/cairn#1 aaaaaaa \(episode \d+\)\.$/u);
 });
 
 void test("a completed member's merged PR moves the item to Done, an open one keeps it In review, and PRs all closed unmerged leave it In progress", async () => {

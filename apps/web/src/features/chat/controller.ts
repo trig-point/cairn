@@ -19,6 +19,10 @@ export type { ChatClock, ChatSessionState };
 export const TRANSCRIPT_READ_FLOOR_MS = 500;
 /** A read with no answer by then is treated as lost, so a dropped reply never stalls the chat. */
 export const TRANSCRIPT_READ_DEADLINE_MS = 10_000;
+/** An active first read still waiting after this gets one extra request; the first answer wins. */
+export const FIRST_READ_RETRY_DELAY_MS = 2_000;
+/** Absence long enough that reopening jumps to newest instead of paging forward from an old cursor. */
+const LONG_ABSENCE_MS = 5 * 60 * 1_000;
 const TRANSCRIPT_PAGE_LIMIT = 50;
 /** Older pages read automatically to fill a gap before the chat stops and offers a button. */
 const BRIDGE_PAGE_LIMIT = 4;
@@ -56,13 +60,16 @@ export interface ChatSessionOptions {
   readonly vendor: TranscriptReadMessage["vendor"];
   readonly readTranscript: ChatTranscriptTransport["readTranscript"];
   /** Ends a read that will get no reply, so the transport stops holding it. */
-  readonly abandonRead: (requestId: string) => void;
+  readonly abandonRead: (requestId: string, ignoreLatePage?: boolean) => void;
   readonly clock: ChatClock;
   readonly intervalMs: number;
+  /** Called when this chat starts or stops blocking background reads while opening. */
+  readonly onOpeningChange?: (opening: boolean) => void;
 }
 
 export interface ChatSessionController {
   readonly getState: () => ChatSessionState;
+  readonly isActive: () => boolean;
   readonly subscribe: (listener: () => void) => () => void;
   /** Chat shown: read and poll. Hidden: no poll is sent until it is shown again. */
   readonly setActive: (active: boolean) => void;
@@ -134,6 +141,10 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
   let backgroundIntervalMs: number | null = null;
   let active = false;
   let disposed = false;
+  let wasOpening = false;
+  let leftAt: number | null = null;
+  /** The next poll after reopening must jump to newest if it has not reached the end. */
+  let jumpToNewest = false;
   let thread: TranscriptThread = emptyTranscriptThread;
   let headCursor: CursorPosition | null = null;
   let tailCursor: CursorPosition | null = null;
@@ -153,6 +164,9 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
   let retryNotBefore: number | null = null;
   let cancelWake: (() => void) | null = null;
   let cancelDeadline: (() => void) | null = null;
+  let cancelHedge: (() => void) | null = null;
+  /** Arms the first-read hedge timer when a background opening read becomes active. */
+  let armHedge: (() => void) | null = null;
   /** Ends the read in flight with no outcome, when the chat is hidden or disposed. */
   let stopInFlight: (() => void) | null = null;
   let wakeAt: number | null = null;
@@ -170,6 +184,16 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     newestRecordedAt: null,
   };
 
+  // One rule for "who is being opened": a shown chat with a non-older read in flight, still loading
+  // and without a connection note. Every transition out (answer, failure, Terminal, leave, dispose) calls this.
+  function notifyOpening(): void {
+    const opening = !disposed && active && inFlight !== null && inFlight !== "older"
+      && state.status === "loading" && state.connectionNote === null;
+    if (opening === wasOpening) return;
+    wasOpening = opening;
+    options.onOpeningChange?.(opening);
+  }
+
   // Only fields that changed are applied, and nothing is announced when none did, so a poll that
   // finds nothing new re-renders nothing and an unchanged list keeps its identity.
   function publish(next: Partial<ChatSessionState>): void {
@@ -179,6 +203,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       return;
     }
     state = { ...state, ...Object.fromEntries(changedKeys.map((key) => [key, next[key]])) };
+    notifyOpening();
     for (const listener of listeners) listener();
   }
 
@@ -222,6 +247,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     historyLoaded = false;
     rejoinWanted = false;
     olderWanted = false;
+    jumpToNewest = false;
     bridgePagesLeft = BRIDGE_PAGE_LIMIT;
     lastPollSentAt = null;
     publish({
@@ -251,6 +277,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     historyLoaded = false;
     rejoinWanted = false;
     olderWanted = false;
+    jumpToNewest = false;
     bridgePagesLeft = BRIDGE_PAGE_LIMIT;
     lastPollSentAt = null;
     replacing = true;
@@ -362,16 +389,28 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     const sentHeadCursor = headCursor;
     const sentTailCursor = tailCursor;
     let settled = false;
-    const onSettle = (outcome: TranscriptReadOutcome): void => {
-      if (settled) {
-        return;
+    let hedgeSent = false;
+    const attempts = new Set<string>();
+    const cancelTimers = (): void => {
+      cancelDeadline?.(); cancelDeadline = null;
+      cancelHedge?.(); cancelHedge = null;
+      armHedge = null;
+    };
+    const abandonOther = (keepRequestId: string | null): void => {
+      for (const attemptId of attempts) {
+        if (attemptId !== keepRequestId) options.abandonRead(attemptId, keepRequestId !== null);
       }
+      attempts.clear();
+    };
+    const finish = (outcome: TranscriptReadOutcome, winningId: string | null): void => {
+      if (settled) return;
       settled = true;
-      cancelDeadline?.();
-      cancelDeadline = null;
+      cancelTimers();
+      abandonOther(winningId);
       stopInFlight = null;
       inFlight = null;
       if (disposed) {
+        notifyOpening();
         return;
       }
       // A refused poll was not a poll: it is still due, and only the floor holds it back.
@@ -379,32 +418,64 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
         lastPollSentAt = previousPollSentAt;
       }
       settle(purpose, byOperator, outcome, sentHeadCursor, sentTailCursor);
+      notifyOpening();
       publishFilling();
       pump();
     };
-    const requestId = options.readTranscript(request, onSettle);
-    if (requestId === null) {
-      onSettle({ kind: "not-sent", reason: "the read could not be sent" });
-      return;
-    }
-    if (settled) {
-      return;
-    }
-    // Every way a read ends without a reply goes through here, so the transport never holds it.
-    const end = (): void => {
-      cancelDeadline?.();
-      cancelDeadline = null;
-      options.abandonRead(requestId);
+    const sendAttempt = (isHedge: boolean): boolean => {
+      let attemptId: string | null = null;
+      let attemptSettled = false;
+      const onAttemptSettle = (outcome: TranscriptReadOutcome): void => {
+        if (settled || attemptSettled) return;
+        attemptSettled = true;
+        if (attemptId !== null) attempts.delete(attemptId);
+        // A too-soon refusal or unsent hedge must not end another pending attempt for this page.
+        const ignorable = (outcome.kind === "refused" && outcome.code === "too-soon")
+          || (isHedge && outcome.kind === "not-sent");
+        if (ignorable && attempts.size > 0) return;
+        finish(outcome, attemptId);
+      };
+      attemptId = options.readTranscript(request, onAttemptSettle);
+      if (attemptId === null) {
+        if (!isHedge) finish({ kind: "not-sent", reason: "the read could not be sent" }, null);
+        return false;
+      }
+      if (!attemptSettled && !settled) {
+        attempts.add(attemptId);
+        return true;
+      }
+      return false;
     };
+    if (!sendAttempt(false)) return;
+    // Every way a read ends without a reply goes through here, so the transport never holds it.
     cancelDeadline = clock.schedule(() => {
-      end();
-      onSettle({ kind: "no-answer", reason: "the machine did not answer in time" });
+      finish({ kind: "no-answer", reason: "the machine did not answer in time" }, null);
     }, TRANSCRIPT_READ_DEADLINE_MS);
+    if (purpose === "newest") {
+      const scheduleHedge = (): void => {
+        if (settled || hedgeSent || cancelHedge !== null || !active) return;
+        const delayMs = Math.max(0, (lastSentAt ?? now) + FIRST_READ_RETRY_DELAY_MS - clock.now());
+        cancelHedge = clock.schedule(() => {
+          cancelHedge = null;
+          if (settled || hedgeSent || disposed || !active) return;
+          hedgeSent = true;
+          armHedge = null;
+          const previousSentAt = lastSentAt;
+          lastSentAt = clock.now();
+          if (!sendAttempt(true) && !settled) lastSentAt = previousSentAt;
+        }, delayMs);
+      };
+      armHedge = scheduleHedge;
+      scheduleHedge();
+    }
+    notifyOpening();
     stopInFlight = () => {
       settled = true;
+      cancelTimers();
+      abandonOther(null);
       stopInFlight = null;
       inFlight = null;
-      end();
+      notifyOpening();
       if (purpose === "poll") {
         lastPollSentAt = previousPollSentAt;
       }
@@ -421,6 +492,12 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     } else if (purpose === "older") {
       bridgePagesLeft = 0;
     }
+  }
+
+  function takeJumpToNewest(purpose: ReadPurpose, reachedEnd: boolean): boolean {
+    if (purpose !== "poll" || !jumpToNewest) return false;
+    jumpToNewest = false;
+    return !reachedEnd;
   }
 
   function settle(
@@ -459,6 +536,10 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     // An empty newest page gives a cursor with no item behind it, and the history read may have
     // shown items from either side of it, so nothing on the page can be placed against it.
     if (purpose === "poll" && sentTailCursor?.anchorId === undefined && ordered.length > 0) {
+      if (takeJumpToNewest(purpose, outcome.reachedEnd)) {
+        replace();
+        return;
+      }
       settleUnjoinedPoll(ordered, outcome);
       return;
     }
@@ -470,7 +551,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
         newestLoaded = true;
         lastPollSentAt = lastSentAt;
         publish({ status: "ready" });
-      } else if (!active && state.items.length > CACHED_TRANSCRIPT_ITEM_BOUND) {
+      } else if (takeJumpToNewest(purpose, outcome.reachedEnd) || (!active && state.items.length > CACHED_TRANSCRIPT_ITEM_BOUND)) {
         replace();
       }
       return;
@@ -560,6 +641,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
 
   return {
     getState: () => state,
+    isActive: () => active,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -571,10 +653,16 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       active = nextActive;
       clearWake();
       if (!active) {
+        leftAt = clock.now();
+        jumpToNewest = false;
+        cancelHedge?.();
+        cancelHedge = null;
         // An older page may still load while hidden, for a session above a divider; a read that
         // keeps a hidden transcript current may finish too; nothing else may.
         if (inFlight !== "older" && backgroundIntervalMs === null) {
           stopInFlight?.();
+        } else {
+          notifyOpening();
         }
         pump();
         return;
@@ -583,8 +671,14 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       if (state.status === "failed") {
         retryFailed();
       }
+      jumpToNewest = newestLoaded && leftAt !== null && clock.now() - leftAt >= LONG_ABSENCE_MS;
+      leftAt = null;
       lastPollSentAt = null;
       retryNotBefore = null;
+      if (inFlight === "newest") {
+        armHedge?.();
+      }
+      notifyOpening();
       pump();
     },
     setBackgroundIntervalMs: (nextIntervalMs) => {
@@ -593,6 +687,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       }
       backgroundIntervalMs = nextIntervalMs;
       clearWake();
+      if (backgroundIntervalMs === null && !active && inFlight !== "older") stopInFlight?.();
       pump();
     },
     setIntervalMs: (nextIntervalMs) => {
@@ -631,6 +726,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       disposed = true;
       clearWake();
       stopInFlight?.();
+      notifyOpening();
       listeners.clear();
     },
   };

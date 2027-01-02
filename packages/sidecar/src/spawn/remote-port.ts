@@ -1582,7 +1582,8 @@ function laneTicketField(requester: SpawnRequester, nodeId: string, version: num
 }
 
 function waitingLaunchRefusal(cause: unknown): string | undefined {
-  if (cause === AGENT_SWITCH_REFUSALS.folderUnavailable) return cause;
+  if (cause === AGENT_SWITCH_REFUSALS.folderUnavailable || cause === AGENT_SWITCH_REFUSALS.codexHomeMismatch
+    || cause === AGENT_SWITCH_REFUSALS.codexHomeUnread) return cause;
   return Object.values(EXPECTED_REPOSITORY_REFUSALS).find(reason => reason === cause);
 }
 

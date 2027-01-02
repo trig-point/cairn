@@ -11,7 +11,7 @@ import { PassThrough, Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { ReadStream } from "node:tty";
 import { constants, runInNewContext, runInThisContext } from "node:vm";
-import { addGeminiPage, inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, inspectGatewayContainers, createModelGatewayDockerAdapter, findGatewayDocker, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
+import { addGeminiPage, buildPlan, earlierGatewayPinLines, inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, inspectGatewayContainers, createModelGatewayDockerAdapter, findGatewayDocker, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
 import { createConfiguredGatewayDockerAdapter } from "../src/gateway-docker-endpoint.ts";
 import { WSL_HOLDER_START_MILLISECONDS } from "../src/outside-command-limits.ts";
 import { WindowsPasteCancelled } from "../src/setup-handoffs.ts";
@@ -22,8 +22,8 @@ import { resolveGatewayMoveStatePath, saveGatewayMoveState } from "../src/gatewa
 import { runModelGatewayStopCommand, stopRun, type GatewayStopContext } from "../src/model-gateway-stop.ts";
 import { runGrokClaimCommand } from "../src/cliproxy-endpoint-command.ts";
 import { releaseGateways, removeHeldGateways, stopGatewaysForMove, type HeldGateway } from "../src/model-gateway-move-stop.ts";
-import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
-import { validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
+import { limited, runModelGatewayUpdateCommand, survivingSignals, updateCreateArguments, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
+import { GATEWAY_MOVE_LABEL, gatewayMoveOpen, validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
 import type { InstallRecord, InstallOutcome, MemberInstallRequest } from "../src/install-shared-types.ts";
 import { SteppedAdmissionClock, memberFixture, memberRequest, memberUninstallContext } from "./member-install-fixture.mts";
 import { recordingPrivateDirectories } from "./support/windows-member-fixture.mts";
@@ -7320,4 +7320,156 @@ void test("a removal that failed on the second of three gateways finishes on the
   adapter.run = run;
   assert.deepEqual(await removeHeldGateways(gateway.run(), held, ["codex-lb"]), { left: [] });
   assert.equal(adapter.containers.size, 0);
+});
+
+void test("update create arguments keep the container name and per-kind flags for TeamClaude and CLIProxyAPI", () => {
+  const plan = buildPlan(resolve("/fixture"), undefined, ["claude", "gemini"])!;
+  const oldId = fakeContainerId("old");
+  const claudeArgs = updateCreateArguments(plan.teamClaude, oldId);
+  const geminiArgs = updateCreateArguments(plan.cliproxy, oldId);
+  assert.deepEqual(claudeArgs.slice(0, 5), ["create", "--label", `${GATEWAY_MOVE_LABEL}=${oldId}`, "--name", "teamclaude"]);
+  assert.deepEqual(geminiArgs.slice(0, 5), ["create", "--label", `${GATEWAY_MOVE_LABEL}=${oldId}`, "--name", "cliproxyapi"]);
+  for (const flag of ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "none", "--tmpfs", MODEL_GATEWAY_IMAGES.gemini.repoDigest]) {
+    assert.ok(geminiArgs.includes(flag), geminiArgs.join(" "));
+  }
+});
+
+void test("limited and survivingSignals wrap runWithInput when present and forward only the finished attempt's output", async () => {
+  const clock = new SteppedAdmissionClock();
+  const baseOnly: ModelGatewayDockerAdapter = { run: () => Promise.resolve({ exitCode: 0, stdout: "" }), hostPath: (path) => Promise.resolve(path) };
+  assert.equal(limited(baseOnly, clock, 500).runWithInput, undefined);
+  assert.equal(survivingSignals({ context: { adapter: baseOnly }, signals: { count: 0 } }).runWithInput, undefined);
+  let aborted = false;
+  const timed = limited({ ...baseOnly, runWithInput: (_args, _input, signal) => new Promise((resolveCall) => {
+    signal?.addEventListener("abort", () => { aborted = true; resolveCall({ exitCode: 1, stdout: "" }); });
+    clock.step(500);
+  }) }, clock, 500);
+  assert.equal((await timed.runWithInput!(["exec"], () => Promise.resolve(""))).exitCode, 1);
+  assert.equal(aborted, true);
+  const signals = { count: 0 };
+  let attempt = 0;
+  const received: Array<readonly [string, "stdout" | "stderr"]> = [];
+  const wrapped = survivingSignals({ context: { adapter: { ...baseOnly, runWithInput: (_args, _input, _signal, output) => {
+    attempt += 1;
+    if (attempt === 1) {
+      output?.("partial-", "stdout");
+      signals.count += 1;
+      return Promise.resolve({ exitCode: 130, stdout: "" });
+    }
+    output?.("complete", "stdout");
+    return Promise.resolve({ exitCode: 0, stdout: "" });
+  } } }, signals });
+  assert.equal((await wrapped.runWithInput!(["exec"], () => Promise.resolve(""), undefined, (chunk, stream) => received.push([chunk, stream]))).exitCode, 0);
+  assert.deepEqual([attempt, received], [2, [["complete", "stdout"]]]);
+});
+
+void test("rollback sends one graceful stop, waits through Ctrl+C until down, then removes the new container before starting the old one", async (context) => {
+  const gateway = await movable(context);
+  const { adapter, server } = gateway;
+  assert.equal(await gateway.update({ stdinIsTerminal: true, loginPrompt: () => Promise.resolve("n") }, ["update"]), 1);
+  assert.ok(gateway.output.includes("It can take up to 9 minutes."), gateway.output.join("\n"));
+  gateway.output.length = 0;
+  adapter.healthOf = (id) => id === newServerId ? "unhealthy" : undefined;
+  const run = adapter.run.bind(adapter);
+  const steps: string[] = [];
+  let newStops = 0, polls = 0;
+  adapter.run = (argumentsList, mode) => {
+    if (argumentsList[1] === "stop" && argumentsList.includes(newServerId)) {
+      newStops += 1;
+      assert.equal(argumentsList[argumentsList.indexOf("--time") + 1], String(MODEL_GATEWAY_STOP_SECONDS.claude));
+      steps.push("stop");
+      if (newStops === 1) {
+        process.emit("SIGINT");
+        return Promise.resolve({ exitCode: 130, stdout: "" });
+      }
+      return Promise.resolve({ exitCode: 0, stdout: "" });
+    }
+    if (argumentsList[1] === "inspect" && argumentsList.at(-1) === newServerId && steps.includes("stop") && adapter.containers.get("teamclaude")?.running) {
+      if (++polls === 2) { adapter.containers.get("teamclaude")!.running = false; steps.push("down"); }
+    }
+    if (argumentsList[1] === "rm" && argumentsList.includes(newServerId)) {
+      assert.equal(argumentsList.includes("--force"), false);
+      steps.push("rm");
+    }
+    if (argumentsList[1] === "start" && argumentsList.includes(server.containerId)) steps.push("start-old");
+    return run(argumentsList, mode);
+  };
+  assert.equal(await gateway.update(), 1);
+  assert.deepEqual([newStops, steps, serving(gateway), (await gateway.saved()).move], [1, ["stop", "down", "rm", "start-old"], oldBack(gateway), undefined]);
+});
+
+void test("rollback leaves the update open without removing or starting when the new container does not stop in time", async (context) => {
+  const gateway = await movable(context);
+  const { adapter } = gateway;
+  adapter.healthOf = (id) => id === newServerId ? "unhealthy" : undefined;
+  const run = adapter.run.bind(adapter);
+  let stuck = true;
+  adapter.run = (argumentsList, mode) => stuck && argumentsList[1] === "stop" && argumentsList.includes(newServerId)
+    ? Promise.resolve({ exitCode: 1, stdout: "" }) : run(argumentsList, mode);
+  assert.equal(await gateway.update(), 1);
+  assert.ok(gateway.output.includes("The new TeamClaude did not stop in time; the update stays open."), gateway.output.join("\n"));
+  assert.ok(gateway.output.includes("TeamClaude is not confirmed running. Run: cairn model-gateway update"), gateway.output.join("\n"));
+  assert.deepEqual([adapter.containers.get("teamclaude")?.running, adapter.containers.get("teamclaude-previous")?.running, (await gateway.saved()).move?.step], [true, false, "returning"]);
+  stuck = false;
+  adapter.containers.get("teamclaude")!.running = false;
+  assert.equal(await gateway.update({}, ["update"]), 1);
+  assert.deepEqual([serving(gateway), (await gateway.saved()).move], [oldBack(gateway), undefined]);
+});
+
+const GEMINI_MOVE_BASE = { oldImage: "eceasy/cli-proxy-api:v8.1.0", oldDigest: `eceasy/cli-proxy-api@sha256:${"a".repeat(64)}`,
+  newImage: MODEL_GATEWAY_IMAGES.gemini.reference, newDigest: MODEL_GATEWAY_IMAGES.gemini.repoDigest, accounts: [], keyRequired: true } as const;
+
+void test("a saved Gemini update validates strictly and blocks install, setup, stop, and move with its own command", async (context) => {
+  const baseMove = { step: "stopping", oldId: fakeContainerId("cliproxyapi", 9), ...GEMINI_MOVE_BASE } as const;
+  const recordBase = { publicCaPath: resolve("/fixture/ca.pem"), resources: [{ kind: "volume", name: "cliproxyapi-data", created: true }] };
+  assert.equal(validModelGatewayRecord({ ...recordBase, move: baseMove }), true);
+  assert.equal(validModelGatewayRecord({ ...recordBase, move: { ...baseMove, kind: "gemini" } }), true);
+  for (const invalid of ["claude", "codex", "", null, 1]) assert.equal(validModelGatewayRecord({ ...recordBase, move: { ...baseMove, kind: invalid } }), false);
+  const geminiMove = { ...baseMove, kind: "gemini" as const };
+  const open = gatewayMoveOpen(geminiMove);
+  assert.deepEqual(open, { command: "cairn model-gateway update gemini", message: "A cliproxyapi update is not finished. Run: cairn model-gateway update gemini" });
+  const gateway = await stoppable(context);
+  await gateway.save({ move: geminiMove });
+  const record = await readInstallRecord(gateway.paths.recordPath, []);
+  const signal = new AbortController().signal;
+  assert.deepEqual(await inspectGatewayContainers({ adapter: gateway.adapter, stateDirectory: gateway.paths.cairnState, record, kinds: ["gemini"], signal }), { state: "unknown", reason: open.message });
+  assert.deepEqual(await inspectGatewayContainers({ adapter: gateway.adapter, stateDirectory: gateway.paths.cairnState, record, kinds: ["claude"], signal }), { state: "done-and-ours" });
+  assert.deepEqual(await inspectBalancer({ adapter: gateway.adapter, codexGatewayImage: undefined, stateDirectory: gateway.paths.cairnState, record, balancer: "gemini", signal }), { state: "conflicting", reason: open.message });
+  assert.equal(await checkResources({ adapter: gateway.adapter, codexGatewayImage: undefined, record, balancers: ["claude", "gemini"], stateDirectory: gateway.paths.cairnState, askForSignIn: false }), open.message);
+  assert.deepEqual(await earlierGatewayPinLines(gateway.adapter, record, gateway.clock), [open.message]);
+  await assert.rejects(stopGatewaysForMove(stopRun(gateway.context, { gateway: record.modelGateway!, clock: gateway.clock, progress: gateway.context.progress! }, { count: 0 }), unsaved), { message: open.message });
+  await recordOpenMove(HELD_MOVE, gateway.context.environment);
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1);
+  assert.deepEqual(gateway.output, [MOVE_LINE, `Then run: ${open.command}`, NOTHING_STOPPED]);
+  const failList: ModelGatewayDockerAdapter = { hostPath: (path) => gateway.adapter.hostPath(path), run: (args, mode) => args[1] === "ls" ? Promise.resolve({ exitCode: 1, stdout: "" }) : gateway.adapter.run(args, mode) };
+  const preview = await previewGateway(record.modelGateway, failList);
+  assert.ok(preview.includes("Docker could not list the cliproxyapi update's containers"), preview.join("\n"));
+  assert.equal(preview.some((line) => line.includes(geminiMove.newImage)), false, preview.join("\n"));
+});
+
+void test("gateway stop on a closed machine stops both containers of a saved Gemini update beside TeamClaude", async (context) => {
+  const gateway = await stoppable(context);
+  const { claude, codex, gemini, adapter } = gateway;
+  const oldId = gemini.containerId, newId = fakeContainerId("cliproxyapi", 2);
+  const oldGemini = { ...gemini, name: "cliproxyapi-previous", restart: "always" };
+  adapter.containers.set(oldGemini.name, oldGemini);
+  Object.assign(gemini, { containerId: newId, restart: "always" });
+  const move = { kind: "gemini", step: "starting", oldId, newId, ...GEMINI_MOVE_BASE } as const;
+  await gateway.save({ move });
+  await recordMovedGateways(gateway.context.environment, "old");
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 0, gateway.output.join("\n"));
+  assert.deepEqual([claude.running, codex.running, oldGemini.running, gemini.running, claude.restart, oldGemini.restart, gemini.restart], [false, false, false, false, "no", "no", "no"]);
+  assert.deepEqual((JSON.parse(await readFile(gateway.paths.recordPath, "utf8")) as InstallRecord).modelGateway?.move, move);
+});
+
+void test("update refuses a saved update of the other kind in both open and accepted steps", async (context) => {
+  for (const step of ["starting", "accepted"] as const) {
+    const gateway = await movable(context);
+    const move = { kind: "gemini", step, oldId: fakeContainerId("cliproxyapi", 9), newId: fakeContainerId("cliproxyapi"), ...GEMINI_MOVE_BASE } as const;
+    gateway.record.modelGateway = { ...gateway.record.modelGateway!, move };
+    await writeInstallRecord(gateway.paths.recordPath, gateway.record);
+    gateway.adapter.calls.length = 0;
+    assert.equal(await gateway.update(), 1);
+    assert.deepEqual([gateway.output, gateway.adapter.calls, (await gateway.saved()).move], [[gatewayMoveOpen("gemini").message], [], move]);
+  }
 });

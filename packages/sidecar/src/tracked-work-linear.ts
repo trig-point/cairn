@@ -1,4 +1,4 @@
-import { MAY_START_MAX_BLOCKERS } from "@cairn/contract";
+import { MAY_START_MAX_BLOCKERS, MAY_START_MAX_LABELS, type MayStartTicketFacts } from "@cairn/contract";
 import { GITHUB_HOST, LINEAR_GRAPHQL_ENDPOINT, type CairnConfig } from "@cairn/contract/config";
 import { readReclassifiedComment } from "@cairn/contract/keel";
 import {
@@ -99,7 +99,7 @@ const ticketQuery = (extra: string) => `query TicketByKey($id: String!) {
   issue(id: $id) { identifier previousIdentifiers title updatedAt trashed state { name type } project { id slugId name externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } } }${extra} } }`;
 const TICKET_QUERY = ticketQuery("");
 const TICKET_TEXT_QUERY = ticketQuery(" id description");
-const TICKET_START_QUERY = ticketQuery(` id description inverseRelations(first: ${MAY_START_MAX_BLOCKERS}) { ${RELATION_PAGE} }`);
+const TICKET_START_QUERY = ticketQuery(` id description labels(first: ${MAY_START_MAX_LABELS}) { nodes { name parent { name } } pageInfo { hasNextPage } } inverseRelations(first: ${MAY_START_MAX_BLOCKERS}) { ${RELATION_PAGE} }`);
 const ticketQueryFor = (mode: boolean | "text") => mode === true ? TICKET_START_QUERY : mode === "text" ? TICKET_TEXT_QUERY : TICKET_QUERY;
 const ticketTextOf = ({ id, description }: Fields) => ({
   ...(typeof id === "string" && id !== "" ? { issueId: id } : {}),
@@ -227,6 +227,17 @@ function outsideTicket(reply: Fields, issueId: string, blockedBy: readonly Outsi
     descriptionWait: parseDescriptionWait(descriptionText(reply.description)),
     ...(project === null ? {} : { projectName: text(project.name), projectUrl: text(project.url) }),
   };
+}
+
+function ticketLabelsOf(value: unknown): Readonly<{ labels: MayStartTicketFacts["labels"]; incomplete: boolean }> {
+  if (value === undefined) return { labels: [], incomplete: true };
+  const { nodes, pageInfo } = fields(value);
+  if (!Array.isArray(nodes)) return malformed();
+  const labels = nodes.map((node) => {
+    const label = fields(node);
+    return { name: text(label.name), group: label.parent == null ? null : text(fields(label.parent).name) };
+  }).sort((left, right) => compareText(left.name, right.name) || compareText(left.group ?? "", right.group ?? ""));
+  return { labels, incomplete: fields(pageInfo).hasNextPage !== false };
 }
 
 function descriptionText(value: unknown): string | null {
@@ -647,10 +658,11 @@ export class LinearDriver implements TrackerDriver {
       const state = fields(issue.state);
       const project = issue.project == null ? null : fields(issue.project);
       if (!Array.isArray(issue.previousIdentifiers)) return malformed();
-      return { kind: "read", ticket: {
+      const ticket = {
         key: text(issue.identifier), title: text(issue.title), status: { name: text(state.name), category: categoryOf(state.type) },
         project: project === null ? null : text(project.name), updatedAt: text(issue.updatedAt),
-      }, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: keelFieldsOfLinks(project.externalLinks) }, ...withStart === true ? { start: this.#ticketStart(issue) } : {},
+      };
+      return { kind: "read", ticket, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: keelFieldsOfLinks(project.externalLinks) }, ...withStart === true ? { start: this.#ticketStart(issue, ticket) } : {},
         ...withStart ? ticketTextOf(issue) : {} };
     } catch (error) {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
@@ -1198,14 +1210,38 @@ export class LinearDriver implements TrackerDriver {
     };
   }
 
-  #ticketStart(issue: Fields): TicketStart {
+  #ticketStart(issue: Fields, ticket: Readonly<{ key: string; project: string | null; status: Readonly<{ category: WorkflowCategory }> }>): TicketStart {
     const descriptionWait = issue.description === undefined ? undefined : parseDescriptionWait(descriptionText(issue.description));
-    if (issue.inverseRelations === undefined) return { descriptionWait, blockers: undefined };
-    const { nodes, pageInfo } = fields(issue.inverseRelations);
+    const labelsRead = ticketLabelsOf(issue.labels);
+    const relationsRead = this.#ticketRelationsOf(issue.inverseRelations);
+    return {
+      descriptionWait,
+      blockers: relationsRead?.open,
+      facts: {
+        key: ticket.key,
+        project: ticket.project,
+        stateType: ticket.status.category,
+        labels: labelsRead.labels,
+        labelsIncomplete: labelsRead.incomplete,
+        blockers: relationsRead?.blockers ?? [],
+        blockersIncomplete: relationsRead?.incomplete ?? true,
+      },
+    };
+  }
+
+  #ticketRelationsOf(value: unknown) {
+    if (value === undefined) return undefined;
+    const { nodes, pageInfo } = fields(value);
     if (!Array.isArray(nodes)) return malformed();
-    const open = this.#blockedBy(nodes.map(fields)).filter(({ category }) => isOpen(category)).map(({ identifier }) => identifier);
+    const blockedBy = this.#blockedBy(nodes.map(fields));
+    const incomplete = fields(pageInfo).hasNextPage !== false;
+    const open = blockedBy.filter(({ category }) => isOpen(category)).map(({ identifier }) => identifier);
     // One open blocker already holds the ticket; with none, a further page may still hold one.
-    return { descriptionWait, blockers: open.length === 0 && fields(pageInfo).hasNextPage !== false ? undefined : open };
+    return {
+      open: open.length === 0 && incomplete ? undefined : open,
+      blockers: blockedBy.map(({ identifier, category }) => ({ key: identifier, stateType: category })),
+      incomplete,
+    };
   }
 
   #blockedBy(relations: readonly Fields[]): Blocker[] {

@@ -227,6 +227,8 @@ void test("waiting start recovery keeps one start per source and remembers how i
     { name: "terminal replaced during read", state: "live", after: "replaced" },
     { name: "terminal gone", state: "gone" },
     { name: "folder refusal", refusal: AGENT_SWITCH_REFUSALS.folderUnavailable },
+    { name: "Codex folder mismatch", refusal: AGENT_SWITCH_REFUSALS.codexHomeMismatch },
+    { name: "unreadable Codex folder", refusal: AGENT_SWITCH_REFUSALS.codexHomeUnread },
     { name: "repository refusal", refusal: EXPECTED_REPOSITORY_REFUSALS.otherRepository },
   ] as const;
   await Promise.allSettled(rows.map(async row => {

@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto";
-import {constants, renameSync, type Stats} from "node:fs";
+import {constants, renameSync, type BigIntStats} from "node:fs";
 import {link, lstat, mkdir, open, readdir, realpath, unlink} from "node:fs/promises";
 import {basename, dirname, isAbsolute, join, relative, resolve, sep} from "node:path";
 import {CorpusWriteLockError, withCorpusWriteLock} from "@cairn/core";
@@ -52,21 +52,22 @@ function missing(error: unknown): boolean {
 	return (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
 }
 
-async function metadata(path: string): Promise<Stats | undefined> {
+async function metadata(path: string): Promise<BigIntStats | undefined> {
 	try {
-		return await lstat(path);
+		// Windows file IDs can exceed Number.MAX_SAFE_INTEGER, so read exact bigint metadata on every platform.
+		return await lstat(path, {bigint: true});
 	} catch (error) {
 		if (missing(error)) return undefined;
 		throw new AgentProfileError("IO", "Could not inspect profile storage");
 	}
 }
 
-function owned(info: Stats): boolean {
-	return process.getuid === undefined || info.uid === process.getuid();
+function owned(info: BigIntStats): boolean {
+	return process.getuid === undefined || info.uid === BigInt(process.getuid());
 }
 
-function privateObject(info: Stats): boolean {
-	return process.platform !== "win32" && owned(info) && (info.mode & 0o077) === 0;
+function privateObject(info: BigIntStats): boolean {
+	return process.platform !== "win32" && owned(info) && (info.mode & 0o077n) === 0n;
 }
 
 type ProfileStorageKind = "file" | "directory";
@@ -96,7 +97,7 @@ class ProfileStorageCheck {
 	}
 
 	/** The POSIX owner and mode test, or a recorded judgment on Windows (false on Windows without a port). */
-	privateObject(path: string, kind: ProfileStorageKind, info: Stats, refusal: string, identity?: ProfileHandleIdentity): boolean {
+	privateObject(path: string, kind: ProfileStorageKind, info: BigIntStats, refusal: string, identity?: ProfileHandleIdentity): boolean {
 		return process.platform === "win32" ? this.windows(path, kind, refusal, identity) : privateObject(info);
 	}
 
@@ -129,7 +130,7 @@ async function privateDirectory(path: string, check: ProfileStorageCheck): Promi
 	return true;
 }
 
-async function hasInterruptedProposalLink(path: string, expected: Stats): Promise<boolean> {
+async function hasInterruptedProposalLink(path: string, expected: BigIntStats): Promise<boolean> {
 	const parent = dirname(path);
 	for (const name of await readdir(parent)) {
 		if (!TEMPORARY_PROFILE_FILE.test(name)) continue;
@@ -145,17 +146,16 @@ async function readProfileFile(path: string, limit: number, check: ProfileStorag
 	// On Windows, the opened handle is judged once instead.
 	const privateBefore = process.platform === "win32" ? check.privacy !== undefined : privateObject(before);
 	if (!before.isFile() || !privateBefore) throw new AgentProfileError("UNSAFE", "Unsafe profile file");
-	if (before.nlink !== 1 && !(proposal && before.nlink === 2 && await hasInterruptedProposalLink(path, before))) {
+	if (before.nlink !== 1n && !(proposal && before.nlink === 2n && await hasInterruptedProposalLink(path, before))) {
 		throw new AgentProfileError("UNSAFE", "Unsafe profile file");
 	}
-	if (before.size > limit) throw new AgentProfileError("LIMIT", "Profile file exceeds limit");
+	if (before.size > BigInt(limit)) throw new AgentProfileError("LIMIT", "Profile file exceeds limit");
 	const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 	try {
 		const handle = await open(path, flags);
 		try {
-			const opened = await handle.stat();
-			const exact = process.platform === "win32" ? await handle.stat({bigint: true}) : undefined;
-			const identity = exact === undefined ? undefined : {dev: exact.dev, ino: exact.ino};
+			const opened = await handle.stat({bigint: true});
+			const identity = process.platform === "win32" ? {dev: opened.dev, ino: opened.ino} : undefined;
 			if (!opened.isFile() || !check.privateObject(path, "file", opened, "Unsafe profile file", identity)
 				|| opened.dev !== before.dev || opened.ino !== before.ino) {
 				throw new AgentProfileError("UNSAFE", "Profile file changed while opening");
@@ -165,7 +165,7 @@ async function readProfileFile(path: string, limit: number, check: ProfileStorag
 			for await (const chunk of stream as AsyncIterable<Buffer>) chunks.push(chunk);
 			const bytes = Buffer.concat(chunks);
 			if (bytes.length > limit) throw new AgentProfileError("LIMIT", "Profile file exceeds limit");
-			return {bytes, modifiedAt: opened.mtimeMs};
+			return {bytes, modifiedAt: Number(opened.mtimeMs)};
 		} finally {
 			await handle.close();
 		}
@@ -181,12 +181,12 @@ async function verifiedLockPath(root: string, requested: string, check: ProfileS
 	const target = resolve(requested);
 	const windows = process.platform === "win32";
 	let directory = dirname(target);
-	let trustedParent: Stats;
+	let trustedParent: BigIntStats;
 	const missingParts: string[] = [];
 	for (;;) {
 		const info = await metadata(directory);
 		if (info !== undefined) {
-			if (!info.isDirectory() || (!windows && (!owned(info) || (info.mode & 0o022) !== 0))) {
+			if (!info.isDirectory() || (!windows && (!owned(info) || (info.mode & 0o022n) !== 0n))) {
 				throw new AgentProfileError("UNSAFE", "Unsafe profile lock directory");
 			}
 			trustedParent = info;
@@ -207,18 +207,18 @@ async function verifiedLockPath(root: string, requested: string, check: ProfileS
 	if (fromRoot === "" || (!isAbsolute(fromRoot) && fromRoot !== ".." && !fromRoot.startsWith(".." + sep))) {
 		throw new AgentProfileError("UNSAFE", "Profile lock must be outside the corpus");
 	}
-	const privateParent = missingParts.length > 0 || (trustedParent.mode & 0o077) === 0;
-	await verifyLockFiles(canonical, check, privateParent ? 0o002 : 0o022);
+	const privateParent = missingParts.length > 0 || (trustedParent.mode & 0o077n) === 0n;
+	await verifyLockFiles(canonical, check, privateParent ? 0o002n : 0o022n);
 	return canonical;
 }
 
-async function verifyLockFiles(canonical: string, check: ProfileStorageCheck, unsafeMode: number): Promise<void> {
+async function verifyLockFiles(canonical: string, check: ProfileStorageCheck, unsafeMode: bigint): Promise<void> {
 	for (const suffix of ["", "-wal", "-shm", "-journal"]) {
 		const info = await metadata(canonical + suffix);
-		const privateFile = (present: Stats) => process.platform === "win32"
+		const privateFile = (present: BigIntStats) => process.platform === "win32"
 			? check.windows(canonical + suffix, "file", "Unsafe profile lock file")
-			: owned(present) && (present.mode & unsafeMode) === 0;
-		if (info !== undefined && (!info.isFile() || info.nlink !== 1 || !privateFile(info))) {
+			: owned(present) && (present.mode & unsafeMode) === 0n;
+		if (info !== undefined && (!info.isFile() || info.nlink !== 1n || !privateFile(info))) {
 			throw new AgentProfileError("UNSAFE", "Unsafe profile lock file");
 		}
 	}
@@ -625,7 +625,7 @@ export class AgentProfileStore {
 	}
 
 	async #withWriterLock<TResult>(
-		root: string, rootBefore: Stats | undefined, check: ProfileStorageCheck, operation: () => Promise<TResult>, releaseWarning: string,
+		root: string, rootBefore: BigIntStats | undefined, check: ProfileStorageCheck, operation: () => Promise<TResult>, releaseWarning: string,
 	): Promise<TResult> {
 		if (process.platform === "win32" && check.privacy === undefined) {
 			throw new AgentProfileError("UNSAFE", "Agent profile storage requires verified Windows permissions");
