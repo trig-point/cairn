@@ -34,9 +34,9 @@ export const MODEL_GATEWAY_IMAGES: Readonly<Record<ModelBalancerId, GatewayImage
     earlier: [],
   },
   gemini: {
-    reference: "eceasy/cli-proxy-api:v8.1.23",
-    repoDigest: "eceasy/cli-proxy-api@sha256:e62a131cd2921c90d8fee43d75a7100ae3256446fe1ab38b54e0591159fe0cff",
-    earlier: [],
+    reference: "eceasy/cli-proxy-api:v8.2.0",
+    repoDigest: "eceasy/cli-proxy-api@sha256:00fd104c159bf7b83825dce2256a39121eecc407088df3819a332b92a86562db",
+    earlier: [{ reference: "eceasy/cli-proxy-api:v8.1.23", repoDigest: "eceasy/cli-proxy-api@sha256:e62a131cd2921c90d8fee43d75a7100ae3256446fe1ab38b54e0591159fe0cff", keys: true }],
   },
 };
 

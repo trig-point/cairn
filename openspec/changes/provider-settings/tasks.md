@@ -561,6 +561,10 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   Starts after 12.25.
 
+- [x] 12.32 Move the pinned CLIProxyAPI from 8.1.23 to 8.2.0 (CAI-8410)
+
+  Only the pin; 8.1.23 moves to `earlier` with `keys: true`. `cairn model-gateway update` stays TeamClaude only.
+
 ## 13. Uninstall and fresh install keep the gateways and their sign-ins
 
 - [x] 13.1 Revoking a machine's Gemini key works while Gemini is deselected but still running, with fewer helper containers (CAI-6596, cairn #296 merged, 35060e870)
