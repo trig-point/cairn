@@ -31,11 +31,11 @@ function fixGeminiRequest(body: Buffer): Buffer {
   }
 }
 
-function forwardHeaders(req: IncomingMessage): Record<string, string> {
-  const headers: Record<string, string> = {};
+function forwardHeaders(req: IncomingMessage): Headers {
+  const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
     if (key === "host" || key === "content-length" || value === undefined) continue;
-    headers[key] = Array.isArray(value) ? value.join(", ") : value;
+    headers.set(key, Array.isArray(value) ? value.join(", ") : value);
   }
   return headers;
 }
