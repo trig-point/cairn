@@ -3,6 +3,13 @@ import { AGENT_REST_LIMIT_MS, type AgentRestRecord, type RestAction, type RestRe
 import type { FeedConsumer } from "./feed/consumer.ts";
 import { agentKey } from "./feed/turn-completions.ts";
 import { displayNameOf } from "./sender-identity.ts";
+import { BOARD_STOPS } from "./tracked-work-board-step.ts";
+
+export function boardRestReason(stop: string | undefined): RestReason | undefined {
+  if (stop === undefined || !Object.hasOwn(BOARD_STOPS, stop)) return;
+  const reason = stop as keyof typeof BOARD_STOPS;
+  return BOARD_STOPS[reason].unread ? undefined : reason;
+}
 
 const PASS_MS = 60_000;
 const identity = (nodeId: string, message: AgentStateMessage) => {

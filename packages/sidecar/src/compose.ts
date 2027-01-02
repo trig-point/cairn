@@ -74,7 +74,7 @@ import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents, roleOf } from "./pull-request-agents.ts";
-import { startAgentRests } from "./agent-rests.ts";
+import { boardRestReason, startAgentRests } from "./agent-rests.ts";
 import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
 import { APP_SURFACE_SQLITE_SUFFIX, DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
@@ -2713,7 +2713,7 @@ async function composeStartedSidecar(
         if (message.lastTurn?.error !== undefined) return "api-error";
         if (pulls.some(pull => pull.checksActivity === "running")) return "checks-running";
         if (pulls.some(pull => pull.checksActivity === "idle" && store.agentRests.checksSettled(pull.address, pull.headOid))) return "checks-finished";
-        return (ticket === undefined ? undefined : store.agentRests.boardReason(ticket)) ?? "no-reason-known";
+        return (ticket === undefined ? undefined : boardRestReason(store.agentRests.boardStop(ticket))) ?? "no-reason-known";
       },
     });
   });

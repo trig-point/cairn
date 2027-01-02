@@ -15,7 +15,7 @@ import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { PR_STATUS_INTERVAL_MS } from "../src/tracked-work-limits.ts";
 import { MIGRATIONS, MIRROR_COLUMNS, TrackedWorkStore, type RefreshTicket, type StoredObservation, type TrackedWorkDatabase, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
 import { fleetOf, host } from "./support/tracked-work-board-host.mts";
-import { startAgentRests } from "../src/agent-rests.ts";
+import { boardRestReason, startAgentRests } from "../src/agent-rests.ts";
 import type { FeedMessageListener } from "../src/feed/types.ts";
 import type { AgentStateMessage } from "@cairn/contract";
 
@@ -196,9 +196,9 @@ void test("rest reasons read only a readable ticket stop and the settled check h
   const store = openStore(path);
   context.after(() => store.close());
   savePass(store, 1, { answers: [finding("CAI-1", stopOf("CAI-1"), 1), finding("CAI-2", stopOf("CAI-2", "tickets-not-read"), 1)] });
-  assert.deepEqual(["CAI-1", "CAI-2", "CAI-3"].map(ticket => store.agentRests.boardReason(ticket)), ["draft", undefined, undefined]);
+  assert.deepEqual(["CAI-1", "CAI-2", "CAI-3"].map(ticket => boardRestReason(store.agentRests.boardStop(ticket))), ["draft", undefined, undefined]);
   rawSql(path, "UPDATE board_entries SET answer = '{' WHERE ticket_key = 'CAI-1'");
-  assert.equal(store.agentRests.boardReason("CAI-1"), undefined);
+  assert.equal(boardRestReason(store.agentRests.boardStop("CAI-1")), undefined);
   checkRead(store, 2, "pending", "running");
   checkRead(store, 3, "passed", "idle");
   assert.equal(store.agentRests.checksSettled(checkPull.externalId, checkHead), false);

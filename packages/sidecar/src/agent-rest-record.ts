@@ -1,8 +1,6 @@
-import type { SQLOutputValue } from "node:sqlite";
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { BOARD_STOP_WORDS } from "@cairn/contract/tracked-work-page";
-import { BOARD_STOPS } from "./tracked-work-board-step.ts";
 import { readTicketBoardAnswer } from "./tracked-work-board-record.ts";
-import { writeTransaction, type TrackedWorkDatabase } from "./tracked-work-store.ts";
 
 const MINUTE_MS = 60_000;
 export const AGENT_REST_LIMIT_MS = 15 * MINUTE_MS;
@@ -11,7 +9,7 @@ const REASONS = ["startup-question", "permission-question", "api-error", "checks
 export type RestReason = typeof REASONS[number] | keyof typeof BOARD_STOP_WORDS;
 export type RestAction = "asked-at-startup" | "notified-parent" | "retried-api-error" | "closed-lane";
 type RestAgent = Readonly<{ node: string; agent: string; name: string; turn: string }>;
-type Row = Record<string, SQLOutputValue>;
+type Database = Pick<DatabaseSync, "exec"> & Parameters<typeof readTicketBoardAnswer>[0];
 
 export const AGENT_REST_TABLES = `
   CREATE TABLE agent_rests (
@@ -37,9 +35,13 @@ function reasonOf(value: SQLOutputValue | undefined): RestReason {
 }
 
 export class AgentRestRecord {
-  private readonly database: TrackedWorkDatabase;
+  private readonly database: Database;
+  private readonly transact: (operation: () => void) => unknown;
 
-  constructor(database: TrackedWorkDatabase) { this.database = database; }
+  constructor(database: Database, transact: (operation: () => void) => unknown) {
+    this.database = database;
+    this.transact = transact;
+  }
 
   current(node: string, agent: string) {
     return this.database.prepare("SELECT id, turn, due_ms, reason, eligible FROM agent_rests WHERE node = ? AND agent = ? AND end_ms IS NULL").get(node, agent);
@@ -69,11 +71,9 @@ export class AgentRestRecord {
     this.database.prepare("UPDATE agent_rests SET start_ms = ?, due_ms = ?, eligible = ? WHERE id = ? AND reason IS NULL").run(at, at + limit, Number(eligible), id);
   }
 
-  boardReason(ticket: string): RestReason | undefined {
+  boardStop(ticket: string): string | undefined {
     const answer = readTicketBoardAnswer(this.database, ticket);
-    if (answer?.kind !== "stop" || !Object.hasOwn(BOARD_STOPS, answer.type)) return;
-    const reason = answer.type as keyof typeof BOARD_STOPS;
-    return BOARD_STOPS[reason].unread ? undefined : reason;
+    return answer?.kind === "stop" ? answer.type : undefined;
   }
 
   checksSettled(address: string, head: string): boolean {
@@ -107,7 +107,8 @@ export class AgentRestRecord {
         const seen = Number(prior.seen_ms);
         if (at > seen) this.database.prepare("INSERT OR REPLACE INTO agent_rest_gaps VALUES (?, ?, ?)").run(node, seen, at);
         else this.database.prepare("DELETE FROM agent_rest_gaps WHERE node = ? AND end_ms IS NULL").run(node);
-        for (const row of this.currentOn(node)) {
+        const current = this.database.prepare("SELECT id, agent, turn FROM agent_rests WHERE node = ? AND end_ms IS NULL").all(node);
+        for (const row of current) {
           const turn = present.get(String(row.agent));
           if (turn !== null && turn !== row.turn) this.end(Number(row.id), seen);
           else {
@@ -128,12 +129,8 @@ export class AgentRestRecord {
     });
   }
 
-  private currentOn(node: string): Row[] {
-    return this.database.prepare("SELECT id, agent, turn FROM agent_rests WHERE node = ? AND end_ms IS NULL").all(node);
-  }
-
   private write(operation: () => void): void {
-    if (writeTransaction(this.database, operation) !== undefined) throw new Error("Agent rest record is busy");
+    if (this.transact(operation) !== undefined) throw new Error("Agent rest record is busy");
   }
 
   prune(at: number): void {

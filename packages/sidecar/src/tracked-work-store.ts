@@ -365,7 +365,7 @@ export class TrackedWorkStore {
 
   private constructor(database: TrackedWorkDatabase, options: TrackedWorkStoreOptions) {
     this.#database = database;
-    this.agentRests = new AgentRestRecord(database);
+    this.agentRests = new AgentRestRecord(database, operation => writeTransaction(database, operation));
     this.#now = options.now ?? (() => new Date());
     this.#newItemId = options.newItemId ?? randomUUID;
   }
