@@ -63,10 +63,15 @@ type World = {
   initialRateLimit?: boolean;
   decision?: StartReason;
 };
-type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean; later?: readonly (readonly [string, string])[] }>;
-const holdFields = ({ description, blockers = [], morePages = false }: Holds = {}) => ({ description: description ?? null, inverseRelations: {
-  nodes: blockers.map(([key, type]) => ({ type: "blocks", issue: { id: `uuid-${key}`, identifier: key, state: { name: type, type } } })),
-  pageInfo: { hasNextPage: morePages, endCursor: morePages ? "next" : null } } });
+type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean; later?: readonly (readonly [string, string])[]; labels?: readonly (readonly [string, string | null])[]; labelsMorePages?: boolean }>;
+const holdFields = ({ description, blockers = [], morePages = false, labels = [], labelsMorePages = false }: Holds = {}) => ({
+  description: description ?? null,
+  labels: { nodes: labels.map(([name, group]) => ({ name, parent: group === null ? null : { name: group } })), pageInfo: { hasNextPage: labelsMorePages, endCursor: null } },
+  inverseRelations: {
+    nodes: blockers.map(([key, type]) => ({ type: "blocks", issue: { id: `uuid-${key}`, identifier: key, state: { name: type, type } } })),
+    pageInfo: { hasNextPage: morePages, endCursor: morePages ? "next" : null },
+  },
+});
 const UUIDS: Readonly<Record<Project, string>> = {
   board: "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e70", other: "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e71",
   planless: "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e72", elsewhere: "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e73",
@@ -244,9 +249,16 @@ const notInPlan = { kind: "not-in-plan", repository: "acme/app", ref: "main", fi
 const notRead = (reason: string) => ({ kind: "not-read", reason });
 const other = (type: string) => ({ type, project: "other" }) as const;
 
+const withoutTicket = (answer: MayStartAnswer | "busy") => {
+  if (answer === "busy") return answer;
+  const { ticketFacts, ...rest } = answer;
+  void ticketFacts;
+  return rest;
+};
+
 void test("a new connection reads its teams and checks a start when polls are full", async (context) => {
   const run = setup(context, { tickets: { "FAKE-17": "completed" }, plans: {}, initialPollsFull: true });
-  assert.deepEqual(await run.ask("FAKE-17"), { kind: "finished" });
+  assert.deepEqual(withoutTicket(await run.ask("FAKE-17")), { kind: "finished" });
 });
 
 void test("an unread team list names the limit that refused it", async (context) => {
@@ -261,7 +273,7 @@ void test("a start check reads its ticket when polls have used their share", asy
   const run = setup(context, { tickets: { "FAKE-17": "completed" }, plans: {} });
   await run.ready;
   spendQuota(run.quota, "poll", 1_000);
-  assert.deepEqual(await run.ask("FAKE-17"), { kind: "finished" });
+  assert.deepEqual(withoutTicket(await run.ask("FAKE-17")), { kind: "finished" });
   assert.equal(run.linearCalls.filter((call) => call.name === "TicketByKey").length, 1);
 });
 
@@ -284,7 +296,7 @@ void test("a start check names Linear's rate limit when Linear refuses a read", 
 void test("a refused earlier ticket names Linear's rate limit", async (context) => {
   const plan: Rows = [{ task: "1.1", ticket: "FAKE-18" }, { task: "1.2", ticket: "FAKE-17", dependsOn: ["1.1"] }];
   const run = setup(context, { tickets: { "FAKE-17": "unstarted", "FAKE-18": "completed" }, plans: { "board-plan": plan }, blockersRateLimited: true });
-  assert.deepEqual(await run.ask("FAKE-17"), notRead("Linear's rate limit is reached"));
+  assert.deepEqual(withoutTicket(await run.ask("FAKE-17")), notRead("Linear's rate limit is reached"));
 });
 
 void test("a refused earlier ticket names Cairn's allowance", async (context) => {
@@ -292,17 +304,17 @@ void test("a refused earlier ticket names Cairn's allowance", async (context) =>
   const run = setup(context, { tickets: { "FAKE-17": "unstarted", "FAKE-18": "completed" }, plans: { "board-plan": plan } });
   await run.ready;
   spendQuota(run.quota, "single", 248);
-  assert.deepEqual(await run.ask("FAKE-17"), notRead("Cairn's allowance for single Linear requests is used up"));
+  assert.deepEqual(withoutTicket(await run.ask("FAKE-17")), notRead("Cairn's allowance for single Linear requests is used up"));
 });
 
 void test("a refused project link names Linear's rate limit", async (context) => {
   const run = setup(context, { tickets: { "FAKE-17": "unstarted" }, plans: { "board-plan": [] }, projectLinksRateLimited: true });
-  assert.deepEqual(await run.ask("FAKE-17"), notRead("Linear's rate limit is reached"));
+  assert.deepEqual(withoutTicket(await run.ask("FAKE-17")), notRead("Linear's rate limit is reached"));
 });
 
 void test("a refused unknown plan name names Linear's rate limit", async (context) => {
   const run = setup(context, { tickets: { "FAKE-17": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "FAKE-19" }] }, blockersRateLimited: true });
-  assert.deepEqual(await run.ask("FAKE-17"), notRead("Linear's rate limit is reached"));
+  assert.deepEqual(withoutTicket(await run.ask("FAKE-17")), notRead("Linear's rate limit is reached"));
 });
 
 void test("the answer follows the plan and Linear as they are now, not the stored copy", async (context) => {
@@ -317,7 +329,7 @@ void test("the answer follows the plan and Linear as they are now, not the store
       "new-plan": [{ task: "1.1", ticket: "CAI-3" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }] }, otherLinks: [`${LINK}/new-plan`] }, waitsFor("CAI-3", "1.1")],
     ["another project's Keel link removed since the refresh", { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [], "other-plan": chain }, otherLinks: [] }, { kind: "ready" }],
   ];
-  for (const [name, world, expected, storedType] of rows) assert.deepEqual(await setup(context, world, storedType).ask("CAI-2"), expected, name);
+  for (const [name, world, expected, storedType] of rows) assert.deepEqual(withoutTicket(await setup(context, world, storedType).ask("CAI-2")), expected, name);
 });
 
 void test("each state of the ticket, its plan and its earlier tasks gives its own answer", async (context) => {
@@ -353,7 +365,7 @@ void test("each state of the ticket, its plan and its earlier tasks gives its ow
     ["a project without a plan", { tickets: { "CAI-2": { type: open, project: "planless" } }, plans: { "board-plan": lone, "other-plan": [] } }, { kind: "ready" }],
     ["a ticket Linear does not have", { tickets: {}, plans: {} }, notRead("Linear has no such ticket")],
   ];
-  for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
+  for (const [name, world, expected] of rows) assert.deepEqual(withoutTicket(await setup(context, world).ask("CAI-2")), expected, name);
 });
 
 const blocked: Holds = { blockers: [["CAI-8", "started"], ["CAI-9", "completed"]] };
@@ -401,7 +413,7 @@ void test("unknown plan names are read together only when needed", async (contex
         }
         return { ...result, reads };
       };
-      assert.deepEqual(await run.ask(asked), expected, name);
+      assert.deepEqual(withoutTicket(await run.ask(asked)), expected, name);
       assert.deepEqual(calls, batches, name);
       assert.deepEqual(run.store.outsideTickets("work"), stored, name);
     });
@@ -414,7 +426,7 @@ void test("a ticket wait after metadata holds a planned task without waitsFor", 
     plans: { "board-plan": planned },
     holds: { "CAI-2": { description: "dedupe_key: verification\nSearched: existing issues\nWaits for: the signed form" } },
   });
-  assert.deepEqual(await run.ask("CAI-2"), waitsForForm);
+  assert.deepEqual(withoutTicket(await run.ask("CAI-2")), waitsForForm);
 });
 
 void test("a planned ticket also waits for its open Linear blockers and the words its description starts with", async (context) => {
@@ -427,7 +439,7 @@ void test("a planned ticket also waits for its open Linear blockers and the word
     ["a blocker while the own plan is unread", { tickets: done, plans: { "board-plan": "# Tasks\n" }, holds: { "CAI-2": blocked } }, waitsForBlocker],
     ["a ticket in triage", { tickets: { ...done, "CAI-2": "triage" }, plans: { "board-plan": planned }, holds: { "CAI-2": { ...waiting, ...blocked } } }, { kind: "ready" }],
   ];
-  for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
+  for (const [name, world, expected] of rows) assert.deepEqual(withoutTicket(await setup(context, world).ask("CAI-2")), expected, name);
 });
 
 void test("blockers past the first page are not read unless an open one is on the first", async (context) => {
@@ -437,7 +449,7 @@ void test("blockers past the first page are not read unless an open one is on th
   ];
   for (const [name, holds, expected] of rows) {
     const run = setup(context, { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] }, holds: { "CAI-2": holds } });
-    assert.deepEqual(await run.ask("CAI-2"), expected, name);
+    assert.deepEqual(withoutTicket(await run.ask("CAI-2")), expected, name);
   }
 });
 
@@ -459,7 +471,7 @@ void test("a ticket without a row is judged only when its project is on the boar
     ["while its own plan is unread", { tickets: at("board"), plans: { "board-plan": "# Tasks\n" } }, notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-unavailable")],
     ["while another plan is unread", { tickets: at("board"), plans: { "board-plan": [], "other-plan": "# Tasks\n" } }, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: keel-unavailable")],
   ];
-  for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
+  for (const [name, world, expected] of rows) assert.deepEqual(withoutTicket(await setup(context, world).ask("CAI-2")), expected, name);
 });
 
 const brokenOtherPlan: Rows = [{ task: "1.1", ticket: "CAI-7" }, { task: "1.2", ticket: "CAI-7" }];
@@ -479,7 +491,7 @@ const brokenPlanCases: readonly (readonly [string, World, unknown])[] = [
   ["a missing ticket in the last accepted plan", { tickets: unplannedTicket, plans: unplannedWithBrokenOther, storedOther: ["CAI-999"] }, { kind: "ready" }],
 ];
 for (const [name, world, expected] of brokenPlanCases) {
-  void test(name, async (context) => assert.deepEqual(await setup(context, world).ask("CAI-2"), expected));
+  void test(name, async (context) => assert.deepEqual(withoutTicket(await setup(context, world).ask("CAI-2")), expected));
 }
 
 void test("a ready answer needs every plan that names the ticket, and doubts an unread one only if it named it before", async (context) => {
@@ -494,7 +506,7 @@ void test("a ready answer needs every plan that names the ticket, and doubts an 
     ["held in the other while its own plan is unread", { tickets: open, plans: { "board-plan": "# Tasks\n", "other-plan": [{ task: "7.1", ticket: "CAI-7" }, { task: "7.2", ticket: "CAI-2", dependsOn: ["7.1"] }] } }, waitsFor("CAI-7", "7.1")],
     ["a readable plan names the ticket only by issue ID", { tickets: open, plans: { "board-plan": [], "other-plan": [{ task: "7.1", ticket: "OLD-9", waitsFor: "a key" }] }, storedEarlierKeys: ["OLD-9"] }, { kind: "waits-for-event", event: "a key", heldBy: "plan" }],
   ];
-  for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
+  for (const [name, world, expected] of rows) assert.deepEqual(withoutTicket(await setup(context, world).ask("CAI-2")), expected, name);
 });
 
 void test("the ticket's own hold answers when the plans are slow or a read throws", async (context) => {
@@ -506,14 +518,14 @@ void test("the ticket's own hold answers when the plans are slow or a read throw
   // The plans are asked only after the ticket is read.
   while (slow.plansAsked.length === 0) await new Promise((resolve) => setImmediate(resolve));
   slow.fireTimers();
-  assert.deepEqual(await asked, waitsForForm);
+  assert.deepEqual(withoutTicket(await asked), waitsForForm);
   never.resolve();
   const broken = setup(context, world);
   broken.driver.readTickets = () => Promise.reject(new Error("broken read"));
-  assert.deepEqual([await broken.ask("CAI-2"), broken.reported.length], [waitsForForm, 1]);
+  assert.deepEqual([withoutTicket(await broken.ask("CAI-2")), broken.reported.length], [waitsForForm, 1]);
   const off = setup(context, { ...world, tickets: { "CAI-1": "completed", "CAI-2": { type: "unstarted", project: "elsewhere" } } });
   off.driver.readTickets = () => Promise.reject(new Error("broken read"));
-  assert.deepEqual(await off.ask("CAI-2"), waitsForForm);
+  assert.deepEqual(withoutTicket(await off.ask("CAI-2")), waitsForForm);
 });
 
 function parityFixture(context: TestContext, ownPlan: string, otherPlan: string, otherKey: string | undefined, otherReadable: boolean) {
@@ -559,7 +571,7 @@ async function checkUnplannedVerdicts(context: TestContext) {
   ];
   for (const [holds, board, answer] of rows) {
     const run = setup(context, { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [], "other-plan": [] }, holds: { "CAI-2": holds } });
-    assert.deepEqual(await run.ask("CAI-2"), answer);
+    assert.deepEqual(withoutTicket(await run.ask("CAI-2")), answer);
     // The board's own read and its own judging of a ticket without a row.
     const read = (await run.driver.readTickets(["CAI-2"], new AbortController().signal)).reads.get("CAI-2");
     if (read?.kind !== "answered" || read.ticket === null) assert.fail("no ticket");
@@ -577,8 +589,8 @@ async function parityResult(run: ReturnType<typeof setup>, inputs: ReturnType<ty
   const boardPlan = inputs.find(({ key }) => key === "CAI-2")?.plan;
   assert.ok(boardPlan !== undefined, `${ownPlan}, ${otherPlan}`);
   const answer = await run.ask("CAI-2") as MayStartAnswer;
-  if (ownPlan === "never" && otherPlan === "ready") assert.deepEqual(answer, notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-unavailable"));
-  if (ownPlan === "empty" && otherPlan === "read-unknown") assert.deepEqual(answer, { kind: "ready" });
+  if (ownPlan === "never" && otherPlan === "ready") assert.deepEqual(withoutTicket(answer), notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-unavailable"));
+  if (ownPlan === "empty" && otherPlan === "read-unknown") assert.deepEqual(withoutTicket(answer), { kind: "ready" });
   const result = [ownPlan, otherPlan, "doubt" in boardPlan ? "not-read" : "ready", answer.kind];
 
   const hasFreshDifference = ownPlan === "without" || ownPlan === "empty";
@@ -623,11 +635,11 @@ void test("one question asks for the ticket, one plan and its earlier tickets tw
     plans: { "board-plan": [...earlier, { task: "2.1", ticket: "CAI-2", dependsOn: earlier.map(({ task }) => task) }] } });
   const kept = () => run.store.listItems().map((item) => (["project", "membership", "keel"] as const).map((role) => run.store.listObservations(role, item.projectRef)));
   const before = kept();
-  assert.deepEqual(await run.ask("CAI-2"), { kind: "ready" });
+  assert.deepEqual(withoutTicket(await run.ask("CAI-2")), { kind: "ready" });
   assert.deepEqual([run.linearCalls.map(({ name, variables }) => `${name} ${Object.keys(variables).length}`), run.plansAsked], [["TicketByKey 1", "IssueTickets 25", "IssueTickets 2", "ProjectLinks 2"], [["board-plan"], ["other-plan"]]]);
   assert.deepEqual([kept(), run.store.outsideTickets("work").size], [before, 0]);
   const wide = setup(context, { tickets: { "CAI-2": "backlog" }, plans: { "board-plan": [], "other-plan": [] }, extraProjects: 9 });
-  assert.deepEqual(await wide.ask("CAI-2"), { kind: "ready" });
+  assert.deepEqual(withoutTicket(await wide.ask("CAI-2")), { kind: "ready" });
   assert.deepEqual([wide.linearCalls.map(({ name, variables }) => `${name} ${Object.keys(variables).length}`), wide.plansAsked], [["TicketByKey 1", "ProjectLinks 10", "ProjectLinks 1"], [["board-plan"], ["other-plan"]]]);
 });
 
@@ -638,7 +650,7 @@ void test("a slow read ends as not read at the limit and frees its slot, and a q
   const waiting = Array.from({ length: 4 }, () => run.ask("CAI-2"));
   assert.equal(await run.ask("CAI-2"), "busy");
   run.fireTimers();
-  assert.deepEqual(await Promise.all(waiting), waiting.map(() => notRead("Host ran out of time")));
+  assert.deepEqual(await Promise.all(waiting).then((answers) => answers.map(withoutTicket)), waiting.map(() => notRead("Host ran out of time")));
   assert.deepEqual(new Set(run.delays), new Set([10_000]));
   // The four reads have still not ended: the slots come free with their answers.
   assert.deepEqual(await run.ask("CAI-3"), notRead("Linear has no such ticket"));
@@ -664,7 +676,7 @@ void test("may-start counts a lifted reason as done and still judges every other
     ["a plan wait lifted", { tickets, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] }, lifts: [liftOf("CAI-2", { kind: "wait", where: "plan", repository: "acme/app", change: "board-plan", task: "1.1", words: "a key" })] }, lifted],
     ["the lifts can't be read", { tickets, plans: { "board-plan": own }, holds, lifts: "broken" }, waitsForBlocker],
   ];
-  for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
+  for (const [name, world, expected] of rows) assert.deepEqual(withoutTicket(await setup(context, world).ask("CAI-2")), expected, name);
 });
 
 void test("may-start reads a ticket's reasons again only for a lift of that ticket", async (context) => {
@@ -680,7 +692,7 @@ void test("may-start reads a ticket's reasons again only for a lift of that tick
 void test("a lifted blocker on the first page never hides an open one on a later page", async (context) => {
   const holds = { "CAI-2": { ...blocked, morePages: true, later: [["CAI-5", "started"] as const] } };
   const run = setup(context, { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] }, holds, lifts: [ownBlocker] });
-  assert.deepEqual(await run.ask("CAI-2"), { kind: "waits-for-blocker", blockers: ["CAI-5"] });
+  assert.deepEqual(withoutTicket(await run.ask("CAI-2")), { kind: "waits-for-blocker", blockers: ["CAI-5"] });
 });
 
 void test("a slow read of the lifted ticket's reasons leaves time to name the blocker that was not lifted", async (context) => {
@@ -695,7 +707,7 @@ void test("a slow read of the lifted ticket's reasons leaves time to name the bl
   // Turns of the event loop, so the read of the lifted reasons returns before the whole answer's time ends.
   for (let turn = 0; turn < 100; turn++) await new Promise((resolve) => setImmediate(resolve));
   run.fireTimers();
-  assert.deepEqual(await asked, { kind: "waits-for-blocker", blockers: ["CAI-5"] });
+  assert.deepEqual(withoutTicket(await asked), { kind: "waits-for-blocker", blockers: ["CAI-5"] });
   never.resolve();
 });
 
@@ -705,7 +717,7 @@ void test("a triage ticket with a lifted plan wait still names a new blocker", a
   const world: World = { tickets: { "CAI-2": "triage" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] },
     holds: { "CAI-2": blocked } };
   assert.equal((await setup(context, world).ask("CAI-2") as MayStartAnswer).kind, "waits-for-event");
-  assert.deepEqual(await setup(context, { ...world, lifts: [liftOf("CAI-2", planWait)] }).ask("CAI-2"), notRead("Blocked by CAI-8"));
+  assert.deepEqual(withoutTicket(await setup(context, { ...world, lifts: [liftOf("CAI-2", planWait)] }).ask("CAI-2")), notRead("Blocked by CAI-8"));
 });
 
 void test("a lift does not hide a wait in the ticket's own project off the board", async (context) => {
@@ -713,20 +725,20 @@ void test("a lift does not hide a wait in the ticket's own project off the board
     plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }], "elsewhere-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] },
     holds: { "CAI-2": waiting } };
   const lift = liftOf("CAI-2", { kind: "wait", where: "description", words: "the signed form" });
-  assert.deepEqual(await setup(context, world).ask("CAI-2"), { kind: "ready" });
-  assert.deepEqual(await setup(context, { ...world, lifts: [lift] }).ask("CAI-2"), notRead("Waits for: a key"));
+  assert.deepEqual(withoutTicket(await setup(context, world).ask("CAI-2")), { kind: "ready" });
+  assert.deepEqual(withoutTicket(await setup(context, { ...world, lifts: [lift] }).ask("CAI-2")), notRead("Waits for: a key"));
 });
 
 void test("may-start cannot verify a lift when the full blocker read is rate limited", async (context) => {
   const run = setup(context, { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [] },
     holds: { "CAI-2": blocked }, lifts: [ownBlocker], blockersRateLimited: true });
-  assert.deepEqual(await run.ask("CAI-2"), notRead("What was lifted could not be checked"));
+  assert.deepEqual(withoutTicket(await run.ask("CAI-2")), notRead("What was lifted could not be checked"));
 });
 
 void test("may-start cannot verify a plan lift when its fresh plan read runs out of time", async (context) => {
   const world: World = { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] } };
   const run = setup(context, world);
-  assert.deepEqual(await run.ask("CAI-2"), { kind: "waits-for-event", event: "a key", heldBy: "plan" });
+  assert.deepEqual(withoutTicket(await run.ask("CAI-2")), { kind: "waits-for-event", event: "a key", heldBy: "plan" });
   world.lifts = [liftOf("CAI-2", planWait)];
   const blockersRead = Promise.withResolvers<void>();
   const readTickets = run.driver.readTickets.bind(run.driver);
@@ -744,7 +756,7 @@ void test("may-start cannot verify a plan lift when its fresh plan read runs out
   await Promise.all([reading.promise, blockersRead.promise]);
   await new Promise((resolve) => setImmediate(resolve));
   run.fireShortest();
-  assert.deepEqual(await asked, notRead("What was lifted could not be checked"));
+  assert.deepEqual(withoutTicket(await asked), notRead("What was lifted could not be checked"));
 });
 
 void test("may-start returns a distinct cached decision hold within its existing time budget", async context => {
@@ -752,9 +764,46 @@ void test("may-start returns a distinct cached decision hold within its existing
     kind: "design-decision", decisionId: "proxy", line: "Use the direct API", evidenceHash: "proof", holds: true,
   } };
   const run = setup(context, world);
-  assert.deepEqual(await run.ask("CAI-2"), { kind: "design-decision",
+  assert.deepEqual(withoutTicket(await run.ask("CAI-2")), { kind: "design-decision",
     message: "CAI-2 can't start yet: Against decision proxy: Use the direct API. Change the ticket or bring the proposed change to the operator." });
   assert.deepEqual([run.delays, run.plansAsked], [[10_000], []]);
   world.lifts = "broken";
-  assert.deepEqual(await run.ask("CAI-2"), notRead("Design decision stops could not be checked"));
+  assert.deepEqual(withoutTicket(await run.ask("CAI-2")), notRead("Design decision stops could not be checked"));
+});
+
+void test("may-start carries ticket facts from the same read and omits them when the ticket was not read", async (context) => {
+  const sampleLabels = [["standard", "Complexity"], ["bug", null]] as const;
+  const expectedLabels = [{ name: "bug", group: null }, { name: "standard", group: "Complexity" }];
+  const cases: readonly Readonly<{ name: string; world: World; key: string; expected: MayStartAnswer; singlesFull?: boolean }>[] = [
+    { name: "ticket without a project", key: "CAI-2",
+      world: { tickets: { "CAI-2": { type: "unstarted", project: null } }, plans: { "board-plan": [], "other-plan": [] }, holds: { "CAI-2": { labels: sampleLabels } } },
+      expected: { kind: "no-project", ticketFacts: { key: "CAI-2", project: null, stateType: "unstarted", labels: expectedLabels, labelsIncomplete: false, blockers: [], blockersIncomplete: false } } },
+    { name: "blockers on more than one page with none open on the first", key: "CAI-2",
+      world: { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] }, holds: { "CAI-2": { blockers: [["CAI-9", "completed"]], morePages: true, labels: sampleLabels } } },
+      expected: { kind: "not-read", reason: "Not all of the ticket's blockers could be read", ticketFacts: { key: "CAI-2", project: "board", stateType: "unstarted", labels: expectedLabels, labelsIncomplete: false, blockers: [{ key: "CAI-9", stateType: "completed" }], blockersIncomplete: true } } },
+    { name: "blockers on more than one page with an open blocker on the first", key: "CAI-2",
+      world: { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] }, holds: { "CAI-2": { ...blocked, morePages: true, labels: sampleLabels, labelsMorePages: true } } },
+      expected: { kind: "waits-for-blocker", blockers: ["CAI-8"], ticketFacts: { key: "CAI-2", project: "board", stateType: "unstarted", labels: expectedLabels, labelsIncomplete: true, blockers: [{ key: "CAI-8", stateType: "started" }, { key: "CAI-9", stateType: "completed" }], blockersIncomplete: true } } },
+    { name: "ticket not found", key: "CAI-2",
+      world: { tickets: {}, plans: {} },
+      expected: notRead("Linear has no such ticket") },
+    { name: "plan unreadable while ticket is readable", key: "CAI-2",
+      world: { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": "# Tasks\n" }, holds: { "CAI-2": { labels: sampleLabels } } },
+      expected: { kind: "not-read", reason: "Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-unavailable", ticketFacts: { key: "CAI-2", project: "board", stateType: "unstarted", labels: expectedLabels, labelsIncomplete: false, blockers: [], blockersIncomplete: false } } },
+    { name: "plan unreadable replaced by the ticket's own hold", key: "CAI-2",
+      world: { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": "# Tasks\n" }, holds: { "CAI-2": { ...blocked, labels: sampleLabels } } },
+      expected: { kind: "waits-for-blocker", blockers: ["CAI-8"], ticketFacts: { key: "CAI-2", project: "board", stateType: "unstarted", labels: expectedLabels, labelsIncomplete: false, blockers: [{ key: "CAI-8", stateType: "started" }, { key: "CAI-9", stateType: "completed" }], blockersIncomplete: false } } },
+    { name: "single-request allowance used up", key: "FAKE-17", singlesFull: true,
+      world: { tickets: { "FAKE-17": "unstarted" }, plans: {} },
+      expected: notRead("Cairn's allowance for single Linear requests is used up") },
+  ];
+  for (const row of cases) {
+    const run = setup(context, row.world);
+    await run.ready;
+    if (row.singlesFull) spendQuota(run.quota, "single", 249);
+    const result = await run.ask(row.key);
+    assert.deepEqual(result, row.expected, row.name);
+    if (row.expected.ticketFacts === undefined) assert.equal("ticketFacts" in result, false, row.name);
+    else assert.equal(run.linearCalls.filter(({ name }) => name === "TicketByKey").length, 1, row.name);
+  }
 });
