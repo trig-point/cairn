@@ -21,6 +21,7 @@ void test("director inbox messages round trip posts, unread reads, acks, escalat
   ]) assert.deepEqual(parseClientMessage({ ...request, operation }), { ...request, operation });
   for (const result of [
     { kind: "entry", entry }, { kind: "entry", entry: { ...entry, askId: id, acknowledgedAt: postedAt } },
+    { kind: "entry", entry: { ...entry, urgent: { kind: "operator-waiting", reason: "Operator blocked" } } },
     { kind: "unread", entries: [entry], hasMore: false }, { kind: "unread", entries: [], hasMore: false },
     { kind: "status", snapshots: [{ sender, body: status }] },
     { kind: "status-saved" }, { kind: "error", code: "inbox-full" },

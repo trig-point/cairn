@@ -1092,6 +1092,7 @@ const directorInboxEntry: FieldDefinition = {
     askId: { ...askIdField, nullable: true },
     readAt: { ...utcMillisecondTimestampField, optional: true },
     wakeProblem: { kind: "string", pattern: `^[\\s\\S]{1,${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS}}$`, optional: true },
+    urgent: { kind: "schema", module: "../director-inbox.ts", schema: "urgentPromptSchema", type: "UrgentPromptMark", optional: true },
   },
 };
 const workflowChangeFileFields: FieldTable = {
@@ -3301,6 +3302,8 @@ export const wireMessageTable = {
       expectsReply: { kind: "boolean", optional: true },
       // Optional mid-turn delivery choice; absent keeps the historical plain-Enter send.
       delivery: { kind: "enum", values: ["now", "queue"], optional: true },
+      // Optional urgent mark from cairn-report; free text never triggers an urgent wake.
+      urgent: { kind: "schema", module: "../director-inbox.ts", schema: "urgentPromptSchema", type: "UrgentPromptMark", optional: true },
     },
   },
   "report.status.get": {

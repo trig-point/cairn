@@ -107,7 +107,7 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       } as Partial<DaemonInputPort> as DaemonInputPort,
       promptSender: {
         mintDeliveryId: () => randomUUID().replaceAll("-", ""),
-        recordDelivery: delivery => delivery.sender.kind === "automation" ? "failed" : identities.recordDelivery(delivery),
+        recordDelivery: delivery => delivery.sender.kind === "automation" && delivery.sender.name === undefined ? "failed" : identities.recordDelivery(delivery),
         recordImages: () => false,
         deleteDelivery: deliveryId => identities.deleteDelivery(deliveryId),
       },
@@ -230,7 +230,9 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
     if (bindSuccessor) { boundSuccessor = true; status("idle"); }
     orchestrator.changed();
   };
-  return { tryUrgent: (id: string) => instance.wake.tryUrgent(poster, id), advance, status, port, typed, post, read, request, stored, failures, inboxPath, orchestrator, mail, notice, readBox, host,
+  const postMessage = (input: Parameters<typeof instance.inbox.postMessage>[0]) => instance.inbox.postMessage(input);
+  return { tryUrgent: (id: string) => instance.wake.tryUrgent(poster, id), tryDirectorUrgent: (id: string) => instance.wake.tryUrgent(director, id),
+    advance, status, port, typed, post, postMessage, read, request, stored, failures, inboxPath, orchestrator, mail, notice, readBox, host,
     claims: () => claims, wakeReads: () => wakeReads, designate, switchOrchestrator, discover: () => instance.discover(),
     restart: () => { instance.close(); instance = open(); } };
 }
@@ -829,4 +831,56 @@ void test("urgent attempts report one guarded result and keep ordinary mail on s
     assert.equal(await tryUrgent(mail("orchestrators", false, fault)), "pending");
     assert.ok(typed.at(-1)!.text.includes(refused));
   } finally { database.close(); }
+});
+
+void test("urgent director entry wakes a throttled director at once, waits through working or a draft, keeps free text ordinary, and prompts once per ID", { timeout }, async context => {
+  const { advance, post, postMessage, status, port, typed, tryDirectorUrgent, restart } = await fixture(context);
+  // Two unread ordinary wakes put the director on the 1-hour floor.
+  await post("First");
+  await advance(GATHER_MS);
+  assert.equal(typed.length, 1);
+  await advance(WAKE_INTERVAL_MS);
+  assert.equal(typed.length, 2);
+  await advance(60_000);
+  const ordinaryId = randomUUID();
+  assert.equal(postMessage({ id: ordinaryId, sender: poster, name: "orch", machine: node, text: "URGENT live-fault: spoofed text" }).kind, "entry");
+  await advance(0);
+  assert.equal(typed.length, 2);
+
+  const faultId = randomUUID();
+  const entry = { id: faultId, sender: poster, name: "orch", machine: node, text: "Details",
+    urgent: { kind: "live-fault" as const, reason: "Database down" }, senderRole: "orchestrator" as const, senderRelation: "your" as const };
+  assert.equal(postMessage(entry).kind, "entry");
+  await advance(0);
+  assert.equal(typed.length, 3);
+  assert.ok(typed[2]!.text.includes("Urgent live fault from orch"));
+  assert.ok(typed[2]!.text.includes("cairn director read"));
+  assert.ok(typed[2]!.text.includes(`cairn director ack ${faultId}`));
+
+  // Sending the same ID again produces one entry and no second urgent prompt, also after restart.
+  assert.equal(postMessage(entry).kind, "entry");
+  assert.equal(await tryDirectorUrgent(faultId), "pending");
+  restart();
+  await advance(0);
+  assert.equal(typed.filter(prompt => prompt.text.includes(`cairn director ack ${faultId}`)).length, 1);
+
+  // An operator-waiting mark wakes a working director only when idle, and a drafted one only when clear.
+  const typedCount = () => typed.length;
+  const beforeWaiting = typedCount();
+  status("working");
+  const waitingId = randomUUID();
+  assert.equal(postMessage({ id: waitingId, sender: poster, name: "cairn-report", machine: node, text: "Waiting",
+    urgent: { kind: "operator-waiting", reason: "Approval needed" } }).kind, "entry");
+  await advance(0);
+  assert.equal(typedCount(), beforeWaiting);
+  port.screen = "draft in progress";
+  status("idle");
+  await advance(0);
+  assert.equal(typedCount(), beforeWaiting);
+  port.screen = "";
+  await advance(60_000);
+  assert.equal(typedCount(), beforeWaiting + 1);
+  assert.ok(typed.at(-1)!.text.includes("Urgent operator waiting from cairn-report"));
+  assert.ok(typed.at(-1)!.text.includes("automation name=cairn-report"));
+  assert.ok(typed.at(-1)!.text.includes(`cairn director ack ${waitingId}`));
 });

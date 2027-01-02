@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { fleetParentRefFromWire, fleetParentRefKey, supportedAgentKindFor, type AgentMessageResultMessage, type HostInboxBox, type HostInboxEntry, type LiveFault, type PromptSender } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, supportedAgentKindFor, URGENT_PROMPT_KINDS, type AgentMessageResultMessage, type HostInboxBox, type HostInboxEntry, type PromptSender, type UrgentPromptMark } from "@cairn/contract";
 
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
@@ -58,7 +58,11 @@ export type DirectorInboxWakeOptions = Readonly<{
 type Recipient = HostInboxOwner & Readonly<{ target: () => Target | undefined }> & (
   Readonly<{ kind: "director" }> | (Readonly<{ kind: "orchestrator" }> & Pick<OrchestratorWakeOptions, "inbox" | "requireIdleComposerFor">)
 );
-type UrgentMessage = Extract<HostInboxEntry, { kind: "message" }> & { urgent: LiveFault };
+type UrgentMessage = Pick<Extract<HostInboxEntry, { kind: "message" }>, "id" | "senderName" | "senderMachine" | "senderRole" | "senderRelation" | "question" | "urgentAttempt">
+  & Readonly<{ urgent: UrgentPromptMark; box?: HostInboxBox }>;
+const isUrgentKind = (kind: string | undefined): kind is UrgentPromptMark["kind"] =>
+  kind !== undefined && (URGENT_PROMPT_KINDS as readonly string[]).includes(kind);
+const urgentLabel = (kind: UrgentPromptMark["kind"]): string => kind === "live-fault" ? "live fault" : "operator waiting";
 type UrgentPrompt = NonNullable<AgentMessageResultMessage["urgentPrompt"]>;
 type Entry = HostInboxAddress & Readonly<{ key: string; due: number; readAt?: string | undefined; urgent?: UrgentMessage | undefined }>;
 type Schedule = { due: number; readAt?: string | undefined; retryAt: number };
@@ -151,14 +155,25 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     let entries: readonly Entry[];
     try {
       if (recipient.kind === "director") {
-        entries = options.inbox.openEntries(recipient.ref).map(({ id, postedAt, readAt }) => ({
-          store: "director", id, key: id, due: readAt === undefined ? Date.parse(postedAt) + GATHER_MS : Date.parse(readAt) + REMIND_MS,
-        }));
+        const open = options.inbox.openEntries(recipient.ref);
+        const urgentMeta = open.some(entry => entry.urgent !== undefined) ? options.inbox.openDirectorUrgent?.(recipient.ref) : undefined;
+        entries = open.map(entry => {
+          const { id, postedAt, readAt, body, sender } = entry;
+          const meta = urgentMeta?.get(id);
+          const urgent: UrgentMessage | undefined = entry.urgent === undefined ? undefined : {
+            id, urgent: entry.urgent, urgentAttempt: meta?.urgentAttempt,
+            senderName: body.kind === "message" ? body.from.name : sender.value,
+            senderMachine: body.kind === "message" ? body.from.machine : sender.node,
+            senderRole: meta?.senderRole, senderRelation: meta?.senderRelation, question: meta?.question === true,
+          };
+          return { store: "director", id, key: id, readAt, urgent,
+            due: readAt === undefined ? Date.parse(postedAt) + GATHER_MS : Date.parse(readAt) + REMIND_MS };
+        });
       } else entries = recipient.inbox.openEntriesForWake(recipient).map(({ store, entry, key }) => {
         const box = "box" in entry ? entry.box : "orchestrators";
         const readAt = entry.readAt ?? undefined;
-        const urgent: UrgentMessage | undefined = store === "orchestrator" && entry.kind === "message" && entry.urgent?.kind === "live-fault"
-          ? { ...entry, urgent: { ...entry.urgent, kind: "live-fault" } } : undefined;
+        const urgent: UrgentMessage | undefined = store === "orchestrator" && entry.kind === "message" && isUrgentKind(entry.urgent?.kind)
+          ? { ...entry, urgent: { kind: entry.urgent.kind, reason: entry.urgent.reason } } : undefined;
         return { store, id: entry.id, key, readAt, urgent,
           due: readAt === undefined ? Date.parse(entry.postedAt) + BOX_GATHER_MS[box] : Date.parse(readAt) + REMIND_MS };
       });
@@ -288,22 +303,30 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
   }
 
   async function tryUrgent(ref: HostInboxOwner["ref"], id: string): Promise<UrgentPrompt> {
-    if (closed || orchestrators === undefined) return "pending";
+    if (closed) return "pending";
     const key = ownerKey(ref);
-    const owner = orchestrators.recipients().find(candidate => ownerKey(candidate.ref) === key
-      || (candidate.provenAlias !== undefined && ownerKey(candidate.provenAlias) === key));
-    if (owner === undefined) return "pending";
-    const state = stateOf({ ...orchestrators, ...owner, kind: "orchestrator" });
+    const directorRef = options.asks.readDirectorDesignation()?.ref;
+    const recipient: Recipient | undefined = directorRef !== undefined && ownerKey(directorRef) === key
+      ? { kind: "director", ref: directorRef, target: options.director }
+      : orchestrators === undefined ? undefined : (() => {
+        const owner = orchestrators.recipients().find(candidate => ownerKey(candidate.ref) === key
+          || (candidate.provenAlias !== undefined && ownerKey(candidate.provenAlias) === key));
+        return owner === undefined ? undefined : { ...orchestrators, ...owner, kind: "orchestrator" as const };
+      })();
+    if (recipient === undefined) return "pending";
+    const state = stateOf(recipient);
     if (state.sending || now() < state.urgentRetryAt || idleTarget(state) === undefined) return "pending";
     const urgent = waiting(state)?.find(entry => entry.id === id && needsUrgent(entry))?.urgent;
     return urgent === undefined ? "pending" : await send(state, urgent);
   }
 
   function promptFor(strict: boolean, urgent?: UrgentMessage) {
-    const sender: PromptSender = urgent ? { kind: urgent.senderRole ?? (urgent.box === "lanes" ? "lane" : "orchestrator"),
+    const sender: PromptSender = urgent ? { kind: urgent.senderRole ?? (urgent.box === "lanes" ? "lane" : urgent.box === undefined && urgent.senderName === "cairn-report" ? "automation" : "orchestrator"),
       name: urgent.senderName, machine: urgent.senderMachine, relation: urgent.senderRelation } : { kind: "automation" };
+    const readCmd = urgent?.box === undefined ? "cairn director read" : `cairn agent inbox read --box ${urgent.box}`;
+    const ackCmd = urgent?.box === undefined ? `cairn director ack ${urgent?.id ?? ""}` : `cairn agent inbox ack ${urgent.id}`;
     const prompt = urgent
-      ? `Urgent live fault from ${urgent.senderName} on ${urgent.senderMachine}: ${urgent.urgent.reason}\nRead entry ${urgent.id} with cairn agent inbox read --box ${urgent.box}.\nAcknowledge with cairn agent inbox ack ${urgent.id}`
+      ? `Urgent ${urgentLabel(urgent.urgent.kind)} from ${urgent.senderName} on ${urgent.senderMachine}: ${urgent.urgent.reason}\nRead entry ${urgent.id} with ${readCmd}.\nAcknowledge with ${ackCmd}`
       : strict ? ORCHESTRATOR_WAKE_TEXT : WAKE_TEXT;
     return { prompt, sender, question: urgent?.question, flags: urgent && { senderLine: { answerNeeded: urgent.question } } };
   }
@@ -331,7 +354,9 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
 
   const attemptMarker = (recipient: Recipient, urgent: UrgentMessage | undefined, requestId: string) =>
     (action: "attempt" | "typed" | "pending") => {
-      const saved = urgent && recipient.kind === "orchestrator" && recipient.inbox.urgentAttempt(urgent.id, action, requestId);
+      const saved = urgent && (recipient.kind === "orchestrator"
+        ? recipient.inbox.urgentAttempt(urgent.id, action, requestId)
+        : options.inbox.urgentAttempt?.(urgent.id, action, requestId));
       return saved && saved.kind === "updated" && saved.changed;
     };
 

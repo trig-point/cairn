@@ -3,6 +3,7 @@ import {
   directorInboxReportSchema,
   directorInboxStatusSchema,
   directorInboxEntryBodySchema,
+  urgentPromptSchema,
   hostInboxEntrySchema,
   liveFaultSchema,
 } from "../director-inbox.ts";
@@ -602,6 +603,7 @@ export const directorInboxResultSchema = zod.object({
       "askId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).nullable(),
       "readAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
       "wakeProblem": zod.string().regex(new RegExp("^[\\s\\S]{1,200}$", "u")).optional(),
+      "urgent": urgentPromptSchema.optional(),
     }).strip(),
   }).strict(), zod.object({
     "kind": zod.literal("unread"),
@@ -623,6 +625,7 @@ export const directorInboxResultSchema = zod.object({
       "askId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).nullable(),
       "readAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
       "wakeProblem": zod.string().regex(new RegExp("^[\\s\\S]{1,200}$", "u")).optional(),
+      "urgent": urgentPromptSchema.optional(),
     }).strip()).max(20).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 8192, "Entries must fit in 8192 UTF-8 bytes"),
     "hasMore": zod.boolean(),
   }).strict(), zod.object({
@@ -3191,6 +3194,7 @@ export const sessionPromptSchema = zod.object({
   }).strip().optional(),
   "expectsReply": zod.boolean().optional(),
   "delivery": zod.enum(["now", "queue"]).optional(),
+  "urgent": urgentPromptSchema.optional(),
 }).strip();
 export const reportStatusGetSchema = zod.object({
   "type": zod.literal("report.status.get"),

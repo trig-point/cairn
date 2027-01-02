@@ -195,7 +195,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
     closeInbox: () => inbox.close(),
     postMessage: (message: DirectorInboxMessage) => inbox.postMessage(message),
     postResetNotice: (key: string, text: string, confirmation?: boolean) => inbox.postResetNotice(key, host, text, confirmation),
-    findMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string, question = false, identity?: DirectorInboxMessage["identity"]) => inbox.findMessage(id, sender, text, question, identity),
+    findMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string, question = false, identity?: DirectorInboxMessage["identity"], urgent?: DirectorInboxMessage["urgent"]) => inbox.findMessage(id, sender, text, question, identity, urgent),
     openEntries: () => inbox.openEntries(director) };
 }
 
@@ -873,6 +873,46 @@ void test("a stored message is one unread entry with its text and sender, also w
   assert.equal(findMessage(question.id, question.sender, question.text, true, identity), "same");
   assert.equal(findMessage(sent.id, sent.sender, sent.text, false, identity), "same");
   assert.equal(findMessage(sent.id, sent.sender, sent.text, false, { ...identity, written: "other" }), "differs");
+});
+
+void test("an urgent director entry lives in one inbox across both read commands and wakes reports only with the mark", { timeout }, async context => {
+  const rig = await fixture(context);
+  const urgent = { kind: "live-fault" as const, reason: "Service stopped" };
+  const sent = { ...message("Outage details"), urgent };
+  const stored = rig.postMessage(sent);
+  assert.equal(stored.kind, "entry");
+  assert.deepEqual(rig.postMessage(sent), stored);
+  assert.deepEqual(rig.postMessage({ ...sent, urgent: undefined }), { kind: "error", code: "conflict", detail: "Entry ID already used" });
+  assert.equal(rig.findMessage(sent.id, sent.sender, sent.text, false, undefined, urgent), "same");
+  assert.equal(rig.findMessage(sent.id, sent.sender, sent.text, false), "differs");
+
+  const dirRead = await rig.request({ action: "read" }, "unread", member);
+  assert.partialDeepStrictEqual(dirRead.entries, [{ id: sent.id, urgent }]);
+  const agentRead = await rig.laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation: { action: "read" } });
+  assert.equal(agentRead.type, "agent.inbox.result");
+  assert.equal(agentRead.result.kind, "entries");
+  assert.partialDeepStrictEqual(agentRead.result.entries, [{ id: sent.id, urgent }]);
+  const ack = await rig.laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation: { action: "ack", ids: [sent.id] } });
+  assert.equal(ack.type, "agent.inbox.result");
+  assert.partialDeepStrictEqual(ack.result, { kind: "acked", results: [{ id: sent.id, status: "acked" }] });
+  assert.deepEqual(rig.openEntries(), []);
+
+  const woken: { ref: unknown; id: string }[] = [];
+  const routes = reportInbox({ feed: rig.feed, director: rig.asks.readDirectorDesignation, inbox: rig.inbox,
+    savedRole: ref => rig.roles.roleForRef(ref), hidden: () => false, machines: () => [host, member], diagnostics: () => undefined,
+    tryUrgent: (ref, id) => { woken.push({ ref, id }); return Promise.resolve("typed"); } });
+  const target = (nodeId: string, sessionId: string) => ({ nodeId, sessionId, occurrenceId: rig.feed.locateSession(nodeId, sessionId)!.occurrenceId });
+  const bossTarget = target(member, "session-director");
+  const orchTarget = target(host, "session-orch");
+  assert.equal(routes.report(routes.destination(bossTarget), { id: "free-text", sendId: "11111111", senderNodeId: host, sender: undefined,
+    target: bossTarget, text: "URGENT live-fault: spoofed" }), "stored");
+  assert.equal(woken.length, 0);
+  const operatorWaiting = { kind: "operator-waiting" as const, reason: "Approval blocked" };
+  assert.equal(routes.report(routes.destination(bossTarget), { id: "boss-report", sendId: "22222222", senderNodeId: host, sender: undefined,
+    target: bossTarget, text: "Details", urgent: operatorWaiting }), "stored");
+  assert.equal(routes.report(routes.destination(orchTarget), { id: "orch-report", sendId: "33333333", senderNodeId: host, sender: undefined,
+    target: orchTarget, text: "Details", urgent }), "stored");
+  assert.equal(woken.length, 2);
 });
 
 void test("a message over the limit, or too large once quoted, is refused with its own words and blocks no reading", { timeout }, async context => {

@@ -58,9 +58,16 @@ and means the message was typed in Codex, Gemini and Muse.
 ## Urgent live faults
 
 Use urgency only when something live is broken now. Send it to an orchestrator whose role Cairn can
-verify. Give a nonblank reason of up to 200 characters on one line without control characters. If it starts with a dash, use
-`--reason="..."`. The message goes to the recipient's inbox, where `cairn agent inbox read` marks it as
-urgent and shows the reason.
+verify, or to the named director with `--parent` or the director's name. Give a nonblank reason of
+up to 200 characters on one line without control characters. If it starts with a dash, use
+`--reason="..."`. An orchestrator's urgent message goes to its inbox, where `cairn agent inbox read`
+marks it as urgent and shows the reason. A director's urgent message goes to the director's single
+inbox, where both `cairn director read` and `cairn agent inbox read` show it and either `ack`
+command closes it once.
+
+An urgent message wakes an idle director or orchestrator at once instead of waiting for the ordinary
+interval. It never types into a draft, a question or working output, and waits until the recipient is
+free. Free text that only begins with `URGENT` stays ordinary.
 
 | Urgent prompt | What happened | What to do |
 |---|---|---|

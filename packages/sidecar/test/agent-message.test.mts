@@ -37,7 +37,7 @@ function host(context: TestContext) {
   const store = new AgentMessageStore(join(folder, "messages.sqlite"));
   const database = openInbox(join(folder, "director-inbox.sqlite"));
   context.after(() => { database.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
-  const world = { unlisted: new Set<string>(), incomplete: new Set<string>(), staleStatuses: false, sessionRole: undefined as "orchestrator" | undefined, agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, hiddenUnread: new Set<string>(), roleUnread: new Set<string>(), director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
+  const world = { unlisted: new Set<string>(), incomplete: new Set<string>(), staleStatuses: false, sessionRole: undefined as "orchestrator" | undefined, agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], directorUrgent: new Map<string, NonNullable<AgentMessageResultMessage["urgentPrompt"]>>(), hidden: new Set<string>(), recordUnreadable: false, hiddenUnread: new Set<string>(), roleUnread: new Set<string>(), director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const audit: string[] = [];
   const prompt: { send?: (ref: { value: string }, id: string) => NonNullable<AgentMessageResultMessage["urgentPrompt"]> } = {};
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
@@ -82,18 +82,23 @@ function host(context: TestContext) {
       return Promise.resolve({ state: "pending" });
     } } },
     inbox: { hostInbox, postMessage: (message) => {
-      if (world.posted.some((saved) => saved.id === message.id && saved.text !== message.text)) {
+      if (world.posted.some((saved) => saved.id === message.id && (saved.text !== message.text || JSON.stringify(saved.urgent) !== JSON.stringify(message.urgent)))) {
         return { kind: "error", code: "conflict", detail: "Entry ID already used" };
       }
-      world.posted.push(message);
-      return { kind: "entry" } as never;
+      if (!world.posted.some((saved) => saved.id === message.id)) {
+        world.posted.push(message);
+        if (message.urgent !== undefined) world.directorUrgent.set(message.id, "pending");
+      }
+      return { kind: "entry", entry: { id: message.id, postedAt: "2026-12-17T14:00:00.000Z" } } as never;
     },
-      findMessage: (id, sender, text, question, identity) => {
+      directorUrgentStatus: (id) => world.directorUrgent.get(id),
+      findMessage: (id, sender, text, question, identity, urgent) => {
         if (world.inboxUnreadable) throw new Error("the inbox file can't be read");
         if (world.inbox.has(id)) return "same";
         const saved = world.posted.find(entry => entry.id === id);
         if (saved === undefined) return undefined;
         return saved.sender.value === sender?.value && saved.text === text && saved.question === question
+          && JSON.stringify(saved.urgent) === JSON.stringify(urgent)
           && saved.identity?.senderKey === identity?.senderKey && saved.identity?.written === identity?.written ? "same" : "differs";
       } },
   });
@@ -1032,7 +1037,7 @@ void test("direct inbox retries check the whole request and unreadable inboxes r
   assert.equal(world.sent.length, 0);
 });
 
-void test("urgent messages commit only for authorized orchestrator targets", async (context) => {
+void test("urgent messages commit only for authorized orchestrator or director targets", async (context) => {
   const { world, listed, send, hostInbox, store, audit, prompt: bypass } = host(context);
   const urgent = { kind: "live-fault", reason: "Service stopped" } as const;
   const text = "Private incident details";
@@ -1063,8 +1068,34 @@ void test("urgent messages commit only for authorized orchestrator targets", asy
     assert.match(audit.at(-1) ?? "", /\d{4}-\d\d-\d\dT/);
     assert.ok(!audit.at(-1)?.includes(text));
   }
-  for (const [from, address, fault] of [["a-orch", { agent: "lane-a" }, urgent], ["a-orch", { agent: "boss" }, urgent],
-    ["a-orch", { parent: true }, urgent], ["lane-a", { agent: "b-orch" }, urgent],
+  for (const [address, prompt, label] of [[{ agent: "boss" }, "typed", "name"], [{ parent: true }, "pending", "parent"]] as const) {
+    const requestId = `fault-boss-${label}`;
+    const request = { requestId, ...address, text, urgent };
+    bypass.send = (recipient, entryId) => {
+      assert.equal(recipient.value, "c-boss");
+      assert.equal(entryId, requestId);
+      assert.partialDeepStrictEqual(world.posted.find(entry => entry.id === requestId), { urgent, text });
+      world.directorUrgent.set(entryId, prompt);
+      return prompt;
+    };
+    assert.partialDeepStrictEqual(await send("a-orch", request), { outcome: "delivered", urgentPrompt: prompt });
+    bypass.send = () => { assert.fail("A director urgent retry must not type again"); };
+    assert.partialDeepStrictEqual(await send("a-orch", request, false), { outcome: "delivered", urgentPrompt: prompt });
+    for (const retry of [{ requestId, ...address, text }, { ...request, urgent: { ...urgent, reason: "Changed" } }]) {
+      assert.equal((await send("a-orch", retry)).reason, AGENT_MESSAGE_ID_CONFLICT);
+    }
+  }
+  world.away.add("m5");
+  const unlisted = { requestId: "fault-boss-unlisted", agent: "boss", text, urgent };
+  bypass.send = (recipient, entryId) => {
+    assert.equal(recipient.value, "c-boss");
+    world.directorUrgent.set(entryId, "typed");
+    return "typed";
+  };
+  assert.match((await send("a-orch", { agent: "boss", text })).reason ?? "", /use cairn director post/u);
+  assert.partialDeepStrictEqual(await send("a-orch", unlisted), { outcome: "delivered", urgentPrompt: "typed" });
+  world.away.delete("m5");
+  for (const [from, address, fault] of [["a-orch", { agent: "lane-a" }, urgent], ["lane-a", { agent: "b-orch" }, urgent],
     ["lane-a", { parent: true }, { ...urgent, reason: "Bad\nreason" }]] as const) {
     const requestId = `refused-${String(address.agent ?? "parent")}-${from}`;
     assert.equal((await send(from, { ...address, requestId, urgent: fault })).outcome, "refused");
@@ -1072,8 +1103,9 @@ void test("urgent messages commit only for authorized orchestrator targets", asy
     const sender = { kind: "cairn" as const, node: listed(from).node, value: `c-${from}` };
     assert.equal(hostInbox.receipt({ id: requestId, senderRef: sender, written: "", text, question: false, urgent: fault }).kind, "missing");
   }
-  assert.equal(world.posted.length + world.sent.length, 0);
-  assert.equal(audit.length, 3);
+  assert.equal(world.posted.length, 3);
+  assert.equal(world.sent.length, 0);
+  assert.equal(audit.length, 6);
 });
 
 void test("urgent retries do not prompt again after a replayed send receipt", async context => {

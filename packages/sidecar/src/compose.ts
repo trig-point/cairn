@@ -2295,7 +2295,7 @@ async function composeStartedSidecar(
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
   const wake = { current: undefined as ReturnType<typeof directorInboxWake> | undefined };
   const messageRouting = { ...messageFleet, inbox, diagnostics, inboxAttempts, hosted: configuredUplink !== undefined };
-  const noticesInbox = reportInbox(messageRouting);
+  const noticesInbox = reportInbox({ ...messageRouting, tryUrgent: (ref, id) => wake.current?.tryUrgent(ref, id) ?? Promise.resolve("pending") });
   const agentMessageMachines = messageFleet.machines;
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
     successor: successors.successor,
