@@ -398,8 +398,7 @@ export function argvNamesSession(kind: LegacyKind, processInfo: unknown, session
   return argv !== undefined && legacyArgv(kind, argv, harnessArgsStart(argv), sessionId) !== undefined;
 }
 
-export type CodexModeRecord = Readonly<{ kind: "mode"; mode: "bypass" | "default"; atMs?: number | undefined } | { kind: "none" | "unread" }>;
-
+export type CodexModeRecord = Readonly<{ kind: "mode"; mode: "bypass" | "default"; atMs?: number | undefined } | { kind: "none" } | { kind: "unread" }>;
 const CODEX_VALUE_FLAGS = new Set(["-m", "--model", "-c", "--config", "-a", "--ask-for-approval", "-s", "--sandbox",
   "-p", "--profile", "-C", "--cd", "--add-dir", "--enable", "--disable", "--remote", "--remote-auth-token-env", "--env", "-i", "--image", "--local-provider"]);
 const CODEX_PERMISSION_KEYS = new Set(["approval_policy", "approvals_reviewer", "sandbox_mode", "sandbox_policy",
@@ -414,9 +413,8 @@ function recordCodexFlag(scan: CodexArgvScan, flag: string, inline: string | und
   const value = inline ?? next;
   const missing = value === undefined || (inline === undefined && value.startsWith("-"));
   if (["-p", "--profile", "--full-auto", "--approve-for-me"].includes(flag)
-    || ((flag === "-c" || flag === "--config") && (missing || isCodexPermissionConfig(value)))) {
-    scan.unread = true;
-  } else if (flag === "--yolo" || (bypassLaunchFlags("codex")?.includes(flag) ?? false)) {
+    || ((flag === "-c" || flag === "--config") && (missing || isCodexPermissionConfig(value)))) scan.unread = true;
+  else if (flag === "--yolo" || (bypassLaunchFlags("codex")?.includes(flag) ?? false)) {
     if (inline === undefined) scan.bypass = true; else scan.unread = true;
   } else if (flag === "-a" || flag === "--ask-for-approval") {
     if (missing || !["never", "on-request", "untrusted"].includes(value)) scan.unread = true; else scan.approval = value;
@@ -424,16 +422,16 @@ function recordCodexFlag(scan: CodexArgvScan, flag: string, inline: string | und
     if (missing || !["danger-full-access", "read-only", "workspace-write"].includes(value)) scan.unread = true; else scan.sandbox = value;
   }
 }
-function resolveCodexArgvScan(scan: CodexArgvScan): "bypass" | "default" | "none" | "unread" {
-  if (scan.unread) return "unread";
-  if (!scan.bypass && scan.approval === undefined && scan.sandbox === undefined) return "none";
-  if (scan.bypass) return scan.approval === undefined && scan.sandbox === undefined ? "bypass" : "unread";
-  if (scan.approval === "never" && scan.sandbox === "danger-full-access") return "bypass";
+function resolveCodexArgvScan(scan: CodexArgvScan): CodexModeRecord {
+  if (scan.unread) return { kind: "unread" };
+  if (!scan.bypass && scan.approval === undefined && scan.sandbox === undefined) return { kind: "none" };
+  if (scan.bypass) return scan.approval === undefined && scan.sandbox === undefined ? { kind: "mode", mode: "bypass" } : { kind: "unread" };
+  if (scan.approval === "never" && scan.sandbox === "danger-full-access") return { kind: "mode", mode: "bypass" };
   return (scan.approval === "on-request" || scan.approval === "untrusted")
-    && (scan.sandbox === "read-only" || scan.sandbox === "workspace-write") ? "default" : "unread";
+    && (scan.sandbox === "read-only" || scan.sandbox === "workspace-write") ? { kind: "mode", mode: "default" } : { kind: "unread" };
 }
-function parseCodexArgvMode(argv: readonly string[] | undefined, sessionId: string): "bypass" | "default" | "none" | "unread" {
-  if (argv === undefined || argv.length === 0) return "unread";
+function parseCodexArgvMode(argv: readonly string[] | undefined, sessionId: string): CodexModeRecord {
+  if (argv === undefined || argv.length === 0) return { kind: "unread" };
   let inResume = false;
   let session: string | undefined;
   const scan: CodexArgvScan = { unread: false, bypass: false };
@@ -451,7 +449,7 @@ function parseCodexArgvMode(argv: readonly string[] | undefined, sessionId: stri
     recordCodexFlag(scan, flag, inline, argv[index + 1]);
     index += CODEX_VALUE_FLAGS.has(flag) && inline === undefined ? 2 : 1;
   }
-  return session === sessionId ? resolveCodexArgvScan(scan) : "unread";
+  return session === sessionId ? resolveCodexArgvScan(scan) : { kind: "unread" };
 }
 
 /** Which permission mode a Codex process runs in: fresh record, then arguments, then older record without flags. */
@@ -462,7 +460,11 @@ export function codexProcessPermissionMode({ record, argv, sessionId, startedAtM
   if (record.kind === "mode" && (record.atMs === undefined || !Number.isFinite(record.atMs))) return undefined;
   if (record.kind === "mode" && record.atMs! >= startedAtMs) return record.mode;
   const parsed = parseCodexArgvMode(argv, sessionId);
-  return parsed === "bypass" || parsed === "default" ? parsed : parsed === "none" && record.kind === "mode" ? record.mode : undefined;
+  switch (parsed.kind) {
+    case "mode": return parsed.mode;
+    case "none": return record.kind === "mode" ? record.mode : undefined;
+    case "unread": return undefined;
+  }
 }
 
 export function readLegacyLaunchSettings(kind: LegacyKind, processInfo: unknown, target: { paneId: string; sessionId: string }): SavedLaunchSettings | undefined {

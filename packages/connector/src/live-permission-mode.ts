@@ -187,7 +187,6 @@ export class CodexPermissionModeReader {
     }, { rejectHeld: true });
     return found;
   }
-
   async #backfillMode(state: RolloutState, sessionId: string): Promise<LivePermissionMode | undefined> {
     let scanned: CodexModeRecord = { kind: "unread" };
     try { scanned = await this.#scanModeRecord(state.path, sessionId, AbortSignal.timeout(SESSION_READ_LIMIT_MS)); }
@@ -202,9 +201,9 @@ export class CodexPermissionModeReader {
     return await this.#locks.run(sessionId, async () => {
       const permissionMode = await this.#follow(sessionId);
       const state = this.#states.get(sessionId);
-      const permissionModeUnread = state?.modeUnread === true ? "unread" as const : state?.unfinished === true ? "unfinished" as const : undefined;
+      const permissionModeState = state?.modeUnread === true ? { kind: "unread" as const } : state?.unfinished === true ? { kind: "unfinished" as const } : undefined;
       return { permissionMode, permissionModeAtMs: permissionMode === undefined ? undefined : state?.modeAtMs,
-        ...(permissionModeUnread === undefined ? {} : { permissionModeUnread }), lastTurn: maskedTurn(state?.lastTurn, this.#openMask) };
+        ...(permissionModeState === undefined ? {} : { permissionModeState }), lastTurn: maskedTurn(state?.lastTurn, this.#openMask) };
     });
   }
 
@@ -251,9 +250,7 @@ export class CodexPermissionModeReader {
       } else if (reset || boundedStart > start) {
         state.offset = boundedStart;
       }
-      if ((reset || boundedStart > start) && boundedStart > 0 && !state.sawMode) {
-        mode = await this.#backfillMode(state, sessionId);
-      }
+      if ((reset || boundedStart > start) && boundedStart > 0 && !state.sawMode) mode = await this.#backfillMode(state, sessionId);
       const nextAnchor = Buffer.alloc(Math.min(state.offset, 4096));
       const nextAnchorRead = await handle.read(nextAnchor, 0, nextAnchor.length, state.offset - nextAnchor.length);
       state.anchor = createHash("sha256").update(nextAnchor.subarray(0, nextAnchorRead.bytesRead)).digest("hex");
@@ -331,14 +328,18 @@ function withCodexLaunch(agent: RawAgentSnapshot, codex: CodexPermissionModeRead
 function codexRowMode(agent: RawAgentSnapshot, found: LiveReading | undefined, reading: ProcessReading | undefined): LivePermissionMode | undefined {
   const session = agent.agent_session;
   if (session?.kind !== "id") return undefined;
-  const record: CodexModeRecord = found?.permissionModeUnread === "unread" ? { kind: "unread" }
-    : found?.permissionMode === "bypass" || found?.permissionMode === "default"
-      ? { kind: "mode", mode: found.permissionMode, ...(found.permissionModeAtMs === undefined ? {} : { atMs: found.permissionModeAtMs }) }
-      : { kind: "none" };
+  const state = found?.permissionModeState ?? { kind: "complete" as const };
+  const record: CodexModeRecord = found?.permissionMode === "bypass" || found?.permissionMode === "default"
+    ? { kind: "mode", mode: found.permissionMode, ...(found.permissionModeAtMs === undefined ? {} : { atMs: found.permissionModeAtMs }) }
+    : { kind: "none" };
   const mode = reading === undefined || reading.listedSession !== session.value
     ? (record.kind === "mode" && record.mode === "bypass" ? "bypass" : undefined)
     : codexProcessPermissionMode({ record, argv: reading.argv, sessionId: session.value, startedAtMs: reading.process.startedAtMs });
-  return found?.permissionModeUnread === "unfinished" && mode !== "bypass" ? undefined : mode;
+  switch (state.kind) {
+    case "complete": return mode;
+    case "unfinished": return mode === "bypass" ? "bypass" : undefined;
+    case "unread": return undefined;
+  }
 }
 
 function withReading(agent: RawAgentSnapshot, found: LiveReading | undefined, reading: ProcessReading | undefined): RawAgentSnapshot {

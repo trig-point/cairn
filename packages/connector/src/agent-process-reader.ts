@@ -186,9 +186,8 @@ export class AgentProcessReader {
     const info = await this.#options.readProcessInfo(paneId);
     const pid = kind === "muse" ? await museInFront(info, {}) : agentProcessId(info);
     const process = pid === undefined ? undefined : await this.readBirth(pid);
-    if (process === undefined) return undefined;
     const argv = harnessArgv(info);
-    return argv === undefined ? { process } : { process, argv };
+    return process === undefined ? undefined : argv === undefined ? { process } : { process, argv };
   }
 
   public async readProcess(paneId: string): Promise<ProcessIdentity | undefined> {

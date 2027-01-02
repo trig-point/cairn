@@ -418,10 +418,8 @@ export class SwitchStarts {
           return false;
         }
       }
-      return await this.runsInCommittedMode(saved, progress, async () =>
-        codexProcessPermissionMode({
-          record: await this.sweep.switches.readCodexMode(saved.sessionId) ?? { kind: "unread" }, argv, sessionId: saved.sessionId, startedAtMs,
-        }));
+      return await this.runsInCommittedMode(saved, progress, async () => codexProcessPermissionMode({
+        record: await this.sweep.switches.readCodexMode(saved.sessionId) ?? { kind: "unread" }, argv, sessionId: saved.sessionId, startedAtMs }));
     }
     return agentKind !== "claude" || (argv !== undefined && await this.runsInWantedMode(saved, progress, info, argv, startedAtMs));
   }
