@@ -8,3 +8,4 @@ export {
   StaticMachineRegistry,
   type MachineCredentialVerifier,
 } from "./registry.ts";
+export { buildHostIdentity, collectLanHints, isExcludedLanInterface, type BuildHostIdentityOptions, type CollectLanHintsOptions, type LanHintInterface } from "./lan-hints.ts";

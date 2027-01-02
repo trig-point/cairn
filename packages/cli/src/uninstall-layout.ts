@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, isPersonCheckWebLatchFile, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME, SETUP_PROBE_DIRECTORY, VAULT_DIRECTORIES } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
-import { GATEWAY_MOVE_STATE_FILE, GATEWAY_ROLE_SAVED_FILE, LEFT_BY_A_RESTORE, UPDATE_NOTICE_FILE_NAME } from "@cairn/contract/host-state-list";
+import { GATEWAY_MOVE_STATE_FILE, GATEWAY_ROLE_SAVED_FILE, HOST_LAN_STATE_DIRECTORY, LEFT_BY_A_RESTORE, UPDATE_NOTICE_FILE_NAME } from "@cairn/contract/host-state-list";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
 import { HOST_CUTOVER_SUFFIX, resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveMachineReportsPath, resolveProvenBuildsPath, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_MOVE_FILE_NAME, HOST_MOVE_VIEW_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME } from "@cairn/contract/host-move";
@@ -33,7 +33,7 @@ function runLockFiles(statePath: string): string[] {
 }
 // Credentials and keys go first: a record-less rerun refuses while either remains, so a failure later still leaves a rerun that finishes.
 // review-runs and review-unsent are not listed: they stay, so a later install still sends a waiting run.
-const STATE_TREES = ["credentials", "keys", ...VAULT_DIRECTORIES, "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "services", "corpus", "narrowed-folders", "ask-receipts", "program-runs", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
+const STATE_TREES = ["credentials", "keys", HOST_LAN_STATE_DIRECTORY, ...VAULT_DIRECTORIES, "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "services", "corpus", "narrowed-folders", "ask-receipts", "program-runs", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
 const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, GATEWAY_MOVE_STATE_FILE, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, ...withJournals(PERSON_CHECK_RECOVERY_LOCK_FILE_NAME), "setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
   "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",

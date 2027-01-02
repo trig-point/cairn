@@ -12,7 +12,7 @@ import { isProviderUsageFrame, parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME,
   type ProviderUsageEcho, type ProviderUsageEnvelope } from "@cairn/contract/fleet";
 import type { ProviderUsageReadings } from "./provider-usage.ts";
 import { ReviewHistoryRouter, type ReviewHistoryControlLeg } from "./review-history.ts";
-import type { ManagedRoutes } from "@cairn/contract/fleet";
+import type { ManagedRoutes, HostIdentity } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId, type GatewayHealth, type LaneCredentials, type ReviewCredentials, type MachineLoadSample } from "@cairn/contract/fleet";
 import { LaneCalibrationReadings, type LaneCalibrationReading } from "./lane-calibration.ts";
 import { disconnectedReviewCapacity, reviewCapacityClock, ReviewCapacityReadings, visibleReviewCalibration, type ReviewCapacityClock, type ReviewCapacityReading } from "./review-capacity.ts";
@@ -291,6 +291,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   endedMove?: (move: RoleNumber) => EndedMove | undefined;
   /** This host's corpus.canonicalNodeId, named on every hello acknowledgment so members learn it. */
   canonicalCorpusNodeId?: string | undefined;
+  /** The host's WAN-confirmed identity, optional LAN cert pins, and filtered LAN hints for hello.ack. */
+  hostIdentityFor?: () => HostIdentity | undefined;
   reviewDataHostNodeId?: string | undefined;
   agentProfile?: Readonly<{
     reader: ApprovedAgentProfileReader;
@@ -935,6 +937,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly updateHeld: (() => boolean) | undefined;
   private readonly reviewHistory: ReviewHistoryRouter;
   private readonly canonicalCorpusNodeId: string | undefined;
+  private readonly hostIdentityFor: ConnectorUplinkServerOptions["hostIdentityFor"];
   private readonly feedSources = new Map<string, MachineFeedSource>();
   private readonly loggedDrops = new Map<string, Set<string>>();
   private readonly connections = new Map<string, MachineConnection>();
@@ -1019,6 +1022,13 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.endedMove = options.endedMove;
     this.moveQuestionPending = options.moveQuestionPending;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
+    this.hostIdentityFor = () => {
+      if (options.updateHeld?.()) return undefined;
+      if (options.hostIdentityFor !== undefined) return options.hostIdentityFor();
+      return options.localNodeId !== undefined && options.hostNumber !== undefined
+        ? { hostNodeId: options.localNodeId, hostNumber: options.hostNumber }
+        : undefined;
+    };
     this.updateHeld = options.updateHeld;
     this.reviewHistory = new ReviewHistoryRouter(options.reviewDataHostNodeId, (nodeId) => {
       const leg = this.connections.get(nodeId)?.leg;
@@ -1928,6 +1938,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private sendHelloAck(leg: AdmittedLeg, modelGateway = this.modelGatewayFor?.()): void {
     this.setGatewayHealthBinding(leg, modelGateway);
     const judgeHistory = leg.judgeHistory !== undefined && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;
+    const hostIdentity = this.hostIdentityFor?.();
     const sent = this.sendOn(leg, {
       type: "connector.hello.ack",
       ...this.tellMove(leg),
@@ -1955,6 +1966,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(this.incarnation === undefined ? {} : { incarnation: this.incarnation }),
       ...(modelGateway === undefined ? {} : { modelGateway }),
       ...(this.canonicalCorpusNodeId === undefined ? {} : { canonicalCorpusNodeId: this.canonicalCorpusNodeId }),
+      ...(hostIdentity === undefined ? {} : { hostIdentity }),
     });
     if (sent) leg.lastModelGateway = modelGateway;
     if (sent && judgeHistory) leg.judgeHistoryAcknowledged = true;

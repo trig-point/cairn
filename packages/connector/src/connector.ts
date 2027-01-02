@@ -36,6 +36,7 @@ import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
 import { gatewayHealthBinding, type FleetGatewayFollower } from "./fleet-gateway-follower.ts";
+import type { MemberHostIdentityStore } from "./host-identity-store.ts";
 import {
   isReviewHistoryPart, reviewHistoryDeliveryFailure, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
   type ReviewHistoryResult,
@@ -468,6 +469,8 @@ export type FleetConnectorOptions = Readonly<{
   gatewayCa?: () => string | undefined;
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
   onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
+  /** Owner-only member pin store updated exclusively from authenticated WAN hello.ack frames. */
+  hostIdentityStore?: Pick<MemberHostIdentityStore, "recordHelloAck" | "verifyLanPeer">;
   /** Where the host's word on a gateways move goes, and what holds new starts while it stands. */
   gatewayMove?: Pick<FleetGatewayFollower, "gatewaysMoving" | "hostMove" | "hostSaysMoving" | "moveHeard" | "starting">;
   /** The move that this machine's record has running, asked at every heartbeat, and the host's word on how it ended. */
@@ -3150,6 +3153,12 @@ export class FleetConnector {
     this.directorRoleLink = frame.directorRole === true ? link : undefined;
   }
 
+  private persistWanHostIdentity(identity: ConnectorHelloAckFrame["hostIdentity"]): void {
+    if (identity === undefined) return;
+    void this.options.hostIdentityStore?.recordHelloAck("wan", identity)
+      .catch((error: unknown) => this.onDiagnostic("Failed to persist WAN hostIdentity.", error));
+  }
+
   private receiveAction(frame: Extract<SidecarToConnectorFrame, { type: "connector.action.request" }>, link: OwnedSocket): void {
     const actionExecutor = this.actionExecutor;
     if (actionExecutor === undefined) {
@@ -3200,6 +3209,7 @@ export class FleetConnector {
 
       this.fence.helloAckReceived(frame.fence, frame.incarnation);
       this.applyFleetModelGateway(frame, originatingLink);
+      this.persistWanHostIdentity(frame.hostIdentity);
       this.hostMoveUnknown = frame.gatewaysMoving === "move-unknown";
       this.applyGatewayMove(frame.gatewaysMoving);
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);

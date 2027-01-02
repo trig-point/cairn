@@ -123,6 +123,7 @@ import {
   type GatewayKeysReconcileActionResult,
 } from "./gateway-keys.ts";
 import { endedMoveOf, openMoveOf, roleNumberOf, roleReportsOf, type EndedMove, type RoleNumber, type RoleReport } from "./role-number.ts";
+import { parseHostIdentity, type HostIdentity } from "./host-identity.ts";
 import { parseCorpusPublicationSample, type CorpusPublicationSample } from "../corpus-publication.ts";
 import { isLaneTicketKey } from "./lane-ticket.ts";
 import { MAX_SENT_IDS, PROMPT_SENDER_ID_PATTERN, type SentId } from "../prompt-sender.ts";
@@ -2415,6 +2416,8 @@ export type ConnectorHelloAckFrame = Readonly<{
   modelGateway?: FleetModelGateway;
   /** The host config's corpus.canonicalNodeId; absent when the host has no corpus (CAI-2771). */
   canonicalCorpusNodeId?: string;
+  /** The host's identity, monotonic host role number, optional LAN cert pin(s), and filtered RFC1918 LAN hints (CAI-8450). */
+  hostIdentity?: HostIdentity;
 }>;
 
 /**
@@ -4747,9 +4750,18 @@ function droppableCorpusNodeOf(record: Record<string, unknown>, onDropped?: Laun
   return undefined;
 }
 
+function droppableHostIdentityOf(record: Record<string, unknown>, onDropped?: LaunchModelsDroppedListener): HostIdentity | undefined {
+  if (record.hostIdentity === undefined) return undefined;
+  const parsed = parseHostIdentity(record.hostIdentity);
+  if (parsed !== undefined) return parsed;
+  onDropped?.(["hostIdentity: invalid host identity"]);
+  return undefined;
+}
+
 function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchModelsDroppedListener): ConnectorHelloAckFrame {
   const modelGateway = droppableFleetModelGatewayOf(record, onDropped);
   const canonicalCorpusNodeId = droppableCorpusNodeOf(record, onDropped);
+  const hostIdentity = droppableHostIdentityOf(record, onDropped);
   const protocolVersion = requiredNonNegativeInteger(record, "protocolVersion");
   return {
     type: "connector.hello.ack",
@@ -4778,6 +4790,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.incarnation === undefined ? {} : { incarnation: requiredString(record, "incarnation") }),
     ...(modelGateway === undefined ? {} : { modelGateway }),
     ...(canonicalCorpusNodeId === undefined ? {} : { canonicalCorpusNodeId }),
+    ...(hostIdentity === undefined ? {} : { hostIdentity }),
   };
 }
 

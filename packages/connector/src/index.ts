@@ -235,6 +235,7 @@ export { gatewayCaFingerprint, readGatewayCaFile, validatedGatewayCa, writeGatew
 export type { DurableWrite } from "./durable-write.ts";
 export { fleetGatewayChangePath, installFleetModeRecord } from "./fleet-gateway-change.ts";
 export { fleetModeRecordPath, keepingRecorded, knownGateways, readFleetModeRecord, removeFleetModeRecord, writeFleetModeRecord, type FleetModeReading, type FleetModeRecord } from "./fleet-mode-record.ts";
+export { MemberHostIdentityStore, checkLanPeerIdentity, memberHostIdentityPath, readMemberHostIdentity, writeMemberHostIdentity, type HostIdentityReadOptions, type HostIdentitySource, type HostIdentityUpdateResult, type HostIdentityWriteOptions, type LanPeerCheckResult, type MemberHostIdentityReading, type MemberHostIdentityStoreOptions } from "./host-identity-store.ts";
 
 export { PublicationJobReader } from "./corpus/publication-job.ts";
 
