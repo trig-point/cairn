@@ -16,7 +16,7 @@ export type RealCorpusMcpRead =
 
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u;
 
-export function realCorpusConfigFile(
+function realCorpusConfigFile(
   kind: AgentTestMcpKind,
   environment: Readonly<{ CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string; XDG_CONFIG_HOME?: string }>,
   home: string,

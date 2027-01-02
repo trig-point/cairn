@@ -62,7 +62,7 @@ function requireNonEmpty(key: string, value: string): string {
   return value;
 }
 
-export function agentTestDirectories(runDir: string, platform: NodeJS.Platform = process.platform): AgentTestDirectories {
+function agentTestDirectories(runDir: string, platform: NodeJS.Platform = process.platform): AgentTestDirectories {
   const paths = platform === "win32" ? win32 : posix;
   if (runDir.trim() === "" || !paths.isAbsolute(runDir)) throw new Error("Agent test run folder must be an absolute path");
   const root = paths.normalize(runDir);
