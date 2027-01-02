@@ -1349,7 +1349,7 @@ export class SpawnHandler {
     spawnRequester = { ...spawnRequester, launchRecord: { ...this.launchFor(message),
       ...(spawnRequester.waitingStart === undefined ? {} : { waitingStart: spawnRequester.waitingStart }) } };
     if (reservation !== undefined) {
-      spawnRequester = { ...spawnRequester, reservation, replyFields: this.spawnReplyFields(message, parentResolution), onPaneClosed: (pane) => {
+      spawnRequester = { ...spawnRequester, reservation, replyFields: this.spawnReplyFields(message, parentResolution, spawnRequester.orchestrator === true), onPaneClosed: (pane) => {
         reservation.closed();
         requester.onPaneClosed?.(pane);
       } };
@@ -1858,7 +1858,7 @@ export class SpawnHandler {
               ? new Error("the started-agent report omitted a valid startedState")
               : parsedResult.error,
           });
-      return this.executeStartOutcomePlan(message, plan, parentResolution, startOutcome.dispatch);
+      return this.executeStartOutcomePlan(message, plan, parentResolution, startOutcome.dispatch, spawnRequester.orchestrator === true);
     }
 
     if (startOutcome.kind === "timed-out") {
@@ -2639,9 +2639,10 @@ export class SpawnHandler {
     plan: StartOutcomePlan,
     parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
     dispatch: string,
+    orchestrator = false,
   ): ServerMessage {
     if (plan.kind === "spawned") {
-      return this.spawnedMessage(message, plan.identity, parentResolution);
+      return this.spawnedMessage(message, plan.identity, parentResolution, orchestrator);
     }
 
     return this.errorMessage(message, "spawn-failed", plan.message, dispatch);
@@ -2720,8 +2721,10 @@ export class SpawnHandler {
     message: AgentSpawnMessage,
     identity: StartedAgent,
     parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    orchestrator = false,
   ): ServerMessage {
-    const { parentRef, ...fields } = this.spawnReplyFields(message, parentResolution);
+    const isOrchestrator = message.orchestrator === true || orchestrator;
+    const { parentRef, ...fields } = this.spawnReplyFields(message, parentResolution, isOrchestrator);
     const ungrouped = identity.groupingStatus === "ungrouped";
     return {
       ...fields,
@@ -2730,7 +2733,7 @@ export class SpawnHandler {
       nodeId: message.nodeId,
       agentId: identity.agentId,
       ...(identity.agentKind === undefined ? {} : { agentKind: identity.agentKind }),
-      ...(identity.role === undefined || message.orchestrator === true ? {} : { role: identity.role }),
+      ...(identity.role === undefined || isOrchestrator ? {} : { role: identity.role }),
       harness: identity.agentKind ?? message.kind,
       startedState: identity.startedState,
       sessionId: identity.sessionId,
@@ -2767,12 +2770,16 @@ export class SpawnHandler {
     };
   }
 
-  private spawnReplyFields(message: AgentSpawnMessage, parent: Exclude<SpawnParentResolution, { kind: "refused" }>): SpawnReplyFields {
+  private spawnReplyFields(
+    message: AgentSpawnMessage,
+    parent: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    orchestrator = false,
+  ): SpawnReplyFields {
     const { agentName, harness, model, effort } = this.launchFor(message);
     return {
       name: agentName, harness, model: model ?? UNRECORDED_LAUNCH_VALUE,
       effort: effort ?? UNRECORDED_LAUNCH_VALUE,
-      ...(isWaitingStartName(agentName) ? {} : { role: message.orchestrator === true ? "orchestrator" : roleForAgentName(agentName) }),
+      ...(isWaitingStartName(agentName) ? {} : { role: message.orchestrator === true || orchestrator ? "orchestrator" : roleForAgentName(agentName) }),
       parentAgentId: parent.kind === "standalone" ? null : parent.parentAgentId,
       ...(parent.kind === "standalone" ? {} : {
         parentRef: fleetParentRefToWire({ kind: "name", node: parent.parentNode, name: parent.parentName }),

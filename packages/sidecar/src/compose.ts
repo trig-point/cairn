@@ -2354,7 +2354,9 @@ async function composeStartedSidecar(
     lacksTeam,
     startRole: () => operatorStartRole(directorRoleOptions),
     killHandler,
-    orchestratorStop: { identities: senderIdentity, machines: () => agentMessageMachines(), asks: {
+    orchestratorStop: { identities: senderIdentity, machines: () => agentMessageMachines(),
+      unconfirmedStart: row => reservations?.unconfirmedStart(row),
+      asks: {
       readDirectorDesignation: () => asks.readDirectorDesignation(),
       readDirectedCrews: () => asks.readDirectedCrews(),
       crewTakenOff: agents => asks.crewTakenOff(agents),

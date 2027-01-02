@@ -20,6 +20,8 @@ import { fleetMachines } from "../src/spawn-relay-fleet.ts";
 import { createSpawnProfileReader, type ReadSpawnProfile } from "../src/connector-uplink/agent-profile.ts";
 import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSpawnRelayReply, type ConnectorAgentSpawnFrame } from "@cairn/contract/fleet";
 import { LaneReservations } from "../src/spawn/reservations.ts";
+import { agentStopPermission } from "../src/kill/agent-permission.ts";
+import { FeedConsumer } from "../src/feed/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { TEST_HANG_CEILING_MILLISECONDS, waitForTestCondition } from "./helpers.mts";
 const frame = { type: "connector.agent.spawn" as const, requestId: "request", nodeId: "target", name: "lane", kind: "codex" as const, workingDirectory: "/work", oneShot: false, firstPrompt: "PRIVATE-CANARY" };
@@ -212,6 +214,76 @@ void test("a relayed Muse orchestrator start succeeds on a machine that reads Mu
   } finally {
     pool.close();
   }
+});
+
+void test("a relayed orchestrator without -orch keeps its role in the start record and reply and is protected", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
+  const pool = LaneReservations.open(":memory:", { ceilings: { target: 4 }, loadAllowsStart: () => true },
+    () => ({ nodes: { target: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  context.after(() => { pool.close(); });
+  let mode: "timeout" | "reply" = "timeout";
+  const spawnHandler = new SpawnHandler({
+    accountRefusalFor: () => undefined,
+    machines: { isConnected: () => true },
+    reservations: pool,
+    directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
+    startTimeoutMs: 50, readinessTimeoutMs: 50, daemonCallTimeoutMs: 1_000,
+    port: {
+      createPane: (_nodeId, _workingDirectory, requester) => {
+        const pane = { workspaceId: "w1", paneId: `pane-${mode}`, terminalId: `term-${mode}` };
+        requester.reservation?.beforeCreate(requester.replyFields);
+        requester.reservation?.bind(pane);
+        return Promise.resolve(pane);
+      },
+      isPaneReady: () => Promise.resolve({ kind: "ready" as const }),
+      startAgent: async (_nodeId, pane, options, requester) => {
+        requester?.reservation?.beforeStart({ ...(options.cairnAgentId === undefined ? {} : { cairnAgentId: options.cairnAgentId }) });
+        if (mode === "timeout") return await new Promise(() => undefined);
+        return {
+          agentId: pane.terminalId, agentKind: "codex", role: "lane", startedState: "interactive_ready",
+          sessionId: null, paneId: pane.paneId, occurrenceId: "occ-reply",
+          cairnAgentId: options.cairnAgentId, cairnAgentIdStatus: "unrecorded", cairnAgentIdReason: "no-session",
+        };
+      },
+      getPaneOccupancy: () => Promise.resolve({ status: "empty" as const }),
+      closePane: () => Promise.resolve(),
+    },
+  });
+  const { options } = harness();
+  const relay = new SpawnRelay({ ...options, spawn: spawnHandler, director: director() });
+  // Case 1: timed-out start keeps role="orchestrator" in replyFields (phase "start") and protects the unproven row.
+  await relay.relay("source", { ...frame, requestId: "req-hang", name: "lead", orchestrator: true, senderPane: "director-pane" }, new AbortController().signal);
+  const feedRow = (key: "timeout" | "reply", occurrenceId: string) => ({
+    nodeId: "target",
+    message: {
+      type: "agent.state" as const, agentId: `term-${key}`, paneId: `pane-${key}`, name: "Codex",
+      agentName: "lead", agentKind: "codex" as const, sessionId: null, parentAgentId: null, questionId: null,
+      occurrenceId, state: "starting" as const, cairnAgentId: null, cairnAgentIdStatus: "unproven" as const,
+    },
+  });
+  assert.equal(pool.unconfirmedStart(feedRow("timeout", "occ-hang"))?.role, "orchestrator");
+  const checkProtected = (key: "timeout" | "reply", occurrenceId: string) => {
+    const row = feedRow(key, occurrenceId);
+    const consumer = {
+      getRoster: () => [row], getUnlistedAgents: () => [], getFeedStatuses: () => [],
+      parentRosterUnread: () => false, absenceProvenFor: () => true, parentRefAbsent: () => true,
+    } as unknown as FeedConsumer;
+    return agentStopPermission({
+      type: "agent.kill", requestId: "stop", nodeId: "target", sessionId: "occ", agentId: row.message.agentId,
+      occurrenceId, paneId: row.message.paneId, epoch: 1,
+    }, { ownerId: "lane", inputOrigin: "automation", nodeIdDefault: "target", version: 6, peerCapabilities: [],
+      send: () => undefined, sendWithCompletion: () => Promise.resolve(), terminate: () => undefined },
+    consumer, {
+      identities: { resolvePaneIdentity: () => undefined, startedByDirector: () => false, storedRoleForStop: () => undefined },
+      asks: { readDirectorDesignation: () => null, readDirectedCrews: () => [], crewTakenOff: () => false },
+      unconfirmedStart: targetRow => pool.unconfirmedStart(targetRow),
+    }, () => undefined);
+  };
+  assert.deepEqual(checkProtected("timeout", "occ-hang"), { refused: "only the named director can stop an orchestrator" });
+  // Case 2: replied sessionless start overrides identity.role="lane" with "orchestrator" in reply and protects it.
+  mode = "reply";
+  await relay.relay("source", { ...frame, requestId: "req-reply", name: "lead", orchestrator: true, senderPane: "director-pane" }, new AbortController().signal);
+  assert.equal(pool.unconfirmedStart(feedRow("reply", "occ-reply"))?.role, "orchestrator");
+  assert.deepEqual(checkProtected("reply", "occ-reply"), { refused: "only the named director can stop an orchestrator" });
 });
 
 void test("a director's fresh start is recorded before its brief and a resume is not recorded", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {

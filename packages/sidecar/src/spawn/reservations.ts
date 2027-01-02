@@ -5,13 +5,14 @@ import { configureDurability, readLaneAttemptPage, syncDirectory } from "@cairn/
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage, isDirectStartKind, } from "@cairn/contract";
+import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentRole, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage, isDirectStartKind, } from "@cairn/contract";
 import { geminiModelMismatchLine, isGatewayKeyNodeId, isLaneTicketKey, isManagedLaneRow, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
 import type { AgentStartActionResult, InventoryPosition, ManagedRoute, OpenSwitch, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
+import type { AttributedAgentStateMessage } from "../feed/types.ts";
 import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchOccupant, type LaunchTarget } from "./launches.ts";
 import { SeenAgents, type ClosedLaneCandidate } from "../seen-agents.ts";
 import { isBusy, STORE_BUSY_TIMEOUT_MS } from "../tracked-work-store.ts";
@@ -35,6 +36,13 @@ type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: un
 type StartIdentity = Readonly<{ cairnAgentId?: string; resumeSessionId?: string }>;
 type StartEvidence = StartIdentity & Readonly<{ predecessor?: string; receipt?: StartResultReceipt; acknowledged?: true }>;
 export type SpawnReplyFields = Pick<AgentSpawnedMessage, "name" | "harness" | "model" | "effort" | "role" | "parentAgentId" | "parentRef" | "permissionMode" | "ownCopyLine">;
+export type UnconfirmedStart = Readonly<{
+  name: string;
+  role?: AgentRole;
+  parentAgentId: string | null;
+  parentRef?: NonNullable<AgentStateMessage["parentRef"]>;
+  cairnAgentId?: string;
+}>;
 type LiveEvidence = Pick<AgentStateMessage, "occurrenceId" | "sessionId" | "cairnAgentId"> & { confirmed?: true; answerOutstanding?: true };
 type Observation = Readonly<{
   position: InventoryPosition;
@@ -1536,10 +1544,56 @@ export class LaneReservations {
     return freed;
   }
 
+  public unconfirmedStart(row: AttributedAgentStateMessage): UnconfirmedStart | undefined {
+    this.requireStorage();
+    const { nodeId, message } = row;
+    const open = [...this.#charged.get(nodeId) ?? []]
+      .map(key => this.#rows.get(key)!)
+      .filter(record => matchesBoundPane(record, message));
+    if (open.length !== 1) return undefined;
+    const record = open[0]!;
+    if ((record.phase !== "start" && record.phase !== "live")
+      || record.operatorRelease !== undefined || record.fenced === true
+      || record.paneGone !== undefined || record.exited !== undefined
+      || knownFailure(record) !== undefined || record.failure !== undefined
+      || record.start?.resumeSessionId !== undefined
+      || message.sessionId !== null || recordHasConversation(record)
+      || message.agentKind !== record.request.kind
+      || record.start?.predecessor === message.occurrenceId) return undefined;
+    const listedName = message.agentName ?? message.restoredName;
+    if (listedName !== undefined && listedName !== record.request.name) return undefined;
+    if (record.phase === "start") {
+      const pinned = pinnedOccurrence(record);
+      if (pinned !== undefined && pinned !== message.occurrenceId) return undefined;
+      if (listedName === undefined && pinned !== message.occurrenceId
+        && !this.hasCurrentForeground(nodeId, record.id, message.occurrenceId)) return undefined;
+    } else if (record.live?.occurrenceId !== message.occurrenceId) return undefined;
+    const ungrouped = record.reply?.groupingStatus === "ungrouped"
+      || record.start?.receipt?.result.groupingStatus === "ungrouped";
+    const parentRef = ungrouped ? undefined : record.reply?.parentRef ?? record.replyFields?.parentRef;
+    const parentAgentId = ungrouped ? null : record.reply?.parentAgentId ?? record.replyFields?.parentAgentId ?? null;
+    const role = record.reply?.role ?? record.replyFields?.role;
+    const cairnAgentId = record.reply?.cairnAgentId ?? record.start?.cairnAgentId ?? undefined;
+    return {
+      name: record.request.name,
+      parentAgentId,
+      ...(role === undefined ? {} : { role }),
+      ...(parentRef === undefined ? {} : { parentRef }),
+      ...(cairnAgentId === undefined ? {} : { cairnAgentId }),
+    };
+  }
+
+  private hasCurrentForeground(nodeId: string, id: string, occurrenceId: string): boolean {
+    const observation = this.#observations.get(nodeId);
+    const foreground = this.#foregroundCredits.get(id);
+    return observation !== undefined && foreground?.observation === observation
+      && foreground.isCurrent() && foreground.occurrenceId === occurrenceId;
+  }
+
   public prepareForget({ nodeId, paneId, agentId, occurrenceId }: AgentForgetMessage, operator: string): (() => void) | undefined {
     const matches = (row: Row): boolean => {
       const occurrence = pinnedOccurrence(row);
-      return row.operatorRelease === undefined && row.binding?.paneId === paneId && row.binding.terminalId === agentId
+      return row.operatorRelease === undefined && matchesBoundPane(row, { paneId, agentId })
         && row.managementLaunch !== true && this.readLaunch(row.id, false, { refuseBusy: true })?.management !== 1
         && row.start?.predecessor !== occurrenceId && (occurrence === undefined || occurrence === occurrenceId)
         && (row.phase === "create" || row.phase === "start"
@@ -1628,7 +1682,8 @@ export class LaneReservations {
       return { kind: "terminal", failure: { kind: "no-write", reason: refusal ?? "Start stopped before launch" } };
     }
     if (settlement?.kind === "fenced" && outcome.start === "consumed") return { kind: "fence" };
-    if (proof.paneGone === true && row.phase === "start" && outcome.start === "consumed" && outcome.settlement === undefined
+    if (proof.paneGone === true && row.phase === "start" && outcome.start === "consumed"
+      && (outcome.settlement === undefined || (settlement?.kind === "ready" && settlement.process === "running"))
       && sameBinding(row.binding, outcome.pane)) {
       return { kind: "terminal", failure: { kind: "pane-gone", reason: PANE_GONE_REASON } };
     }
@@ -1866,6 +1921,18 @@ function rowSessionOf(row: Row): string | undefined {
 
 function occurrenceOf(row: Row): string | undefined {
   return row.live?.occurrenceId ?? row.reply?.occurrenceId;
+}
+
+function matchesBoundPane(row: Row, target: Readonly<{ paneId: string; agentId: string }>): boolean {
+  return row.binding?.paneId === target.paneId && row.binding.terminalId === target.agentId;
+}
+
+function recordHasConversation(record: Row): boolean {
+  return record.live?.sessionId != null
+    || record.reply?.sessionId != null
+    || record.start?.resumeSessionId !== undefined
+    || record.start?.receipt?.result.sessionId != null
+    || record.switch !== undefined;
 }
 
 function sameLanePane(row: Row, lane: AgentStateMessage): boolean {

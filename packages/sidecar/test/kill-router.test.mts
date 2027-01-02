@@ -5,9 +5,10 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import type { AgentKillMessage, AgentRole, ServerMessage } from "@cairn/contract";
 import { FeedConsumer } from "../src/feed/index.ts";
-import { LeaseRegistry } from "../src/lease/index.ts";
+import { LeaseRegistry, occurrenceLeaseKey } from "../src/lease/index.ts";
 import { SessionKillHandler } from "../src/kill/index.ts";
 import type { OrchestratorStop } from "../src/kill/agent-permission.ts";
 import { FeedLeaseRouterController } from "../src/router/index.ts";
@@ -90,14 +91,15 @@ function createRouterFixture(behaviours: readonly CloseBehaviour[] = [], agents 
     source,
     killAgent: async (context, requestId, epoch, stop) => {
       const record = consumer.lookupKillTarget(NODE_ID, "terminal-a");
-      if (record?.sessionId === undefined) {
-        throw new Error("the fixture agent has no session");
+      if (record === undefined) {
+        throw new Error("the fixture agent is missing");
       }
+      const sessionId = record.sessionId ?? occurrenceLeaseKey(NODE_ID, record.occurrenceId).sessionId;
       await killDisposition.handle({
         type: "agent.kill",
         requestId,
         nodeId: NODE_ID,
-        sessionId: record.sessionId,
+        sessionId,
         agentId: "terminal-a",
         occurrenceId: record.occurrenceId,
         paneId: record.paneId,
@@ -114,8 +116,11 @@ function createRouterFixture(behaviours: readonly CloseBehaviour[] = [], agents 
 }
 
 function claim(fixture: RouterFixture): number {
+  const record = fixture.consumer.lookupKillTarget(NODE_ID, "terminal-a");
+  const sessionId = record === undefined ? "session-a"
+    : record.sessionId ?? occurrenceLeaseKey(NODE_ID, record.occurrenceId).sessionId;
   const granted = fixture.leases.claim(
-    { nodeId: NODE_ID, sessionId: "session-a" },
+    { nodeId: NODE_ID, sessionId },
     OWNER,
     "claim-a",
   );
@@ -311,6 +316,8 @@ void test("the host limits orchestrator stops to the named director and its crew
   context.after(() => { identities.close(); rmSync(directory, { recursive: true, force: true }); });
   const fromDirector = { ...targetRow, cairn_agent_id: "cairn-start", cairn_agent_id_status: "bound" as const };
   const unproven = { ...rawAgent("a"), cairn_agent_id_status: "unproven" as const };
+  const storeUnreadable = { ...rawAgent("a"), cairn_agent_id_status: "store-unreadable" as const };
+  const unprovenSentence = `${PRODUCT_NAME} can't tell which agent this is. End it in its terminal, or use Kill in the app`;
   const crewLane = rawAgent("a", { role: "lane", name: "crew-lane", parent_agent_id: crewRow.terminal_id });
   const unparented = { ...crewLane, parent_agent_id: null };
   const unread = { ...crewLane, parent_links_unavailable: true };
@@ -352,8 +359,9 @@ void test("the host limits orchestrator stops to the named director and its crew
     { target: targetRow, operator: true },
     { target: rawAgent("a"), lane: true, offline: true },
     { target: rawAgent("a"), lane: true, isDesignatedDirector: true, reason: "cannot stop a director" },
-    { target: unproven, lane: true, cairnRegistration: "orchestrator", reason: "the role record could not be read" },
-    { target: unproven, lane: true, cairnRegistration: "director", reason: "the role record could not be read" },
+    { target: unproven, lane: true, cairnRegistration: "orchestrator", reason: unprovenSentence },
+    { target: unproven, lane: true, cairnRegistration: "director", reason: unprovenSentence },
+    { target: storeUnreadable, lane: true, cairnRegistration: "orchestrator", reason: "the role record could not be read" },
     { target: fromDirector, clearRole: true, reason: "the target is no longer an orchestrator" },
     { target: rawAgent("a", { name: "old-orch" }), lane: true, reason: "run cairn director role set old-orch first" },
     { target: rawAgent("a"), lane: true, child: true, reason: "run cairn director role set agent-a first" },
@@ -638,7 +646,10 @@ void test("an unreadable live ancestor identity blocks a director-started lane s
       subtest.after(fixture.close);
       const answer = await routeStop(fixture, stop);
       assert.deepEqual([answer?.type, fixture.port.writeCount], ["error", 0]);
-      assert.partialDeepStrictEqual(answer, { code: "unauthorized", message: "the role record could not be read" });
+      const expected = status === "unproven"
+        ? `${PRODUCT_NAME} can't tell which agent parent team-lead on ${NODE_ID} is`
+        : "the role record could not be read";
+      assert.partialDeepStrictEqual(answer, { code: "unauthorized", message: expected });
     });
   }
 });
@@ -756,6 +767,73 @@ void test("director stops respect fleet absence, settled ancestry and stable cre
       if (flags.reason === undefined) assert.equal(answer?.type, "agent.kill.ack", JSON.stringify(answer));
       else assert.partialDeepStrictEqual(answer, { type: "error", code: "unauthorized", message: flags.reason });
       assert.equal(fixture.port.writeCount, flags.reason === undefined ? 1 : 0);
+    });
+  }
+});
+
+void test("unproven targets use a matching open start record for director stops and protect roles and parents", async context => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-unproven-stop-"));
+  const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
+  context.after(() => { identities.close(); rmSync(directory, { recursive: true, force: true }); });
+  const crew = saveCrewRole(identities, undefined, false);
+  const unprovenSentence = `${PRODUCT_NAME} can't tell which agent this is. End it in its terminal, or use Kill in the app`;
+  const crewParentRef = { kind: "name" as const, node: NODE_ID, value: crew.name! };
+  const otherParent = rawAgent("other", { name: "other-orch", role: "orchestrator" });
+  const unprovenParent = rawAgent("parent", { name: "pending-orch", cairn_agent_id_status: "unproven" });
+  const sessionless = (overrides: Partial<ReturnType<typeof rawAgent>> = {}) => rawAgent("a", {
+    name: "stuck-lane", agent_session: null, cairn_agent_id: null, cairn_agent_id_status: "unproven", ...overrides,
+  });
+  const baseStart = { name: "stuck-lane", role: "lane" as const, parentAgentId: crew.terminal_id, parentRef: crewParentRef, cairnAgentId: "unproven-id" };
+  const scenarios = [
+    { title: "director stops unproven lane via start record", target: sessionless(), start: baseStart, crewStop: true },
+    { title: "rebuilt before write refuses when start record ends", target: sessionless(), start: baseStart, crewStop: true, dropBeforeWrite: true, reason: unprovenSentence },
+    { title: "unreadable start store logs and refuses", target: sessionless(), startThrows: true, crewStop: true, reason: "the start record could not be read" },
+    { title: "store-unreadable ignores start record", target: sessionless({ cairn_agent_id_status: "store-unreadable" }), start: baseStart, crewStop: true, reason: "the role record could not be read" },
+    { title: "stop without caller pane is refused", target: sessionless(), start: baseStart, lane: true, reason: "only the named director can stop an unconfirmed agent" },
+    { title: "non-director caller is refused", target: sessionless(), start: baseStart, crewStop: true, pane: crew.pane_id, reason: "only the director named on the Operator asks page can do this" },
+    { title: "listed parent wins over start record", target: sessionless({ parent_name: otherParent.name, parent_node: NODE_ID }), start: baseStart, crewStop: true, reason: "you do not direct this agent" },
+    { title: "parentLinksUnavailable blocks filled parent", target: sessionless({ parent_links_unavailable: true }), start: baseStart, crewStop: true, reason: `parent links unavailable: stuck-lane on ${NODE_ID}` },
+    { title: "parentRosterUnread blocks filled parent", target: sessionless({ dispatch_roster_unavailable: true }), start: baseStart, crewStop: true, reason: `parent links unavailable: stuck-lane on ${NODE_ID}` },
+    { title: "saved director role overrides record role", target: sessionless(), start: baseStart, savedRole: "director" as const, crewStop: true, reason: "cannot stop a director" },
+    { title: "saved lane role overrides record orchestrator role", target: sessionless(), start: { ...baseStart, role: "orchestrator" as const }, savedRole: "lane" as const, crewStop: true },
+    { title: "record orchestrator role blocks bare kill", target: sessionless(), start: { ...baseStart, role: "orchestrator" as const }, lane: true, reason: "only the named director can stop an orchestrator" },
+    { title: "record orchestrator role enforces running lanes", target: sessionless(), start: { ...baseStart, role: "orchestrator" as const }, crewStop: true, child: true, reason: `running lanes: live-lane on ${NODE_ID}` },
+    { title: "unproven parent is refused and named", target: sessionless(), start: { ...baseStart, parentRef: { kind: "name" as const, node: NODE_ID, value: unprovenParent.name! } }, crewStop: true, reason: `${PRODUCT_NAME} can't tell which agent parent pending-orch on ${NODE_ID} is` },
+  ] as const;
+  for (const scenario of scenarios) {
+    await context.test(scenario.title, async subtest => {
+      const options = { crewStop: false, lane: false, pane: directorRow.pane_id, child: false, dropBeforeWrite: false,
+        startThrows: false, start: undefined, savedRole: undefined, reason: undefined, ...scenario };
+      const cairnRef = { kind: "cairn" as const, node: NODE_ID, value: baseStart.cairnAgentId };
+      identities.clearRole(cairnRef);
+      if (options.savedRole !== undefined) identities.setRole(cairnRef, options.savedRole);
+      let activeStart = options.start;
+      const diagnostics: unknown[] = [];
+      const rows = [options.target, directorRow, crew, otherParent, unprovenParent,
+        ...(options.child ? [{ ...childRow, parent_agent_id: options.target.terminal_id }] : [])];
+      const fixture = createRouterFixture([close => {
+        if (options.dropBeforeWrite) activeStart = undefined;
+        return acceptClose(close);
+      }], rows, {
+        identities,
+        unconfirmedStart: () => {
+          if (options.startThrows) throw new Error("start store closed");
+          return activeStart;
+        },
+        asks: { readDirectorDesignation: () => namedDirector, readDirectedCrews: () => [crew.name!], crewTakenOff: () => false },
+      }, value => diagnostics.push(value));
+      subtest.after(fixture.close);
+      const answer = await routeStop(fixture, { operator: false, lane: options.lane, crewStop: options.crewStop, pane: options.pane, withLanesLeft: false });
+      if (options.reason === undefined) {
+        assert.equal(answer?.type, "agent.kill.ack", JSON.stringify(answer));
+        assert.equal(fixture.port.writeCount, 1);
+        // Bound status must never leak back onto the feed's own row.
+        assert.equal(fixture.consumer.getRoster().find(entry => entry.message.agentId === "terminal-a")?.message.cairnAgentIdStatus, "unproven");
+      } else {
+        assert.partialDeepStrictEqual(answer, { type: "error", code: "unauthorized", message: options.reason });
+        assert.equal(fixture.port.writeCount, 0);
+        if (options.startThrows) assert.ok(diagnostics.some(value => value instanceof Error && value.message === "start store closed"));
+      }
     });
   }
 });
