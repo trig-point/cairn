@@ -174,10 +174,10 @@ void test("caches stored Claude plans for 10 minutes, refreshes for new accounts
   const { port } = await peer(context, (_request, response) => { response.end(JSON.stringify({ accounts: statusAccounts })); });
   const max5x = { kind: "priced" as const, id: "claude-max-5x" as const, name: "Max 5x", monthlyDollars: 100 };
   const team = { kind: "unpriced" as const, name: "Team" as const };
-  const planCache = createTeamClaudePlanCache(async () => {
+  const planCache = createTeamClaudePlanCache(() => {
     fallbackCalls += 1;
-    if (mode === "fail") throw new Error("docker unavailable");
-    return new Map<string, AccountPlan>(mode === "first" ? [["Stored 5x", max5x]] : [["Stored 5x", max5x], ["Stored Team", team]]);
+    if (mode === "fail") return Promise.reject(new Error("docker unavailable"));
+    return Promise.resolve(new Map<string, AccountPlan>(mode === "first" ? [["Stored 5x", max5x]] : [["Stored 5x", max5x], ["Stored Team", team]]));
   });
   const witness = await openTeamClaudeUsage({ port }, signal, () => clockNow, undefined, planCache);
   assert.ok(witness);
@@ -215,18 +215,18 @@ void test("caches stored Claude plans for 10 minutes, refreshes for new accounts
   await witness.read(signal);
   assert.equal(fallbackCalls, 4);
   const containerId = "a".repeat(64);
-  const docker: DockerRunner = async (argumentsList) => argumentsList[0] === "container"
+  const docker: DockerRunner = (argumentsList) => Promise.resolve(argumentsList[0] === "container"
     ? { exitCode: 0, stdout: `${containerId} true sha256:img` }
     : argumentsList[0] === "image" ? { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest]) }
     : { exitCode: 0, stdout: JSON.stringify({ rows: [
       { name: "Solo", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
       { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" },
       { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
-    ] }) };
+    ] }) });
   const plans = await readTeamClaudeStoredPlans(docker, signal);
   assert.deepEqual([plans?.get("Solo"), plans?.has("Same")], [max5x, false]);
-  const unpinned: DockerRunner = async (argumentsList) => argumentsList[0] === "container"
+  const unpinned: DockerRunner = (argumentsList) => Promise.resolve(argumentsList[0] === "container"
     ? { exitCode: 0, stdout: `${containerId} true sha256:img` }
-    : { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.codex.repoDigest]) };
+    : { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.codex.repoDigest]) });
   assert.equal(await readTeamClaudeStoredPlans(unpinned, signal), undefined);
 });
