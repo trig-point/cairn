@@ -2,7 +2,7 @@ export type DockerProbeResult = Readonly<{ exitCode: number; stdout: string; std
 export type GatewayDockerBackend = "native" | "wsl";
 export type DockerBackendSelection = Readonly<{ backend: GatewayDockerBackend | undefined; result: DockerProbeResult; native: DockerProbeResult; wsl?: DockerProbeResult }>;
 export type GatewayDockerTargets = Readonly<{ ids: ReadonlySet<string>; names?: ReadonlySet<string> }>;
-export type GatewayDockerProbe = Readonly<{ status: "absent" | "not-installed" | "unavailable"; result: DockerProbeResult }>;
+type GatewayDockerProbe = Readonly<{ status: "absent" | "not-installed" | "unavailable"; result: DockerProbeResult }>;
 export type GatewayDockerSearch =
   | Readonly<{ kind: "found"; backend: GatewayDockerBackend; matchedBy: "id" | "name" }>
   | Readonly<{ kind: "absent"; native: GatewayDockerProbe; wsl: GatewayDockerProbe }>
