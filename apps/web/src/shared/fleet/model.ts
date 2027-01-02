@@ -97,12 +97,14 @@ export function machineUnavailableLabel(state: MachineUnavailableState): string 
 }
 
 export type FleetTransportState = "connecting" | "live" | "down" | "unauthenticated";
+export type DisplayGrace = "waiting" | "expired";
 
 export interface FleetTransport {
   state: FleetTransportState;
   since: string | null;
   reason: string | null;
   noticeDelay?: "waiting" | "finished";
+  displayGrace?: DisplayGrace;
   /** Set from the host's notice of an update until it answers again. */
   update?: Readonly<{ usualSeconds?: number; late: boolean }>;
 }
