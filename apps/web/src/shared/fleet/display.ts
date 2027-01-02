@@ -21,7 +21,7 @@ export function displayForSnapshot(snapshot: FleetSnapshot): DisplayPicture {
  */
 export type ActPhase = "live" | "waiting" | "finished";
 
-export function mayActOnMachine(snapshot: FleetSnapshot | undefined, machine: string | null | undefined): boolean {
+function mayActOnMachine(snapshot: FleetSnapshot | undefined, machine: string | null | undefined): boolean {
   if (snapshot === undefined || machine === null || machine === undefined || snapshot.transport.state !== "live") return false;
   if (snapshot.display?.heldMachines.includes(machine) === true) return false;
   const feed = snapshot.feeds.find((candidate) => candidate.machine === machine);
@@ -31,10 +31,6 @@ export function mayActOnMachine(snapshot: FleetSnapshot | undefined, machine: st
 export function actPhaseFor(snapshot: FleetSnapshot | undefined, machine: string | null | undefined): ActPhase {
   if (mayActOnMachine(snapshot, machine)) return "live";
   return snapshot?.transport.noticeDelay === "waiting" ? "waiting" : "finished";
-}
-
-export function agentMayAct(snapshot: FleetSnapshot | undefined, agent: AgentRow | null | undefined): boolean {
-  return agent != null && agent.feed === "live" && mayActOnMachine(snapshot, agent.machine);
 }
 
 /** The pane's phase, from the shown agent while its session is replaced. */

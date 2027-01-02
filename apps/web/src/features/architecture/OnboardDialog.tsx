@@ -4,6 +4,7 @@ import { repositoryOnboardingStartSchema, startRepositoryOnboarding, type Reposi
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../shared/ui/dialog.tsx";
 import { useFleetSnapshot } from "../fleet/index.ts";
+import { fleetForDisplay } from "../../shared/fleet/derive.ts";
 import {
   availableAgentKinds, bypassAvailability, BypassConfirmation, BypassField, DIRECTORY_PANEL_LABEL, effortOptionsForKind, emptySpawnDraft, listSpawnMachineOptions,
   machineSupportsDirectoryListing, missingDirectoryCapability, ModelAndEffortFields, spawnSubmitStep, updateSpawnDraft, WorkingDirectoryPicker,
@@ -31,7 +32,7 @@ export function OnboardDialog({ repository, accessToken, opener, focusList, onSe
   readonly onClose: () => void;
 }): React.JSX.Element {
   const fleet = useFleetSnapshot().data;
-  const machines = fleet === undefined ? [] : listSpawnMachineOptions(fleet);
+  const machines = fleet === undefined ? [] : listSpawnMachineOptions(fleetForDisplay(fleet));
   const [draft, setDraft] = useState<SpawnDraft>({ ...emptySpawnDraft, bypass: ONBOARDING_BYPASS_DEFAULT });
   const [asked, setAsked] = useState<RepositoryOnboardingStart | null>(null);
   const form = useRef<HTMLFormElement>(null);

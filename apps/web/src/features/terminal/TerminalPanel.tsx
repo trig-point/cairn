@@ -6,6 +6,7 @@ import { machineUnavailablePredicate } from "../../shared/chromeFormat.ts";
 import type { MachineFeed } from "../../shared/fleet/model.js";
 import { needsTerminalUpdate, useTerminalClient, useTerminalView, type Terminal, type TerminalView } from "../../shared/fleet/terminals.ts";
 import { useFleetSnapshot } from "../fleet/index.ts";
+import { fleetForDisplay } from "../../shared/fleet/derive.ts";
 import { PaneRecentProvider } from "../recent-history/index.ts";
 import { resolveSidecarWebSocketUrl } from "../transport/index.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../shared/ui/terminal-failure-notice.tsx";
@@ -130,6 +131,10 @@ function AttachedTerminal({ id, frame: Frame }: Readonly<{ id: string; frame: Re
   const blocker = fleet === undefined
     ? "Loading"
     : attachBlocker(view, row, fleet.feeds.find((feed) => feed.machine === row?.nodeId));
+  // The notice line draws from the held picture; whether the stream stops still reads the live feed above.
+  const shownBlocker = fleet === undefined
+    ? "Loading"
+    : attachBlocker(view, row, fleetForDisplay(fleet).feeds.find((feed) => feed.machine === row?.nodeId));
   const [phase, setPhase] = useState<"waiting" | "started" | "shown">("waiting");
   const started = phase !== "waiting";
   if (blocker === undefined && !started) setPhase("started");
@@ -150,7 +155,7 @@ function AttachedTerminal({ id, frame: Frame }: Readonly<{ id: string; frame: Re
   if (pane.frameState === "attached" && phase !== "shown") setPhase("shown");
   const reconnecting = phase === "shown" && pane.frameState !== "attached" ? RECONNECTING : undefined;
   // A list being read again says nothing about a terminal already on screen.
-  const current = started && blocker === "Loading" ? undefined : blocker;
+  const current = started && shownBlocker === "Loading" ? undefined : shownBlocker;
   const line = shownLine({ signedOut, gone, reason: stop?.reason, current, paneError: inputProblem ?? pane.protocolError });
   const paneRetry = pane.notConnected ? pane.retry : undefined;
   const retry = signedOut || gone || current !== undefined ? undefined : stop === undefined ? paneRetry : restart;

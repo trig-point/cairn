@@ -16,6 +16,8 @@ import { LiveAgents } from "../LiveAgents.tsx";
 import { agentRoleRefs } from "../../shared/fleet/agent-roles.ts";
 import { applyFeeds, dropUnreachable, useFleetSnapshot } from "../../features/fleet/index.ts";
 import { fleetForDisplay, machineRosterComplete } from "../../shared/fleet/derive.ts";
+import { actPhaseFor } from "../../shared/fleet/display.ts";
+import { NOT_CONNECTED_NOTICE } from "../../features/keyboard/index.ts";
 import type { FleetSnapshot } from "../../shared/fleet/model.ts";
 import { AskCommand } from "./AskCommand.tsx";
 import { listOrchestrators } from "../../features/parent/state.ts";
@@ -132,11 +134,13 @@ function AskInputLine({ machine, pane, agentName, inputLine: saved }: {
   const sendTransport = useSendTransport();
   const { store } = useLeaseTransport();
   if (inputLine === undefined) return null;
-  const agent = fleet === undefined ? undefined : applyFeeds(fleet).agents.find(row => row.machine === machine && row.paneId === pane);
+  // The row is matched in the held picture; clearing itself still needs the live feed.
+  const agent = fleet === undefined ? undefined : applyFeeds(fleetForDisplay(fleet)).agents.find(row => row.machine === machine && row.paneId === pane);
   // Another conversation in this pane can show look-alike rows, so only the one that refused is cleared from here.
   const same = agent !== undefined && agent.sessionId === saved.sessionId && agent.occurrenceId === saved.occurrenceId;
-  const onClear = !same || agent.sessionId === null ? undefined : clearLineForAgent(agent,
-    fleet?.feeds.find(feed => feed.machine === machine), store.get({ nodeId: machine, sessionId: agent.sessionId }), sendTransport);
+  const onClear = !same || agent.sessionId === null ? undefined : actPhaseFor(fleet, machine) === "live" ? clearLineForAgent(agent,
+    fleet?.feeds.find(feed => feed.machine === machine), store.get({ nodeId: machine, sessionId: agent.sessionId }), sendTransport)
+    : () => Promise.resolve({ failed: NOT_CONNECTED_NOTICE });
   return <InputLineNotice inputLine={inputLine} agentName={agentName} onClear={onClear} onChange={setInputLine} />;
 }
 
