@@ -19,25 +19,9 @@ function poolDialLimit(target: number): number {
   return target * 2;
 }
 
-type DialAttempt = Readonly<{
-  socket: WebSocket;
-  startedAt: number;
-}>;
-
-type PoolSlot = {
-  readonly attempts: DialAttempt[];
-  nextDialAt: number;
-};
-
-type PoolSlotsSnapshot = Readonly<{
-  idle: number;
-  dialing: number;
-  target: number;
-  hasTimer: boolean;
-  now: number;
-  unassigned: readonly number[];
-  slots: readonly Readonly<{ attempts: readonly number[]; nextDialAt: number }>[];
-}>;
+type DialAttempt = Readonly<{ socket: WebSocket; startedAt: number }>;
+type PoolSlot = { readonly attempts: DialAttempt[]; nextDialAt: number };
+type PoolSlotsSnapshot = Readonly<{ idle: number; dialing: number; target: number; hasTimer: boolean; now: number; unassigned: readonly number[]; slots: readonly Readonly<{ attempts: readonly number[]; nextDialAt: number }>[] }>;
 
 /**
  * The balancer probe behind an open settles at three quarters of the relay's open deadline, so a
@@ -113,18 +97,9 @@ export class GatewayStreamPool {
 
   /** Read-only view of open slots for invariant checks. */
   public slotsSnapshot(): PoolSlotsSnapshot {
-    return {
-      idle: this.idle.size,
-      dialing: this.dialing.size,
-      target: this.target,
-      hasTimer: this.settleTimer !== undefined,
-      now: this.options.clock.now(),
-      unassigned: [...this.dialing].filter(([socket]) => !this.slotBySocket.has(socket)).map(([, startedAt]) => startedAt),
-      slots: this.slots.map((slot) => ({
-        attempts: slot.attempts.map((attempt) => attempt.startedAt),
-        nextDialAt: slot.nextDialAt,
-      })),
-    };
+    const unassigned = [...this.dialing].filter(([socket]) => !this.slotBySocket.has(socket)).map(([, startedAt]) => startedAt);
+    const slots = this.slots.map((slot) => ({ attempts: slot.attempts.map((attempt) => attempt.startedAt), nextDialAt: slot.nextDialAt }));
+    return { idle: this.idle.size, dialing: this.dialing.size, target: this.target, hasTimer: this.settleTimer !== undefined, now: this.options.clock.now(), unassigned, slots };
   }
 
   public async stop(): Promise<void> {
@@ -174,8 +149,8 @@ export class GatewayStreamPool {
     return youngest;
   }
 
-  private fillSlot(slot: PoolSlot, now: number, dialRoom: number): boolean {
-    const adopted = this.takeYoungestUnassigned();
+  private fillSlot(slot: PoolSlot, now: number, dialRoom: number, adopt: boolean): boolean {
+    const adopted = adopt ? this.takeYoungestUnassigned() : undefined;
     if (adopted !== undefined) {
       this.slotBySocket.set(adopted.socket, slot);
       slot.attempts.push(adopted);
@@ -204,10 +179,10 @@ export class GatewayStreamPool {
     while (this.slots.length < needed) this.slots.push({ attempts: [], nextDialAt: 0 });
     const now = this.options.clock.now();
     let dialRoom = poolDialLimit(this.target) - this.idle.size - this.dialing.size;
-    // Give empty slots their initial dial before hedging slow slots so serving refills take room first.
+    // Empty slots take unassigned dials first; hedging always opens a fresh dial.
     for (const wantCount of [0, 1]) {
       for (const slot of this.slots) {
-        if (this.slotCanDial(slot, now, wantCount) && this.fillSlot(slot, now, dialRoom)) dialRoom -= 1;
+        if (this.slotCanDial(slot, now, wantCount) && this.fillSlot(slot, now, dialRoom, wantCount === 0)) dialRoom -= 1;
       }
     }
     const nextWakeAt = this.nextSettleTime(now);

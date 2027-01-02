@@ -667,8 +667,7 @@ void test("all hanging pool dials stay capped at twice the target and stop clear
     assert.equal(pool.counts().dialing, 2);
     clock.advance(1_000); assertPoolInvariant(pool);
     await until(() => relay.accepted() === 4, context.signal);
-    assert.equal(pool.counts().dialing, 4);
-    for (const ms of [1_000, 5_000]) { clock.advance(ms); await nextTurn(); assertPoolInvariant(pool); assert.equal(relay.accepted(), 4); assert.equal(pool.counts().dialing, 4); }
+    for (const ms of [0, 1_000, 5_000]) { clock.advance(ms); await nextTurn(); assertPoolInvariant(pool); assert.equal(relay.accepted(), 4); assert.equal(pool.counts().dialing, 4); }
     assert.equal(pool.counts().idle, 0);
     assert.equal(pool.counts().serving, 0);
   } finally {
@@ -918,27 +917,42 @@ void test("a slot whose first dial is refused after 1.5 s hedges its hanging rep
 
 void test("taking a slow dial that opened adopts its spare instead of dialing again and hedges the spare after grace", options, async (context) => {
   const balancer = await startBalancer(answering(echo));
-  const handles = new Map<number, { open: () => void }>();
-  const server = await startPoolServer((count, request, socket, head, handle) => {
-    handles.set(count, { open: () => handle.accept(request, socket, head, (webSocket) => webSocket.send(JSON.stringify({ type: "welcome", poolTarget: 1 }))) });
-  });
-  const clock = new StepClock();
-  const pool = new GatewayStreamPool({ relayUrl: server.url, secret: GATEWAY_SECRET, ports: { codex: balancer.port }, clock, initialTarget: 1 });
   try {
-    pool.start(); assertPoolInvariant(pool);
-    await until(() => handles.size === 1, context.signal);
-    clock.advance(1_000); assertPoolInvariant(pool);
-    await until(() => handles.size === 2, context.signal);
-    handles.get(1)?.open(); await until(() => pool.counts().idle === 1, context.signal); assertPoolInvariant(pool);
-    server.sockets[0]?.send(JSON.stringify({ type: "open", balancer: "codex" }));
-    await until(() => pool.counts().serving === 1, context.signal);
-    await nextTurn(); await nextTurn(); assertPoolInvariant(pool);
-    assert.equal(server.requests(), 2, "spare dial must be adopted instead of starting a third dial");
-    assert.equal(pool.counts().dialing, 1);
-    clock.advance(1_000); assertPoolInvariant(pool);
-    await until(() => server.requests() === 3, context.signal);
-    assert.equal(pool.counts().dialing, 2);
-  } finally { await pool.stop(); await server.close(); await balancer.close(); clock.advance(POOL_BALANCER_PROBE_MILLISECONDS); assert.equal(clock.pending(), 0); }
+    for (const { target, openFirst } of [{ target: 1, openFirst: true }, { target: 4, openFirst: false }]) {
+      const handles = new Map<number, { open: () => void }>();
+      const server = await startPoolServer((count, request, socket, head, handle) => {
+        handles.set(count, { open: () => handle.accept(request, socket, head, (webSocket) => webSocket.send(JSON.stringify({ type: "welcome", poolTarget: target }))) });
+      });
+      const clock = new StepClock();
+      const pool = new GatewayStreamPool({ relayUrl: server.url, secret: GATEWAY_SECRET, ports: { codex: balancer.port }, clock, initialTarget: target });
+      try {
+        pool.start(); assertPoolInvariant(pool);
+        await until(() => handles.size === target, context.signal);
+        clock.advance(1_000); assertPoolInvariant(pool);
+        await until(() => handles.size === target * 2, context.signal);
+        for (let idx = 0; idx < target; idx += 1) handles.get((openFirst ? 1 : target + 1) + idx)?.open();
+        await until(() => pool.counts().idle === target, context.signal); assertPoolInvariant(pool);
+        for (let idx = 0; idx < target; idx += 1) {
+          server.sockets[idx]?.send(JSON.stringify({ type: "open", balancer: "codex" }));
+          await until(() => pool.counts().serving === idx + 1, context.signal);
+          await nextTurn(); assertPoolInvariant(pool);
+        }
+        await nextTurn(); assertPoolInvariant(pool);
+        if (openFirst) {
+          assert.equal(server.requests(), 2, "spare dial must be adopted instead of starting a third dial");
+          assert.equal(pool.counts().dialing, 1);
+          clock.advance(1_000); assertPoolInvariant(pool);
+          await until(() => server.requests() === 3, context.signal);
+          assert.equal(pool.counts().dialing, 2);
+        } else {
+          assert.equal(server.requests(), target * 3, "each slot must pair one hanging dial with one fresh dial");
+          const snap = pool.slotsSnapshot();
+          assert.deepEqual([pool.counts().dialing, snap.unassigned.length], [target * 2, 0]);
+          for (const slot of snap.slots) assert.deepEqual([slot.attempts.length, slot.attempts.filter((startedAt) => snap.now - startedAt < 1_000).length], [2, 1]);
+        }
+      } finally { await pool.stop(); await server.close(); clock.advance(POOL_BALANCER_PROBE_MILLISECONDS); assert.equal(clock.pending(), 0); }
+    }
+  } finally { await balancer.close(); }
 });
 
 void test("random walk over pool dial outcomes preserves the slot invariant after every step", options, async () => {
