@@ -13,6 +13,8 @@ import type { UplinkRefusalCode } from "@cairn/contract/fleet";
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const DEFAULT_BLOCK_SIZE = 64 * 1024;
+const DEFAULT_FORWARD_BLOCK_SIZE = 256 * 1024;
+const DEFAULT_FORWARD_STEP_RECORDS = 2_000;
 const MAX_BACKWARD_GROW_BYTES = 1024 * 1024;
 const DEFAULT_PAGE_LIMIT = 200;
 const FOLLOW_ANCHOR_BYTES = 4096;
@@ -72,6 +74,14 @@ export type ReadJsonlAfterResult = Readonly<{
   heldBytes: number;
 }>;
 
+export type ReadJsonlForwardResult = Readonly<{
+  device: string;
+  inode: string;
+  followCursor: JsonlFollowCursor;
+  snapshotEndOffset: number;
+  heldBytes: number;
+}>;
+
 export type OpenedJsonlSessionFile = Readonly<{
   filePath: string;
   fileHandle: Awaited<ReturnType<typeof openFile>>;
@@ -108,6 +118,11 @@ type ReadJsonlAfterOptions = Readonly<{
   fileSystem?: JsonlFileSystem;
   openSessionFile: OpenJsonlSessionFile;
   makeError: JsonlErrorFactory;
+}>;
+
+type ReadJsonlForwardOptions = Omit<ReadJsonlBackwardsOptions, "cursor" | "limit"> & Readonly<{
+  stepRecords?: number;
+  onRecord: (record: JsonlRawRecord, nextOffset: number) => void;
 }>;
 
 const DEFAULT_FILE_SYSTEM: JsonlFileSystem = { readdir, open: openFile, lstat };
@@ -204,6 +219,53 @@ export async function readJsonlAfter(
       cursor: await makeFollowCursor(options.sessionId, opened, lineStart, label, makeError),
       snapshotEndOffset: opened.size,
       heldBytes: opened.size - lineStart,
+    };
+  } catch (error: unknown) {
+    if (error instanceof JsonlFileReaderError) {
+      throw error;
+    }
+    throw makeError("reader-unavailable", `${label} session file could not be read`);
+  } finally {
+    await opened.fileHandle.close();
+  }
+}
+
+/** Streams complete lines from byte 0 in chunks, yielding between steps so other work runs meanwhile. */
+export async function readJsonlForward(options: ReadJsonlForwardOptions): Promise<ReadJsonlForwardResult> {
+  const {
+    label,
+    makeError,
+    fileSystem = DEFAULT_FILE_SYSTEM,
+    blockSize = DEFAULT_FORWARD_BLOCK_SIZE,
+    stepRecords = DEFAULT_FORWARD_STEP_RECORDS,
+  } = options;
+  validateSessionId(options.sessionId, label, makeError);
+  validateHomePath(options.homePath, label, makeError);
+  validatePositiveInteger(blockSize, "block size", label, makeError);
+  validatePositiveInteger(stepRecords, "step records", label, makeError);
+
+  const opened = await options.openSessionFile(fileSystem, "not-found");
+  try {
+    const lines = forwardRecords(opened.fileHandle, 0, opened.size, blockSize, label, makeError);
+    let processed = 0;
+    let next = await lines.next();
+    for (; next.done !== true; next = await lines.next()) {
+      options.onRecord(next.value, next.value.endOffset + 1);
+      processed += 1;
+      if (processed % stepRecords === 0) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+    }
+    const lineStart = next.value;
+    await verifyPathIdentity(fileSystem, opened.filePath, opened.device, opened.inode, label, makeError);
+    return {
+      device: opened.device,
+      inode: opened.inode,
+      snapshotEndOffset: opened.size,
+      heldBytes: opened.size - lineStart,
+      followCursor: await makeFollowCursor(options.sessionId, opened, lineStart, label, makeError),
     };
   } catch (error: unknown) {
     if (error instanceof JsonlFileReaderError) {
