@@ -11,6 +11,7 @@ import { closeDashboardPage, openDashboardPage, storyFleet, workingLanesFleet, l
 import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { nextFrame, sentFrames, storedAsk, TEXT, TITLE, WHEN, withPage } from "./support/ask-page.mts";
 import { createOperatorAskTransport } from "../src/features/transport/operator-asks.ts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 let renderReply: typeof AskReply;
 let renderDirector: typeof DirectorRow;
@@ -772,3 +773,23 @@ void test("leaving a design decision while confirmation loads aborts its questio
     assert.equal(await outcome, "aborted");
     assert.equal(await page.getByRole("dialog", { name: "Confirm changing this design decision." }).count(), 0);
   }));
+
+void test("the asks count stays inactive during a short browser drop", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const page = await openDashboardPage(browser, { width: 1280, height: 900 }, { route: "/", wire: "fleet", asks: 1 });
+  await page.clock.install();
+  try {
+    const waiting = page.locator('[data-operator-asks="waiting"]');
+    await waiting.waitFor();
+    await page.evaluate(async () => { window.storyAsks!.disconnect(); await window.storyFleet!.disconnect(); });
+    assert.equal(await waiting.count(), 1);
+    assert.equal(await waiting.getByRole("link").count(), 0);
+    await page.clock.runFor(1_000);
+    await page.evaluate(async () => { window.storyAsks!.set(0); await window.storyFleet!.reconnect(); window.storyAsks!.connect(); });
+    await waiting.waitFor({ state: "hidden" });
+    await page.evaluate(async () => { window.storyAsks!.disconnect(); await window.storyFleet!.disconnect(); });
+    assert.equal(await waiting.count(), 0);
+    assert.equal(await page.locator('[data-operator-asks="unknown"]').count(), 0);
+    await page.clock.runFor(5_000);
+    assert.equal(await page.locator('[data-operator-asks="unknown"]').count(), 1);
+  } finally { await closeDashboardPage(page); }
+});

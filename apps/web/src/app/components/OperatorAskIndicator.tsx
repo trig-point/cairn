@@ -25,7 +25,10 @@ function clearPinnedRow(row: HTMLParagraphElement): () => void {
 
 /** Open operator asks and unread answers where the operator watches agents. A confirmed zero and a first read still loading show nothing. */
 export function OperatorAskIndicator({ connecting, pinned = false }: OperatorAskIndicatorProps): React.JSX.Element | null {
-  const { openAsks, unreadAnswers = 0 } = useAskSession();
+  const session = useAskSession();
+  const held = session.display !== undefined;
+  const openAsks = session.display?.openAsks ?? session.openAsks;
+  const unreadAnswers = session.display?.unreadAnswers ?? session.unreadAnswers ?? 0;
   const rowClassName = pinned ? `${ROW_CLASS_NAME} sticky top-0 z-10 bg-bg` : ROW_CLASS_NAME;
   const pinnedMark = pinned ? { "data-operator-asks-pinned": "", ref: clearPinnedRow } : {};
   if (openAsks === "unavailable") {
@@ -38,13 +41,11 @@ export function OperatorAskIndicator({ connecting, pinned = false }: OperatorAsk
   return (
     <p className={`${rowClassName} m-0`} data-operator-asks="waiting" role="status" {...pinnedMark}>
       <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-needs-human" />
-      {openAsks > 0 && <Link className={LINK_CLASS_NAME} to={OPERATOR_ASKS_PATH}>
-        {openAsks === 1 ? "1 ask waiting" : `${String(openAsks)} asks waiting`}
-      </Link>}
+      {openAsks > 0 && (held ? <span aria-disabled="true" className={LINK_CLASS_NAME}>{openAsks === 1 ? "1 ask waiting" : `${String(openAsks)} asks waiting`}</span>
+        : <Link className={LINK_CLASS_NAME} to={OPERATOR_ASKS_PATH}>{openAsks === 1 ? "1 ask waiting" : `${String(openAsks)} asks waiting`}</Link>)}
       {openAsks > 0 && unreadAnswers > 0 && <span aria-hidden="true" className="text-ink-2">·</span>}
-      {unreadAnswers > 0 && <Link className={LINK_CLASS_NAME} to={OPERATOR_ANSWERS_PATH}>
-        {unreadAnswers === 1 ? "1 new answer" : `${String(unreadAnswers)} new answers`}
-      </Link>}
+      {unreadAnswers > 0 && (held ? <span aria-disabled="true" className={LINK_CLASS_NAME}>{unreadAnswers === 1 ? "1 new answer" : `${String(unreadAnswers)} new answers`}</span>
+        : <Link className={LINK_CLASS_NAME} to={OPERATOR_ANSWERS_PATH}>{unreadAnswers === 1 ? "1 new answer" : `${String(unreadAnswers)} new answers`}</Link>)}
     </p>
   );
 }
