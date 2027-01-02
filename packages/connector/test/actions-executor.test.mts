@@ -1182,6 +1182,7 @@ void test("waiting agent.start enforces the repository, workspace and hook check
     const fields = () => paneProbeFields(process.execPath, root, {
       cliHome: homeReads++ > 0 && "laterHome" in row ? row.laterHome : paneHome,
     });
+    const hookHomes: string[] = [];
     const trustReads: Parameters<NonNullable<ActionExecutorOptions["seedTrust"]>>[0][] = [];
     const pane = { terminal_id: "terminal-a", cwd: root };
     queueWaitingCodexStart(client, pane, fields, "hooks" in row, row.repo === repo);
@@ -1195,7 +1196,8 @@ void test("waiting agent.start enforces the repository, workspace and hook check
           return Promise.resolve({ threadId: "22222222-2222-4222-8222-222222222222", reap: () => Promise.resolve() });
         },
         archiveCodexThread: () => Promise.resolve(), relaunch: unexpected, newClaudeSessionId: unexpected, openMuseSession: unexpected,
-        ...("hooks" in row ? { codexHookTrust: () => {
+        ...("hooks" in row ? { codexHookTrust: input => {
+          hookHomes.push(input.environment.CODEX_HOME);
           return Promise.resolve({ reviewNotNeeded: true, flags: row.hooks === "changed" && hookReads++ > 0 ? [] : pluginSwitchOff, message: "checked" });
         } } : {}) },
       workspaceTrust: { seedTrust: input => {
@@ -1215,6 +1217,8 @@ void test("waiting agent.start enforces the repository, workspace and hook check
     assert.deepEqual(trustReads.map(input => input.codexHome), Array.from({ length: trustReads.length }, (_, index) =>
       index > 0 && "laterHome" in row ? row.laterHome : paneHome));
     if ("laterUntrusted" in row) assert.equal(trustReads.length, 2);
+    assert.deepEqual(hookHomes, "hooks" in row && !("laterHome" in row)
+      ? Array.from({ length: trustReads.length - 1 }, () => paneHome) : []);
     if (row.cause === "started") {
       assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(diagnostics));
       assert.deepEqual(client.calls.find(call => call.method === "agent.start")?.params.args,
