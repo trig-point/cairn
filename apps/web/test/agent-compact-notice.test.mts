@@ -1,11 +1,123 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { agentStateSchema, LOCAL_SIGN_IN_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type ServerMessage } from "@cairn/contract";
+import test, { before } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { agentStateSchema, LOCAL_SIGN_IN_PATH, MODEL_SWITCH_NOTICES, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, UNRECORDED_LAUNCH_VALUE, type ServerMessage } from "@cairn/contract";
 import { chromium, type JSHandle, type Locator, type Page } from "playwright";
 
+import { modelChangeReducer as reduceModel } from "../src/features/agent/components/modelChange.ts";
 import type { CompactNoticeStory } from "./agent-compact-notice-harness.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+
+type ModelMemory = Parameters<typeof reduceModel>[0];
+type ModelEvent = Parameters<typeof reduceModel>[1];
+let ModelControl: typeof import("../src/features/agent/components/AgentModelControl.tsx").AgentModelControl;
+before(async () => {
+  const [loaded] = await loadWebSsrModules(["/src/features/agent/components/AgentModelControl.tsx"]);
+  ({ AgentModelControl: ModelControl } = loaded as typeof import("../src/features/agent/components/AgentModelControl.tsx"));
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
+
+const initialModel = (): ModelMemory => ({ lastId: 0, pending: { kind: "none" }, sending: { kind: "idle" },
+  notice: null, reported: "sonnet", source: "live", agentKind: "claude" });
+const applyModel = (state: ModelMemory, ...events: ModelEvent[]): ModelMemory => events.reduce(reduceModel, state);
+const picked = (id: number, model: string, source: "live" | "unconfirmed" = "live"): ModelEvent => ({ kind: "picked", id, model, previous: "sonnet", source });
+const delivered = (id: number): ModelEvent => ({ kind: "answer", id, reply: { outcome: "delivered" }, working: false });
+const reading = (id: number, model: string, source: "live" | "unconfirmed"): ModelEvent => ({ kind: "reading", id, model, source, agentKind: "claude" });
+const working = (id: number, background = false): ModelEvent => ({ kind: "work", id, background, feed: "live" });
+const resting = (id: number, model: string, source: "live" | "unconfirmed"): ModelEvent => ({ kind: "idle", id, model, source, agentKind: "claude", feed: "live" });
+void test("A live reading before delivery confirms the delivered pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), reading(1, "claude-opus-5-6", "live"), delivered(1));
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.notice, null);
+  for (const [model, source, choice] of [["opus", "unconfirmed", "opus"], [UNRECORDED_LAUNCH_VALUE, "live", "opus"],
+    ["sonnet", "live", "sonnet"], ["haiku", "live", "opus"]] as const) {
+    assert.equal(applyModel(initialModel(), picked(1, choice), reading(1, model, source), delivered(1)).pending.kind, "pending");
+  }
+});
+void test("A live reading before a refusal confirms the earlier pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), picked(2, "sonnet"), reading(2, "opus", "live"),
+    { kind: "answer", id: 2, reply: { outcome: "refused", reason: "Not in the model menu" }, working: false });
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.notice, "Not in the model menu");
+});
+void test("A refused later pick preserves the delivered pick and its refusal", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), picked(2, "haiku", "unconfirmed"),
+    { kind: "answer", id: 2, reply: { outcome: "refused", reason: "Not in the model menu" }, working: false });
+  assert.equal(state.pending.kind, "pending");
+  if (state.pending.kind === "pending") assert.equal(state.pending.model, "opus");
+  assert.equal(state.notice, "Not in the model menu");
+  assert.equal(state.sending.kind, "idle");
+});
+void test("A reading during a later send cannot settle that pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), picked(2, "haiku", "unconfirmed"), reading(2, "haiku", "live"));
+  assert.equal(state.sending.kind, "sending");
+  assert.equal(state.pending.kind, "pending");
+  if (state.pending.kind === "pending") assert.equal(state.pending.model, "opus");
+  assert.equal(applyModel(state, delivered(2)).pending.kind, "none");
+});
+void test("Default model notices survive the answer until the next pick", () => {
+  for (const reason of [MODEL_SWITCH_NOTICES["default-changed"], MODEL_SWITCH_NOTICES["default-unchecked"]]) {
+    const switched = applyModel(initialModel(), picked(1, "opus"), { kind: "answer", id: 1, reply: { outcome: "refused", reason }, working: false });
+    assert.equal(switched.pending.kind, "pending");
+    const answered = applyModel(switched, reading(1, "opus", "live"));
+    assert.equal(answered.pending.kind, "none");
+    assert.equal(answered.notice, reason);
+    assert.equal(applyModel(answered, picked(2, "haiku")).notice, null);
+  }
+});
+void test("An unknown reported model uses the placeholder", () => {
+  const state = applyModel(initialModel(), reading(0, UNRECORDED_LAUNCH_VALUE, "live"));
+  assert.equal(state.reported, undefined);
+  const markup = renderToStaticMarkup(createElement(ModelControl, {
+    offer: { send: () => Promise.resolve({ outcome: "delivered" as const }), models: ["opus"] }, reason: undefined,
+    model: UNRECORDED_LAUNCH_VALUE, modelSource: "live", noticeTarget: null,
+    agent: { agentKind: "claude", assignment: "waiting", liveness: "idle", questionId: null, feed: "live" },
+  }));
+  assert.match(markup, /value=""[^>]*selected=""[^>]*>Model unknown/u);
+});
+void test("A live answer after the last pick settles it", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), reading(1, "sonnet", "unconfirmed"),
+    picked(2, "sonnet", "unconfirmed"), delivered(2), reading(2, "sonnet", "live"));
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.notice, null);
+});
+void test("Live idle after foreground work settles the reported model", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), working(1), resting(1, "sonnet", "live"));
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.notice, "Model not changed");
+  assert.equal(applyModel(initialModel(), picked(1, "opus"), delivered(1), working(1), resting(1, "", "live")).notice, null);
+  const underway = applyModel(initialModel(), picked(1, "opus"), { kind: "answer", id: 1, reply: { outcome: "delivered" }, working: true });
+  const disconnected = applyModel(underway, { kind: "idle", id: 1, model: "sonnet", source: "live", agentKind: "claude", feed: "dropped" });
+  assert.equal(disconnected.pending.kind, "pending");
+  assert.equal(applyModel(disconnected, resting(1, "sonnet", "live")).notice, "Model not changed");
+});
+void test("Background work alone does not settle a model pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), working(1), delivered(1), resting(1, "sonnet", "live"),
+    working(1, true), resting(1, "sonnet", "live"));
+  assert.equal(state.pending.kind, "pending");
+  assert.equal(state.notice, null);
+});
+void test("Unconfirmed idle does not settle a model pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), reading(1, "sonnet", "unconfirmed"), working(1), resting(1, "sonnet", "unconfirmed"));
+  assert.equal(state.pending.kind, "pending");
+  const answered = applyModel(state, reading(1, "opus", "live"));
+  assert.equal(answered.pending.kind, "none");
+  assert.equal(answered.notice, null);
+});
+void test("A model alias matches the reported version", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), working(1), resting(1, "claude-opus-5-6", "live"));
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.notice, null);
+});
+void test("A stale reply or reading cannot change a later pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), picked(2, "haiku"), delivered(1), reading(1, "opus", "live"));
+  assert.equal(state.sending.kind, "sending");
+  if (state.sending.kind === "sending") assert.equal(state.sending.model, "haiku");
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.reported, "sonnet");
+});
 
 void test("New conversation sends /clear only after its confirmation", async () => {
   const browser = await chromium.launch({ headless: true });
@@ -61,7 +173,7 @@ async function withCommands(body: (parts: {
 }) => Promise<void>): Promise<void> {
   const browser = await chromium.launch({ headless: true });
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ hasTouch: true });
     page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
     await page.clock.install();
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
@@ -83,6 +195,168 @@ async function withCommands(body: (parts: {
     await browser.close();
   }
 }
+
+void test("Header controls explain why they are off and keep their existing availability", async () => {
+  await withCommands(async ({ page, story }) => {
+    const controls = [page.getByRole("combobox", { name: "Model" }), page.getByRole("button", { name: "Compact", exact: true }),
+      page.getByRole("button", { name: "New conversation", exact: true })];
+    const labels = ["Model", "Compact", "New conversation"];
+    const rows = [
+      ["rest", false, undefined], ["work", true, "Agent is working"], ["background", true, "Background work running"],
+      ["ask", true, "Question open"], ["disconnect", true, "feed dropped"],
+    ] as const;
+    for (const [change, disabled, reason] of rows) {
+      await story.evaluate((mounted) => mounted.rest());
+      await story.evaluate((mounted, method) => mounted[method](), change);
+      for (const [index, control] of controls.entries()) {
+        if (disabled) await control.and(page.locator(":disabled")).waitFor();
+        else await control.and(page.locator(":enabled")).waitFor();
+        assert.equal(await control.isDisabled(), disabled, `${change}: ${labels[index]}`);
+        if (reason === undefined) continue;
+        await control.and(page.locator(`[aria-description="${reason}"]`)).waitFor();
+        assert.equal(await control.getAttribute("aria-description"), reason);
+        const explanation = page.getByRole("button", { name: "Why unavailable" }).nth(index);
+        if (index === 0) await explanation.press("Enter");
+        else if (index === 1) await explanation.tap();
+        else await explanation.click();
+        const details = page.getByRole("dialog");
+        await details.waitFor();
+        assert.equal(await details.textContent(), reason);
+        await page.keyboard.press("Escape");
+      }
+    }
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), []);
+    await story.evaluate((mounted) => { mounted.rest(); mounted.emptyModels(); });
+    await controls[0]!.and(page.locator('[aria-description="Feature unavailable"]')).waitFor();
+    assert.equal(await controls[0]!.getAttribute("aria-description"), "Feature unavailable");
+  });
+});
+void test("A message box draft leaves the header controls on", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    const story = await page.evaluateHandle(async (origin) => {
+      const harness = await import(`${origin}/test/agent-compact-notice-harness.mts`) as typeof import("./agent-compact-notice-harness.mts");
+      return harness.mountDraftSurface();
+    }, sharedWebTestServerUrl());
+    await page.locator("#agent-send-prompt").fill("A draft");
+    await story.evaluate((mounted) => mounted.refresh());
+    for (const control of [page.getByRole("combobox", { name: "Model" }), page.getByRole("button", { name: "Compact", exact: true }),
+      page.getByRole("button", { name: "New conversation", exact: true })]) assert.equal(await control.isEnabled(), true);
+  } finally {
+    await browser.close();
+  }
+});
+void test("Fixed size explains its dimensions at the switch", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/test/agent-compact-notice-harness.mts`) as typeof import("./agent-compact-notice-harness.mts");
+      harness.mountFixedSize();
+    }, sharedWebTestServerUrl());
+    const description = "Keeps this terminal 120x40 on every device";
+    assert.equal(await page.getByRole("checkbox", { name: "Fixed size" }).getAttribute("aria-description"), description);
+    await page.getByRole("button", { name: "About fixed size" }).press("Enter");
+    await page.getByText(description, { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+void test("Fixed size words open help on a phone and the checkbox remains separate", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.addStyleTag({ url: `${sharedWebTestServerUrl()}/src/styles.css` });
+    const story = await page.evaluateHandle(async (origin) => {
+      const harness = await import(`${origin}/test/agent-compact-notice-harness.mts`) as typeof import("./agent-compact-notice-harness.mts");
+      return harness.mountFixedSize();
+    }, sharedWebTestServerUrl());
+    const checkbox = page.getByRole("checkbox", { name: "Fixed size" });
+    await page.locator("label").filter({ has: checkbox }).tap();
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), [false]);
+    await page.evaluate(() => { document.documentElement.dataset.agentSurfaceLayout = "phone"; });
+    const help = page.getByRole("button", { name: "About fixed size" });
+    assert.equal((await help.innerText()).trim(), "Fixed size");
+    const bounds = await help.boundingBox();
+    assert.ok(bounds !== null && bounds.width >= 44 && bounds.height >= 44);
+    assert.ok((await checkbox.boundingBox())!.x + (await checkbox.boundingBox())!.width <= bounds.x);
+    await help.tap();
+    await page.getByText("Keeps this terminal 120x40 on every device", { exact: true }).waitFor();
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), [false]);
+    await page.keyboard.press("Escape"); await checkbox.tap();
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), [false, false]);
+  } finally {
+    await browser.close();
+  }
+});
+void test("Model shows the reported value through a switch and a refusal", async () => {
+  await withCommands(async ({ page, story }) => {
+    const model = page.getByRole("combobox", { name: "Model" });
+    assert.equal(await model.inputValue(), "sonnet");
+    assert.deepEqual(await model.locator("option").allTextContents(), ["Model unknown", "sonnet", "opus", "haiku"]);
+    await model.selectOption("opus");
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["/session-model opus"]);
+    assert.equal(await model.inputValue(), "opus");
+    await story.evaluate((mounted) => mounted.deliver());
+    await model.and(page.locator(":enabled")).waitFor();
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
+    await story.evaluate((mounted) => mounted.reportModel("sonnet", "unconfirmed"));
+    assert.equal(await model.inputValue(), "opus");
+    await page.getByText("Changing model", { exact: true }).waitFor();
+    await story.evaluate((mounted) => mounted.reportModel("haiku", "live"));
+    await page.getByText("Changing model", { exact: true }).waitFor({ state: "detached" });
+    assert.equal(await model.inputValue(), "haiku");
+    await model.selectOption("opus");
+    await story.evaluate((mounted) => mounted.refuse("Not in the model menu"));
+    await page.getByText("Not in the model menu", { exact: true }).waitFor();
+    assert.equal(await model.inputValue(), "haiku");
+    await story.evaluate((mounted) => mounted.nextSession());
+    await model.selectOption("opus");
+    await story.evaluate((mounted) => mounted.deliver());
+    await model.and(page.locator(":enabled")).waitFor();
+    await story.evaluate((mounted) => mounted.reportModel("sonnet", "unconfirmed"));
+    await model.selectOption("haiku");
+    await story.evaluate((mounted) => mounted.refuse("Not in the model menu"));
+    await page.getByText("Not in the model menu", { exact: true }).waitFor();
+    assert.equal(await model.inputValue(), "opus");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
+  });
+});
+void test("A reopened page marks the reported model as changing when its feed is unconfirmed", async () => {
+  await withCommands(async ({ page, story }) => {
+    const model = page.getByRole("combobox", { name: "Model" });
+    await story.evaluate((mounted) => { mounted.reportModel("sonnet", "unconfirmed"); mounted.reload(); });
+    assert.equal(await model.inputValue(), "sonnet");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
+    await model.selectOption("opus");
+    await story.evaluate((mounted) => mounted.refuse("Not in the model menu"));
+    await page.getByText("Not in the model menu", { exact: true }).waitFor();
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
+    assert.equal(await model.inputValue(), "sonnet");
+    await story.evaluate((mounted) => mounted.reportModel("haiku", "live"));
+    assert.equal(await model.inputValue(), "haiku");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
+    await story.evaluate((mounted) => mounted.reload());
+    assert.equal(await model.inputValue(), "haiku");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
+    await story.evaluate((mounted, unknown) => mounted.reportModel(unknown, "live"), UNRECORDED_LAUNCH_VALUE);
+    assert.equal(await model.inputValue(), "");
+    assert.equal(await model.locator("option:checked").textContent(), "Model unknown");
+    await story.evaluate((mounted) => mounted.reload());
+    assert.equal(await model.inputValue(), "");
+    assert.equal(await model.locator("option:checked").textContent(), "Model unknown");
+  });
+});
 
 void test("The New conversation question does not come back with the commands", async () => {
   await withCommands(async ({ story, button, dialog }) => {
