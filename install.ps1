@@ -1,10 +1,11 @@
 param([switch]$KeepWindowOpen)
 $result = 130
+$callerModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Process')
 try {
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 # PowerShell 7 hands its module folders down; Windows PowerShell has to look in its own first.
-$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
+$env:PSModulePath = if ($null -eq $callerModulePath) { "$PSHOME\Modules" } else { "$PSHOME\Modules;$callerModulePath" }
 # Keep redirected timing lines for the nightly; terminal runs record the same lines in the named file.
 $timed = [Console]::IsOutputRedirected
 $stageStart = (Get-Process -Id $PID).StartTime.ToUniversalTime()
@@ -103,6 +104,7 @@ $result = $childResult
     [Console]::Error.WriteLine($_.ToString())
     $result = 1
 } finally {
+    [Environment]::SetEnvironmentVariable('PSModulePath', $callerModulePath, 'Process')
     if ($KeepWindowOpen) {
         try {
             if (-not [Console]::IsInputRedirected) {

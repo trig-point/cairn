@@ -605,7 +605,25 @@ $env:XDG_STATE_HOME=${quote(join(root, "state"))}
 $env:PROCESSOR_ARCHITECTURE='AMD64'
 $env:PROCESSOR_ARCHITEW6432='AMD64'
 function Invoke-WebRequest { param($Uri,[switch]$UseBasicParsing,$TimeoutSec,$OutFile); [IO.File]::WriteAllText($OutFile,'zip') }
-& ${quote(join(source, "install.ps1"))}
+$before = [Environment]::GetEnvironmentVariable('PSModulePath', 'Process')
+$failed = 0
+try {
+    & ${quote(join(source, "install.ps1"))}
+} catch {
+    $failed = 1
+    [Console]::Error.WriteLine($_.ToString())
+}
+$after = [Environment]::GetEnvironmentVariable('PSModulePath', 'Process')
+Write-Output "caller_same=$($after -ceq $before)"
+[Environment]::SetEnvironmentVariable('PSModulePath', $null, 'Process')
+try {
+    & ${quote(join(source, "install.ps1"))}
+} catch {
+    [Console]::Error.WriteLine("unset-check: $($_.Exception.Message)")
+}
+$afterUnset = [Environment]::GetEnvironmentVariable('PSModulePath', 'Process')
+Write-Output "caller_unset=$($null -eq $afterUnset)"
+exit $failed
 `;
   const run = runPowerShell("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
     env: { ...process.env, PSModulePath: `${prefix};${process.env.PSModulePath ?? ""}` },
@@ -614,6 +632,8 @@ function Invoke-WebRequest { param($Uri,[switch]$UseBasicParsing,$TimeoutSec,$Ou
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /Node archive checksum failed\./u);
   assert.doesNotMatch(run.stderr, /Get-FileHash/u);
+  assert.match(run.stdout, /^caller_same=True\r?$/mu);
+  assert.match(run.stdout, /^caller_unset=True\r?$/mu);
 });
 
 
