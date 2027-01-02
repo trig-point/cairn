@@ -72,7 +72,7 @@ export type GatewayUpdateContext = Readonly<{
   writeOperations?: ConfigWriteOperations;
 }>;
 
-export type GatewayUpdateKind = Readonly<{
+type GatewayUpdateKind = Readonly<{
   id: UpdatableGatewayKind;
   name: string;
   command: string;
