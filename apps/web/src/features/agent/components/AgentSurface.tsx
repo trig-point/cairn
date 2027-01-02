@@ -1983,7 +1983,7 @@ function CodexSpeedControl({ agent, disabled, held }: { agent: AgentRow; disable
   const open = isOpenSwitch(agent.agentSwitch);
   const speedKnown = agent.codexSpeed !== undefined && agent.away !== true && agent.sessionId !== null;
   const saved = agent.agentSwitch?.codexSpeed === undefined ? undefined : switchReading(agent.agentSwitch, { running: agent.away !== true });
-  const notice = heldNotice ? NOT_CONNECTED_NOTICE : saved?.line ?? (restart.record?.codexSpeed === undefined ? null : restart.notice);
+  const notice = held && heldNotice ? NOT_CONNECTED_NOTICE : saved?.line ?? (restart.record?.codexSpeed === undefined ? null : restart.notice);
   return (
     <div className="flex flex-col items-start gap-1">
       <Button aria-pressed={speedKnown ? fast : undefined} disabled={disabled || restart.busy || open || !speedKnown}
