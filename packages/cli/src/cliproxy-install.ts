@@ -58,7 +58,8 @@ export async function ensureCliproxyHelperImage(adapter: ModelGatewayDockerAdapt
 const MUSE_IMAGE_WARNING = "Muse usage helper image is unavailable. Retry: cairn model-gateway login";
 const museImageStages = new Set<{ stop: AbortController; warn: () => void; done: Promise<unknown>; endLine: () => void }>();
 
-export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (line: string) => void, signal?: AbortSignal): void {
+export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (line: string) => void, signal?: AbortSignal,
+  after?: () => Promise<void>): void {
   const stop = new AbortController();
   const budget = AbortSignal.any([stop.signal, AbortSignal.timeout(45_000), ...(signal === undefined ? [] : [signal])]);
   let warned = false;
@@ -73,7 +74,10 @@ export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (
       .then((result): unknown => {
         if (result !== true) stage.warn();
         return result;
-      }).catch((error: unknown) => ({ error })).finally(() => { museImageStages.delete(stage); }),
+      }).catch((error: unknown) => ({ error })).finally(async () => {
+        // Close any receipt run tied to this stage before finishMuseImageStages returns.
+        try { await after?.(); } finally { museImageStages.delete(stage); }
+      }),
   };
   museImageStages.add(stage);
 }

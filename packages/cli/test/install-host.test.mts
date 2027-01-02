@@ -39,7 +39,9 @@ import { installCommandResult } from "../src/install-command-result.ts";
 import { plutilStyle } from "./support/plutil-layout.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { withLauncherLock } from "../src/launcher-source.ts";
-import { receiptPath } from "@cairn/contract/install-receipt";
+import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
+import { finishMuseImageStages } from "../src/cliproxy-install.ts";
+import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { agentDesk } from "./member-install-fixture.mts";
 import { checkSetupHost } from "../src/setup-host-runtime.ts";
 import { hostCutoverPath } from "../src/host-install-cutover.ts";
@@ -948,6 +950,49 @@ void test("tunnel routing is persisted, identical reruns change no byte or job, 
     else assert.ok(fixture.scheduler.operations.slice(taskCount).includes(`replace ${fixture.service("tunnel")}`));
   });
 });
+
+void test("host rerun without gateway flags fetches the Muse usage helper when Gemini is installed", () => sandbox(async (fixture) => {
+  await installed(fixture);
+  await installed(fixture, await tunnel(fixture));
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  await writeFile(fixture.paths.recordPath, JSON.stringify({ ...record, modelGateway: {
+    balancers: ["gemini"], publicCaPath: join(fixture.paths.cairnState, "model-gateway", "teamclaude-ca.pem"),
+    resources: [{ kind: "container", name: "cliproxyapi", image: MODEL_GATEWAY_IMAGES.gemini.repoDigest, volume: "cliproxyapi-data", ports: [8317], created: true }],
+  } }));
+  const imageId = `sha256:${"d".repeat(64)}`;
+  for (const mode of ["missing", "present", "failed"] as const) {
+    fixture.output.length = 0;
+    const museCalls: string[][] = [];
+    const mutating: string[][] = [];
+    let present = mode === "present";
+    const run = (args: readonly string[]) => {
+      if (["run", "create", "exec"].includes(args[0]!) || args[0] === "container" && ["start", "stop", "restart", "rm", "update"].includes(args[1]!)) mutating.push([...args]);
+      if (args.at(-1) !== CLIPROXY_MUSE_IMAGE) return Promise.resolve({ exitCode: 1, stdout: "" });
+      museCalls.push([...args]);
+      if (args[0] === "image") return Promise.resolve(present ? { exitCode: 0, stdout: imageId } : { exitCode: 1, stdout: "" });
+      if (mode === "failed") return Promise.resolve({ exitCode: 1, stdout: "", stderr: "registry unreachable" });
+      present = true;
+      return Promise.resolve({ exitCode: 0, stdout: "Pulled" });
+    };
+    await installed({ ...fixture, context: { ...fixture.context, docker: { ...fixture.context.docker, run } } }, rerun);
+    await finishMuseImageStages();
+    assert.deepEqual(mutating, [], mode);
+    const receipt = await readReceipt(receiptPath(fixture.context.environment, fixture.context.platform)!);
+    assert.equal(receipt?.runs.every(entry => entry.ended) ?? true, true, mode);
+    const warnings = fixture.output.filter(line => line.startsWith("Muse usage helper"));
+    if (mode === "missing") {
+      assert.deepEqual(museCalls.map(call => call[0]), ["image", "pull", "image"]);
+      assert.deepEqual(warnings, []);
+      assert.ok(receipt?.entries.some(item => item.kind === "docker" && item.object === "image" && item.name === CLIPROXY_MUSE_IMAGE && item.id === imageId));
+    } else if (mode === "present") {
+      assert.deepEqual(museCalls.map(call => call[0]), ["image"]);
+      assert.deepEqual(warnings, []);
+    } else {
+      assert.deepEqual(museCalls.map(call => call[0]), ["image", "pull"]);
+      assert.deepEqual(warnings, ["Muse usage helper image is unavailable. Retry: cairn model-gateway login"]);
+    }
+  }
+}));
 
 /** The job name a task name opens, read from the script the real job reader would hand PowerShell. */
 async function jobOpenedFor(taskName: string): Promise<string> {

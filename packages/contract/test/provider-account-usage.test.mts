@@ -42,7 +42,7 @@ void test("usage summary attributes SocialData only when posts status is present
 void test("usage summary tells how to fetch the missing Muse usage helper", () => {
   const withMissingHelper = parseUsageSnapshot({ ...snapshot, muse: { status: "unavailable", reason: "helper-unavailable" } })!;
   assert.ok(usageSummary(withMissingHelper, Date.parse(observedAt), "UTC").includes(
-    "Muse Code: usage helper unavailable. Run: cairn model-gateway login",
+    "Muse Code: usage helper unavailable. On the gateway machine, run: cairn model-gateway login",
   ));
 });
 

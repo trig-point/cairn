@@ -3033,28 +3033,36 @@ void test("an update that leaves Gemini running still fetches the Muse usage hel
     docker.calls.length = 0;
     const output: string[] = [];
     const museCalls: string[][] = [];
+    const pulled = Promise.withResolvers<DockerCommandResult>();
+    const pullBegan = Promise.withResolvers<void>();
     let installed = mode === "present";
     const wrapped: ModelGatewayDockerAdapter = { ...adapter, run: (args, outputMode, signal) => {
       if (args.at(-1) !== CLIPROXY_MUSE_IMAGE) return adapter.run(args, outputMode, signal);
       museCalls.push([...args]);
       if (args[0] === "image") return Promise.resolve(installed ? { exitCode: 0, stdout: imageId } : { exitCode: 1, stdout: "" });
-      if (mode === "failed") return Promise.resolve({ exitCode: 1, stdout: "", stderr: "registry unreachable" });
-      installed = true;
-      return Promise.resolve({ exitCode: 0, stdout: "Pulled" });
+      pullBegan.resolve();
+      return pulled.promise;
     } };
     const problem = await installModelGatewayProduction({ adapter: wrapped, record, platform: "darwin", stateDirectory: geminiStateDirectory,
       askForSignIn: false, balancers: ["gemini"], rerunCommand: "unused", persist: () => Promise.resolve(),
       receipt: receiptSite(environment, "darwin", "model-gateway"),
       print: line => { output.push(line); } });
-    await finishMuseImageStages();
     assert.equal(problem, undefined, mode);
+    const drained = finishMuseImageStages();
+    if (mode !== "present") {
+      await pullBegan.promise;
+      if (mode === "failed") pulled.resolve({ exitCode: 1, stdout: "", stderr: "registry unreachable" });
+      else { installed = true; pulled.resolve({ exitCode: 0, stdout: "Pulled" }); }
+    }
+    await drained;
     assert.ok(output.includes("Left Docker container cliproxyapi unchanged."), mode);
     assert.deepEqual(docker.calls.filter(changesDocker).map(call => call.argumentsList), [], mode);
     const warnings = output.filter(line => line.startsWith("Muse usage helper"));
+    const receipt = await readReceipt(receiptPath(environment, "darwin")!);
+    assert.equal(receipt?.runs.every(run => run.ended) ?? true, true, mode);
     if (mode === "missing") {
       assert.deepEqual(museCalls.map(call => call[0]), ["image", "pull", "image"]);
       assert.deepEqual(warnings, []);
-      const receipt = await readReceipt(receiptPath(environment, "darwin")!);
       assert.ok(receipt?.entries.some(item => item.kind === "docker" && item.object === "image" && item.name === CLIPROXY_MUSE_IMAGE && item.id === imageId));
     } else if (mode === "present") {
       assert.deepEqual(museCalls.map(call => call[0]), ["image"]);
