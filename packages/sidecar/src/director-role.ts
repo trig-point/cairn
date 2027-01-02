@@ -179,9 +179,9 @@ export function operatorStartRole({ feed, identities, published, onError }: Star
     answered: (reply: ServerMessage): ServerMessage => {
       // A pending reply names no agent, so only this request's own failed write can speak for it.
       if (reply.type === "agent.spawn.pending") return failed ? { ...reply, orchestratorRole: "not-set" } : reply;
-      if (reply.type === "agent.spawned") return missing(reply) ? { ...reply, orchestratorRole: "not-set" } : reply;
+      if (reply.type === "agent.spawned") return reply.orchestratorRole === "not-set" || !missing(reply) ? reply : { ...reply, orchestratorRole: "not-set" };
       if (reply.type !== "agent.spawn.placement" || reply.result === undefined) return reply;
-      return missing(reply.result) ? { ...reply, orchestratorRole: "not-set" } : reply;
+      return reply.orchestratorRole === "not-set" || !missing(reply.result) ? reply : { ...reply, orchestratorRole: "not-set" };
     },
   };
 }

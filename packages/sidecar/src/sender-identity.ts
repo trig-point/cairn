@@ -24,7 +24,7 @@ import type { ReportPrompts } from "./router/report-prompts.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { medianOf } from "./tracked-work-review-tokens.ts";
 import type { DeliveryClaim, DeliveryRecord, KeptDelivery, SentImageRow } from "./sent-images.ts";
-import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
+import { boundCairnAgentId, type IdentityRead, type StartRole, type StoredRoleRead } from "./start-placement.ts";
 import type { UncheckedTranscriptItem } from "./transcript/index.ts";
 
 /** One text for the index and the age delete, because SQLite uses a partial index only for its own condition. */
@@ -139,6 +139,7 @@ export function openSenderIdentityDatabase(path: string): DatabaseSync {
     db.exec(
       "PRAGMA journal_mode = WAL;"
       + "CREATE TABLE IF NOT EXISTS agent_roles (ref_key TEXT PRIMARY KEY, ref_json TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('director', 'orchestrator', 'lane')), updated_at TEXT NOT NULL);"
+      + "CREATE TABLE IF NOT EXISTS start_roles (node_id TEXT NOT NULL, cairn_agent_id TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('lane', 'orchestrator')), PRIMARY KEY (node_id, cairn_agent_id));"
       + "CREATE TABLE IF NOT EXISTS director_starts (node_id TEXT NOT NULL, cairn_agent_id TEXT NOT NULL, director_json TEXT NOT NULL, started_at TEXT NOT NULL, PRIMARY KEY (node_id, cairn_agent_id));"
       + "CREATE TABLE IF NOT EXISTS prompt_deliveries (delivery_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, sender_json TEXT NOT NULL, recorded_at INTEGER NOT NULL);"
       + "CREATE INDEX IF NOT EXISTS prompt_deliveries_recorded_at ON prompt_deliveries (recorded_at);"
@@ -311,36 +312,60 @@ export class SenderIdentityStore {
   }
 
   public roleForRef(ref: AgentRoleRef, { explicitOnly = false } = {}): AgentRole | undefined {
-    const key = refKeyOf(ref);
-    const row = this.#store().prepare("SELECT role FROM agent_roles WHERE ref_key = ?").get(key);
-    if (row !== undefined && isAgentRole(row.role)) return row.role;
-    if (explicitOnly) return undefined;
-    const designated = this.#readDesignatedDirector?.();
-    return designated !== null && designated !== undefined && refKeyOf(designated.ref) === key ? "director" : undefined;
+    return explicitOnly ? this.#explicitRole([ref]) : this.roleForRefs([ref]);
+  }
+
+  public recordStartRole(nodeId: string, cairnAgentId: string, role: StartRole): void {
+    this.#store().prepare("INSERT INTO start_roles (node_id, cairn_agent_id, role) VALUES (?, ?, ?)").run(nodeId, cairnAgentId, role);
+  }
+
+  public roleForRefs(refs: readonly AgentRoleRef[]): AgentRole | undefined {
+    if (refs.length === 0) return undefined;
+    const stored = this.effectiveStoredRole(refs);
+    if (stored !== undefined) return stored;
+    for (const ref of refs) {
+      if (ref.kind !== "cairn") continue;
+      const row = this.#store().prepare("SELECT role FROM start_roles WHERE node_id = ? AND cairn_agent_id = ?").get(ref.node, ref.value);
+      if (row === undefined) continue;
+      if (row.role === "lane" || row.role === "orchestrator") return row.role;
+      throw new Error("The stored start role is invalid");
+    }
+    return undefined;
+  }
+
+  #explicitRole(refs: readonly AgentRoleRef[]): AgentRole | undefined {
+    const lookup = this.#store().prepare("SELECT role, set_by FROM agent_roles WHERE ref_key = ?");
+    let directorChoice: AgentRole | undefined;
+    for (const ref of refs) {
+      const row = lookup.get(refKeyOf(ref));
+      if (row === undefined) continue;
+      if (!isAgentRole(row.role)) throw new Error("The stored agent role is invalid");
+      if (row.set_by === null) return row.role;
+      directorChoice ??= row.role;
+    }
+    return directorChoice;
   }
 
   /** Every role on a machine that is stored under a Cairn ID, the board's director included. */
   public cairnRoles(nodeId: string, kind: string, sessionId: string): Readonly<Record<string, AgentRole>> {
     const designated = this.#readDesignatedDirector?.();
-    const stored = [...(designated === null || designated === undefined ? [] : [{ ref: designated.ref, role: "director" as const }]), ...this.listRoles()];
     const conversation = refKeyOf({ kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) });
+    if (designated != null && refKeyOf(designated.ref) === conversation) return {};
+    const stored = this.listRoles();
     // The operator's choice for this conversation outranks a director's role under a Cairn ID.
     const operatorChose = stored.some(row => !("setByDirector" in row) && refKeyOf(row.ref) === conversation);
-    return Object.fromEntries(stored.filter(row => row.ref.kind === "cairn" && row.ref.node === nodeId
-      && !(operatorChose && "setByDirector" in row)).map(({ ref, role }) => [ref.value, role]));
+    const roles = stored.filter(row => row.ref.kind === "cairn" && row.ref.node === nodeId
+      && !(operatorChose && "setByDirector" in row)).map(({ ref, role }) => [ref.value, role] as const);
+    if (designated?.ref.kind === "cairn" && designated.ref.node === nodeId) roles.push([designated.ref.value, "director"]);
+    return Object.fromEntries(roles);
   }
 
   public effectiveRoleForAgent(agent: FleetResolvableAgent): AgentRole {
-    const ref = stableAgentRef(agent);
-    return ref === undefined ? "lane" : this.roleForRef(ref) ?? "lane";
+    return this.#roleOfEither(agent);
   }
 
   public effectiveStoredRole(refs: readonly AgentRoleRef[]): AgentRole | undefined {
-    for (const ref of refs) {
-      const role = this.roleForRef(ref);
-      if (role !== undefined) return role;
-    }
-    return undefined;
+    return this.isDesignatedDirector(refs) ? "director" : this.#explicitRole(refs);
   }
 
   public storedRoleForStop(refs: readonly AgentRoleRef[]): AgentRole | undefined {
@@ -562,7 +587,7 @@ export class SenderIdentityStore {
   /** A role can be stored under the session from before the agent had its Cairn ID. */
   #roleOfEither(agent: FleetGroupableAgent): AgentRole {
     const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
-    return refs.reduce<AgentRole | undefined>((known, ref) => known ?? (ref && this.roleForRef(ref)), undefined) ?? "lane";
+    return this.roleForRefs(refs.filter(ref => ref !== undefined)) ?? "lane";
   }
 
   /** Only the director the board names, never another agent that holds the role. */
@@ -921,15 +946,15 @@ export class SenderIdentityStore {
   }
 }
 
-/** Reads a bound agent's role under its Cairn ref first, and its session ref only when that holds none. */
+/** Reads explicit role and designation for a relaunch under both known refs. */
 export function storedRoleLookup(store: SenderIdentityStore, diagnostics: (message: string) => void) {
   return (nodeId: string, kind: string, sessionId: string, identity: IdentityRead): StoredRoleRead => {
     const cairnAgentId = boundCairnAgentId(identity);
     try {
-      const cairnRef = cairnAgentId === undefined ? undefined : store.roleForRef({ kind: "cairn", node: nodeId, value: cairnAgentId }) ?? null;
-      if (cairnRef != null) return { cairnRef };
-      return { ...(cairnRef === undefined ? {} : { cairnRef }),
-        sessionRef: store.roleForRef({ kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) }) ?? null };
+      const sessionRef = { kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) } as const;
+      if (cairnAgentId === undefined) return { sessionRef: store.effectiveStoredRole([sessionRef]) ?? null };
+      const role = store.effectiveStoredRole([{ kind: "cairn", node: nodeId, value: cairnAgentId }, sessionRef]);
+      return { cairnRef: role ?? null, sessionRef: null };
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : "store error";
       diagnostics(`Sender identity store failed to read the role for ${kind} session ${sessionId}: ${detail}`);

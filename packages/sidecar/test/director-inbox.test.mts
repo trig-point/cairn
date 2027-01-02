@@ -92,7 +92,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
       { kind: "handler", handle: (message, caller) => inbox.agentInbox.handle(message, caller) },
     ),
     "fleet-agents-request": fleetAgentsDisposition({ feed, director: asks.readDirectorDesignation,
-      savedRole: ref => roles.roleForRef(ref, { explicitOnly: true }), machines: () => [host, member],
+      savedRole: refs => roles.effectiveStoredRole(refs), machines: () => [host, member],
       hidden, identities: roles, inbox: inbox.hostInbox, diagnostics: error => { failures.push(error); } }),
     "operator.ask.request": asks,
     "director.startup-asks.request": directorStartupAsksDisposition({
@@ -330,7 +330,7 @@ void test("agent list shows both published and unlisted lanes to the successor",
 void test("host notice delivery honors receipts and director-first routing", { timeout }, async context => {
   const rig = await fixture(context);
   const routing: Parameters<typeof reportInbox>[0] = { feed: rig.feed, director: rig.asks.readDirectorDesignation, inbox: rig.inbox,
-    savedRole: ref => rig.roles.roleForRef(ref), hidden: () => false, machines: () => [host, member], diagnostics: () => undefined };
+    savedRole: refs => rig.roles.roleForRefs(refs), hidden: () => false, machines: () => [host, member], diagnostics: () => undefined };
   const routes = reportInbox(routing), attempts = new ReportAttemptSource(assert.fail), ids: string[] = [];
   const target = (nodeId: string, sessionId: string) => ({ nodeId, sessionId, occurrenceId: rig.feed.locateSession(nodeId, sessionId)!.occurrenceId });
   const orchestrator = target(host, "session-orch"), parent = target(member, "session-director");
@@ -393,13 +393,12 @@ void test("an inbox post survives reopening and a retry returns the saved entry"
   assert.deepEqual((await request(report(), "entry", member)).entry.sender, director);
 });
 
-void test("unset and lane roles cannot post and a name does not grant a role", { timeout }, async context => {
+void test("an unset role and Lane cannot post, while the designation grants Director", { timeout }, async context => {
   const { request, roles } = await fixture(context);
   roles.clearRole(sender);
-  for (const [node, pane] of [[host, "orch"], [member, "director"]] as const) {
-    assert.deepEqual(await request(report(), "error", node, pane),
-      { kind: "error", code: "unauthorized", detail: "Set the agent's role from its menu in the agent list" });
-  }
+  assert.deepEqual(await request(report(), "error", host, "orch"),
+    { kind: "error", code: "unauthorized", detail: "Set the agent's role from its menu in the agent list" });
+  assert.deepEqual((await request(report(), "entry", member, "director")).entry.sender, director);
   roles.setRole(sender, "lane");
   assert.deepEqual(await request(report(), "error"), { kind: "error", code: "unauthorized", detail: "Orchestrator or director role required" });
 });

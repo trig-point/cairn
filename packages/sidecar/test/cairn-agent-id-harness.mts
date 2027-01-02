@@ -370,7 +370,7 @@ export type IdentityHarness = Readonly<{
 export async function identityHarness(
   options: Readonly<{ laneTickets?: true; allowBypass?: boolean; recordFails?: Error; sessionFind?: (sessionId: string) => boolean;
     paidSessions?: Readonly<Record<string, string>>; museRead?: boolean;
-    roleForRef?: ConstructorParameters<typeof FeedConsumer>[1]["roleForRef"] }> = {},
+    roleForRefs?: ConstructorParameters<typeof FeedConsumer>[1]["roleForRefs"] }> = {},
 ): Promise<IdentityHarness> {
   const directory = await mkdtemp(join(tmpdir(), "cairn-identity-harness-"));
   const storePath = resolveAgentIdentitiesPath(join(directory, "dispatch-roster.json"));
@@ -484,7 +484,7 @@ export async function identityHarness(
   });
   const consumer = new FeedConsumer([server.feedSourceFor(IDENTITY_NODE_ID)], {
     heartbeatSilenceMs: 60_000,
-    ...(options.roleForRef === undefined ? {} : { roleForRef: options.roleForRef }),
+    ...(options.roleForRefs === undefined ? {} : { roleForRefs: options.roleForRefs }),
   });
   const states: AgentStateMessage[] = [];
   consumer.subscribe((message) => {

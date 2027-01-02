@@ -39,6 +39,7 @@ import {
   type AgentSpawnDeliveredMessage,
   type AgentSpawnMessage,
   type AgentSpawnManagedMessage,
+  type AgentSpawnPendingMessage,
   type AgentSpawnPlacementMessage,
   type AgentSpawnedMessage,
   type ErrorMessage,
@@ -60,7 +61,7 @@ import type {
 } from "@cairn/contract/fleet";
 import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_ROUTE_UNUSABLE_FAILURE, GEMINI_UNCONFIRMED_FAILURE, settlementProvesAgentGone } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
-import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
+import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StartRole, type StoredRoleRead } from "../start-placement.ts";
 import { isNoAccountRefusal, type PaidKeyRefusal } from "../gateway-accounts.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
@@ -259,9 +260,9 @@ function replayFacts({ nodeId, reply, refusal, dispatch, reason, ended }: {
   if (reply === undefined) return { nodeId, ...(reason === undefined ? {} : { reason }), ...(refusal === undefined ? {} : {
     message: dispatch === undefined ? refusal : relaySpawnFailureText(refusal, dispatch),
   }), ...(ended === true ? { ended: true as const } : {}) };
-  const { type, requestId, ...result } = reply;
+  const { type, requestId, orchestratorRole, ...result } = reply;
   void type; void requestId;
-  return { nodeId, result };
+  return { nodeId, result, ...(orchestratorRole === undefined ? {} : { orchestratorRole }) };
 }
 
 type PlacementOffer = NonNullable<AgentSpawnPlacementMessage["offer"]>;
@@ -469,6 +470,7 @@ export type SpawnProgress = (message: AgentSpawnDeliveredMessage) => void;
 type SpawnDelivery = {
   deliveredAtMs: number | undefined;
   settled: boolean;
+  orchestratorRoleFailed: boolean;
   readonly markDelivered: () => void;
 };
 
@@ -610,6 +612,7 @@ export type SpawnHandlerOptions = Readonly<{
   resumeFor?: (nodeId: string) => boolean;
   /** The operator-set or Director role stored for a conversation, read when a spawn resumes it. */
   storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
+  recordStartRole?: (nodeId: string, cairnAgentId: string, role: StartRole) => void;
   resumeRolesFor?: (nodeId: string, kind: string, sessionId: string) => Readonly<Record<string, AgentRole>> | undefined;
   /** Whether that machine's hello said its connector re-checks occupancy before a requireEmpty close. */
   conditionalCloseFor?: (nodeId: string) => boolean;
@@ -867,6 +870,7 @@ export class SpawnHandler {
   readonly #museReadFor: SpawnHandlerOptions["museReadFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
+  readonly #recordStartRole: SpawnHandlerOptions["recordStartRole"];
   readonly #resumeRolesFor: SpawnHandlerOptions["resumeRolesFor"];
   readonly #conditionalCloseFor: SpawnHandlerOptions["conditionalCloseFor"];
   readonly #openSessionFor: SpawnHandlerOptions["openSessionFor"];
@@ -922,6 +926,7 @@ export class SpawnHandler {
     this.#museReadFor = options.museReadFor;
     this.#resumeFor = options.resumeFor;
     this.#storedRoleFor = options.storedRoleFor;
+    this.#recordStartRole = options.recordStartRole;
     this.#resumeRolesFor = options.resumeRolesFor;
     this.#conditionalCloseFor = options.conditionalCloseFor;
     this.#openSessionFor = options.openSessionFor;
@@ -1694,9 +1699,7 @@ export class SpawnHandler {
       return await this.expiredSignInAnswer(message, createdPane, spawnRequester, parentResolution, startOutcome);
     }
     const pending = this.pendingStart(message, createdPane, delivery, startOutcome);
-    if (pending !== undefined) {
-      return pending;
-    }
+    if (pending !== undefined) return pending;
     const settled = await this.handleStartOutcome(
       message,
       createdPane,
@@ -1704,7 +1707,10 @@ export class SpawnHandler {
       parentResolution,
       startOutcome,
     );
-    if (settled.type === "agent.spawned") spawnRequester.onStarted?.(settled);
+    if (settled.type === "agent.spawned") {
+      if (delivery.orchestratorRoleFailed) return { ...settled, orchestratorRole: "not-set" };
+      spawnRequester.onStarted?.(settled);
+    }
     return settled;
   }
 
@@ -1729,6 +1735,7 @@ export class SpawnHandler {
     onDelivered: () => void,
   ): SpawnDelivery {
     const delivery: SpawnDelivery = {
+      orchestratorRoleFailed: false,
       deliveredAtMs: undefined,
       settled: false,
       markDelivered: () => {
@@ -1756,7 +1763,7 @@ export class SpawnHandler {
     createdPane: CreatedPane,
     delivery: SpawnDelivery,
     startOutcome: StartOutcome,
-  ): ServerMessage | undefined {
+  ): AgentSpawnPendingMessage | undefined {
     const deliveredAtMs = delivery.deliveredAtMs;
     const unobserved = startOutcome.kind === "timed-out"
       || (startOutcome.kind === "failed" && startOutcome.failure instanceof SpawnStartUnobserved);
@@ -1770,6 +1777,7 @@ export class SpawnHandler {
       name: message.name,
       paneId: createdPane.paneId,
       waitedMs: Math.max(0, Math.round(this.#clock() - deliveredAtMs)),
+      ...(delivery.orchestratorRoleFailed ? { orchestratorRole: "not-set" } : {}),
     };
   }
 
@@ -2238,7 +2246,18 @@ export class SpawnHandler {
     requester.checkDecision?.();
     const cairnAgentId = requester.startOnly === undefined ? this.#mintCairnAgentId() : undefined;
     requester.checkDecision?.(cairnAgentId);
-    if (cairnAgentId !== undefined) requester.onCairnAgentId?.(message.nodeId, cairnAgentId);
+    const role = requester.orchestrator === true ? "orchestrator" : "lane";
+    let orchestratorRoleFailed = false;
+    if (cairnAgentId !== undefined && message.resumeSessionId === undefined && requester.waitingStart === undefined) {
+      try {
+        this.#recordStartRole?.(message.nodeId, cairnAgentId, role);
+      } catch (error: unknown) {
+        this.#onDiagnostic(`Could not save start role ${role} for ${cairnAgentId} on ${message.nodeId}: ${describeFailure(error)}`);
+        orchestratorRoleFailed = role === "orchestrator";
+      }
+      if (!orchestratorRoleFailed) requester.onCairnAgentId?.(message.nodeId, cairnAgentId);
+    }
+    if (delivery !== undefined) delivery.orchestratorRoleFailed = orchestratorRoleFailed;
     const startPromise = this.#port.startAgent(message.nodeId, createdPane, {
       name: message.name,
       kind: message.kind,
@@ -2248,6 +2267,7 @@ export class SpawnHandler {
       permissionMode: message.permissionMode ?? "default",
       ...(parentResolution.kind === "grouped" ? { parentName: parentResolution.parentName, parentNode: parentResolution.parentNode } : {}),
       ...this.startPlacement(message, parentResolution, requester),
+      ...(orchestratorRoleFailed ? { agentRole: "lane" as const } : {}),
       deadlineMs: spawnDeadline,
       workingDirectory: resolvedWorkingDirectory,
       ...(cairnAgentId === undefined ? {} : { cairnAgentId }),

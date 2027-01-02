@@ -1090,9 +1090,11 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
 
   /** Posting goes by the sender's role, never by who the named director is. */
   function checkPoster(node: string, paneId: string): Refusal | { kind: "poster"; ref: AgentRoleRef; director: AgentRoleRef; crew: string | undefined } {
-    const caller = options.identities.resolvePaneIdentity(node, paneId, options.feed.getRoster({ completedOnly: true }));
+    const roster = options.feed.getRoster({ completedOnly: true });
+    const caller = options.identities.resolvePaneIdentity(node, paneId, roster);
     if (caller === undefined) return directorRefusals["pane-not-found"];
-    const role = options.identities.roleForRef(caller.ref, { explicitOnly: true });
+    const alternate = options.identities.alternateRef(caller.ref, roster);
+    const role = options.identities.roleForRefs([caller.ref, alternate].filter(ref => ref !== undefined));
     if (role === undefined) return refuse("unauthorized", "Set the agent's role from its menu in the agent list");
     if (role === "lane") return refuse("unauthorized", "Orchestrator or director role required");
     const director = options.asks.readDirectorDesignation()?.ref;

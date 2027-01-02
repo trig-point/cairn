@@ -125,7 +125,7 @@ import {
   type CairnConfig, type CairnConfigInput,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { DEFAULT_LOW_DISK_LIMIT, supportedAgentKindFor, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
+import { DEFAULT_LOW_DISK_LIMIT, supportedAgentKindFor, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -1703,11 +1703,12 @@ async function composeStartedSidecar(
   const terminals: { current?: TerminalProtection } = {};
   let loggedDirectorReadFailure = false;
   let loggedParentRoleReadFailure = false;
-  const readParentRoles = (): ReadonlyMap<string, AgentRole> => {
+  const readParentRoles = () => {
     const roles = new Map<string, AgentRole>();
+    let designatedKey: string | undefined;
     try {
       const director = readDesignatedDirector();
-      if (director !== null) roles.set(fleetParentRefKey(fleetParentRefFromWire(director.ref)), "director");
+      if (director !== null) designatedKey = fleetParentRefKey(fleetParentRefFromWire(director.ref));
       loggedDirectorReadFailure = false;
     } catch (error: unknown) {
       if (!loggedDirectorReadFailure) {
@@ -1728,19 +1729,30 @@ async function composeStartedSidecar(
         diagnostics(`Sender identity store failed to read parent roles: ${detail}`);
       }
     }
-    return roles;
+    return { designatedKey, roles };
+  };
+  const readRoles = (refs: readonly AgentRoleRef[]): AgentRole | "unreadable" | undefined => {
+    try {
+      const role = senderIdentity.roleForRefs(refs);
+      loggedDirectorReadFailure = false;
+      loggedParentRoleReadFailure = false;
+      return role;
+    } catch (error: unknown) {
+      const { designatedKey, roles } = readParentRoles();
+      const keys = refs.map(ref => fleetParentRefKey(fleetParentRefFromWire(ref)));
+      if (!loggedDirectorReadFailure && !loggedParentRoleReadFailure) {
+        loggedParentRoleReadFailure = true;
+        diagnostics(new Error("Sender identity store failed to read roles", { cause: error }));
+      }
+      if (designatedKey !== undefined && keys.includes(designatedKey)) return "director";
+      return keys.map(key => roles.get(key)).find(role => role !== undefined) ?? "unreadable";
+    }
   };
   const { corpusApprovalEpochFor, localApproval } = composedCorpusApproval(config, hostNodeId, sidecarIncarnation,
     uplink, options.stateEnvironment ?? process.env, diagnostics);
   const consumer = new FeedConsumer([source, ...(options.feedSources ?? [])], {
     successor: successors.successor,
-    roleForRef: (ref) => {
-      try {
-        return senderIdentity.roleForRef(ref);
-      } catch {
-        return readParentRoles().get(fleetParentRefKey(fleetParentRefFromWire(ref)));
-      }
-    },
+    roleForRefs: readRoles,
     heartbeatSilenceMs: config.feed.heartbeatSilenceMilliseconds,
     machineNameFor,
     osFor: (nodeId: string) => machineReports.read(nodeId)?.os,
@@ -2088,7 +2100,7 @@ async function composeStartedSidecar(
   });
   const parentHandler = new AgentParentHandler({ authority: machineAuthority, feed: consumer, leases,
     successor: successors.successor,
-    roster: () => parentCandidates(consumer, readParentRoles),
+    roster: () => parentCandidates(consumer, readRoles),
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     callDeadlineMs: config.input.deliveryTimeoutMilliseconds, feedDueMs: config.kill.deadlineMilliseconds,
     timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
@@ -2171,7 +2183,7 @@ async function composeStartedSidecar(
     bulkMoves,
     config,
     consumer,
-    readParentRoles,
+    readRoles,
     successor: successors.successor,
     senderIdentity,
     launchRecords,
@@ -2291,7 +2303,7 @@ async function composeStartedSidecar(
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
     successor: successors.successor,
     savedCairnRefs: () => senderIdentity.listRoles().map(row => row.ref),
-    savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
+    savedRole: (refs: readonly AgentRoleRef[]) => senderIdentity.roleForRefs(refs),
     // Built at each call: the terminal protection is composed further down.
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
   const wake = { current: undefined as ReturnType<typeof directorInboxWake> | undefined };
@@ -3838,19 +3850,28 @@ function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFo
 }
 
 /** Roster rows as a parent is chosen from them: a role stored since the last listing already counts. */
-function parentCandidates(consumer: FeedConsumer, readParentRoles: () => ReadonlyMap<string, AgentRole>) {
-  const roles = readParentRoles();
-  return consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => {
-    // Parent lookup uses the raw Herdr name instead of the row's display label.
+function parentCandidates(consumer: FeedConsumer,
+  readRoles: (refs: readonly AgentRoleRef[]) => AgentRole | "unreadable" | undefined) {
+  const sessionCounts = new Map<string, number>();
+  const roster = consumer.getRoster().map(entry => {
+    const session = stableAgentRef({ ...entry.message, nodeId: entry.nodeId, cairnAgentIdStatus: undefined });
+    const key = session === undefined ? undefined : fleetParentRefKey(fleetParentRefFromWire(session));
+    if (key !== undefined) sessionCounts.set(key, (sessionCounts.get(key) ?? 0) + 1);
+    return { entry, session, key };
+  });
+  return roster.flatMap(({ entry, session, key }) => {
+    const { nodeId, message: { parentRef, role, ...message } } = entry;
     const agent = { ...message, nodeId, name: message.agentName ?? "" };
     const ref = stableAgentRef(agent);
-    const storedRole = ref === undefined ? undefined : roles.get(fleetParentRefKey(fleetParentRefFromWire(ref)));
-    const parentRole = isGroupLeader(storedRole) ? storedRole : role;
-    return {
+    const uniqueSession = key !== undefined && sessionCounts.get(key) === 1;
+    if (ref?.kind === "session" && !uniqueSession) return [];
+    const stored = readRoles([ref, ref?.kind === "cairn" && uniqueSession ? session : undefined].filter(candidate => candidate !== undefined));
+    const parentRole = stored === "unreadable" ? role : stored ?? role;
+    return [{
       ...agent,
       ...(parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(parentRef) }),
       ...(parentRole === undefined ? {} : { role: parentRole }),
-    };
+    }];
   });
 }
 
@@ -3955,7 +3976,7 @@ function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHa
   readPaidModel: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   config: CairnConfig;
   consumer: FeedConsumer;
-  readParentRoles: () => ReadonlyMap<string, AgentRole>;
+  readRoles: (refs: readonly AgentRoleRef[]) => AgentRole | "unreadable" | undefined;
   successor: HarnessSuccessor;
   senderIdentity: SenderIdentityStore;
   diagnostics: (message: unknown) => void;
@@ -4059,7 +4080,7 @@ function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHa
     forgetLaunch: (nodeId, paneId) => {
       options.launchRecords.forget(nodeId, paneId);
     },
-    parentRoster: () => parentCandidates(options.consumer, options.readParentRoles).filter(agent => {
+    parentRoster: () => parentCandidates(options.consumer, options.readRoles).filter(agent => {
       const ref = stableAgentRef(agent);
       return ref === undefined || options.successor(ref) === undefined;
     }),
@@ -4077,6 +4098,7 @@ function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHa
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(options.senderIdentity, options.diagnostics),
     resumeRolesFor: resumeRolesLookup(options.senderIdentity, options.diagnostics),
+    recordStartRole: (nodeId, cairnAgentId, role) => options.senderIdentity.recordStartRole(nodeId, cairnAgentId, role),
     conditionalCloseFor: (nodeId) => uplink?.conditionalPaneCloseFor(nodeId) === true,
     openSessionFor: (nodeId, sessionId) => {
       const open = options.consumer.getRoster().find((entry) => entry.nodeId === nodeId && entry.message.sessionId === sessionId);

@@ -136,7 +136,7 @@ export type FeedConsumerOptions = Readonly<{
   question?: QuestionStateOptions;
   /** Absent leaves every agent reporting an unrecorded launch, which is the honest reading. */
   launchRecords?: LaunchRecordStore;
-  roleForRef?: SnapshotMappingContext["roleForRef"];
+  roleForRefs?: SnapshotMappingContext["roleForRefs"];
   successor?: HarnessSuccessor;
   /** When absent, turn detection stays in memory, so a lane that finishes while the sidecar restarts is never noticed. */
   turnCheckpoint?: TurnCheckpointStore;
@@ -1811,16 +1811,18 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const launchRecords = this.options.launchRecords;
     return {
       nodeId: machine.source.nodeId,
-      roleForRef: (ref, terminalId) => {
-        const role = this.options.roleForRef?.(ref, terminalId);
-        if (role === undefined || ref.kind !== "session") return role;
+      roleForRefs: (refs, terminalId) => {
+        const session = refs.find(ref => ref.kind === "session");
+        if (session === undefined) return this.options.roleForRefs?.(refs, terminalId);
         const snapshots = incoming?.values() ?? Array.from(machine.agents.values(), ({ snapshot }) => snapshot);
         for (const snapshot of snapshots) {
           if (snapshot.terminal_id === terminalId) continue;
-          const sessionRef = stableAgentRef({ nodeId: ref.node, agentKind: agentKindForSnapshot(snapshot), sessionId: usableSessionId(snapshot) });
-          if (sessionRef?.value === ref.value) return undefined;
+          const sessionRef = stableAgentRef({ nodeId: session.node, agentKind: agentKindForSnapshot(snapshot), sessionId: usableSessionId(snapshot) });
+          if (sessionRef?.value === session.value) {
+            return this.options.roleForRefs?.(refs.filter(ref => ref.kind === "cairn"), terminalId) ?? "ambiguous";
+          }
         }
-        return role;
+        return this.options.roleForRefs?.(refs, terminalId);
       },
       readsClaudeSessionStatus: this.options.readsClaudeSessionStatusFor?.(machine.source.nodeId) === true,
       ...(launchRecords === undefined

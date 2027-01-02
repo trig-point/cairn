@@ -28,7 +28,7 @@ type Fleet = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "parentRosterUnread">;
   director: () => DirectorDesignation | null;
   /** A role somebody saved. The role on a listed row may be only what the agent's name says. */
-  savedRole: (ref: AgentRoleRef) => AgentRole | undefined;
+  savedRole: (refs: readonly AgentRoleRef[]) => AgentRole | undefined;
   savedCairnRefs?: () => readonly AgentRoleRef[];
   successor?: HarnessSuccessor;
   /** A plain terminal and what runs in it are the operator's: an agent never reaches one. Undefined while the host can't tell. */
@@ -106,10 +106,9 @@ function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, d
     }
     const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
     try {
-      const role = refs.reduce<AgentRole | undefined>((saved, ref) => saved ?? (ref && (!uniqueSessions || ref.kind !== "session"
+      const role = fleet.savedRole(refs.filter(ref => ref !== undefined).filter(ref => !uniqueSessions || ref.kind !== "session"
         || (sessionRosterKnown(ref.node) && [...agents, ...extraAgents].filter(other => other.nodeId === ref.node
-          && other.sessionId === agent.sessionId && (other.agentKind === undefined || other.agentKind === agent.agentKind)).length === 1))
-        ? fleet.savedRole(ref) : undefined), undefined);
+          && other.sessionId === agent.sessionId && (other.agentKind === undefined || other.agentKind === agent.agentKind)).length === 1)));
       if (role !== undefined) return { ...agent, role };
       const status = agent.cairnAgentIdStatus;
       return status === "unproven" || status === "store-unreadable" ? { ...agent, roleUnread: true } : agent;
@@ -477,7 +476,7 @@ function offlineDestination(options: InboxRouting, target: MessageAgent): AgentM
     if (director && alias?.kind === "ownership" && alias.same) return { kind: "director", ref: director };
     const bound = ref.kind === "session" ? options.inbox.hostInbox.boundRecipient(ref, options.savedCairnRefs?.() ?? []) : undefined;
     const owner = bound === undefined ? ref : bound.kind === "recipient" ? bound.ref : undefined;
-    if (owner !== undefined && (options.savedRole(owner) ?? options.savedRole(ref)) === "orchestrator") return { kind: "orchestrator", ref: owner };
+    if (owner !== undefined && options.savedRole([owner, ref]) === "orchestrator") return { kind: "orchestrator", ref: owner };
   } catch (error) { options.diagnostics(error); }
   return undefined;
 }

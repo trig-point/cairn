@@ -125,7 +125,7 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       inboxPredecessors: successors.inboxPredecessors,
       crewFor: () => undefined, now: () => new Date(clock), onError: error => { failures.push(error); } });
     const discover = () => orchestratorWakeRecipients({ feed, director: asks.readDirectorDesignation,
-      machines: () => [node], savedRole: ref => identities.roleForRef(ref), hidden: () => false, inbox,
+      machines: () => [node], savedRole: refs => identities.roleForRefs(refs), hidden: () => false, inbox,
       diagnostics: error => { failures.push(error); }, successor: successors.successor }, identities);
     const wake = directorInboxWake({
       predecessors: successors.predecessors,

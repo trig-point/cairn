@@ -1,6 +1,8 @@
 import type { AgentRole } from "@cairn/contract";
 import { CAIRN_AGENT_ID_PATTERN, type RawAgentSnapshot } from "@cairn/contract/fleet";
 
+export type StartRole = Extract<AgentRole, "lane" | "orchestrator">;
+
 /** What a start knows about one placement field: a value, a proven absence, or nothing. */
 export type Placement<TValue> = Readonly<{ kind: "known"; value: TValue }> | Readonly<{ kind: "none" }> | Readonly<{ kind: "unknown" }>;
 
