@@ -3091,6 +3091,53 @@ void test("a Muse helper receipt end error warns without rejecting or failing th
   assert.deepEqual(warnings, ["Muse usage helper image is unavailable. Retry: cairn model-gateway login"]);
 });
 
+for (const mode of ["stops-on-abort", "ignores-abort"] as const) {
+  void test(`finishMuseImageStages ends the receipt once when a slow pull ${mode}`, async context => {
+    const home = await mkdtemp(join(tmpdir(), `cairn-muse-abort-${mode}-`));
+    context.after(() => rm(home, { recursive: true, force: true }));
+    const environment = { HOME: home, XDG_STATE_HOME: home };
+    const receipt = receiptSite(environment, "darwin", "model-gateway");
+    const pulled = Promise.withResolvers<DockerCommandResult>();
+    const pullBegan = Promise.withResolvers<void>();
+    const warnings: string[] = [];
+    let abortedSeen = false;
+    let endCalls = 0;
+    const base: ModelGatewayDockerAdapter = {
+      hostPath: path => Promise.resolve(path),
+      run: (args, _mode, signal) => {
+        if (args[0] === "image") return Promise.resolve({ exitCode: 1, stdout: "" });
+        if (mode === "stops-on-abort") {
+          signal?.addEventListener("abort", () => {
+            abortedSeen = true;
+            pulled.resolve({ exitCode: 1, stdout: "", stderr: "aborted" });
+          }, { once: true });
+        }
+        pullBegan.resolve();
+        return pulled.promise;
+      },
+    };
+    const { recordingDockerAdapter } = await import("../src/model-gateway-install.ts");
+    const { markInstallReceipt } = await import("../src/install-receipt-writes.ts");
+    const adapter = recordingDockerAdapter(base, receipt);
+    stageMuseHelperImage(adapter, line => { warnings.push(line); }, undefined, async () => {
+      endCalls += 1;
+      await markInstallReceipt(receipt, "end");
+    });
+    await pullBegan.promise;
+    await finishMuseImageStages(0, mode === "stops-on-abort" ? 5_000 : 0);
+    const saved = await readReceipt(receiptPath(environment, "darwin")!);
+    assert.equal(saved?.runs.every(run => run.ended), true, mode);
+    assert.equal(endCalls, 1, mode);
+    assert.deepEqual(warnings, ["Muse usage helper image is unavailable. Retry: cairn model-gateway login"], mode);
+    if (mode === "stops-on-abort") assert.equal(abortedSeen, true);
+    else {
+      pulled.resolve({ exitCode: 1, stdout: "", stderr: "late failure" });
+      await new Promise<void>(resolvePromise => { setImmediate(resolvePromise); });
+      assert.equal(endCalls, 1, "late settle must not write a second end mark");
+    }
+  });
+}
+
 void test("Gemini's container keeps its log folder in memory, and one without that is reported as different", async () => {
   const { adapter, docker, state } = fakeGemini("darwin");
   const options = { adapter, record: emptyRecord(), platform: "darwin", stateDirectory: geminiStateDirectory,

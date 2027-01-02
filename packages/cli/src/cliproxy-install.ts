@@ -56,13 +56,14 @@ export async function ensureCliproxyHelperImage(adapter: ModelGatewayDockerAdapt
 }
 
 const MUSE_IMAGE_WARNING = "Muse usage helper image is unavailable. Retry: cairn model-gateway login";
-const museImageStages = new Set<{ stop: AbortController; warn: () => void; done: Promise<unknown>; endLine: () => void }>();
+const museImageStages = new Set<{ stop: AbortController; warn: () => void; finish: () => Promise<unknown>; done: Promise<unknown>; endLine: () => void }>();
 
 export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (line: string) => void, signal?: AbortSignal,
   after?: () => Promise<void>): void {
   const stop = new AbortController();
   const budget = AbortSignal.any([stop.signal, AbortSignal.timeout(45_000), ...(signal === undefined ? [] : [signal])]);
   let warned = false;
+  let finished: Promise<unknown> | undefined;
   const stage = {
     stop, endLine: (): void => undefined, warn: () => {
       if (warned || signal?.aborted === true) return;
@@ -70,30 +71,39 @@ export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (
       stage.endLine();
       try { warn(MUSE_IMAGE_WARNING); } catch (error) { return { error }; }
       return undefined;
-    }, done: pullMuseHelperImage(adapter, budget)
-      .then((result): unknown => {
-        if (result !== true) stage.warn();
-        return result;
-      })
-      .then(async (result) => {
-        // Run receipt cleanup before catch so a write failure becomes { error } instead of rejecting stage.done.
-        await after?.();
-        return result;
-      })
-      .catch((error: unknown) => {
+    }, finish: () => {
+      if (finished !== undefined) return finished;
+      // Run receipt cleanup once and turn any write failure into { error } instead of rejecting.
+      finished = Promise.resolve().then(() => after?.()).catch((error: unknown) => {
         stage.warn();
         return { error };
-      })
-      .finally(() => { museImageStages.delete(stage); }),
+      });
+      return finished;
+    }, done: Promise.resolve() as Promise<unknown>,
   };
+  stage.done = pullMuseHelperImage(adapter, budget)
+    .then((result): unknown => {
+      if (result !== true) stage.warn();
+      return result;
+    })
+    .catch((error: unknown) => {
+      stage.warn();
+      return { error };
+    })
+    .then(async (result) => {
+      await stage.finish();
+      return result;
+    })
+    .finally(() => { museImageStages.delete(stage); });
   museImageStages.add(stage);
 }
 
-export async function finishMuseImageStages(graceMs = 8_000): Promise<void> {
+export async function finishMuseImageStages(graceMs = 8_000, settleMs = 1_000): Promise<void> {
   if (museImageStages.size === 0) return;
   await installWait({ progress: bindInstallProgress(), heartbeat: true }, "staging the optional Muse usage helper", installProgressClock, async endLine => {
     const stages = [...museImageStages];
     for (const stage of stages) stage.endLine = endLine;
+    const aborted: typeof stages = [];
     const timer = new AbortController();
     try {
       await Promise.race([Promise.allSettled(stages.map(stage => stage.done)), wait(graceMs, undefined, { signal: timer.signal })]);
@@ -103,8 +113,18 @@ export async function finishMuseImageStages(graceMs = 8_000): Promise<void> {
         if (!museImageStages.delete(stage)) continue;
         stage.stop.abort();
         stage.warn();
+        aborted.push(stage);
       }
     }
+    if (aborted.length === 0) return;
+    // Wait briefly for aborted pulls to finish before writing any remaining receipt end mark once.
+    const settleTimer = new AbortController();
+    try {
+      await Promise.race([Promise.allSettled(aborted.map(stage => stage.done)), wait(settleMs, undefined, { signal: settleTimer.signal })]);
+    } finally {
+      settleTimer.abort();
+    }
+    await Promise.allSettled(aborted.map(stage => stage.finish()));
   });
 }
 
