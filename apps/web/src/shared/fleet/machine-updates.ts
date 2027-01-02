@@ -15,8 +15,6 @@ export interface MachineUpdateClient {
   view: () => MachineUpdateView;
   /** `endedRunId` names the ended run that the page showed at the click; without it an earlier run is answered. */
   run: (nodeId: string, build: string, endedRunId: string | undefined) => Promise<MachineUpdateRun | string>;
-  /** Runs the check of that run again, with no installer. */
-  check: (nodeId: string, runId: string) => Promise<MachineUpdateRun | string>;
   output: (nodeId: string) => Promise<Readonly<{ runId: string; output: string }> | string>;
 }
 

@@ -64,7 +64,6 @@ import type {
   OperatorAskRunMessage,
   OperatorAskOutputMessage,
   MachineUpdateRunMessage,
-  MachineUpdateCheckMessage,
   MachineUpdateOutputMessage,
   MachineUpdateSubscribeMessage,
   MachineUpdateResultMessage,
@@ -1521,12 +1520,6 @@ export const machineUpdateRunSchema = zod.object({
   "runId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
   "build": zod.string().min(1),
   "endedRunId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
-}).strip();
-export const machineUpdateCheckSchema = zod.object({
-  "type": zod.literal("machine.update.check"),
-  "requestId": zod.string().min(1),
-  "nodeId": zod.string().min(1),
-  "runId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
 }).strip();
 export const machineUpdateOutputSchema = zod.object({
   "type": zod.literal("machine.update.output"),
@@ -5542,7 +5535,6 @@ export const wireMessageSchemas = {
   "operator.ask.run": operatorAskRunSchema,
   "operator.ask.output": operatorAskOutputSchema,
   "machine.update.run": machineUpdateRunSchema,
-  "machine.update.check": machineUpdateCheckSchema,
   "machine.update.output": machineUpdateOutputSchema,
   "machine.update.subscribe": machineUpdateSubscribeSchema,
   "machine.update.result": machineUpdateResultSchema,
@@ -5739,7 +5731,6 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   operatorAskRunSchema,
   operatorAskOutputSchema,
   machineUpdateRunSchema,
-  machineUpdateCheckSchema,
   machineUpdateOutputSchema,
   machineUpdateSubscribeSchema,
   usageGetSchema,
@@ -5958,7 +5949,6 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   operatorAskRunSchema,
   operatorAskOutputSchema,
   machineUpdateRunSchema,
-  machineUpdateCheckSchema,
   machineUpdateOutputSchema,
   machineUpdateSubscribeSchema,
   usageGetSchema,
@@ -6249,8 +6239,6 @@ type OperatorAskOutputMessageConformance = AssertMutuallyAssignable<OperatorAskO
 void (true satisfies OperatorAskOutputMessageConformance);
 type MachineUpdateRunMessageConformance = AssertMutuallyAssignable<MachineUpdateRunMessage, zod.infer<typeof machineUpdateRunSchema>>;
 void (true satisfies MachineUpdateRunMessageConformance);
-type MachineUpdateCheckMessageConformance = AssertMutuallyAssignable<MachineUpdateCheckMessage, zod.infer<typeof machineUpdateCheckSchema>>;
-void (true satisfies MachineUpdateCheckMessageConformance);
 type MachineUpdateOutputMessageConformance = AssertMutuallyAssignable<MachineUpdateOutputMessage, zod.infer<typeof machineUpdateOutputSchema>>;
 void (true satisfies MachineUpdateOutputMessageConformance);
 type MachineUpdateSubscribeMessageConformance = AssertMutuallyAssignable<MachineUpdateSubscribeMessage, zod.infer<typeof machineUpdateSubscribeSchema>>;

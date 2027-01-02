@@ -2178,11 +2178,6 @@ export const wireMessageTable = {
       endedRunId: { ...askIdField, optional: true },
     },
   },
-  // The check alone again: no installer runs.
-  "machine.update.check": {
-    direction: "client-to-server",
-    fields: { type: { kind: "literal", value: "machine.update.check" }, requestId: requestIdField, nodeId: nodeIdField, runId: askIdField },
-  },
   "machine.update.output": {
     direction: "client-to-server",
     fields: { type: { kind: "literal", value: "machine.update.output" }, requestId: requestIdField, nodeId: nodeIdField },

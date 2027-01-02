@@ -956,7 +956,8 @@ async function asReceiptRun<Result extends { exitCode: number }>(site: ReceiptSi
 
 function printSetupHelp(print: SetupCommandOptions["print"], bootstrap: string | undefined): void {
   print(SETUP_USAGE);
-  print("  check: every machine, then the web app. check --machine <node ID>: that machine only, with no browser or question.");
+  print("  check: every machine, then the web app. check --machine-only: every machine, with no browser or question. check --machine <node ID>: that machine only, with no browser or question.");
+  print("  Every form of check starts each machine's agents and waits for their answers. None of them says whether Cairn's services run.");
   if (bootstrap === "1") print(BOOTSTRAP_LAUNCHER_CAPABILITY);
 }
 

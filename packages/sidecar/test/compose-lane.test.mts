@@ -3141,7 +3141,10 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   await waitFor(() => operator.messages.some(message => "requestId" in message && message.requestId === "list-barrier"), "the list barrier");
   assert.equal(machineUpdateOutcome(run()!), "updated", "the update list arrived without a request");
   operator.socket.send(JSON.stringify({ type: "machine.update.check", requestId: "list-received", nodeId: OTHER_NODE_ID, runId: run()!.id }));
-  await waitFor(() => operator.messages.some(message => message.type === "machine.update.result" && message.requestId === "list-received"), "the old page's reply");
+  await waitFor(() => operator.messages.some(message => message.type === "error" && message.requestId === "list-received"), "the old page's error reply");
+  assert.deepEqual(operator.messages.find(message => message.type === "error" && message.requestId === "list-received"), {
+    type: "error", requestId: "list-received", code: "unknown-message-type", message: "Unknown message type: machine.update.check", fieldPath: "type",
+  });
   assert.equal(machineUpdateOutcome(run()!), "updated");
   await context.test("CAI-8300: the composed host publishes a missing program after an update", async () => {
     updated.send(serializeFrame({ type: "connector.heartbeat", nonce: "missing-codex", sentAtMilliseconds: 4,

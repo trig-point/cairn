@@ -1343,13 +1343,6 @@ export type MachineUpdateRunMessage = {
   endedRunId?: string | undefined;
 };
 
-export type MachineUpdateCheckMessage = {
-  type: "machine.update.check";
-  requestId: string;
-  nodeId: string;
-  runId: string;
-};
-
 export type MachineUpdateOutputMessage = {
   type: "machine.update.output";
   requestId: string;
@@ -4964,7 +4957,6 @@ export type ClientMessage =
   | OperatorAskRunMessage
   | OperatorAskOutputMessage
   | MachineUpdateRunMessage
-  | MachineUpdateCheckMessage
   | MachineUpdateOutputMessage
   | MachineUpdateSubscribeMessage
   | UsageGetMessage

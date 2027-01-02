@@ -69,10 +69,6 @@ type MachineUpdateStanding =
   | Readonly<{ kind: "updated" }>
   | Readonly<{ kind: "offer"; offered: boolean; failure?: MachineUpdateRun }>;
 
-/** Whether the check alone can be run again. Installing the same build once more would repair nothing. */
-export const checkOffered = (run: MachineUpdateRun): boolean =>
-  machineUpdateOutcome(run) === "failed" && run.check?.state === "failed";
-
 const isGoing = (outcome: ReturnType<typeof machineUpdateOutcome>): boolean => outcome === "unfinished" || outcome === "checking";
 
 /** The reason beside a machine whose update has to be copied. An unconnected machine's own state says why. */

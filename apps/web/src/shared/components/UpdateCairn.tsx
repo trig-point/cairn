@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
-import { checkOffered, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, updateReason, type MachineUpdateRun } from "@cairn/contract";
+import { machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, updateReason, type MachineUpdateRun } from "@cairn/contract";
 
 import {
   isUpdateShown,
@@ -54,25 +54,6 @@ function RunUpdate({ nodeId, build }: Readonly<{ nodeId: string; build: string }
       <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" disabled={starting || view?.connected !== true}
         onClick={() => void start()}>
         {starting ? "Starting" : "Update"}
-      </button>
-      {problem === undefined ? null : <span role="alert">{problem}</span>}
-    </>
-  );
-}
-
-function CheckAgain({ nodeId, runId }: Readonly<{ nodeId: string; runId: string }>): React.JSX.Element {
-  const client = useMachineUpdateClient();
-  const connected = useMachineUpdateView()?.connected === true;
-  const [problem, setProblem] = useState<string>();
-  const check = async (): Promise<void> => {
-    setProblem(undefined);
-    const started = await client?.check(nodeId, runId) ?? "Not sent";
-    if (typeof started === "string") setProblem(started);
-  };
-  return (
-    <>
-      <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" disabled={!connected} onClick={() => void check()}>
-        Check again
       </button>
       {problem === undefined ? null : <span role="alert">{problem}</span>}
     </>
@@ -184,7 +165,6 @@ function UpdateOffer({ machine, offer, failure }: Readonly<{
       {failure === undefined ? null : <span role="status" className="text-caution">{updateLine(failure)}</span>}
       {reason === undefined ? null : <span className="wrap-anywhere">{reason}</span>}
       {blocked === undefined ? null : <span>{blocked}</span>}
-      {failure !== undefined && checkOffered(failure) ? <CheckAgain key={failure.id} nodeId={failure.nodeId} runId={failure.id} /> : null}
       {canRun && machine.machine !== undefined && machine.updateBuild !== undefined
         ? <RunUpdate key={machine.machine} nodeId={machine.machine} build={machine.updateBuild} /> : null}
       {machine.updateCommand !== undefined && offer !== undefined && (!canRun || failure !== undefined)

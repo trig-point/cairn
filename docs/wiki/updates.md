@@ -47,7 +47,9 @@ Update once the move is over. `cairn role-move status` on the host shows how far
   `--restart-herdr` added. If you clicked **Update**, click **Copy update command**, add
   `--restart-herdr` at the end, and run it on that computer in a terminal outside herdr.
 
-When everything is updated, run `cairn setup check` on the host.
+When everything is updated, run `cairn setup check` on the host if you want to test the agents.
+Every form of `cairn setup check` (`check`, `check --machine-only`, and `check --machine <node ID>`)
+starts the agents and waits for their answers, and none of them says whether Cairn's services run.
 
 ## Go back
 
