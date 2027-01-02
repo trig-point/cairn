@@ -104,7 +104,7 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
 
   return (
     <Dialog.Root open onOpenChange={open => { if (!open) cancel(); }}>
-      <Dialog.Overlay className="fixed inset-0 z-[60] bg-scrim-strong" />
+      <Dialog.Overlay className="fixed inset-0 z-[60] bg-backdrop-strong" />
       <Dialog.Content aria-describedby={undefined} onCloseAutoFocus={event => event.preventDefault()}
         onInteractOutside={event => event.preventDefault()} onPointerDownOutside={event => event.preventDefault()}
         className="fixed left-1/2 top-1/2 z-[60] w-max max-w-sm -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-lg bg-surface p-6 text-ink">

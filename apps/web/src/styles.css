@@ -28,14 +28,9 @@
   --color-caution-fg: var(--color-surface);
   --color-ok-fg: var(--color-surface);
 
-  --color-accent-tint: color-mix(in srgb, var(--color-accent) 8%, var(--color-surface));
-  --color-needs-human-tint: color-mix(in srgb, var(--color-needs-human) 8%, var(--color-surface));
-  --color-caution-tint: color-mix(in srgb, var(--color-caution) 8%, var(--color-surface));
-  --color-ok-tint: color-mix(in srgb, var(--color-ok) 8%, var(--color-surface));
-
   --color-surface-raised: var(--color-surface);
-  --color-scrim: rgb(0 0 0 / 0.5);
-  --color-scrim-strong: rgb(0 0 0 / 0.6);
+  --color-backdrop: rgb(0 0 0 / 0.5);
+  --color-backdrop-strong: rgb(0 0 0 / 0.6);
 
   --diff-add-bg: color-mix(in oklab, var(--color-ok) 16%, transparent);
   --diff-add-fg: var(--color-ok);
@@ -105,13 +100,9 @@
   --color-needs-human-fg: var(--color-needs-human-fg);
   --color-caution-fg: var(--color-caution-fg);
   --color-ok-fg: var(--color-ok-fg);
-  --color-accent-tint: var(--color-accent-tint);
-  --color-needs-human-tint: var(--color-needs-human-tint);
-  --color-caution-tint: var(--color-caution-tint);
-  --color-ok-tint: var(--color-ok-tint);
   --color-surface-raised: var(--color-surface-raised);
-  --color-scrim: var(--color-scrim);
-  --color-scrim-strong: var(--color-scrim-strong);
+  --color-backdrop: var(--color-backdrop);
+  --color-backdrop-strong: var(--color-backdrop-strong);
   --color-term-bg: var(--color-term-bg);
   --color-term-fg: var(--color-term-fg);
   --color-term-dim: var(--color-term-dim);
