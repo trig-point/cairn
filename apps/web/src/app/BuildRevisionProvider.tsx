@@ -1,8 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { AgentSocketStatus } from "../features/transport/index.ts";
-import { useDisplayHold } from "../shared/fleet/displayHold.ts";
-import type { FleetSource } from "../shared/fleet/source.ts";
 import { webConfig } from "./config.ts";
 import {
   applyBuildRevisionResult,
@@ -26,7 +24,6 @@ interface BuildRevisionContextValue {
 interface BuildRevisionProviderProps {
   readonly children: ReactNode;
   readonly connectionStatus: AgentSocketStatus;
-  readonly fleetSource: FleetSource;
   readonly isOpen?: () => boolean;
 }
 
@@ -38,12 +35,9 @@ const currentBuildRevision = typeof __CAIRN_BUILD_REVISION__ === "undefined"
 export function BuildRevisionProvider({
   children,
   connectionStatus,
-  fleetSource,
   isOpen = () => false,
 }: BuildRevisionProviderProps): React.JSX.Element {
   const [notice, setNotice] = useState<BuildRevisionNoticeState>(null);
-  const display = useDisplayHold(notice, undefined, true, fleetSource);
-  const shownNotice = display.held ? display.value ?? null : notice;
   const openRef = useRef(isOpen);
   useEffect(() => {
     openRef.current = isOpen;
@@ -111,8 +105,8 @@ export function BuildRevisionProvider({
     reloadWithDrafts(window.sessionStorage, keepComposerDrafts, () => window.location.reload());
   }, []);
   const contextValue = useMemo<BuildRevisionContextValue>(
-    () => ({ notice: shownNotice, dismiss, reload }),
-    [dismiss, shownNotice, reload],
+    () => ({ notice, dismiss, reload }),
+    [dismiss, notice, reload],
   );
 
   return (

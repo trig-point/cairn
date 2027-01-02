@@ -128,7 +128,7 @@ interface Watcher {
 
 /** One read of a transcript, which may span several pages. */
 interface ReadProgress {
-  canRead: () => boolean;
+  canRead?: () => boolean;
   pageNumber: number;
   cursor: string | undefined;
   tooSoonRetries: number;
@@ -170,7 +170,7 @@ export interface LastOutputStoreOptions {
 /**
  * Reads each visible agent's last line from its transcript. A row reads when it comes into view
  * with a feed state it has not read under, and again every LAST_OUTPUT_REFRESH_MS while it stays
- * visible and working, or if its last read failed. Unwatched rows and background tabs make no reads.
+ * visible and working, or if its last read failed. An in-flight read may finish after its row leaves view.
  */
 export class LastOutputStore {
   readonly #transport: LastOutputStoreOptions["transport"];
@@ -321,9 +321,7 @@ export class LastOutputStore {
       }
       this.#readsInFlight += 1;
       entry.lastReadAtMs = this.#clock.now();
-      const permissions = [...entry.watchers.values()].map((watcher) => watcher.canRead);
       entry.read = {
-        canRead: () => permissions.some((canRead) => canRead()),
         pageNumber: 1,
         cursor: undefined,
         tooSoonRetries: 0,
@@ -389,7 +387,7 @@ export class LastOutputStore {
   }
 
   #readAllowed(entry: Entry, progress: ReadProgress): boolean {
-    return entry.watchers.size === 0 ? progress.canRead() : this.#canRead(entry);
+    return entry.watchers.size === 0 ? progress.canRead?.() === true : this.#canRead(entry);
   }
 
   #settlePage(entry: Entry, progress: ReadProgress, outcome: TranscriptReadOutcome): void {

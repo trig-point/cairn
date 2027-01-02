@@ -12,6 +12,7 @@ export type TerminalView = Readonly<{ terminals: readonly Terminal[]; problem?: 
 /** Both requests answer null when done, and otherwise the words to show. */
 export interface TerminalClient {
   subscribe: (listener: () => void) => () => void;
+  display?: DisplayHold<NonNullable<TerminalView>>;
   view: () => TerminalView;
   open: (fields: TerminalOpenFields) => Promise<string | null>;
   close: (id: string, stopUpdate?: true) => Promise<string | null>;
@@ -39,15 +40,8 @@ export function useTerminalView(): TerminalView {
   return useSyncExternalStore(client?.subscribe ?? noSubscription, view, view);
 }
 
-const displayHolds = new WeakMap<TerminalClient, DisplayHold<NonNullable<TerminalView>>>();
-
-export function useTerminalDisplayView(): Readonly<{ value: TerminalView; held: boolean }> {
+export function useTerminalDisplayView(): Readonly<{ value: TerminalView; held: boolean; connected: boolean }> {
   const client = useTerminalClient();
   const view = useTerminalView();
-  let shared = client === undefined ? undefined : displayHolds.get(client);
-  if (client !== undefined && shared === undefined) {
-    shared = new DisplayHold<NonNullable<TerminalView>>();
-    displayHolds.set(client, shared);
-  }
-  return useDisplayHold(view, shared);
+  return useDisplayHold(view, client?.display);
 }

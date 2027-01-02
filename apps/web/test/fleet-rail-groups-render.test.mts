@@ -240,7 +240,7 @@ after(async () => { await browser.close(); }, ceiling);
 
 declare global {
   interface Window {
-    railGrace: { drop: () => Promise<void>; reconnectEmpty: () => Promise<void>; attempt: () => number };
+    railGrace: { drop: () => Promise<void>; reconnectEmpty: () => Promise<void>; reconnectGroup: () => Promise<void>; sent: () => number; refresh: () => Promise<void>; offscreenEmpty: () => Promise<void> };
     railWire: {
       readonly sent: FleetRailGroupsRequestMessage[];
       readonly opened: string[];
@@ -874,31 +874,60 @@ void test("groups stay visible but cannot change during a short browser drop", c
     const sent: FleetRailGroupsRequestMessage[] = [];
     const store = new harness.RailGroupsStore((text) => sent.push(JSON.parse(text) as FleetRailGroupsRequestMessage) > 0,
       () => ({ getItem: () => null, removeItem: () => undefined }));
+    source.subscribe((snapshot) => store.display.update(snapshot.transport));
     store.connect();
     store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups: [group] });
     const root = harness.createRoot(document.getElementById("root")!);
-    await harness.act(() => root.render(harness.createElement(FleetSourceProvider, { source },
-      harness.createElement(harness.RailGroupsContext.Provider, { value: store }, harness.createElement(harness.RailWithGroups, { rows, machineFeeds: feeds })))));
+    const show = (visible: boolean) => root.render(harness.createElement(FleetSourceProvider, { source },
+      harness.createElement(harness.RailGroupsContext.Provider, { value: store }, visible ? harness.createElement(harness.RailWithGroups, { rows, machineFeeds: feeds }) : null)));
+    await harness.act(() => show(true));
     window.railGrace = {
       drop: () => harness.act(() => { store.disconnect(); source.markTransportUnavailable(); }),
       reconnectEmpty: () => harness.act(() => {
         source.beginTransportRecovery(); source.setTransportState("live"); store.connect();
         store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent.at(-1)!.requestId, groups: [] });
       }),
-      attempt: () => { store.apply({ kind: "create", groupId: "blocked", name: "Blocked" }); return sent.length; },
+      sent: () => sent.length,
+      refresh: () => harness.act(() => source.setTransportState("down", "still disconnected")),
+      offscreenEmpty: () => harness.act(() => { show(false); store.receive({ type: "fleet.rail-groups.snapshot", groups: [] }); store.disconnect(); source.markTransportUnavailable(); show(true); }),
+      reconnectGroup: () => harness.act(() => { source.beginTransportRecovery(); source.setTransportState("live"); store.connect(); store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent.at(-1)!.requestId, groups: [group] }); }),
     };
   }, { origin, rows: orderedRows, feeds, group: storedGroup });
   try {
     const group = page.locator('[data-rail-group="g"]');
     await group.waitFor();
+    await page.evaluate(() => window.railGrace.offscreenEmpty());
+    assert.equal(await group.count(), 0);
+    await page.evaluate(() => window.railGrace.reconnectGroup());
+    await group.waitFor();
+    const header = group.locator('[data-rail-group-header="g"]');
+    await header.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Rename" }).click();
+    const field = page.getByRole("textbox", { name: "Group name" });
+    await field.fill("Changed group");
     await page.evaluate(() => window.railGrace.drop());
-    assert.equal(await group.count(), 1);
-    assert.equal(await page.evaluate(() => window.railGrace.attempt()), 1);
+    await field.press("Enter");
+    assert.equal(await field.count(), 1);
+    assert.equal(await field.inputValue(), "Changed group");
+    assert.equal(await page.getByText("Not connected").count(), 1);
+    assert.equal(await page.evaluate(() => window.railGrace.sent()), 2);
+    await field.press("Escape");
+    await header.click();
+    assert.equal(await header.getAttribute("aria-expanded"), "false");
+    await page.evaluate(() => window.railGrace.refresh());
+    assert.equal(await header.getAttribute("aria-expanded"), "false");
     await page.clock.runFor(1_000);
     await page.evaluate(() => window.railGrace.reconnectEmpty());
     assert.equal(await group.count(), 0);
+    await page.getByRole("button", { name: "Menu" }).click();
+    await page.getByRole("menuitem", { name: "New group" }).click();
+    await field.fill("New group draft");
     await page.evaluate(() => window.railGrace.drop());
-    assert.equal(await group.count(), 0);
+    await field.press("Enter");
+    assert.equal(await field.count(), 1);
+    assert.equal(await field.inputValue(), "New group draft");
+    assert.equal(await page.getByText("Not connected").count(), 1);
+    assert.equal(await page.evaluate(() => window.railGrace.sent()), 3);
     await page.clock.runFor(5_000);
     assert.equal(await page.getByText("Groups unavailable").count(), 1);
   } finally { await page.context().close(); }

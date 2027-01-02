@@ -528,7 +528,12 @@ export function createLiveFleetSocketBridge(
     }
   }
 
-  source.subscribe(() => flushPendingOccurrenceKeys());
+  source.subscribe((snapshot) => {
+    railGroups?.display.update(snapshot.transport);
+    terminals.client.display?.update(snapshot.transport);
+    operatorAsks.client.display.update(snapshot.transport);
+    flushPendingOccurrenceKeys();
+  });
 
   const redactError = (error: unknown): Error => {
     const errorValue = asError(error);
@@ -660,7 +665,11 @@ export function createLiveFleetSocketBridge(
           // A new connection may reach a sidecar restarted with another config, so every corpus answer
           // is asked again: the same host keeps its rows meanwhile, any other clears them (CAI-2060).
           corpusStore.acknowledgeHost(acknowledgement.nodeId);
-          source.acknowledgeHost(acknowledgement.nodeId);
+          if (source.acknowledgeHost(acknowledgement.nodeId)) {
+            railGroups?.display.clear();
+            terminals.client.display.clear();
+            operatorAsks.client.display.clear();
+          }
           onNodeIdChange(acknowledgement.nodeId);
           authenticatedSocket = true;
           wakeCheck = () => wakeProbe.start(() => closeForReconnect(true));

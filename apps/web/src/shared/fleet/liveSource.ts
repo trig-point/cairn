@@ -176,10 +176,21 @@ export class LiveFleetSource implements FleetSource {
     };
   }
 
-  public acknowledgeHost(nodeId: string | undefined): void {
-    if (this.hostNodeId === nodeId) return;
+  public acknowledgeHost(nodeId: string | undefined): boolean {
+    if (this.hostNodeId === nodeId) return false;
+    const changed = this.hostNodeId !== undefined;
+    if (this.hostNodeId !== undefined) {
+      this.heldPicture.clear();
+      this.browserReplay.clear();
+      this.lastReadings.clear();
+      this.dropSequence = 0;
+      this.displayDeadlines.clear();
+      this.recoveryDeadline = undefined;
+      this.scheduleTransportNotice();
+    }
     this.hostNodeId = nodeId;
     this.publish();
+    return changed;
   }
 
   public reset(): void {

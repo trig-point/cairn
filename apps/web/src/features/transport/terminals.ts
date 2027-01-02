@@ -1,5 +1,6 @@
 import type { ClientMessage, ServerMessage } from "@cairn/contract";
 import type { TerminalClient, TerminalView } from "../../shared/fleet/terminals.ts";
+import { DisplayHold } from "../../shared/fleet/displayHold.ts";
 import { PaneRecentStore } from "../recent-history/index.ts";
 import { createClientRequestId } from "./hello.ts";
 
@@ -12,10 +13,12 @@ export function createTerminalTransport(send: (text: string) => boolean) {
   type Open = Readonly<{ id: string; end: (problem: string | null) => void }>;
   const opens = new Map<string, Open>();
   let view: TerminalView;
+  const display = new DisplayHold<NonNullable<TerminalView>>();
   let connected = false;
   let listRequestId: string | undefined;
   const publish = (next: TerminalView): void => {
     view = next;
+    if (next !== undefined) display.record(next);
     for (const listener of listeners) listener();
   };
   const post = (message: ClientMessage): boolean => {
@@ -66,6 +69,7 @@ export function createTerminalTransport(send: (text: string) => boolean) {
     } else if (message.type === "terminal.opened" && message.terminal.state === "open") open.end(null);
   };
   const client: TerminalClient = {
+    display,
     recent: { store: recentStore, readRecent },
     subscribe(listener) {
       listeners.add(listener);

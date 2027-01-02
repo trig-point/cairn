@@ -219,7 +219,8 @@ interface PageWire {
 declare global {
   interface Window {
     terminalWire: PageWire;
-    terminalGrace: { drop: () => Promise<void>; reconnect: (rows: unknown[]) => Promise<void>; closes: () => number; refuseClose: () => Promise<void> };
+    terminalGrace: { drop: () => Promise<void>; reconnect: (rows: unknown[]) => Promise<void>; closes: () => number; refuseClose: () => Promise<void>;
+      show: (visible: boolean) => Promise<void>; update: (rows: unknown[]) => Promise<void>; host: (id: string) => Promise<void>; signOut: () => Promise<void>; connect: () => Promise<void> };
   }
 }
 
@@ -909,9 +910,13 @@ void test("terminal links and buttons stay in place during a short browser drop"
     const source = new LiveFleetSource({ initialSnapshot: { agents: [], feeds, departures: [], transport: { state: "live", since: null, reason: null } }, monotonicNow: () => Date.now() });
     const sent: ClientMessage[] = [];
     const transport = createTerminalTransport((text) => sent.push(JSON.parse(text) as ClientMessage) > 0);
+    source.subscribe((snapshot) => transport.client.display.update(snapshot.transport));
     transport.connect();
-    await act(() => createRoot(document.getElementById("root")!).render(createElement(FleetSourceProvider, { source },
-      createElement(TerminalProvider, { value: transport.client }, createElement(TerminalGroup, { feeds })))));
+    source.acknowledgeHost("host-a");
+    const root = createRoot(document.getElementById("root")!);
+    const show = (visible: boolean) => root.render(createElement(FleetSourceProvider, { source },
+      createElement(TerminalProvider, { value: transport.client }, visible ? createElement(TerminalGroup, { feeds }) : null)));
+    await act(() => show(true));
     const reply = (rows: unknown[]) => {
       const request = sent.findLast((message) => message.type === "terminal.list.subscribe");
       if (request?.type !== "terminal.list.subscribe") throw new Error("Missing terminal list request");
@@ -922,6 +927,11 @@ void test("terminal links and buttons stay in place during a short browser drop"
       drop: () => act(() => { transport.disconnect(); source.markTransportUnavailable(); }),
       reconnect: (rows) => act(() => { source.beginTransportRecovery(); source.setTransportState("live"); transport.connect(); reply(rows); }),
       closes: () => sent.filter((message) => message.type === "terminal.close").length,
+      show: (visible) => act(() => show(visible)),
+      update: (rows) => act(() => reply(rows)),
+      host: (id) => act(() => source.acknowledgeHost(id)),
+      signOut: () => act(() => { transport.disconnect(); source.markTransportUnavailable(false); }),
+      connect: () => act(() => { source.setTransportState("live"); transport.connect(); }),
       refuseClose: () => act(() => {
         const request = sent.findLast((message) => message.type === "terminal.close");
         if (request?.type !== "terminal.close") throw new Error("Missing terminal close request");
@@ -954,6 +964,8 @@ void test("terminal links and buttons stay in place during a short browser drop"
     assert.equal(await group.getByRole("alert").count(), 1);
     assert.equal(await group.getByRole("alert").textContent(), "Not connected");
     await page.clock.runFor(1_000);
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    assert.equal(await group.getByText("Not connected").count(), 0);
     await page.evaluate(() => window.terminalGrace.reconnect([]));
     assert.equal(await group.count(), 0);
     await page.evaluate(() => window.terminalGrace.drop());
@@ -993,8 +1005,12 @@ void test("terminal links and buttons stay in place during a short browser drop"
     assert.equal(await stop.isDisabled(), false);
     await stop.click();
     assert.equal(await page.evaluate(() => window.terminalGrace.closes()), 1);
-    assert.equal(await group.getByRole("alert").count(), 1);
-    assert.equal(await group.getByRole("alert").textContent(), "Not connected");
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    assert.equal(await group.getByText(UPDATE_RUNNING_CLOSE).count(), 1);
+    assert.equal(await stop.count(), 1);
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    assert.equal(await group.getByText("Not connected").count(), 0);
+    assert.equal(await group.getByText(UPDATE_RUNNING_CLOSE).count(), 1);
     await page.evaluate(() => window.terminalGrace.reconnect([]));
     await page.evaluate((row) => window.terminalGrace.reconnect([row]), { ...ROW, state: "pending" });
     assert.equal(await close.isDisabled(), true);
@@ -1002,5 +1018,17 @@ void test("terminal links and buttons stay in place during a short browser drop"
     assert.equal(await close.isDisabled(), true);
     await page.clock.runFor(5_000);
     assert.equal(await group.count(), 0);
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await group.waitFor();
+    await page.evaluate(async () => { await window.terminalGrace.show(false); await window.terminalGrace.update([]); await window.terminalGrace.drop(); await window.terminalGrace.show(true); });
+    assert.equal(await group.count(), 0, "a list received offscreen replaces the displayed list");
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await group.waitFor();
+    await page.evaluate(async () => { await window.terminalGrace.show(false); await window.terminalGrace.signOut(); await window.terminalGrace.connect(); await window.terminalGrace.drop(); await window.terminalGrace.show(true); });
+    assert.equal(await group.count(), 0, "sign-out clears the last host's list");
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await group.waitFor();
+    await page.evaluate(async () => { await window.terminalGrace.drop(); await window.terminalGrace.host("host-b"); });
+    assert.equal(await group.count(), 0, "a new host clears the previous host's list");
   } finally { await page.close(); }
 });

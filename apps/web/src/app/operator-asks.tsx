@@ -31,6 +31,7 @@ export function useAskList(client: OperatorAskClient | undefined, connection: nu
     queryFn: async () => {
       const result = await client?.request({ action: "list", offset });
       if (result?.kind !== "list") throw new Error("Ask list unavailable");
+      if (offset === 0) client?.display.record({ openAsks: result.openCount, unreadAnswers: result.unreadAnswers ?? 0 });
       return result;
     },
   });
@@ -43,7 +44,7 @@ export function OperatorAskProvider({ client, children }: { client: OperatorAskC
   const openAsks: OpenAsks | undefined = client === undefined ? undefined
     : connection === 0 || list.isError ? "unavailable" : list.data?.openCount ?? "loading";
   const unreadAnswers = typeof openAsks === "number" ? list.data?.unreadAnswers : undefined;
-  const display = useDisplayHold(typeof openAsks === "number" ? { openAsks, unreadAnswers: unreadAnswers ?? 0 } : undefined);
+  const display = useDisplayHold(typeof openAsks === "number" ? { openAsks, unreadAnswers: unreadAnswers ?? 0 } : undefined, client?.display);
   return <AskContext.Provider value={{ client, connection, count: typeof openAsks === "number" ? openAsks : undefined, openAsks, unreadAnswers,
     ...(display.held ? { display: display.value } : {}), asks: list.data?.asks }}>{children}</AskContext.Provider>;
 }

@@ -122,11 +122,13 @@ export class RailGroupsStore {
       this.needsReadback = false;
       if (legacyText !== undefined) this.clearImported(legacyText);
     }
-    this.publish({
+    const snapshot: RailGroupsSnapshot = {
       read: { kind: "valid", document: { version: 2, revision: 0, groups: message.groups } },
       writable: this.pending === undefined && !this.needsReadback,
       notSaved: this.needsReadback && this.snapshot.notSaved,
-    });
+    };
+    this.display.record({ ...snapshot, writable: false });
+    this.publish(snapshot);
     return true;
   }
 

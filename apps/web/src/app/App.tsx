@@ -384,7 +384,6 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
   return (
     <BuildRevisionProvider
       connectionStatus={status}
-      fleetSource={source}
       isOpen={() => sendStore.hasPending() || answerStore.hasPending() || spawnStore.hasPending()
         || hasDraftImages() || composerDraftsHoldUncarried(sendStore)}
     >
@@ -398,8 +397,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         corpusHostNodeId={sidecarNodeId}
         inboxTransport={inboxTransport}
         claimLease={claimLease}
-        fleetSource={source}
-        usage={usage}
+          usage={usage}
         trackedWork={trackedWork}
         operatorAsks={operatorAsks}
         railGroups={railGroups}

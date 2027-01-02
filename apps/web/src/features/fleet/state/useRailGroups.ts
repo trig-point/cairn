@@ -17,5 +17,5 @@ export function useRailGroups(): RailGroupsControls {
   const store = useContext(RailGroupsContext) ?? unavailableStore;
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const display = useDisplayHold(snapshot.read.kind === "valid" ? snapshot : undefined, store.display);
-  return { snapshot: display.held && display.value !== undefined ? { ...display.value, writable: false } : snapshot, apply: store.apply };
+  return { snapshot: display.held && display.value !== undefined ? display.value : snapshot, apply: store.apply };
 }

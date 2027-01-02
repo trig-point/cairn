@@ -1,6 +1,6 @@
 import { UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { Link, useRouter } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { terminalName, useTerminalClient, useTerminalDisplayView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
 import type { MachineFeed } from "../types.js";
@@ -16,11 +16,12 @@ function TerminalLink({ id, children }: Readonly<{ id: string; children: React.R
     : <Link className={className} to="/terminals/$terminalId" params={{ terminalId: id }}>{children}</Link>;
 }
 
-function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
+function TerminalRow({ terminal, machineName, confirming, problem, disconnected, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
   terminal: Terminal;
   machineName: string;
   confirming: boolean;
   problem: string | undefined;
+  disconnected: boolean;
   takeFocus?: boolean;
   onAsk: () => void;
   onClose: () => void;
@@ -49,6 +50,7 @@ function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, on
         </div>
       )}
       {problem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{problem}</p>}
+      {disconnected ? <p className="m-0 text-step--1 text-caution" role="alert">Not connected</p> : null}
       {problem === UPDATE_RUNNING_CLOSE ? <button type="button" className={`${buttonClass} justify-self-start`} onClick={onStop}>Stop update</button> : null}
     </li>
   );
@@ -57,23 +59,26 @@ function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, on
 /** The operator's plain terminals. They are not agents, so they have no agent row, state or agent page. */
 export function TerminalGroup({ feeds }: Readonly<{ feeds: readonly MachineFeed[] }>): React.JSX.Element | null {
   const client = useTerminalClient();
-  const { value: view, held } = useTerminalDisplayView();
+  const { value: view, held, connected } = useTerminalDisplayView();
   if (client === undefined || view === undefined || (view.terminals.length === 0 && view.problem === undefined)) {
     return null;
   }
-  return <TerminalList client={client} view={view} feeds={feeds} held={held} />;
+  return <TerminalList client={client} view={view} feeds={feeds} held={held} connected={connected} />;
 }
 
 /** Holds what was asked of the rows, so it goes when they do. */
-function TerminalList({ client, view, feeds, held }: Readonly<{
+function TerminalList({ client, view, feeds, held, connected }: Readonly<{
   client: TerminalClient;
   held: boolean;
+  connected: boolean;
   view: NonNullable<TerminalView>;
   feeds: readonly MachineFeed[];
 }>): React.JSX.Element {
   const section = useRef<HTMLElement>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [problems, setProblems] = useState<Readonly<Record<string, string>>>({});
+  const [disconnectedId, setDisconnectedId] = useState<string | null>(null);
+  useEffect(() => { if (connected) setDisconnectedId(null); }, [connected]);
   const [cancelled, setCancelled] = useState<string | null>(null);
   const close = async (id: string, stopUpdate?: true): Promise<void> => {
     setConfirming(null);
@@ -88,7 +93,7 @@ function TerminalList({ client, view, feeds, held }: Readonly<{
     home.tabIndex = -1;
     home.focus({ preventScroll: true });
   };
-  const notConnected = (id: string): void => setProblems((current) => ({ ...current, [id]: "Not connected" }));
+  const notConnected = (id: string): void => setDisconnectedId(id);
   const tryClose = (id: string, stopUpdate?: true): void => {
     if (held) { notConnected(id); return; }
     leaveGroup(); void close(id, stopUpdate);
@@ -100,7 +105,7 @@ function TerminalList({ client, view, feeds, held }: Readonly<{
         {view.terminals.map((terminal) => (
           <TerminalRow key={terminal.id} terminal={terminal}
             machineName={feeds.find((feed) => feed.machine === terminal.nodeId)?.machineName ?? terminal.nodeId}
-            confirming={confirming === terminal.id} problem={problems[terminal.id]}
+            confirming={confirming === terminal.id} problem={problems[terminal.id]} disconnected={!connected && disconnectedId === terminal.id}
             takeFocus={cancelled === terminal.id}
             onAsk={() => { if (held) { notConnected(terminal.id); return; } setCancelled(null); setConfirming(terminal.id); }}
             onClose={() => tryClose(terminal.id)}
