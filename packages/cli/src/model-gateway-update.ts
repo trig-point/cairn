@@ -21,23 +21,28 @@ import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-g
 import {
   buildPlan, confirmLogin, createContainerArguments, inspectContainer, inspectContainerById, inspectImageSettings,
   normalizePublicCertificateBundle, onPin, readTeamClaudeCa, recordingDockerAdapter, STOP_SIGNALS, TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, terminalLoginPrompt, verifyPinnedImageDigest,
+  type ContainerPlan,
 } from "./model-gateway-install.ts";
-import { GATEWAY_MOVE_LABEL, previousGatewayName, type GatewayMove, type GatewayMoveAccount, type ModelGatewayContainerRecord } from "./model-gateway-record.ts";
+import {
+  GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_LABEL, gatewayMoveKind, gatewayMoveOpen, previousGatewayName,
+  type GatewayMove, type GatewayMoveAccount, type ModelGatewayContainerRecord, type UpdatableGatewayKind,
+} from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 
 const DRAIN_LIMIT_MILLISECONDS = 120_000;
 const DRAIN_POLL_MILLISECONDS = 2_000;
+const STOP_POLL_MILLISECONDS = 1_000;
+const STOP_KILL_MARGIN_MILLISECONDS = 5_000;
 const STOP_GRACE_SECONDS = MODEL_GATEWAY_STOP_SECONDS.claude;
 const KEY_LIMIT_MILLISECONDS = 10_000;
 const KEY_POLL_MILLISECONDS = 500;
 /** One Docker call after the pull; a stop may take its whole grace. */
 const DOCKER_LIMIT_MILLISECONDS = STOP_GRACE_SECONDS * 1000 + 30_000;
 const CHECK_MILLISECONDS = TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS + 2 * KEY_LIMIT_MILLISECONDS;
-/** The network check, the check before, the drain, the stop, the new server's check, then the old one's answer and check on the way back. */
-const LONGEST_MINUTES = Math.ceil((NETWORK_CHECK_MILLISECONDS + CHECK_MILLISECONDS + DRAIN_LIMIT_MILLISECONDS + STOP_GRACE_SECONDS * 1000 + CHECK_MILLISECONDS
-  + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS + CHECK_MILLISECONDS) / 60_000);
-const COMMAND = "cairn model-gateway update";
+/** Network check, pre-check, drain, stop, new check, then rollback stop, old answer and old check. */
+const CLAUDE_LONGEST_MINUTES = Math.ceil((NETWORK_CHECK_MILLISECONDS + CHECK_MILLISECONDS + DRAIN_LIMIT_MILLISECONDS + STOP_GRACE_SECONDS * 1000
+  + CHECK_MILLISECONDS + STOP_GRACE_SECONDS * 1000 + STOP_KILL_MARGIN_MILLISECONDS + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS + CHECK_MILLISECONDS) / 60_000);
 
 // Runs inside the container, where TeamClaude asks for no key.
 const TEAMCLAUDE_CONTROL_SCRIPT = String.raw`
@@ -55,6 +60,7 @@ const operation = process.argv[1];
 /** `accounts` is every row, and what a move compares; `own` leaves out the placeholder and paid keys, for the printed number. */
 type TeamClaudeStatus = Readonly<{ draining?: boolean; inFlight?: number; accounts: readonly GatewayMoveAccount[]; own: readonly GatewayMoveAccount[] }>;
 type GatewayKeyProbe = (port: number, key: string, timeoutMilliseconds: number) => Promise<KeyVerdict>;
+type PinPair = Readonly<{ reference: string; repoDigest: string }>;
 
 export type GatewayUpdateContext = Readonly<{
   environment: ConfigEnvironment;
@@ -69,7 +75,27 @@ export type GatewayUpdateContext = Readonly<{
   writeOperations?: ConfigWriteOperations;
 }>;
 
+export type GatewayUpdateKind = Readonly<{
+  id: UpdatableGatewayKind;
+  name: string;
+  command: string;
+  loginCommand: string;
+  requestsRefused: string;
+  stopGraceSeconds: number;
+  longestMinutes: number;
+  backupHint: (dockerCommand: string, server: ModelGatewayContainerRecord, from: string) => string;
+  imageOf: (pin: PinPair) => string;
+  containerPlan: (run: MoveRun, image: string) => ContainerPlan;
+  createArguments: (plan: ContainerPlan, oldId: string) => readonly string[];
+  settle: (run: MoveRun, oldId: string) => Promise<void>;
+  state: (run: MoveRun, oldId: string, targetImage: string) => Promise<Pick<GatewayMove, "accounts" | "keyRequired">>;
+  check: (run: MoveRun, move: GatewayMove, id: string) => Promise<void>;
+  waitAfterRestore: (run: MoveRun, oldId: string) => Promise<void>;
+  finishLine: (run: MoveRun, move: GatewayMove, adapter: ModelGatewayDockerAdapter) => Promise<string>;
+}>;
+
 type MoveRun = Readonly<{
+  kind: GatewayUpdateKind;
   context: GatewayUpdateContext;
   clock: AdmissionClock;
   progress: InstallProgress;
@@ -87,41 +113,85 @@ export class MoveProblem extends Error {}
 /** Only a sign-in repairs these. */
 class AccountProblem extends MoveProblem {}
 
+/** Builds `docker create` arguments for a replacement container, keeping every per-kind flag and `--name`. */
+export function updateCreateArguments(plan: ContainerPlan, oldId: string): readonly string[] {
+  const [, ...settings] = createContainerArguments(plan, false, true);
+  // The label finds this container again when Docker's reply with its ID is lost.
+  return ["create", "--label", `${GATEWAY_MOVE_LABEL}=${oldId}`, ...settings];
+}
+
+const CLAUDE_UPDATE: GatewayUpdateKind = {
+  id: "claude",
+  name: "TeamClaude",
+  command: gatewayMoveOpen("claude").command,
+  loginCommand: GATEWAY_LOGIN_COMMAND,
+  requestsRefused: "New Claude requests are refused during the update.",
+  stopGraceSeconds: STOP_GRACE_SECONDS,
+  longestMinutes: CLAUDE_LONGEST_MINUTES,
+  backupHint: (dockerCommand, server, from) =>
+    `To save its data first: ${dockerCommand} run --rm -v ${server.volume}:/data:ro -v "\${PWD}:/backup" --entrypoint tar ${from} -czf /backup/teamclaude-data.tgz -C /data .`,
+  imageOf: (pin) => pin.reference,
+  containerPlan: (run, image) => plans(run, image).server,
+  createArguments: updateCreateArguments,
+  settle: (run, oldId) => installWait(run, "draining TeamClaude", run.clock, () => drain(run, oldId)),
+  state: async (run, oldId, targetImage) => {
+    await checkNetwork(run, targetImage);
+    await removeHelper(run);
+    const status = await readStatus(run.context.adapter, oldId);
+    if (status === undefined) throw new MoveProblem("The TeamClaude accounts could not be read; nothing changed.");
+    const wrong = await installWait(run, "checking TeamClaude's port", run.clock, () => keyVerdict(run, wrongKey()));
+    return { accounts: status.accounts, keyRequired: wrong === "rejected" };
+  },
+  check: verify,
+  waitAfterRestore: waitForControl,
+  finishLine: async (run, move, adapter) => {
+    // The saved list also holds rows that are not Claude accounts, so the number is read from the server. The update is done whether or not it can be.
+    const count = await installWait(run, "counting TeamClaude accounts", run.clock, async () => (await readStatus(adapter, move.newId!))?.own.length)
+      .catch((error: unknown) => error);
+    const holds = typeof count !== "number" ? "." : count === 0 ? ". It has no account yet." : ` with ${count} account${count === 1 ? "" : "s"}.`;
+    return `TeamClaude now runs ${version(move.newImage)}${holds}`;
+  },
+};
+
 export async function runModelGatewayUpdateCommand(argumentsList: readonly string[], context: GatewayUpdateContext): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
   try {
-    exitCode = await updateUnderLock(argumentsList, context);
+    exitCode = await updateUnderLock(argumentsList, context, CLAUDE_UPDATE);
     return exitCode;
   } finally {
     await emitCommandRun("model-gateway-update.ts", started, exitCode, context.environment);
   }
 }
 
-async function updateUnderLock(argumentsList: readonly string[], context: GatewayUpdateContext): Promise<number> {
+async function updateUnderLock(argumentsList: readonly string[], context: GatewayUpdateContext, kind: GatewayUpdateKind): Promise<number> {
   const [, flag, ...extra] = argumentsList;
   if (flag !== undefined && flag !== "--yes" || extra.length > 0) {
-    context.print(`Usage: ${COMMAND} [--yes]`);
+    context.print(`Usage: ${kind.command} [--yes]`);
     return 2;
   }
   try {
-    return await withGatewayRecord(context, COMMAND, async ({ record, paths, clock, progress }) => {
+    return await withGatewayRecord(context, kind.command, async ({ record, paths, clock, progress }) => {
       const move = record.modelGateway?.move;
+      if (move !== undefined && gatewayMoveKind(move) !== kind.id) {
+        throw new MoveProblem(gatewayMoveOpen(move).message);
+      }
       const server = record.modelGateway?.resources.find((entry): entry is ModelGatewayContainerRecord => entry.kind === "container"
         && entry.created && entry.containerId !== undefined && (move === undefined
           // A move left open may name a pin this release no longer lists, so its own IDs find the server.
-          ? findGatewayPin("claude", entry.image) !== undefined && !entry.name.endsWith("-login")
+          ? findGatewayPin(kind.id, entry.image) !== undefined && !entry.name.endsWith("-login")
           : entry.containerId === move.oldId || entry.containerId === move.newId));
       if (server === undefined) {
-        context.print("No TeamClaude that Cairn made is installed here.");
+        context.print(`No ${kind.name} that Cairn made is installed here.`);
         return 1;
       }
-      const run: MoveRun = { context: { ...context, adapter: limited(context.adapter, clock) }, pullAdapter: context.adapter, clock, progress, record,
+      const callLimit = kind.stopGraceSeconds * 1000 + 30_000;
+      const run: MoveRun = { kind, context: { ...context, adapter: limited(context.adapter, clock, callLimit) }, pullAdapter: context.adapter, clock, progress, record,
         recordPath: paths.recordPath, cairnState: paths.cairnState, server, signals: { count: 0 } };
       return move === undefined ? await startMove(run, flag === "--yes") : await continueMove(run, move);
     });
   } catch (error) {
-    context.print(reason(error, "The TeamClaude update failed."));
+    context.print(reason(error, `The ${kind.name} update failed.`));
     return 1;
   }
 }
@@ -153,6 +223,7 @@ export async function withGatewayRecord<Result>(context: Pick<GatewayUpdateConte
 }
 
 const version = (reference: string) => reference.slice(reference.lastIndexOf(":") + 1);
+const moveTargetImage = (kind: GatewayUpdateKind, move: GatewayMove) => kind.imageOf({ reference: move.newImage, repoDigest: move.newDigest });
 
 function plans(run: MoveRun, image: string) {
   const plan = buildPlan(run.cairnState, undefined, ["claude"]);
@@ -163,19 +234,19 @@ function plans(run: MoveRun, image: string) {
 }
 
 async function startMove(run: MoveRun, agreed: boolean): Promise<number> {
-  const { context, record, server } = run;
-  const current = MODEL_GATEWAY_IMAGES.claude;
-  const live = await inspectContainer(context.adapter, plans(run, server.image).server);
+  const { context, kind, record, server } = run;
+  const current = MODEL_GATEWAY_IMAGES[kind.id];
+  const live = await inspectContainer(context.adapter, kind.containerPlan(run, server.image));
   if ("reason" in live) throw new MoveProblem(live.reason);
-  if (!live.exists || live.settings.id !== server.containerId) throw new MoveProblem("TeamClaude is not the container Cairn made; nothing changed.");
-  const pin = findGatewayPin("claude", live.settings.image);
-  if (pin === undefined) throw new MoveProblem("TeamClaude runs an image you chose; left alone.");
+  if (!live.exists || live.settings.id !== server.containerId) throw new MoveProblem(`${kind.name} is not the container Cairn made; nothing changed.`);
+  const pin = findGatewayPin(kind.id, live.settings.image);
+  if (pin === undefined) throw new MoveProblem(`${kind.name} runs an image you chose; left alone.`);
   if (pin.reference === current.reference) {
-    context.print(`TeamClaude already runs ${version(current.reference)}.`);
+    context.print(`${kind.name} already runs ${version(current.reference)}.`);
     return 0;
   }
-  if (record.modelGateway?.unfinished?.includes("claude")) throw new MoveProblem("TeamClaude setup is not finished. Run: cairn model-gateway login");
-  if (!live.running || live.settings.restarting) throw new MoveProblem("TeamClaude is not running; nothing changed.");
+  if (record.modelGateway?.unfinished?.includes(kind.id)) throw new MoveProblem(`${kind.name} setup is not finished. Run: ${kind.loginCommand}`);
+  if (!live.running || live.settings.restarting) throw new MoveProblem(`${kind.name} is not running; nothing changed.`);
   if (!agreed && !await consent(run, pin.reference, current.reference)) return 1;
 
   const receipt = receiptSite(context.environment, context.platform, "model-gateway");
@@ -188,24 +259,22 @@ async function startMove(run: MoveRun, agreed: boolean): Promise<number> {
   } finally { await markInstallReceipt(receipt, "end"); }
 }
 
-async function prepare(run: MoveRun, oldId: string, pin: Readonly<{ reference: string; repoDigest: string }>): Promise<number> {
-  const current = MODEL_GATEWAY_IMAGES.claude;
+async function prepare(run: MoveRun, oldId: string, pin: PinPair): Promise<number> {
+  const { kind } = run;
+  const current = MODEL_GATEWAY_IMAGES[kind.id];
+  const targetImage = kind.imageOf(current);
   const adapter = run.pullAdapter;
-  await installWait(run, "pulling the TeamClaude image", run.clock, async () => {
-    const image = await inspectImageSettings(adapter, current.reference, true);
+  await installWait(run, `pulling the ${kind.name} image`, run.clock, async () => {
+    const image = await inspectImageSettings(adapter, targetImage, true);
     if ("reason" in image) throw new MoveProblem(image.reason);
-    const digest = await verifyPinnedImageDigest(adapter, current.reference);
+    const digest = await verifyPinnedImageDigest(adapter, targetImage);
     if (digest !== undefined) throw new MoveProblem(digest);
   });
-  await checkNetwork(run, current.reference);
-  await removeHelper(run);
-  const status = await readStatus(run.context.adapter, oldId);
-  if (status === undefined) throw new MoveProblem("The TeamClaude accounts could not be read; nothing changed.");
-  const wrong = await installWait(run, "checking TeamClaude's port", run.clock, () => keyVerdict(run, wrongKey()));
-  const move: GatewayMove = { step: "draining", oldId, oldImage: pin.reference, oldDigest: pin.repoDigest,
-    newImage: current.reference, newDigest: current.repoDigest, accounts: status.accounts, keyRequired: wrong === "rejected" };
+  const captured = await kind.state(run, oldId, targetImage);
+  const move: GatewayMove = { ...(kind.id === "gemini" ? { kind: "gemini" as const } : {}), step: "draining", oldId, oldImage: pin.reference, oldDigest: pin.repoDigest,
+    newImage: current.reference, newDigest: current.repoDigest, ...captured };
   // A server that fails a check now could not pass it on the way back either, and the update would stay open.
-  await verify(run, move, move.oldId);
+  await kind.check(run, move, move.oldId);
   return whileInterruptible(run, () => forward(run, move));
 }
 
@@ -227,17 +296,16 @@ async function checkNetwork(run: MoveRun, image: string): Promise<void> {
 }
 
 async function consent(run: MoveRun, from: string, to: string): Promise<boolean> {
-  const { context, server } = run;
+  const { context, kind, server } = run;
   if (!(context.stdinIsTerminal ?? process.stdin.isTTY === true)) {
     context.print("Add --yes to run without a terminal.");
     return false;
   }
-  context.print("New Claude requests are refused during the update.");
+  context.print(kind.requestsRefused);
   context.print("Long replies may be cut.");
-  context.print(`It can take up to ${LONGEST_MINUTES} minutes.`);
-  const docker = context.adapter.commandPrefix ?? "docker";
-  context.print(`To save its data first: ${docker} run --rm -v ${server.volume}:/data:ro -v "\${PWD}:/backup" --entrypoint tar ${from} -czf /backup/teamclaude-data.tgz -C /data .`);
-  const yes = await confirmLogin(`Update TeamClaude from ${version(from)} to ${version(to)}? [y/N] `, context.loginPrompt ?? terminalLoginPrompt, undefined, false);
+  context.print(`It can take up to ${kind.longestMinutes} minutes.`);
+  context.print(kind.backupHint(context.adapter.commandPrefix ?? "docker", server, from));
+  const yes = await confirmLogin(`Update ${kind.name} from ${version(from)} to ${version(to)}? [y/N] `, context.loginPrompt ?? terminalLoginPrompt, undefined, false);
   if (!yes) context.print("Nothing changed.");
   return yes;
 }
@@ -258,6 +326,7 @@ export async function whileInterruptible(run: Pick<MoveRun, "signals">, operatio
 /** Each step is saved before the Docker call it describes. */
 async function forward(run: MoveRun, start: GatewayMove): Promise<number> {
   const { adapter } = run.context;
+  const { kind } = run;
   let move = start;
   const step = async (next: Partial<GatewayMove>) => {
     await save(run, { ...move, ...next });
@@ -268,16 +337,16 @@ async function forward(run: MoveRun, start: GatewayMove): Promise<number> {
   await save(run, move);
   try {
     stopIfInterrupted(run);
-    await installWait(run, "draining TeamClaude", run.clock, () => drain(run, move.oldId));
+    await kind.settle(run, move.oldId);
     await step({ step: "stopping" });
-    await installWait(run, "stopping TeamClaude", run.clock, () => stopOld(run, move.oldId));
+    await installWait(run, `stopping ${kind.name}`, run.clock, () => stopOld(run, move.oldId));
     await step({ step: "renaming" });
-    await docker(adapter, ["container", "rename", move.oldId, previousGatewayName(run.server.name)], "Docker could not rename the old TeamClaude.");
+    await docker(adapter, ["container", "rename", move.oldId, previousGatewayName(run.server.name)], `Docker could not rename the old ${kind.name}.`);
     await step({ step: "creating" });
-    const newId = await installWait(run, "creating the new TeamClaude", run.clock, () => create(run, move));
+    const newId = await installWait(run, `creating the new ${kind.name}`, run.clock, () => create(run, move));
     await step({ step: "starting", newId });
-    await docker(adapter, ["container", "start", newId], "Docker could not start the new TeamClaude.");
-    await verify(run, move, newId);
+    await docker(adapter, ["container", "start", newId], `Docker could not start the new ${kind.name}.`);
+    await kind.check(run, move, newId);
     stopIfInterrupted(run);
   } catch (error) {
     return goBack(run, move, error);
@@ -302,23 +371,25 @@ async function drain(run: MoveRun, id: string): Promise<void> {
 /** Two containers never run on one volume, so the old one is read back before the new one exists. */
 async function stopOld(run: MoveRun, id: string): Promise<void> {
   const { adapter } = run.context;
-  await docker(adapter, ["container", "update", "--restart", "no", id], "Docker could not change the old TeamClaude.");
-  await docker(adapter, ["container", "stop", "--time", String(STOP_GRACE_SECONDS), id], "Docker could not stop the old TeamClaude.");
-  const stopped = await inspectContainerById(adapter, plans(run, run.server.image).server, id);
+  const { kind } = run;
+  await docker(adapter, ["container", "update", "--restart", "no", id], `Docker could not change the old ${kind.name}.`);
+  await docker(adapter, ["container", "stop", "--time", String(kind.stopGraceSeconds), id], `Docker could not stop the old ${kind.name}.`);
+  const stopped = await inspectContainerById(adapter, kind.containerPlan(run, run.server.image), id);
   if ("reason" in stopped || !stopped.exists || stopped.running || stopped.settings.restarting || stopped.settings.restart !== "no") {
-    throw new MoveProblem("The old TeamClaude is not confirmed stopped.");
+    throw new MoveProblem(`The old ${kind.name} is not confirmed stopped.`);
   }
 }
 
 async function create(run: MoveRun, move: GatewayMove): Promise<string> {
   const { adapter } = run.context;
-  const digest = await verifyPinnedImageDigest(adapter, move.newImage);
+  const { kind } = run;
+  const targetImage = moveTargetImage(kind, move);
+  const digest = await verifyPinnedImageDigest(adapter, targetImage);
   if (digest !== undefined) throw new MoveProblem(digest);
-  const [, , ...settings] = createContainerArguments(plans(run, move.newImage).server, false);
-  // The label finds this container again when Docker's reply with its ID is lost.
-  const created = await docker(adapter, ["create", "--label", `${GATEWAY_MOVE_LABEL}=${move.oldId}`, ...settings], "Docker could not create the new TeamClaude.");
+  const created = await docker(adapter, kind.createArguments(kind.containerPlan(run, targetImage), move.oldId),
+    `Docker could not create the new ${kind.name}.`);
   const id = created.stdout.trim();
-  if (!/^[a-f0-9]{64}$/u.test(id)) throw new MoveProblem("Docker did not report the new TeamClaude's ID.");
+  if (!/^[a-f0-9]{64}$/u.test(id)) throw new MoveProblem(`Docker did not report the new ${kind.name}'s ID.`);
   return id;
 }
 
@@ -380,7 +451,7 @@ async function checkKeys(run: MoveRun, keyRequired: boolean): Promise<void> {
 
 async function accept(run: MoveRun, move: GatewayMove): Promise<number> {
   const accepted: GatewayMove = { ...move, step: "accepted" };
-  try { await save(run, accepted, withNewServer(run, move.newImage, move.newId!)); }
+  try { await save(run, accepted, withNewServer(run, moveTargetImage(run.kind, move), move.newId!)); }
   catch (error) { return goBack(run, move, error); }
   return removeOld(run, accepted);
 }
@@ -389,19 +460,16 @@ const withNewServer = (run: MoveRun, image: string, containerId: string) => run.
   entry.kind === "container" && entry.name === run.server.name ? { ...entry, image, containerId } : entry);
 
 async function removeOld(run: MoveRun, move: GatewayMove): Promise<number> {
+  const { kind } = run;
   const adapter = survivingSignals(run);
   await docker(adapter, ["container", "rm", "--force", move.oldId], undefined);
   const left = await nameOf(adapter, move.oldId);
   if (left !== "") {
-    run.context.print(`The old TeamClaude container is still there. Run: ${COMMAND}`);
+    run.context.print(`The old ${kind.name} container is still there. Run: ${kind.command}`);
     return 1;
   }
   await save(run, undefined);
-  // The saved list also holds rows that are not Claude accounts, so the number is read from the server. The update is done whether or not it can be.
-  const count = await installWait(run, "counting TeamClaude accounts", run.clock, async () => (await readStatus(adapter, move.newId!))?.own.length)
-    .catch((error: unknown) => error);
-  const holds = typeof count !== "number" ? "." : count === 0 ? ". It has no account yet." : ` with ${count} account${count === 1 ? "" : "s"}.`;
-  run.context.print(`TeamClaude now runs ${version(move.newImage)}${holds}`);
+  run.context.print(await kind.finishLine(run, move, adapter));
   return 0;
 }
 
@@ -409,47 +477,48 @@ export const reason = (error: unknown, otherwise: string) => error instanceof Mo
 
 /** Nothing is removed unless the record already says the move is going back. */
 async function goBack(run: MoveRun, move: GatewayMove, cause: unknown): Promise<number> {
-  const { context } = run;
-  context.print(reason(cause, "The TeamClaude update failed."));
+  const { context, kind } = run;
+  context.print(reason(cause, `The ${kind.name} update failed.`));
+  const stopAdapter = context.adapter;
   const adapter = survivingSignals(run);
   const back: MoveRun = { ...run, context: { ...context, adapter } };
   try {
     if (move.step !== "returning") await saveReturning(run, move);
     if (await keptNewServer(back, move)) return 1;
-    if (!await installWait(run, "putting the old TeamClaude back", run.clock, () => restoreOld(back, move))) {
+    if (!await installWait(run, `putting the old ${kind.name} back`, run.clock, () => restoreOld(back, move, stopAdapter))) {
       await closeWithNoServer(back);
       return 1;
     }
   } catch (error) {
-    context.print(reason(error, "The old TeamClaude could not be put back."));
-    context.print(`TeamClaude is not confirmed running. Run: ${COMMAND}`);
+    context.print(reason(error, `The old ${kind.name} could not be put back.`));
+    context.print(`${kind.name} is not confirmed running. Run: ${kind.command}`);
     return 1;
   }
-  context.print(`TeamClaude runs ${version(move.oldImage)} again.`);
+  context.print(`${kind.name} runs ${version(move.oldImage)} again.`);
   try { await save(run, undefined); }
   catch (error) {
     context.print(reason(error, "The update record could not be saved."));
-    context.print(`Run: ${COMMAND}`);
+    context.print(`Run: ${kind.command}`);
     return 1;
   }
   // The update can do nothing more here, and a sign-in, which an open update refuses, may be what repairs this.
-  await checkClosed(back, move, move.oldId, "The old TeamClaude could not be checked.");
+  await checkClosed(back, move, move.oldId, `The old ${kind.name} could not be checked.`);
   return 1;
 }
 
 /** A failed check after the update is closed is said, and the server stays. */
 async function checkClosed(run: MoveRun, move: GatewayMove, id: string, unchecked: string): Promise<void> {
-  try { await verify(run, move, id); }
+  try { await run.kind.check(run, move, id); }
   catch (error) {
     run.context.print(reason(error, unchecked));
-    if (error instanceof AccountProblem) run.context.print("Check the accounts with: cairn model-gateway login");
+    if (error instanceof AccountProblem) run.context.print(`Check the accounts with: ${run.kind.loginCommand}`);
   }
 }
 
 /** The server leaves the record and its volume stays Cairn's, so a sign-in makes it again on the move's newer pin. */
 async function closeWithNoServer(run: MoveRun): Promise<void> {
   await save(run, undefined, run.record.modelGateway!.resources.filter((entry) => entry.kind !== "container" || entry.name !== run.server.name));
-  run.context.print("Both TeamClaude containers are gone. Run: cairn model-gateway login");
+  run.context.print(`Both ${run.kind.name} containers are gone. Run: ${run.kind.loginCommand}`);
 }
 
 /** The way back goes on unsaved only if the next `update` would go back from what the record holds. */
@@ -466,10 +535,11 @@ async function saveReturning(run: MoveRun, move: GatewayMove): Promise<void> {
 /** With the old container gone, the new one is all there is, so it is kept and not removed. */
 async function keptNewServer(run: MoveRun, move: GatewayMove): Promise<boolean> {
   const { adapter } = run.context;
-  const { oldThere, newId } = await installWait(run, "looking for the old TeamClaude", run.clock, async () => {
+  const { kind } = run;
+  const { oldThere, newId } = await installWait(run, `looking for the old ${kind.name}`, run.clock, async () => {
     if (await nameOf(adapter, move.oldId) !== "") return { oldThere: true };
     const [found] = await newIds(adapter, move);
-    if (found !== undefined) await docker(adapter, ["container", "start", found], "Docker could not start the new TeamClaude.");
+    if (found !== undefined) await docker(adapter, ["container", "start", found], `Docker could not start the new ${kind.name}.`);
     return { oldThere: false, newId: found };
   });
   if (oldThere) return false;
@@ -477,24 +547,58 @@ async function keptNewServer(run: MoveRun, move: GatewayMove): Promise<boolean> 
     await closeWithNoServer(run);
     return true;
   }
-  await save(run, { ...move, step: "accepted", newId }, withNewServer(run, move.newImage, newId));
+  await save(run, { ...move, step: "accepted", newId }, withNewServer(run, moveTargetImage(kind, move), newId));
   await save(run, undefined);
-  run.context.print("The old TeamClaude container is gone; the new one was kept.");
-  await checkClosed(run, move, newId, "The new TeamClaude could not be checked.");
+  run.context.print(`The old ${kind.name} container is gone; the new one was kept.`);
+  await checkClosed(run, move, newId, `The new ${kind.name} could not be checked.`);
   return true;
 }
 
-/** False when the old container turns out to be gone too. */
-async function restoreOld(run: MoveRun, move: GatewayMove): Promise<boolean> {
+async function containerState(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan, id: string): Promise<"up" | "down" | "gone" | "unread"> {
+  const live = await inspectContainerById(adapter, plan, id);
+  if (!("reason" in live)) {
+    if (!live.exists) return "gone";
+    return live.running || live.settings.restarting || live.settings.leaving === "removing" ? "up" : "down";
+  }
+  const listed = await docker(adapter, ["container", "ls", "--all", "--filter", `id=${id}`, "--format", "{{.Names}}"], undefined);
+  return listed.exitCode === 0 && listed.stdout.trim() === "" ? "gone" : "unread";
+}
+
+/** Sends one graceful stop without repeating on Ctrl+C, waits until down, then removes the container. */
+async function stopAndRemoveNew(run: MoveRun, stopAdapter: ModelGatewayDockerAdapter, move: GatewayMove, id: string): Promise<void> {
   const { adapter } = run.context;
-  for (const id of await newIds(adapter, move)) await docker(adapter, ["container", "rm", "--force", id], undefined);
-  if ((await newIds(adapter, move)).length > 0) throw new MoveProblem("The new TeamClaude could not be removed.");
+  const { kind } = run;
+  const plan = kind.containerPlan(run, moveTargetImage(kind, move));
+  const initial = await containerState(adapter, plan, id);
+  if (initial === "gone") return;
+  if (initial === "unread") throw new MoveProblem(`The new ${kind.name} could not be checked; the update stays open.`);
+  if (initial === "up") {
+    const deadline = run.clock.now() + kind.stopGraceSeconds * 1000 + STOP_KILL_MARGIN_MILLISECONDS;
+    // One stop only, outside survivingSignals: a second SIGTERM can end TeamClaude at once.
+    await docker(stopAdapter, ["container", "stop", "--time", String(kind.stopGraceSeconds), id], undefined);
+    while (true) {
+      const state = await containerState(adapter, plan, id);
+      if (state === "gone") return;
+      if (state === "down") break;
+      if (run.clock.now() >= deadline) throw new MoveProblem(`The new ${kind.name} did not stop in time; the update stays open.`);
+      await run.clock.wait(STOP_POLL_MILLISECONDS, new AbortController().signal);
+    }
+  }
+  await docker(adapter, ["container", "rm", id], undefined);
+}
+
+/** False when the old container turns out to be gone too. */
+async function restoreOld(run: MoveRun, move: GatewayMove, stopAdapter: ModelGatewayDockerAdapter): Promise<boolean> {
+  const { adapter } = run.context;
+  const { kind } = run;
+  for (const id of await newIds(adapter, move)) await stopAndRemoveNew(run, stopAdapter, move, id);
+  if ((await newIds(adapter, move)).length > 0) throw new MoveProblem(`The new ${kind.name} could not be removed.`);
   const name = await nameOf(adapter, move.oldId);
   if (name === "") return false;
-  if (name !== run.server.name) await docker(adapter, ["container", "rename", move.oldId, run.server.name], "Docker could not rename the old TeamClaude.");
-  await docker(adapter, ["container", "update", "--restart", "always", move.oldId], "Docker could not change the old TeamClaude.");
-  await docker(adapter, ["container", "start", move.oldId], "Docker could not start the old TeamClaude.");
-  await waitForControl(run, move.oldId);
+  if (name !== run.server.name) await docker(adapter, ["container", "rename", move.oldId, run.server.name], `Docker could not rename the old ${kind.name}.`);
+  await docker(adapter, ["container", "update", "--restart", "always", move.oldId], `Docker could not change the old ${kind.name}.`);
+  await docker(adapter, ["container", "start", move.oldId], `Docker could not start the old ${kind.name}.`);
+  await kind.waitAfterRestore(run, move.oldId);
   return true;
 }
 
@@ -513,15 +617,16 @@ async function waitForControl(run: MoveRun, id: string): Promise<void> {
 async function continueMove(run: MoveRun, move: GatewayMove): Promise<number> {
   return whileInterruptible(run, async () => {
     const { adapter } = run.context;
+    const { kind } = run;
     if (move.step === "accepted") return removeOld(run, move);
     // Both reads come first: an unreadable Docker leaves the move as it is.
     await nameOf(adapter, move.oldId);
     const created = await newIds(adapter, move);
     if (move.step !== "starting" || !created.includes(move.newId!)) return goBack(run, move, new MoveProblem("The last update did not finish."));
-    const live = await inspectContainerById(adapter, plans(run, move.newImage).server, move.newId!);
+    const live = await inspectContainerById(adapter, kind.containerPlan(run, moveTargetImage(kind, move)), move.newId!);
     if ("reason" in live) throw new MoveProblem(live.reason);
-    if (!live.exists || !live.running) return goBack(run, move, new MoveProblem("The new TeamClaude is not running."));
-    try { await verify(run, move, move.newId!); stopIfInterrupted(run); }
+    if (!live.exists || !live.running) return goBack(run, move, new MoveProblem(`The new ${kind.name} is not running.`));
+    try { await kind.check(run, move, move.newId!); stopIfInterrupted(run); }
     catch (error) { return goBack(run, move, error); }
     return accept(run, move);
   });
@@ -550,8 +655,14 @@ export function limited(adapter: ModelGatewayDockerAdapter, clock: AdmissionCloc
   };
   const run: ModelGatewayDockerAdapter["run"] = (argumentsList, outputMode, signal, privateArguments) =>
     withLimit(signal, (limit) => adapter.run(argumentsList, outputMode, limit, privateArguments));
+  const runWithInput: ModelGatewayDockerAdapter["runWithInput"] = adapter.runWithInput === undefined ? undefined
+    : (argumentsList, input, signal, output, mode) => withLimit(signal, (limit) => adapter.runWithInput!(argumentsList, input, limit, output, mode));
   const syncWsl = (signal?: AbortSignal) => withLimit(signal, async (limit) => adapter.syncWsl?.(limit));
-  return Object.create(adapter, { run: { value: run, enumerable: true }, syncWsl: { value: syncWsl, enumerable: true } }) as ModelGatewayDockerAdapter;
+  return Object.create(adapter, {
+    run: { value: run, enumerable: true },
+    ...(runWithInput === undefined ? {} : { runWithInput: { value: runWithInput, enumerable: true } }),
+    syncWsl: { value: syncWsl, enumerable: true },
+  }) as ModelGatewayDockerAdapter;
 }
 
 /** With no refusal the caller reads the result back itself. */
@@ -575,7 +686,23 @@ export function survivingSignals(run: Readonly<{ context: Pick<GatewayUpdateCont
       if (result.exitCode === 0 || run.signals.count === before) return result;
     }
   };
-  return Object.create(adapter, { run: { value: call, enumerable: true } }) as ModelGatewayDockerAdapter;
+  const runWithInput: ModelGatewayDockerAdapter["runWithInput"] = adapter.runWithInput === undefined ? undefined : async (argumentsList, input, signal, output, mode) => {
+    while (true) {
+      const before = run.signals.count;
+      const chunks: Array<readonly [string, "stdout" | "stderr"]> = [];
+      const capture = output === undefined ? undefined : (chunk: string, stream: "stdout" | "stderr") => { chunks.push([chunk, stream]); };
+      const result = await adapter.runWithInput!(argumentsList, input, signal, capture, mode);
+      await new Promise((resolve) => setImmediate(resolve));
+      if (result.exitCode === 0 || run.signals.count === before) {
+        if (output !== undefined) for (const [chunk, stream] of chunks) output(chunk, stream);
+        return result;
+      }
+    }
+  };
+  return Object.create(adapter, {
+    run: { value: call, enumerable: true },
+    ...(runWithInput === undefined ? {} : { runWithInput: { value: runWithInput, enumerable: true } }),
+  }) as ModelGatewayDockerAdapter;
 }
 
 async function control(adapter: ModelGatewayDockerAdapter, id: string, operation: "drain" | "undrain"): Promise<boolean> {

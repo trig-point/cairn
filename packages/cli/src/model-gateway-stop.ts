@@ -8,7 +8,7 @@ import { installWait, type InstallProgress } from "./install-progress.ts";
 import { readGatewayStopMarkers } from "./gateway-move-state.ts";
 import { configuredGatewayDockerEndpoint } from "./gateway-docker-endpoint.ts";
 import { confirmLogin, createModelGatewayDockerAdapter, dockerAvailable, teamClaudeCaPath, TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, terminalLoginPrompt } from "./model-gateway-install.ts";
-import { GATEWAY_MOVE_OPEN, openGatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
+import { gatewayMoveKind, gatewayMoveOpen, openGatewayMove, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { ownAddress, recordedGateway } from "./uninstall-gateway.ts";
@@ -17,6 +17,14 @@ import { docker, limited, MoveProblem, reason, survivingSignals, whileInterrupti
 const STOP = "cairn model-gateway stop";
 const START = "cairn model-gateway start";
 class NotAgreed extends MoveProblem {}
+class OpenGatewayUpdate extends MoveProblem {
+  public readonly command: string;
+  public constructor(move: GatewayMove) {
+    const { command, message } = gatewayMoveOpen(move);
+    super(message);
+    this.command = command;
+  }
+}
 /** No recorded server was found. `removed` when Docker lists none of them any more. */
 class NoServers extends MoveProblem {
   public readonly removed: readonly string[] | undefined;
@@ -79,7 +87,8 @@ async function stopOrStart([verb, ...flags]: readonly string[], context: Gateway
     return await withGatewayRecord(context, stopping ? STOP : START, async ({ record, paths, clock, progress }) => {
       if (stopping && await closedHere(context)) return await stopEverywhere(context, record, { paths, clock, progress }, agreed, signals, failed);
       if (record.modelGateway === undefined) throw new MoveProblem("No gateway is installed here.");
-      if (openGatewayMove(record.modelGateway)) throw new MoveProblem(GATEWAY_MOVE_OPEN);
+      const open = openGatewayMove(record.modelGateway);
+      if (open !== undefined) throw new OpenGatewayUpdate(open);
       const run = stopRun(context, { gateway: record.modelGateway, clock, progress }, signals, failed);
       return stopping ? await stop(run, agreed) : await start(run);
     }, stopping ? "stop" : "change");
@@ -148,9 +157,10 @@ async function printGoAhead(context: GatewayStopContext, inWsl: boolean, failed:
 function withUpdateContainers(gateway: ModelGatewayInstallRecord): ModelGatewayInstallRecord {
   const move = openGatewayMove(gateway);
   if (move === undefined) return gateway;
+  const kind = gatewayMoveKind(move);
   const ids = [move.oldId, ...move.newId === undefined ? [] : [move.newId]];
-  const server = gateway.resources.find((entry) => entry.kind === "container"
-    && (entry.name === MODEL_GATEWAY_CONTAINER_NAMES.claude || ids.includes(entry.containerId ?? "")));
+  const server = gateway.resources.find((entry) => entry.kind === "container" && ids.includes(entry.containerId ?? ""))
+    ?? gateway.resources.find((entry) => entry.kind === "container" && entry.name === MODEL_GATEWAY_CONTAINER_NAMES[kind]);
   if (server?.kind !== "container") return gateway;
   return { ...gateway, resources: [...gateway.resources.filter((entry) => entry !== server), ...ids.map((containerId) => ({ ...server, containerId }))] };
 }
@@ -159,9 +169,9 @@ async function printFailure(error: unknown, stopping: boolean, failed: StopRun["
   const problem = reason(error, `The gateway ${stopping ? "stop" : "start"} failed.`);
   const refusal = stopping ? await readGatewayMoveRefusal(context.environment) : undefined;
   // The gate refuses the update that an unfinished one names, so the move comes first.
-  if (refusal !== undefined && problem === GATEWAY_MOVE_OPEN) {
+  if (refusal !== undefined && error instanceof OpenGatewayUpdate) {
     context.print(refusal);
-    context.print("Then run: cairn model-gateway update");
+    context.print(`Then run: ${error.command}`);
   } else {
     context.print(problem);
     if (refusal !== undefined) context.print(refusal);
