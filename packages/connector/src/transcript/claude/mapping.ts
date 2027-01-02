@@ -789,6 +789,13 @@ export class ClaudeTranscriptReader implements TranscriptReader {
         let fresh = await this.buildFull(sessionId, this.options.openMask(), since);
         await this.withSessionLock(sessionId, async () => {
           const current = this.sessions.get(sessionId);
+          // Never let a build with no start or an earlier start replace a kept complete state with a later start.
+          if (current?.complete === true && current.queueSince !== undefined && (since === undefined || since < current.queueSince)) {
+            fresh = await this.follow(sessionId, current, this.options.openMask(),
+              () => this.buildFull(sessionId, this.options.openMask(), current.queueSince));
+            this.rememberState(sessionId, fresh, fresh?.queueSince);
+            return;
+          }
           // Catch up before replacing so a concurrent follow or file replacement is never regressed.
           if (
             fresh !== undefined

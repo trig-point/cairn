@@ -1093,7 +1093,7 @@ void test("a start that cannot be read for one read builds nothing anew, and onl
 
 function trackedFs(
   onRead?: (position: number | null) => Promise<void> | void,
-): Readonly<{ fileSystem: ClaudeFileSystem; positions: number[]; reset: () => void }> {
+): Readonly<{ fileSystem: ClaudeFileSystem; positions: number[] }> {
   const positions: number[] = [];
   const fileSystem = {
     readdir,
@@ -1104,22 +1104,14 @@ function trackedFs(
         stat: () => handle.stat({ bigint: true }),
         close: () => handle.close(),
         read: async (buffer: Buffer, offset: number, length: number, position: number | null) => {
-          if (position !== null) {
-            positions.push(position);
-          }
+          if (position !== null) positions.push(position);
           await onRead?.(position);
           return await handle.read(buffer, offset, length, position);
         },
       };
     },
   } as unknown as ClaudeFileSystem;
-  return {
-    fileSystem,
-    positions,
-    reset: () => {
-      positions.length = 0;
-    },
-  };
+  return { fileSystem, positions };
 }
 
 async function paddedTurns(count: number, tag: string): Promise<JsonRecord[]> {
@@ -1133,25 +1125,21 @@ async function paddedTurns(count: number, tag: string): Promise<JsonRecord[]> {
 }
 
 void test("stepped full indexing shares one build, isolates aborts and live reads, handles changes and rejects stale digests", async () => {
-  const scenarios = ["shared-abort-and-append", "replace-mid-build", "stale-cursor-digest"] as const;
+  const scenarios = ["shared-abort-and-append", "replace-mid-build", "stale-cursor-digest", "older-start-ends-last"] as const;
   for (const scenario of scenarios) {
-    let paused = false;
-    let releasePause: (() => void) | undefined;
-    let pauseHit: (() => void) | undefined;
-    const hitPause = new Promise<void>((resolve) => {
-      pauseHit = resolve;
-    });
-    const waitGate = new Promise<void>((resolve) => {
-      releasePause = resolve;
-    });
+    const hits = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let zeroReads = 0;
     const tracked = trackedFs(async (position) => {
-      if (scenario !== "stale-cursor-digest" && position === 0 && !paused) {
-        paused = true;
-        pauseHit?.();
-        await waitGate;
+      if (position === 0 && scenario !== "stale-cursor-digest") {
+        const index = zeroReads++;
+        if (index === 0 || (scenario === "older-start-ends-last" && index === 1)) {
+          hits[index]!.resolve();
+          await gates[index]!.promise;
+        }
       }
     });
-    await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 4 }, async (session) => {
+    await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 4, processStart: () => 200 }, async (session) => {
       const turns = await paddedTurns(14, scenario);
       turns.push({ type: "permission-mode", permissionMode: "bypassPermissions", timestamp: "2026-12-27T09:55:00.000Z" });
       const initial = chain(turns);
@@ -1166,16 +1154,35 @@ void test("stepped full indexing shares one build, isolates aborts and live read
         );
         return;
       }
+      if (scenario === "older-start-ends-last") {
+        const start = (since: number | undefined) => (session.reader as unknown as {
+          startFullIndex: (id: string, startedAt: number | undefined) => { promise: Promise<{ ok: true; state: { queueSince?: number; index: { items: unknown[] } } }> };
+        }).startFullIndex(SESSION_ID, since).promise;
+        const older = start(100);
+        await hits[0]!.promise;
+        const newer = start(200);
+        await hits[1]!.promise;
+        await session.append(chain([await prompt("after newer")], (initial.at(-2) as JsonRecord).uuid as string));
+        gates[1]!.resolve();
+        await newer;
+        gates[0]!.resolve();
+        const outcome = await older;
+        assert.deepEqual([outcome.state.queueSince, outcome.state.index.items.length], [200, 29]);
+        return;
+      }
       const firstBuild = session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal });
-      await hitPause;
+      await hits[0]!.promise;
       if (scenario === "shared-abort-and-append") {
         const aborting = new AbortController();
-        const abortedWaiter = session.reader.read({
-          sessionId: SESSION_ID,
-          direction: "before",
-          limit: 4,
-          signal: aborting.signal,
-        });
+        let joined = false;
+        const addAbort = aborting.signal.addEventListener.bind(aborting.signal);
+        aborting.signal.addEventListener = (...args: Parameters<AbortSignal["addEventListener"]>) => {
+          joined = true;
+          addAbort(...args);
+        };
+        const abortedWaiter = session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal: aborting.signal });
+        await Promise.resolve();
+        assert.equal(joined, true);
         aborting.abort(new Error("caller gave up"));
         await assert.rejects(abortedWaiter, /caller gave up/u);
         const secondWaiter = session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal });
@@ -1184,7 +1191,7 @@ void test("stepped full indexing shares one build, isolates aborts and live read
         assert.equal(live.permissionMode, "bypass");
         const tailUuid = (initial.at(-2) as JsonRecord).uuid as string;
         await session.append(chain([await prompt("added during build"), await reply("live reply", "msg_live")], tailUuid));
-        releasePause?.();
+        gates[0]!.resolve();
         const [firstPage, secondPage] = await Promise.all([firstBuild, secondWaiter]);
         assert.equal(session.diagnostics.filter((line) => line.includes(": indexed ")).length, 1);
         assert.deepEqual(
@@ -1200,7 +1207,7 @@ void test("stepped full indexing shares one build, isolates aborts and live read
       const replacement = `${session.sessionPath}.new`;
       await writeFile(replacement, `${JSON.stringify(chain([await prompt("replaced session")])[0])}\n`);
       await rename(replacement, session.sessionPath);
-      releasePause?.();
+      gates[0]!.resolve();
       const replaced = await firstBuild;
       assert.deepEqual(summary(replaced.entries.map((entry) => entry.item)), ["you:replaced session"]);
     });
