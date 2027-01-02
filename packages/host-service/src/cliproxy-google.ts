@@ -3,7 +3,7 @@ import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
 
 type GoogleAccountState = "active" | "sign-in-required" | "refused" | "off" | "unknown";
 export type GooglePause = Readonly<{ until: string | null }>;
-export type ActiveCooldown = Readonly<{ scope: "credential" | "model"; modelKey: string | null; reason: string | null; untilMs: number }>;
+export type ActiveCooldown = Readonly<{ scope: "credential" | "model"; modelKey: string | null; reason: string | null; retryAt: string | null; untilMs: number }>;
 /** `name` is the balancer's file name, which can hold an address: it never leaves the gateway machine. */
 export type GoogleAccount = Readonly<{ name: string; state: GoogleAccountState; pause?: GooglePause; stamp: string }>;
 
@@ -33,11 +33,11 @@ export function googleAccountState(entry: Record<string, unknown>): GoogleAccoun
   return entry.status === "active" || entry.status === "refreshing" || entry.quota_blocked === true ? "active" : "unknown";
 }
 
-function cooldownUntilMs(item: Record<string, unknown>, now: number): number {
+function cooldownExpiry(item: Record<string, unknown>, now: number): Readonly<{ retryAt: string | null; untilMs: number }> {
   const parsedTime = typeof item.retry_at === "string" ? Date.parse(item.retry_at) : Number.NaN;
-  if (!Number.isNaN(parsedTime)) return parsedTime;
+  if (!Number.isNaN(parsedTime)) return { retryAt: new Date(parsedTime).toISOString(), untilMs: parsedTime };
   const seconds = item.remaining_seconds;
-  return typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds > 0 ? now + seconds * 1_000 : Number.NaN;
+  return { retryAt: null, untilMs: typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds > 0 ? now + seconds * 1_000 : Number.NaN };
 }
 
 /** Unexpired cooldown entries from a credential row. */
@@ -48,12 +48,13 @@ export function activeCooldowns(value: unknown, now: number): ActiveCooldown[] {
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
     const item = entry as Record<string, unknown>;
     if (item.scope !== "credential" && item.scope !== "model") continue;
-    const untilMs = cooldownUntilMs(item, now);
+    const { retryAt, untilMs } = cooldownExpiry(item, now);
     if (Number.isNaN(untilMs) || untilMs <= now) continue;
     active.push({
       scope: item.scope,
       modelKey: typeof item.model_key === "string" ? item.model_key : null,
       reason: typeof item.reason === "string" ? item.reason : null,
+      retryAt,
       untilMs,
     });
   }

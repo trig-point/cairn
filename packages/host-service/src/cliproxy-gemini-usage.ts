@@ -1,6 +1,6 @@
 import { GEMINI_PAUSED_MODEL_FAMILIES, type GeminiAccountReading, type GeminiLists, type GeminiPausedModel } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { GOOGLE_MODEL_NAMES, activeCooldowns, googleAccountOrder, googleAccountPause, googleAccountState } from "./cliproxy-google.ts";
+import { GOOGLE_MODEL_NAMES, activeCooldowns, googleAccountOrder, googleAccountPause, googleAccountState, type ActiveCooldown } from "./cliproxy-google.ts";
 import { googleIdentities, type GoogleIdentity } from "./cliproxy-google-quota.ts";
 import {
   CLIPROXY_GOOGLE_ACCOUNTS_PATH, CLIPROXY_MANAGEMENT_TIMEOUT_MS, cliproxyHttpReadFailure, cliproxyReadFailure, type CliproxyManagement, type CliproxyReadFailure,
@@ -16,15 +16,19 @@ export type Cooldown = Readonly<{ credentialSeconds: number; modelSeconds: numbe
 type Credential = Readonly<{ status: CredentialStatus; cooldown: Cooldown | null }>;
 type Row = Readonly<{ fingerprint: string; counts: UsageCounts | null; credential: Credential | null }>;
 type Read<Value> = Readonly<{ rows: Value; failure: null }> | Readonly<{ rows: null; failure: CliproxyReadFailure }>;
+export type GeminiAccountCooldowns = Readonly<{ cooldowns: readonly ActiveCooldown[]; hasUnrecognized: boolean; uniqueAuthIndex: boolean }>;
 type Listing = Readonly<{
-  google: Record<string, unknown>[]; accounts: GeminiAccountReading[]; identities: (GoogleIdentity | null)[]; credentials: Map<string, Credential>;
+  google: Record<string, unknown>[]; accounts: GeminiAccountReading[]; identities: (GoogleIdentity | null)[];
+  cooldowns: GeminiAccountCooldowns[]; credentials: Map<string, Credential>;
 }>;
 
 /** `identities` stands row by row beside the accounts and never leaves this machine. */
 export type GeminiReading = Readonly<{
   accounts: Read<readonly GeminiAccountReading[]>; keys: Read<readonly Row[]>; identities: readonly (GoogleIdentity | null)[];
+  cooldowns?: readonly GeminiAccountCooldowns[];
+  seenAt?: string;
   pausedModels?: readonly GeminiPausedModel[];
-  readPausedModels?: (leftMs?: () => number) => Promise<readonly GeminiPausedModel[]>;
+  readPausedModels?: (leftMs?: () => number, clearedIndices?: ReadonlySet<number>) => Promise<readonly GeminiPausedModel[]>;
 }>;
 
 const modelFamily = (alias: string): GeminiPausedModel["family"] | undefined =>
@@ -115,16 +119,29 @@ function accountUsage(entry: Record<string, unknown>, now: number): GeminiAccoun
   return { state, pausedUntil: pause?.until ?? null, counts: usageCounts(entry) ?? null };
 }
 
+function hasUnrecognizedCooldown(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (!Array.isArray(value)) return true;
+  return (value as unknown[]).some(entry => {
+    const item = record(entry);
+    return item === undefined || (item.scope !== "credential" && item.scope !== "model");
+  });
+}
+
 /** Built field by field: the balancer's names, addresses, raw keys and messages stay here. */
 function listingOf(body: unknown, now: number): Listing | undefined {
   const google: Record<string, unknown>[] = [];
   const credentials = new Map<string, Credential>();
   const duplicates = new Set<string>();
+  const authIndexCounts = new Map<string, number>();
   const files = record(body)?.files;
   if (!Array.isArray(files)) return undefined;
   for (const value of files as unknown[]) {
     const row = record(value);
     if (row === undefined) return undefined;
+    if (typeof row.auth_index === "string" && row.auth_index !== "") {
+      authIndexCounts.set(row.auth_index, (authIndexCounts.get(row.auth_index) ?? 0) + 1);
+    }
     if (row.provider === "antigravity") google.push(row);
     if (row.provider !== "gemini" || row.account_type !== "api_key" || typeof row.account !== "string") continue;
     const fingerprint = machineSecretHash(row.account);
@@ -133,7 +150,12 @@ function listingOf(body: unknown, now: number): Listing | undefined {
   }
   for (const fingerprint of duplicates) credentials.delete(fingerprint);
   google.sort(googleAccountOrder);
-  return { google, accounts: google.map(row => accountUsage(row, now)), identities: googleIdentities(google), credentials };
+  const cooldowns = google.map(row => ({
+    cooldowns: activeCooldowns(row.cooldowns, now),
+    hasUnrecognized: hasUnrecognizedCooldown(row.cooldowns),
+    uniqueAuthIndex: typeof row.auth_index === "string" && authIndexCounts.get(row.auth_index) === 1,
+  }));
+  return { google, accounts: google.map(row => accountUsage(row, now)), identities: googleIdentities(google), cooldowns, credentials };
 }
 
 function modelIds(body: string): ReadonlySet<string> | undefined {
@@ -182,10 +204,18 @@ function familyPause(offered: readonly OfferedAccount[], alias: string): number 
 /** Families no account that could serve them can answer right now, with the earliest return time. */
 async function pausedModelFamilies(
   manage: CliproxyManagement, listing: Listing, now: number, signal?: AbortSignal,
-  onDiagnostic?: (message: string) => void, leftMs?: () => number,
+  onDiagnostic?: (message: string) => void, leftMs?: () => number, clearedIndices?: ReadonlySet<number>,
 ): Promise<GeminiPausedModel[]> {
-  const active = listing.google.map((row, index) => ({ row, account: listing.accounts[index]!, cooldowns: activeCooldowns(row.cooldowns, now) }))
-    .filter(({ account }) => canServe(account));
+  const active = listing.google.map((row, index) => {
+    const cleared = clearedIndices?.has(index) === true;
+    const account = cleared && listing.accounts[index]!.state === "paused"
+      ? { ...listing.accounts[index]!, state: "active" as const, pausedUntil: null } : listing.accounts[index]!;
+    return {
+      row: cleared ? { ...row, quota_blocked: false } : row,
+      account,
+      cooldowns: cleared ? [] : activeCooldowns(row.cooldowns, now),
+    };
+  }).filter(({ account }) => canServe(account));
   if (!active.some(({ row, cooldowns }) => row.quota_blocked === true || cooldowns.length > 0)) return [];
   const offered: OfferedAccount[] = [];
   for (const { row, account, cooldowns } of active) {
@@ -253,7 +283,10 @@ export async function readCliproxyGeminiUsage(manage: CliproxyManagement,
     accounts: listingRows === null ? listing : { rows: listingRows.accounts, failure: null },
     identities: listingRows?.identities ?? [],
     ...(listingRows === null ? {} : {
-      readPausedModels: (leftMs?: () => number) => pausedModelFamilies(manage, listingRows, now, signal, onDiagnostic, leftMs),
+      cooldowns: listingRows.cooldowns,
+      seenAt: new Date(now).toISOString(),
+      readPausedModels: (leftMs?: () => number, clearedIndices?: ReadonlySet<number>) =>
+        pausedModelFamilies(manage, listingRows, now, signal, onDiagnostic, leftMs, clearedIndices),
     }),
     keys: counted.rows === null ? counted : { failure: null, rows: [...counted.rows.pool].sort().map(fingerprint => ({
       fingerprint, counts: counted.rows.counts.get(fingerprint) ?? null, credential: listingRows?.credentials.get(fingerprint) ?? null,

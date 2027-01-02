@@ -146,12 +146,14 @@ function geminiWindowText(label: string, window: GeminiUsageWindow | undefined, 
 }
 
 function geminiAccountText(row: GeminiAccountUsage, now: number, format: FormatTime): string {
-  const { state, pausedUntil, fiveHour, weekly } = row;
+  const { state, pausedUntil, fiveHour, weekly, clearedLocks } = row;
   if (state === "sign-in-required" || state === "refused" || state === "off") return NOT_SHARING[state];
   const windows = `${geminiWindowText("5 hours", fiveHour, now, format)} · ${geminiWindowText("week", weekly, now, format)}`;
-  if (state === "active") return windows;
-  if (state === "paused") return `paused${pausedUntil === null ? "" : ` until ${format(Date.parse(pausedUntil))}`} · ${windows}`;
-  return `state not known · ${windows}`;
+  const cleared = clearedLocks === undefined ? ""
+    : ` · ${clearedLocks.count === 1 ? "1 lock cleared" : `${clearedLocks.count} locks cleared`} ${format(Date.parse(clearedLocks.at))}`;
+  if (state === "active") return `${windows}${cleared}`;
+  if (state === "paused") return `paused${pausedUntil === null ? "" : ` until ${format(Date.parse(pausedUntil))}`} · ${windows}${cleared}`;
+  return `state not known · ${windows}${cleared}`;
 }
 
 function geminiKeyText(row: GeminiKeyUsage): string {

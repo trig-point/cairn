@@ -11,10 +11,12 @@ const failure = zod.enum([
   "unexpected-http-status",
 ]);
 // Every object is strict: the balancer's own names, addresses and words must never fit in a row.
+const clearedLocks = zod.strictObject({ count: zod.int().positive(), at: timestamp });
 const account = zod.strictObject({
   state: zod.enum(["active", "paused", "sign-in-required", "refused", "off", "unknown"]),
   pausedUntil: timestamp.nullable(),
   counts,
+  clearedLocks: clearedLocks.optional(),
 });
 /** Google is asked for one account's windows this often at most. */
 export const GOOGLE_LIMITS_ASK_AGAIN_MS = 30 * 60_000;
@@ -78,6 +80,22 @@ export const googleLimitsFileSchema = zod.strictObject({
   refusal: containerMark.nullable(),
 });
 export type GoogleLimitsFile = zod.infer<typeof googleLimitsFileSchema>;
+export const GOOGLE_COOLDOWNS_FILE = "google-cooldowns.json";
+const cooldownMark = zod.strictObject({
+  slot: zod.string().regex(/^[0-9a-f]{64}$/u),
+  retryAt: timestamp.nullable(),
+  untilMs: zod.int().nonnegative(),
+  firstSeenAt: timestamp,
+  clearedAt: timestamp.nullable(),
+  status: zod.enum(["seen", "pending", "cleared", "failed"]),
+});
+export type GoogleCooldownMark = zod.infer<typeof cooldownMark>;
+/** Separate from google-limits.json so an older release still parses that strict file on rollback. */
+export const googleCooldownsFileSchema = zod.strictObject({
+  version: zod.literal(1),
+  accounts: zod.record(zod.string(), zod.array(cooldownMark)),
+});
+export type GoogleCooldownsFile = zod.infer<typeof googleCooldownsFileSchema>;
 const key = zod.strictObject({
   fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u),
   state: zod.enum(["active", "pending", "refreshing", "error", "disabled", "unavailable"]).nullable(),

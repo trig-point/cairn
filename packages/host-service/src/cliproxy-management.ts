@@ -25,6 +25,7 @@ export const CLIPROXY_CODEX_KEYS_PATH = "/config/api-keys/codex";
 export const CLIPROXY_FORCE_PREFIX_PATH = "/config/routing/force-model-prefix";
 export const CLIPROXY_CREDENTIALS_PATH = "/credentials";
 export const CLIPROXY_GOOGLE_ACCOUNTS_PATH = CLIPROXY_CREDENTIALS_PATH;
+export const CLIPROXY_COOLDOWN_RESET_PATH = "/routing/cooldown/reset";
 export const CLIPROXY_OAUTH_CONFIG_PATH = "/config/oauth";
 export const CLIPROXY_PANEL_PATH = "/config/management";
 export const CLIPROXY_LOGS_PATH = "/config/observability/logs";
@@ -80,6 +81,7 @@ type ManagementRequest =
     | typeof CLIPROXY_FORCE_PREFIX_PATH | typeof CLIPROXY_OAUTH_CONFIG_PATH; ifMatch: string; body: unknown }>
   | Readonly<{ method: "PUT"; path: typeof CLIPROXY_LOG_LIMIT_PATH; ifMatch: string; body: number }>
   | Readonly<{ method: "POST"; path: "/oauth/callback"; body: unknown }>
+  | Readonly<{ method: "POST"; path: typeof CLIPROXY_COOLDOWN_RESET_PATH; body: Readonly<{ auth_index: string }> }>
   | Readonly<{ method: "POST"; path: "/requests/api-call"; target: "google-quota"; authIndex: string; project: string; startedAt: string }>
   | Readonly<{ method: "DELETE"; path: `/oauth/session?${string}` | `/credentials?${string}` }>;
 
