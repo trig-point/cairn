@@ -35,7 +35,6 @@ pub fn start(name: &str) -> Result<()> {
     unsafe { task(name)?.Run(&VARIANT::default()).map(|_| ()) }
 }
 
-/// Same order as Harborwall's own restart: stop, wait until it has stopped, then start.
 pub fn restart(name: &str) -> Result<()> {
     unsafe {
         let task = task(name)?;

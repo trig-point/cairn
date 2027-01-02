@@ -2,8 +2,6 @@
 
 /// Windows retries a crashed task after one minute; waiting longer avoids racing it.
 pub const START_AFTER_STOPPED_SECONDS: u64 = 150;
-/// A healthy connector logs at least about once a minute.
-pub const STUCK_AFTER_SILENT_SECONDS: u64 = 300;
 pub const MAX_STARTS_PER_HOUR: usize = 3;
 /// A longer gap between checks means the PC slept, so older readings say nothing.
 const SLEEP_GAP_SECONDS: u64 = 90;
@@ -20,7 +18,6 @@ pub enum Observation {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Health {
     Working,
-    Stuck { minutes: u64 },
     LogUnreadable,
     Stopped,
     GaveUp,
@@ -38,7 +35,6 @@ pub enum Action {
 pub struct Watch {
     last_check: Option<u64>,
     stopped_since: Option<u64>,
-    running_since: Option<u64>,
     starts: Vec<u64>,
 }
 
@@ -46,26 +42,16 @@ impl Watch {
     pub fn check(&mut self, now: u64, seen: Observation) -> (Health, Action) {
         if self.last_check.is_some_and(|last| now.saturating_sub(last) > SLEEP_GAP_SECONDS) {
             self.stopped_since = None;
-            self.running_since = None;
         }
         self.last_check = Some(now);
         if seen != Observation::Stopped {
             self.stopped_since = None;
         }
-        if !matches!(seen, Observation::Running { .. }) {
-            self.running_since = None;
-        }
         match seen {
-            Observation::Running { last_log_age_seconds } => {
-                let running_for = now - *self.running_since.get_or_insert(now);
-                match last_log_age_seconds {
-                    None => (Health::LogUnreadable, Action::Nothing),
-                    Some(age) if age.min(running_for) >= STUCK_AFTER_SILENT_SECONDS => {
-                        (Health::Stuck { minutes: age / 60 }, Action::Nothing)
-                    }
-                    Some(_) => (Health::Working, Action::Nothing),
-                }
-            }
+            Observation::Running { last_log_age_seconds } => match last_log_age_seconds {
+                None => (Health::LogUnreadable, Action::Nothing),
+                Some(_) => (Health::Working, Action::Nothing),
+            },
             Observation::Stopped => {
                 let stopped_for = now - *self.stopped_since.get_or_insert(now);
                 if stopped_for < START_AFTER_STOPPED_SECONDS {
@@ -112,12 +98,10 @@ mod tests {
         assert_eq!(results.last().unwrap().1, Health::GaveUp);
     }
     #[test]
-    fn a_silent_connector_is_reported_but_never_restarted_by_itself() {
+    fn a_quiet_running_connector_stays_working() {
         let mut watch = Watch::default();
         let results = run(&mut watch, 0, 400, &Observation::Running { last_log_age_seconds: Some(900) });
-        assert_eq!(results[0].1, Health::Working);
-        assert_eq!(results.last().unwrap().1, Health::Stuck { minutes: 15 });
-        assert!(starts(&results).is_empty());
+        assert!(results.iter().all(|(_, health, action)| *health == Health::Working && *action == Action::Nothing));
     }
     #[test]
     fn waking_from_sleep_starts_the_wait_again() {

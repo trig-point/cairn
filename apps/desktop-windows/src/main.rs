@@ -79,7 +79,6 @@ fn focus_script() -> String {
 fn describe(health: &Health) -> (String, [u8; 3]) {
     match health {
         Health::Working => ("Connector: running".into(), GREEN),
-        Health::Stuck { minutes } => (format!("Connector: no activity for {minutes} min"), AMBER),
         Health::LogUnreadable => ("Connector: running, log unreadable".into(), AMBER),
         Health::Stopped => ("Connector: stopped, will restart".into(), AMBER),
         Health::GaveUp => ("Connector: keeps stopping".into(), RED),
@@ -148,6 +147,8 @@ fn open_page(app: &AppHandle, label: &str, page: tauri::Url, address: &tauri::Ur
     let (navigating, opening) = ((app.clone(), label.to_owned()), (app.clone(), label.to_owned()));
     WebviewWindowBuilder::new(app, label, WebviewUrl::External(page))
         .title("Harborwall").inner_size(1400.0, 900.0)
+        // Keeps HTML5 drag-and-drop working in WebView2 instead of Tauri intercepting drops.
+        .disable_drag_drop_handler()
         .initialization_script(focus_script())
         .on_permission_request(move |webview, kind| match kind {
             PermissionKind::Notifications if webview.url().is_ok_and(|url| url.origin() == allowed) => PermissionResponse::Allow,
