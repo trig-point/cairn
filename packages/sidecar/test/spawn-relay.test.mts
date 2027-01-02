@@ -35,6 +35,7 @@ function harness(refusal?: string, sessionId: string | null = "session", spawnRe
   const state = (occurrenceId: string, value: "waiting" | "running"): AgentStateMessage => ({ type: "agent.state", name: "lane", parentAgentId: null, questionId: null, agentId: "agent", occurrenceId, sessionId, paneId: "pane", state: sessionId === null && value === "waiting" ? "starting" : value, inputReady: true });
   const emit = (occurrenceId: string, value: "waiting" | "running") => { for (const listener of [...listeners]) listener({ nodeId: "target", message: state(occurrenceId, value) }); };
   const options: Options = {
+    launchModelsFor: () => ({ claude: ["claude-haiku-5-5"], codex: ["gpt-6-luna"] }),
     spawn: { handleClientMessage: (message, requester) => { calls.push({ message, ownerId: requester!.ownerId }); requesters.push(requester!); return Promise.resolve(refusal === undefined ? spawnReply : { type: "error", requestId: "request", code: refusal as ErrorMessage["code"], message: "refused" }); } },
     feed: { getRoster: () => [], availability: () => new Map(), absenceProvenFor: nodeId => options.feed.availability().get(nodeId) === true, subscribe(listener) { listeners.add(listener); emit("old", "waiting"); emit("new", "waiting"); return () => { listeners.delete(listener); }; } },
     leases,
@@ -1730,6 +1731,31 @@ void test("start-only success, refusal and blocked startup close their panes wit
       assert.equal(world.dispatcher.payloads.some(payload => "cairnAgentId" in (payload as object) || "attemptId" in (payload as object) || "attempt" in (payload as object)), false);
       assert.deepEqual([calls, leases.heldLeases(), world.records.observerCount()], [[], [], 0]);
     }
+  }
+});
+
+void test("the host canary pins its cheap model and refuses unavailable models", async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "c8328-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const { firstPrompt, ...request } = frame;
+  void firstPrompt;
+  const start = { ...request, startOnly: true as const, oneShot: false as const, name: "cairn-lane-canary", workingDirectory: join(root, ".cairn-lane-canary") };
+  for (const models of [["gpt-6-luna"], ["gpt-6.1-terra"], undefined]) {
+    await context.test(models === undefined ? "unreported" : models[0]!, async () => {
+    let sent: AgentSpawnMessage | undefined;
+    const relay = new SpawnRelay({ ...harness().options, canarySpawnRoot: root,
+      launchModelsFor: () => models === undefined ? undefined : { codex: models },
+      spawn: { handleClientMessage: () => assert.fail("ordinary spawn called"), handleStartOnly: message => {
+        sent = message;
+        return Promise.resolve({ relay: 1, outcome: "start-only", ok: true, closed: true, stage: "complete", dispatch: "not dispatched" });
+      } } });
+    const result = await relay.relay("target", start, context.signal);
+    if (models === undefined || models.includes("gpt-6-luna")) assert.deepEqual([sent?.model, sent?.effort], ["gpt-6-luna", "low"]);
+    else {
+      assert.equal(sent, undefined);
+      assert.partialDeepStrictEqual(result, { stage: "validation", code: "check-model-unavailable", closed: true, dispatch: "not dispatched" });
+    }
+    });
   }
 });
 

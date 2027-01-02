@@ -23,6 +23,7 @@ import {
   type BuildSessionGap,
   scopeKey,
   workflowCategorySchema,
+  workflowOverrideSchema,
   type EvidenceRole,
   type ExternalRef,
   type Observation,
@@ -477,10 +478,10 @@ export const projectDetailSchema = zod.object({
   /** Null when the project has no keel the host could read. */
   keel: keelSchema.nullable(),
   workflow: zod.object({ statuses: zod.array(label(200)), problems: zod.array(zod.discriminatedUnion("kind", [
-    zod.object({ kind: zod.literal("read"), text: label(1000) }).strict(),
+    zod.object({ kind: zod.literal("read"), text: label(1000), absent: zod.literal(true).optional() }).strict(),
     zod.object({ kind: zod.literal("status"), text: label(1000) }).strict(),
     zod.object({ kind: zod.literal("access"), text: label(1000), owner: label(200) }).strict(),
-  ])) }).strict().optional(),
+  ])), source: workflowOverrideSchema.optional() }).strict().optional(),
   /** The tickets the rail's `readyWaits` counts: the longest wait first, then those that cannot be judged. Absent with it. */
   readyTickets: zod.array(readyTicketSchema).optional(),
   /** The change whose keel is not on the default branch yet. Absent otherwise; an older open page skips it. */

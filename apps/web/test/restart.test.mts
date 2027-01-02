@@ -215,6 +215,19 @@ void test("a gateway Gemini agent's menu offers the switch", () => {
   assert.deepEqual([item.label, item.disabled], ["Switch to bypass permissions", false]);
 });
 
+function recordForSwitch(status: "sending" | "switching") {
+  const store = new RestartStateStore();
+  store.begin(target, "bypass", "claude", "scratch-lane");
+  store.markSending(target, "restart-1");
+  if (status === "switching") {
+    store.receive({ type: "agent.restart.result", requestId: "restart-1", ...target, permissionMode: "bypass",
+      outcome: "switching", sessionId: SESSION_ID, switchId: "switch-1" });
+  }
+  const record = store.get(target);
+  assert.equal(record?.status, status);
+  return record;
+}
+
 const disabledSwitchCases = [
   { title: "a Codex switch explains its limit", changes: { agentKind: "codex" }, reason: "Codex can't be switched here yet" },
   { title: "an unsupported agent explains its limit", changes: { agentKind: undefined }, reason: "Not available for this agent" },
@@ -226,6 +239,11 @@ const disabledSwitchCases = [
   { title: "a row without an occurrence has no live data for a switch", changes: { occurrenceId: undefined }, reason: "No live data from this machine" },
   { title: "a Codex switch keeps its limit without live data", changes: { agentKind: "codex", feed: "dropped" }, reason: "Codex can't be switched here yet" },
   { title: "a running switch says it is restarting", changes: { sessionId: null }, busy: true, reason: "Restarting" },
+  { title: "a stopped switch gives the row's reason", changes: { away: true, agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "stopped", reason: "start-refused" } }, reason: "Did not come back: start refused" },
+  { title: "a saved switch in progress says it is restarting", changes: { agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "starting" } }, reason: "Restarting" },
+  { title: "a saved stopped switch gives its reason while the restart is busy", changes: { away: true, agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "stopped", reason: "start-refused" } }, busy: true, record: recordForSwitch("switching"), reason: "Did not come back: start refused" },
+  { title: "a request on the wire takes precedence over a stopped switch", changes: { away: true, agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "stopped", reason: "start-refused" } }, busy: true, record: recordForSwitch("sending"), reason: "Restarting" },
+  { title: "a pressed Start takes precedence over a stopped switch", changes: { away: true, agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "stopped", reason: "start-refused" } }, startState: { kind: "starting", switchId: "switch-1" }, reason: "Restarting" },
   { title: "a machine that forbids bypass says so", changes: {}, bypass: "not-allowed", reason: "Bypass not allowed on this machine" },
   { title: "a starting agent on a machine that forbids bypass says so", changes: { sessionId: null }, bypass: "not-allowed", reason: "Bypass not allowed on this machine" },
   { title: "a Muse switch without an offer says so", changes: { agentKind: "muse" }, reason: "Muse permissions unavailable" },
@@ -237,7 +255,8 @@ for (const entry of disabledSwitchCases) {
     const agent = { machine: target.nodeId, id: target.agentId, occurrenceId: target.occurrenceId, sessionId: SESSION_ID,
       agentKind: "claude", feed: "live", ...changes } as AgentRow;
     const item = restartItem(agent, { feed: "machineState" in entry ? entry.machineState : "live", bypass: "bypass" in entry ? entry.bypass : "allowed" } as never,
-      { busy: "busy" in entry && entry.busy } as never, () => undefined);
+      { busy: "busy" in entry && entry.busy, record: "record" in entry ? entry.record : undefined } as never, () => undefined,
+      "startState" in entry ? entry.startState : { kind: "idle" });
     assert.equal(item.disabled, true);
     assert.equal(item.title, reason);
   });

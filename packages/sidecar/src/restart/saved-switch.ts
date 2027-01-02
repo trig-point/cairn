@@ -1,6 +1,6 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { parseAgyScreen } from "@cairn/connector";
-import type { AgentPermissionMode, AgentRole, CodexSpeed } from "@cairn/contract";
+import { isGrokAccount, type AgentPermissionMode, type AgentRole, type CodexSpeed } from "@cairn/contract";
 import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, ModelPair, PromptSubmission, RawAgentSnapshot } from "@cairn/contract/fleet";
 
 import type { AuthoritativeList, FeedConsumer } from "../feed/index.ts";
@@ -224,8 +224,15 @@ type Run = Readonly<{
 
 async function paidKeyStop(deps: SavedSwitchDependencies, nodeId: string, snapshot: RawAgentSnapshot,
   paidKey: string | undefined): Promise<Stopped | undefined> {
-  if (snapshot.paid_record !== undefined) return stopped("paid-key", PAID_RECORD_REFUSALS[snapshot.paid_record]);
-  if (snapshot.paid_key !== paidKey) return stopped("paid-key", "Paid key changed.");
+  if (snapshot.paid_record !== undefined) {
+    const detail = isGrokAccount(paidKey)
+      ? (snapshot.paid_record === "unreadable" ? "Grok account record unreadable." : "This conversation is recorded on the Grok account.")
+      : PAID_RECORD_REFUSALS[snapshot.paid_record];
+    return stopped("paid-key", detail);
+  }
+  if (snapshot.paid_key !== paidKey) {
+    return stopped("paid-key", isGrokAccount(paidKey) || isGrokAccount(snapshot.paid_key) ? "Grok account changed." : "Paid key changed.");
+  }
   const refusal = paidKey === undefined ? undefined : await deps.paidKeyRefusalFor(nodeId, paidKey);
   return refusal === undefined ? undefined : stopped("paid-key", refusal);
 }

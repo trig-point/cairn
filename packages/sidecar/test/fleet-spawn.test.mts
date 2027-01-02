@@ -8,7 +8,7 @@ import test, { after, type TestContext } from "node:test";
 import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { readLaneAttemptPage } from "@cairn/connector";
 import { Deadline } from "@cairn/herdr-client";
-import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type AgentSpawnedMessage, type AgentStateMessage, type PaneRecentMessage, type ServerMessage } from "@cairn/contract";
+import { CHECK_AGENT_MODELS, PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type AgentSpawnedMessage, type AgentStateMessage, type PaneRecentMessage, type ServerMessage } from "@cairn/contract";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN,
   type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { FeedConsumer, type FeedSourceLifecycle } from "../src/feed/index.ts";
@@ -1819,7 +1819,9 @@ void test("start refusals with either product name show Harborwall", async () =>
     ["Resume it in Cairn Web", "Resume it in Harborwall Web"],
     ["Launch it in Cairn Web", "Launch it in Harborwall Web"],
     ["Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Harborwall Web"],
+    ["Grok conversation: resume it in Cairn Web", "Grok conversation: resume it in Harborwall Web"],
     ["Cairn could not open the paid key's port.", "Harborwall could not open the paid key's port."],
+    ["Cairn could not open the Grok account's port.", "Harborwall could not open the Grok account's port."],
   ] as const) {
     for (const cause of [former, current]) {
       const harness = spawnHarness();
@@ -2154,6 +2156,42 @@ for (const [kind, herdrKind, resumeSessionId] of [["gemini", "agy", undefined], 
   });
 }
 
+void test("setup router accepts only the check model and effort for each kind", async context => {
+  for (const [kind, herdrKind, model] of [["claude", "claude", "claude-haiku-5-5"], ["codex", "codex", "gpt-6-luna"], ["gemini", "agy", "gemini-3.8-flash"]] as const) {
+    for (const [scenario, settings, accepted] of [
+      ["selected", { model, effort: "low" as const }, true],
+      ["wrong model", { model: "another-model", effort: "low" as const }, false],
+      ["wrong effort", { model, effort: "high" as const }, false],
+      ["model only", { model }, false],
+      ["effort only", { effort: "low" as const }, false],
+      ["neither", {}, false],
+    ] as const) await context.test(`${kind} ${scenario}`, async child => {
+      const harness = spawnHarness();
+      const name = "setup-check-0123456789abcdef0123";
+      harness.dispatcher.onDispatch = action => {
+        if (action === "agent.start") harness.records.emit(harness.observation({ agent: herdrKind, name, interactive_ready: true }, "occurrence-check"));
+      };
+      const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+        directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+      const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+      const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError, { spawnHandler: handler });
+      child.after(() => { controller.close(); consumer.close(); });
+      const replies: ServerMessage[] = [];
+      const setup: RouterHandlerContext = { ownerId: "setup-host", inputOrigin: "operator", setupHostCurrent: () => true,
+        nodeIdDefault: SPAWN_NODE_ID, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => replies.push(reply),
+        sendWithCompletion: () => Promise.reject(new Error("unexpected")), terminate: assert.fail };
+      controller.openConnection(setup);
+      const spawn = controller.createDispositionTable()["agent.spawn"];
+      assert.equal(spawn.kind, "handler");
+      await spawn.handle({ type: "agent.spawn", requestId: "setup", nodeId: SPAWN_NODE_ID, name, kind,
+        workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true, ...settings }, setup);
+      const reply = replies.at(-1);
+      if (accepted) assert.equal(reply?.type, "agent.spawned", JSON.stringify(reply));
+      else assert.partialDeepStrictEqual(reply, { type: "error", code: "unauthorized" });
+    });
+  }
+});
+
 void test("setup router accepts agent.spawn for gemini without reading a managed profile", async (context) => {
   const harness = spawnHarness();
   const setupName = "setup-check-0123456789abcdef0123";
@@ -2167,7 +2205,7 @@ void test("setup router accepts agent.spawn for gemini without reading a managed
   controller.openConnection(setupClient);
   const spawn = controller.createDispositionTable()["agent.spawn"];
   assert.equal(spawn.kind, "handler");
-  await spawn.handle({ type: "agent.spawn", requestId: "setup-gemini", nodeId: SPAWN_NODE_ID, name: setupName, kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true }, setupClient);
+  await spawn.handle({ type: "agent.spawn", requestId: "setup-gemini", nodeId: SPAWN_NODE_ID, name: setupName, kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true, ...CHECK_AGENT_MODELS.gemini }, setupClient);
   assert.equal(replies.at(-1)?.type, "agent.spawned", JSON.stringify(replies));
 });
 
@@ -2223,7 +2261,7 @@ void test("setup router allows occurrence.keys for its own target and refuses an
   const table = controller.createDispositionTable();
   assert.equal(table["agent.spawn"].kind, "handler");
   assert.equal(table["occurrence.keys"].kind, "handler");
-  await table["agent.spawn"].handle({ type: "agent.spawn", requestId: "setup-gemini", nodeId: SPAWN_NODE_ID, name: setupName, kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true }, setupA);
+  await table["agent.spawn"].handle({ type: "agent.spawn", requestId: "setup-gemini", nodeId: SPAWN_NODE_ID, name: setupName, kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true, ...CHECK_AGENT_MODELS.gemini }, setupA);
   const spawned = repliesA.at(-1);
   assert.equal(spawned?.type, "agent.spawned", JSON.stringify(repliesA));
   const otherOccurrenceId = consumer.locateSession(SPAWN_NODE_ID, "terminal-other")?.occurrenceId
@@ -2378,7 +2416,7 @@ for (const scenario of ["session arrives", "second drop", "different session", "
     const table = controller.createDispositionTable();
     assert.equal(table["agent.spawn"].kind, "handler");
     await table["agent.spawn"].handle({ type: "agent.spawn", requestId: "setup", nodeId: SPAWN_NODE_ID, name: setupName,
-      kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true }, setup);
+      kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true, ...CHECK_AGENT_MODELS.gemini }, setup);
     const spawned = replies.at(-1);
     assert.equal(spawned?.type, "agent.spawned");
     if (scenario !== "no original session") pushFeed?.({ event: "agent.list", agents: [identified] });
@@ -2434,7 +2472,7 @@ void test("a sessionless setup agent missing after reconnect gets a final refusa
   const table = controller.createDispositionTable();
   assert.equal(table["agent.spawn"].kind, "handler");
   await table["agent.spawn"].handle({ type: "agent.spawn", requestId: "setup", nodeId: SPAWN_NODE_ID, name: setupName,
-    kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true }, setup);
+    kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true, ...CHECK_AGENT_MODELS.gemini }, setup);
   const spawned = replies.at(-1);
   assert.equal(spawned?.type, "agent.spawned");
   assert.equal(spawned.sessionId, null);
@@ -2551,6 +2589,46 @@ void test("a paid Codex start skips the machine's route comparison and sends its
     { agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "paid-session" } }, "paid"));
   await harness.port.startAgent(SPAWN_NODE_ID, created, startOptions(), requester);
   assert.partialDeepStrictEqual(harness.dispatcher.payloads[1], { paidKey: "work", expectedRoute: route });
+});
+
+void test("Grok spawn refusals reject unknown models and levels and never mention a paid key", async () => {
+  const route = { label: "Cairn gateway", revision: "b".repeat(64) };
+  const harness = spawnHarness(SPAWN_NODE_ID, { managedRouteFor: () => route });
+  await assert.rejects(harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, { ...SPAWN_REQUESTER, paidCodexKey: "grok" }),
+    (error: Error) => { assert.match(error.message, /A Grok agent needs its launch route/u); assert.doesNotMatch(error.message, /paid key/iu); return true; });
+  const pool = LaneReservations.open(":memory:", { ceilings: { [SPAWN_NODE_ID]: 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { [SPAWN_NODE_ID]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const handler = new SpawnHandler({
+    accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, reservations: pool,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+    placement: { nodes: () => [SPAWN_NODE_ID], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+    readPaidModel: () => Promise.resolve({ answer: "not-served" }),
+  });
+  try {
+    for (const [label, extra, requester] of [
+      ["non-operator", { kind: "codex", model: "grok-4.7" }, { ...SPAWN_REQUESTER, operator: false }],
+      ["non-codex", { kind: "claude", model: "grok-4.7" }, SPAWN_REQUESTER],
+      ["unplaced", { kind: "codex", model: "grok-4.7" }, SPAWN_REQUESTER],
+    ] as const) {
+      const reply = await handler.handleClientMessage({ ...spawnMessage(), ...extra, paidKey: "grok", parentAgentId: null }, requester);
+      assert.ok(reply?.type === "error", label);
+      assert.doesNotMatch(reply.message, /paid key|paid codex/iu, `${label}: ${reply.message}`);
+    }
+    const placement = { mode: "explicit", nodeId: SPAWN_NODE_ID, version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+    for (const [label, extra, expected] of [
+      ["unknown model", { model: "gpt-5.5" }, /does not support that model/u],
+      ["unknown effort", { model: "grok-4.7", effort: "max" as const }, /does not accept that reasoning effort/u],
+      ["not served", { model: "grok-4.7", effort: "high" as const }, /does not serve that model/u],
+    ] as const) {
+      const reply = await handler.handleManagedMessage({
+        type: "agent.spawn.managed", requestId: `grok-${label}`, name: "grok-lane", kind: "codex", paidKey: "grok",
+        workingDirectory: WORKING_DIRECTORY, parentAgentId: null, placement, ...extra,
+      }, { ...SPAWN_REQUESTER, admissionOwner: "operator", operator: true });
+      assert.ok(reply.type === "agent.spawn.placement" && reply.status === "reusable", label);
+      assert.match(reply.message ?? "", expected, label);
+      assert.doesNotMatch(reply.message ?? "", /paid key|paid codex/iu, `${label}: ${reply.message ?? ""}`);
+    }
+  } finally { pool.close(); }
 });
 
 const CLOSING_SESSION = "0d64dda8-17ab-4b62-85d7-726fb7ad7261";

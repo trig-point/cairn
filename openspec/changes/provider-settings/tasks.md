@@ -553,7 +553,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   Starts after 12.29.
 
-- [ ] 12.27 Usage says when no Google account can serve a Gemini model, and until when (CAI-8244)
+- [x] 12.27 Usage says when no Google account can serve a Gemini model, and until when (CAI-8244)
 
 - [x] 12.28 The reset news can show a third source, and its secret file is read by the checked reader the webhooks use (CAI-8268)
 
@@ -650,6 +650,8 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [ ] 16.4 A gateway with Docker on another machine reads the Grok identity without pulling the whole sign-in file over SSH (CAI-8225)
 
 - [ ] 16.5 Settings signs in the Grok account, shows its state and removes it (CAI-8201)
+
+- [x] 16.6 A Codex agent runs on the Grok account with Grok's own limits, and goes on with it at resume and restart (CAI-8198)
 
 ## Tasks that left the plan
 
@@ -862,7 +864,8 @@ Their numbers are not used again.
     { "task": "16.2", "ticket": "CAI-8177", "noPr": null, "dependsOn": ["16.1"], "complexity": "judgment", "gate": "none" },
     { "task": "16.3", "ticket": "CAI-8220", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "16.4", "ticket": "CAI-8225", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "16.5", "ticket": "CAI-8201", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "16.5", "ticket": "CAI-8201", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "16.6", "ticket": "CAI-8198", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
