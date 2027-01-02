@@ -1301,7 +1301,9 @@ void test("restart and disabled policy retain dispatched holds until ordered rec
     assert.equal(pool.charge(nodeId), 1);
     assert.throws(() => pool!.claim(relay, { ...caller, admissionPayload: relay }), /Start already pending/u);
     const other = { ...request, requestId: "other" };
-    assert.throws(() => pool!.claim(other, caller), { message: `Previous starts are unresolved: ${hold.id}` });
+    assert.throws(() => pool!.claim(other, caller), {
+      message: `Unresolved starts on ${nodeId}: ${request.name} (${hold.id}). Close any open pane, then run cairn lane starts clear ${hold.id} --machine ${nodeId}, or clear in Settings, Stuck starts. If ${nodeId} is offline, wait until it is back`,
+    });
     observe(pool, 1, false);
     const outcome = { kind: "bound", pane: binding, start: "revoked" } as const;
     await pool.recover(() => Promise.resolve({ outcome }));
@@ -1314,6 +1316,177 @@ void test("restart and disabled policy retain dispatched holds until ordered rec
     pool?.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+void test("command-line starts without policy refuse only web-page starts listed as stuck", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "lane-reservations-stuck-"));
+  const path = join(directory, "pool.sqlite");
+  let pool: LaneReservations | undefined;
+  context.after(async () => {
+    pool?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const occupancy = () => reading(pool, 0);
+  const expectedRefusal = (name: string, id: string) =>
+    `Unresolved starts on ${nodeId}: ${name} (${id}). Close any open pane, then run cairn lane starts clear ${id} --machine ${nodeId}, or clear in Settings, Stuck starts. If ${nodeId} is offline, wait until it is back`;
+  const other = { ...request, requestId: "cli-next" };
+
+  pool = LaneReservations.open(path, policy, occupancy);
+  const confirmed = beginStart(pool, "web-confirmed", { resumeSessionId: "session", cairnAgentId: "identity" });
+  confirmed.finish();
+  observe(pool, 1, true);
+  assert.equal(pool.credits(nodeId).has(confirmed.id), true);
+  pool.close();
+
+  pool = LaneReservations.open(path, undefined, occupancy);
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+  assert.equal(pool.claim(other, caller), undefined, "confirmed start with no agent list must not block");
+  assert.equal(pool.charge(nodeId), 1, "hidden confirmed start still counts toward capacity");
+
+  pool.observe(nodeId, {
+    position: { sessionId: "feed-after-reconnect", sequence: 1 },
+    agents: [],
+    panes: new Set([binding.paneId]),
+    deferred: new Set([binding.terminalId]),
+  });
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+  assert.equal(pool.claim(other, caller), undefined, "confirmed start deferred after reconnect must not block");
+  assert.equal(pool.charge(nodeId), 1, "deferred confirmed start still counts toward capacity");
+
+  pool.observe(nodeId, {
+    position: { sessionId: "feed-after-reconnect", sequence: 2 },
+    agents: [],
+    panes: new Set([binding.paneId]),
+    deferred: undefined,
+  });
+  assert.deepEqual(pool.listStuckStarts(nodeId).map(item => item.startAttemptId), [confirmed.id]);
+  assert.throws(() => pool.claim(other, caller), { message: expectedRefusal(request.name, confirmed.id) });
+
+  pool.endInventory(nodeId);
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+  assert.equal(pool.claim(other, caller), undefined);
+
+  const activeClaim = pool.claim({ ...request, requestId: "web-active", name: "active-lane" }, caller, true);
+  assert.ok(activeClaim && "reserve" in activeClaim);
+  const activeHold = activeClaim.reserve(nodeId, { label: "Own login", revision: "a".repeat(64) });
+  activeHold.beforeCreate();
+  activeHold.bind(binding);
+  activeHold.beforeStart(start);
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+  assert.equal(pool.claim(other, caller), undefined, "in-flight start is not stuck and must not block");
+  assert.equal(pool.charge(nodeId), 2);
+
+  activeHold.finish();
+  assert.deepEqual(pool.listStuckStarts(nodeId).map(item => item.startAttemptId), [activeHold.id]);
+  assert.throws(() => pool.claim(other, caller), { message: expectedRefusal("active-lane", activeHold.id) });
+});
+
+void test("refusal text matches clear answer for a start without a pane", async context => {
+  const pool = LaneReservations.open(":memory:", undefined, () => reading(pool, 0));
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }),
+    assert.ifError, { startRelease: pool, listStuckStarts: node => pool.listStuckStarts(node),
+      checkStartPane: () => Promise.resolve("unknown") });
+  context.after(() => { controller.close(); consumer.close(); pool.close(); });
+  const noPaneClaim = pool.claim({ ...request, requestId: "web-no-pane", name: "pane-less" }, caller, true);
+  assert.ok(noPaneClaim && "reserve" in noPaneClaim);
+  const noPane = noPaneClaim.reserve(nodeId, { label: "Own login", revision: "a".repeat(64) });
+  noPane.beforeCreate();
+  noPane.finish();
+
+  let refusalMessage = "";
+  assert.throws(() => pool.claim({ ...request, requestId: "cli-next" }, caller), error => {
+    assert.ok(error instanceof ReservationRefused);
+    refusalMessage = error.message;
+    return true;
+  });
+  assert.equal(refusalMessage,
+    `Unresolved starts on ${nodeId}: pane-less (${noPane.id}). Close any open pane, then run cairn lane starts clear ${noPane.id} --machine ${nodeId}, or clear in Settings, Stuck starts. If ${nodeId} is offline, wait until it is back`);
+
+  const replies: ServerMessage[] = [];
+  const lane: RouterHandlerContext = {
+    ownerId: "lane", nodeIdDefault: nodeId, version: PROTOCOL_VERSION_MAX, peerCapabilities: [],
+    inputOrigin: "automation", laneNodeId: nodeId, laneCredentialCurrent: () => true,
+    send: reply => replies.push(reply),
+    sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
+    terminate: assert.fail,
+  };
+  const operator: RouterHandlerContext = {
+    ownerId: "operator", nodeIdDefault: nodeId, version: PROTOCOL_VERSION_MAX, peerCapabilities: [],
+    inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
+    send: reply => replies.push(reply),
+    sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
+    terminate: assert.fail,
+  };
+  controller.openConnection(lane);
+  controller.openConnection(operator);
+  const release = controller.createDispositionTable()["agent.spawn.release"];
+  assert.equal(release.kind, "handler");
+
+  await release.handle({ type: "agent.spawn.release", requestId: "clear-preview", nodeId,
+    startAttemptId: noPane.id, checkPane: true, confirmed: false }, lane);
+  const cliReply = replies.pop();
+  assert.partialDeepStrictEqual(cliReply, { type: "error", code: "operation-conflict", message: "Could not verify the pane" });
+  assert.match(refusalMessage, /cairn lane starts clear .* or clear in Settings, Stuck starts/u);
+
+  await release.handle({ type: "agent.spawn.release", requestId: "settings-preview", nodeId,
+    startAttemptId: noPane.id, checkPane: true, confirmed: false }, operator);
+  const preview = replies.pop();
+  assert.ok(preview?.type === "agent.spawn.release.result" && preview.outcome === "confirm" && preview.confirmationToken !== undefined);
+  assert.equal(preview.message, "Could not verify the pane");
+
+  await release.handle({ type: "agent.spawn.release", requestId: "settings-confirm", nodeId,
+    startAttemptId: noPane.id, checkPane: true, confirmed: true, confirmationToken: preview.confirmationToken }, operator);
+  assert.partialDeepStrictEqual(replies.pop(), { type: "agent.spawn.release.result", outcome: "operator-release" });
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+});
+
+void test("answered start with sessionId null does not block without an agent list", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "lane-reservations-answered-"));
+  const path = join(directory, "pool.sqlite");
+  let pool: LaneReservations | undefined;
+  context.after(async () => {
+    pool?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const occupancy = () => reading(pool, 0);
+  const other = { ...request, requestId: "cli-next" };
+
+  pool = LaneReservations.open(path, policy, occupancy);
+  const answered = beginStart(pool, "web-answered", { cairnAgentId: "identity" });
+  const savedReply: AgentSpawnedMessage = {
+    type: "agent.spawned", requestId: "web-answered", nodeId, name: request.name,
+    agentId: binding.terminalId, paneId: binding.paneId, sessionId: null,
+    occurrenceId: agent.occurrenceId, parentAgentId: null,
+  };
+  answered.finish(savedReply);
+  pool.close();
+
+  pool = LaneReservations.open(path, undefined, occupancy);
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+  assert.equal(pool.claim(other, caller), undefined, "answered sessionless start with no agent list must not block");
+  assert.equal(pool.charge(nodeId), 1, "answered sessionless start still counts toward capacity");
+
+  pool.observe(nodeId, {
+    position: { sessionId: "feed-after-restart", sequence: 1 },
+    agents: [],
+    panes: new Set([binding.paneId]),
+    deferred: new Set([binding.terminalId]),
+  });
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+  assert.equal(pool.claim(other, caller), undefined, "answered sessionless start deferred after reconnect must not block");
+  assert.equal(pool.charge(nodeId), 1);
+
+  pool.observe(nodeId, {
+    position: { sessionId: "feed-after-restart", sequence: 2 },
+    agents: [],
+    panes: new Set([binding.paneId]),
+    deferred: undefined,
+  });
+  assert.deepEqual(pool.listStuckStarts(nodeId).map(item => item.startAttemptId), [answered.id]);
+  assert.throws(() => pool.claim(other, caller), {
+    message: `Unresolved starts on ${nodeId}: ${request.name} (${answered.id}). Close any open pane, then run cairn lane starts clear ${answered.id} --machine ${nodeId}, or clear in Settings, Stuck starts. If ${nodeId} is offline, wait until it is back`,
+  });
 });
 
 void test("live charges agree with the admission model after each transition", () => {
