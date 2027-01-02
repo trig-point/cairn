@@ -89,7 +89,15 @@ function list<Row>(row: zod.ZodType<Row>) {
     zod.strictObject({ status: zod.literal("not-read"), reason: failure }),
   ]);
 }
-export const geminiListsShape = { accounts: list(accountReading), keys: list(key) };
+export const GEMINI_PAUSED_MODEL_FAMILIES = ["neon", "hydrogen", "helium", "flash"] as const;
+const pausedModel = zod.strictObject({ family: zod.enum(GEMINI_PAUSED_MODEL_FAMILIES), until: timestamp.nullable() });
+export const GEMINI_FAMILY_NAMES = {
+  neon: "Neon", hydrogen: "Hydrogen", helium: "Helium", flash: "Flash",
+} as const satisfies Readonly<Record<(typeof GEMINI_PAUSED_MODEL_FAMILIES)[number], string>>;
+export const geminiListsShape = {
+  accounts: list(accountReading), keys: list(key),
+  pausedModels: zod.array(pausedModel).max(GEMINI_PAUSED_MODEL_FAMILIES.length).optional(),
+};
 
 /** A reading older than this reads as old, on the host. */
 export const GEMINI_STALE_MS = 180_000;
@@ -103,7 +111,8 @@ function half<Row>(row: zod.ZodType<Row>) {
 }
 
 export const geminiUsageSchema = zod.discriminatedUnion("status", [
-  zod.strictObject({ status: zod.literal("available"), accounts: half(accountUsageRow), keys: half(key), limitsReading: zod.literal(true).optional() }),
+  zod.strictObject({ status: zod.literal("available"), accounts: half(accountUsageRow), keys: half(key),
+    pausedModels: zod.array(pausedModel).max(GEMINI_PAUSED_MODEL_FAMILIES.length).optional(), limitsReading: zod.literal(true).optional() }),
   zod.strictObject({ status: zod.literal("unavailable"), reason: notRead, limitsReading: zod.literal(true).optional() }),
   zod.strictObject({ status: zod.literal("not-installed") }),
 ]);
@@ -119,4 +128,5 @@ export type GeminiAccountReading = zod.infer<typeof accountReading>;
 export type GeminiReadingWindow = zod.infer<typeof readingWindow>;
 export type GeminiUsageWindow = zod.infer<typeof usageWindow>;
 export type GeminiKeyUsage = zod.infer<typeof key>;
+export type GeminiPausedModel = zod.infer<typeof pausedModel>;
 export type GeminiLists = zod.infer<zod.ZodObject<typeof geminiListsShape>>;

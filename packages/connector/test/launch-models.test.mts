@@ -390,6 +390,53 @@ void test("absent optional muse and agy binaries are left unreported, never miss
   assert.equal(presence === undefined || Object.hasOwn(presence, "gemini"), false);
 });
 
+void test("CAI-8300: a missing CLI is retried at a bounded interval and reported when installed", async () => {
+  let now = 0;
+  let installed = false;
+  let lookups = 0;
+  const probe = new AgentCliPresenceProbe({
+    platform: "darwin", installedAgentKinds: ["codex"], now: () => now,
+    resolveCli: command => {
+      if (command !== "codex") return fixtureAgentResolution(command);
+      lookups++;
+      return installed ? fixtureAgentResolution(command) : Promise.resolve({ found: false, command, absent: true, detail: "missing" });
+    },
+    run: () => Promise.resolve({ kind: "exited", code: 0, stdout: "1.2.3" }),
+  });
+  await probe.refresh();
+  assert.equal(probe.reading()?.codex, "missing");
+  installed = true;
+  now = 59_999;
+  await probe.refresh();
+  assert.equal(lookups, 1);
+  now = 60_000;
+  await probe.refresh();
+  assert.equal(probe.reading()?.codex, "present");
+  assert.equal(lookups, 2);
+});
+
+void test("CAI-8300: missing optional CLIs outside the installed list are looked up once", async () => {
+  let now = 0;
+  const lookups: string[] = [];
+  const probe = new AgentCliPresenceProbe({
+    platform: "darwin", installedAgentKinds: ["codex"], now: () => now,
+    resolveCli: fixtureAgentResolution,
+    run: command => {
+      const name = basename(command);
+      lookups.push(name);
+      return Promise.resolve(name === "codex" ? { kind: "exited", code: 0, stdout: "1.2.3" }
+        : { kind: "spawn-error", code: "ENOENT", message: "missing" });
+    },
+  });
+  await probe.refresh();
+  now = 60_000;
+  await probe.refresh();
+  now = 120_000;
+  await probe.refresh();
+  assert.deepEqual(lookups.sort(), ["agy", "codex", "muse"]);
+  assert.deepEqual(probe.reading(), { codex: "present" });
+});
+
 void test("a missing agy is reported by name when it is the only installed agent", async () => {
   const read = (installedAgentKinds: NonNullable<AgentCliPresenceOptions["installedAgentKinds"]>) => probeAgentCliPresence({
     platform: "darwin", installedAgentKinds, resolveCli: fixtureAgentResolution,
@@ -700,4 +747,118 @@ void test("geminiGatewayOffersHelium requires both a gateway start route and a c
   assert.equal(geminiGatewayOffersHelium({ route: "refused", reason: "record-unreadable" }, configured), false);
   assert.equal(geminiGatewayOffersHelium({ route: "gateway" }, unusable), false);
   assert.equal(geminiGatewayOffersHelium({ route: "gateway" }, undefined), false);
+});
+
+async function readGeminiRoutes(probe: LaunchModelProbe) {
+  probe.geminiRouteModels();
+  await Promise.resolve();
+  await Promise.resolve();
+  return probe.geminiRouteModels();
+}
+
+void test("geminiRouteModels reports both routes separately and leaves only a failed route out", async () => {
+  const timer = new ManualTimer();
+  const agyCapture = "gemini-4-neon-high\tNeon High\ngemini-4-carbon-high\tCarbon High\n";
+  let agyOk = true;
+  let gatewayOk = true;
+  const probe = new LaunchModelProbe({
+    agyRefreshTimer: timer,
+    runCodex: () => Promise.resolve({ kind: "missing", reason: "test" }),
+    agy: {
+      platform: "linux",
+      run: () => Promise.resolve(agyOk
+        ? { kind: "exited", code: 0, stdout: agyCapture }
+        : { kind: "spawn-error", code: "ENOENT", message: "spawn agy ENOENT" }),
+    },
+    readGeminiGateway: () => gatewayOk
+      ? Promise.resolve(["gemini-4-neon-high", "gemini-helium"])
+      : Promise.reject(new Error("gateway down")),
+    geminiOffersHelium: () => false,
+    onDiagnostic: () => undefined,
+  });
+  const expireAll = (): void => {
+    const agyCount = timer.countDelay(agyIntervalMs);
+    for (let index = 0; index < agyCount; index++) timer.runDelay(agyIntervalMs);
+    const retryCount = timer.countDelay(60_000);
+    for (let index = 0; index < retryCount; index++) timer.runDelay(60_000);
+  };
+  try {
+    await probe.refresh();
+    assert.deepEqual(probe.reading().gemini, ["gemini-4-neon-high", "gemini-4-carbon-high"]);
+    assert.deepEqual(await readGeminiRoutes(probe), {
+      gateway: ["gemini-helium", "gemini-4-neon-high"],
+      "own-login": ["gemini-4-neon-high", "gemini-4-carbon-high"],
+    });
+    gatewayOk = false;
+    expireAll();
+    await probe.refresh();
+    assert.deepEqual(await readGeminiRoutes(probe), { "own-login": ["gemini-4-neon-high", "gemini-4-carbon-high"] });
+    gatewayOk = true;
+    agyOk = false;
+    expireAll();
+    await probe.refresh();
+    assert.deepEqual(await readGeminiRoutes(probe), { gateway: ["gemini-helium", "gemini-4-neon-high"] });
+    gatewayOk = false;
+    expireAll();
+    await probe.refresh();
+    assert.equal(await readGeminiRoutes(probe), undefined);
+  } finally {
+    probe.stop();
+  }
+});
+
+void test("geminiRouteModels filters gateway models against agy when read and keeps them whole when agy is unread", async () => {
+  const timer = new ManualTimer();
+  let agyOk = true;
+  const probe = new LaunchModelProbe({
+    agyRefreshTimer: timer,
+    runCodex: () => Promise.resolve({ kind: "missing", reason: "test" }),
+    agy: {
+      platform: "linux",
+      run: () => Promise.resolve(agyOk
+        ? { kind: "exited", code: 0, stdout: "gemini-4-neon-high\tNeon High\ngemini-4-hydrogen-high\tHydrogen High\n" }
+        : { kind: "spawn-error", code: "ENOENT", message: "spawn agy ENOENT" }),
+    },
+    readGeminiGateway: () => Promise.resolve(["gemini-4-neon-high", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-helium"]),
+    geminiOffersHelium: () => false,
+    onDiagnostic: () => undefined,
+  });
+  try {
+    await probe.refresh();
+    assert.deepEqual(await readGeminiRoutes(probe), {
+      gateway: ["gemini-helium", "gemini-4-neon-high", "gemini-4-hydrogen"],
+      "own-login": ["gemini-4-neon-high", "gemini-4-hydrogen-high"],
+    });
+    agyOk = false;
+    const agyCount = timer.countDelay(agyIntervalMs);
+    for (let index = 0; index < agyCount; index++) timer.runDelay(agyIntervalMs);
+    await probe.refresh();
+    assert.deepEqual(await readGeminiRoutes(probe), {
+      gateway: ["gemini-helium", "gemini-4-neon-high", "gemini-4-hydrogen", "gemini-3.8-flash"],
+    });
+  } finally {
+    probe.stop();
+  }
+});
+
+void test("refresh does not ask the Gemini gateway before reading or geminiRouteModels runs", async () => {
+  let gatewayCalls = 0;
+  const probe = new LaunchModelProbe({
+    agyRefreshTimer: new ManualTimer(),
+    runCodex: () => Promise.resolve({ kind: "missing", reason: "test" }),
+    readGeminiGateway: () => {
+      gatewayCalls++;
+      return Promise.resolve(["gemini-helium"]);
+    },
+    onDiagnostic: () => undefined,
+  });
+  try {
+    await probe.refresh();
+    assert.equal(gatewayCalls, 0);
+    probe.geminiRouteModels();
+    await Promise.resolve();
+    assert.equal(gatewayCalls, 1);
+  } finally {
+    probe.stop();
+  }
 });

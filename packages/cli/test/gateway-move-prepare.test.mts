@@ -259,8 +259,8 @@ void test("CLI transfer replies keep private error text local", async context =>
       });
       assert.equal(JSON.stringify(replies).includes(SECRET), false);
       assert.deepEqual(replies, [cancelled
-        ? { refused: "A gateway helper may remain. Retry the step or go back to clean up." }
-        : { refused: "Gateway transfer failed. Retry the step or go back.", errorClass: "TypeError" }]);
+        ? { refused: "A gateway helper may remain. Go back to clean up, then start a new move." }
+        : { refused: "Gateway transfer failed. Start a new move after going back.", errorClass: "TypeError" }]);
     });
   }
 });

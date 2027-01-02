@@ -1,5 +1,5 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
-import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
+import { herdrAgentKindFor, herdrSessionSourceFor, isGrokAccount, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { idleComposerReading } from "@cairn/connector";
 import { EXPECTED_REPOSITORY_REFUSALS, SIGN_IN_START_REFUSALS, maxPaneReadLines, supportsWaitingStart,
   type HarnessSwitchSource, type TerminalPaneRef, type WaitingHarness, type WaitingStartAnswer } from "@cairn/contract/fleet";
@@ -37,6 +37,7 @@ import type {
 } from "../connector-uplink/machine-authority.ts";
 import {
   withCurrentFenceReadiness,
+  waitUntilBeforeDeadline,
   type FenceReadinessTimer,
 } from "../connector-uplink/fence-readiness.ts";
 import {
@@ -262,7 +263,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
             if (requester.isCurrent?.() === false) throw new SpawnAdapterFailure("Source disconnected", { dispatch: "not dispatched" });
             this.requireCapabilities(nodeId);
             const profile = requester.profile;
-            if (this.#readSpawnProfile !== undefined) await requireSpawnProfile(requester, this.#readSpawnProfile);
+            if (readinessDeadline.expired()) return { kind: "timed-out" };
+            const profileDeadline = Deadline.after(Math.min(readinessDeadline.remainingMs(), requester.profileReadTimeLeft?.() ?? Infinity), this.#fenceReadinessClock);
+            if (this.#readSpawnProfile !== undefined) await requireSpawnProfile(requester, this.#readSpawnProfile, profileDeadline, this.#fenceReadinessTimer);
             if (readinessDeadline.expired()) return { kind: "timed-out" };
             if (requester.isCurrent?.() === false) throw new SpawnAdapterFailure("Source disconnected", { dispatch: "not dispatched" });
             const readiness = this.#authority.controlReadiness(nodeId);
@@ -498,7 +501,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     // A paid route is not among those the machine reports, so its machine compares it.
     if (paidCodexKey !== undefined) {
       if (expected?.route.label === `${PAID_KEY_PREFIX}${paidCodexKey}`) return;
-      const line = expected === undefined ? "A paid Codex agent needs its launch route" : "Launch route changed";
+      const line = expected === undefined
+        ? (isGrokAccount(paidCodexKey) ? "A Grok agent needs its launch route" : "A paid Codex agent needs its launch route")
+        : "Launch route changed";
       throw new SpawnAdapterFailure(line, { agentPresent: false, dispatch: "not dispatched" });
     }
     if (expected !== undefined && !sameManagedRoute(this.#managedRouteFor?.(nodeId, expected.kind), expected.route)) {
@@ -1412,11 +1417,18 @@ function entryKey(entry: RemoteEntry): string {
   return entry.createRequestId;
 }
 
-async function requireSpawnProfile(requester: SpawnRequester, read: ReadSpawnProfile): Promise<void> {
+async function requireSpawnProfile(requester: SpawnRequester, read: ReadSpawnProfile, deadline: Deadline, timer: FenceReadinessTimer): Promise<void> {
   if (requester.profile === undefined) throw new SpawnProfileFailure("profile-missing");
   // An unmanaged mark that arrives with a profile is still checked against the head.
   if (requester.profileException === "unmanaged" ? requester.profile === null : requester.profileException !== undefined) return;
-  const refusal = checkSpawnProfile(requester.profile?.identity ?? null, await read());
+  if (deadline.expired()) throw new SpawnProfileFailure("profile-busy");
+  const stop = new AbortController();
+  const signal = requester.signal === undefined ? stop.signal : AbortSignal.any([requester.signal, stop.signal]);
+  const outcome = await waitUntilBeforeDeadline(read(signal), deadline, timer, signal);
+  stop.abort();
+  if (outcome.kind === "rejected") throw outcome.error;
+  if (outcome.kind === "timed-out") throw new SpawnProfileFailure("profile-busy");
+  const refusal = checkSpawnProfile(requester.profile?.identity ?? null, outcome.value);
   if (refusal !== undefined) throw new SpawnProfileFailure(refusal);
 }
 

@@ -3,9 +3,13 @@ import { readdir } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 
 const rawColorPattern = /#[0-9a-f]{3,8}\b|rgba?\s*\(|hsla?\s*\(|oklch\s*\(/giu;
+const rawTailwindColorPattern = /(?<![a-zA-Z0-9_-])(?:[a-z0-9-]+:)*(?:bg|text|border|ring|fill|stroke|from|via|to|outline|decoration|accent|caret|shadow)-(?:white|black|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|100|200|300|400|500|600|700|800|900|950))(?:\s*\/\s*\d{1,3})?(?![a-zA-Z0-9_-])/giu;
 
 export function findRawColorLiterals(sourceText: string): string[] {
-  return [...sourceText.matchAll(rawColorPattern)].map(matchResult => matchResult[0]);
+  return [
+    ...[...sourceText.matchAll(rawColorPattern)].map(matchResult => matchResult[0]),
+    ...[...sourceText.matchAll(rawTailwindColorPattern)].map(matchResult => matchResult[0]),
+  ];
 }
 
 const repositoryRoot = resolve(import.meta.dirname, "../../../..");

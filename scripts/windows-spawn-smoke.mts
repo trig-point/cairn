@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Proves a release build can start and stop one agent on a native Windows test machine, then writes the spawn
- * receipt the host deploy gate reads. The candidate build must already be installed there; this selects it by SHA. A machine with agent-config checks the start: pass --model and --effort it allows.
+ * receipt the host deploy gate reads. The candidate build must already be installed there; this selects it by SHA.
  *
  *   node scripts/windows-spawn-smoke.mts --target <full-sha> --machine <ssh alias> --expect-computer-name <its COMPUTERNAME>
  */
@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { CHECK_AGENT_MODELS } from "@cairn/contract";
 import { ASCII_EMIT, encodedInvocation, readScriptResult } from "../packages/host-service/src/windows-powershell.ts";
 import { LAUNCHER_HERDR, LAUNCHER_SOCKET, readTargetArchive } from "./host-deploy-go.mts";
 import { parseAgents } from "./host-deploy-runner.mts";
@@ -25,13 +26,15 @@ const literal = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 export function readSmokeArgs(args: readonly string[]): SmokeOptions {
   const { values } = parseArgs({ args: [...args], strict: true, options: {
     target: { type: "string" }, machine: { type: "string" }, "expect-computer-name": { type: "string" }, kind: { type: "string", default: "claude" },
-    model: { type: "string", default: "claude-haiku-4-5" }, effort: { type: "string", default: "low" }, "evidence-dir": { type: "string" },
+    "evidence-dir": { type: "string" },
   } });
   if (values.target === undefined || !/^[0-9a-f]{40}$/u.test(values.target)) throw new Error("--target must be the full 40-character lowercase SHA");
   if (values.machine === undefined || values.machine.trim() === "") throw new Error("--machine must name a Windows test machine");
   const expected = values["expect-computer-name"];
   if (expected === undefined || expected.trim() === "") throw new Error("--expect-computer-name must name the test machine's Windows computer name");
-  return { target: values.target, machine: values.machine, expectComputerName: expected.trim(), kind: values.kind, model: values.model, effort: values.effort, evidenceDirectory: values["evidence-dir"] };
+  if (values.kind !== "claude" && values.kind !== "codex" && values.kind !== "gemini") throw new Error("No check model for this kind");
+  const choice = CHECK_AGENT_MODELS[values.kind];
+  return { target: values.target, machine: values.machine, expectComputerName: expected.trim(), kind: values.kind, ...choice, evidenceDirectory: values["evidence-dir"] };
 }
 
 /** A start counts only on exit 0 with this lane's started line and its Cairn agent ID; the pane is kept so a failed start is still closed. */

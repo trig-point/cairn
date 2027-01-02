@@ -2140,6 +2140,17 @@ void test("the built-in round counts the same with an enabled-only setup report"
   assert.deepEqual(counted([run], { setUp: [{ ...enabled, enabledOnly: true }] }), before);
 });
 
+void test("a quick round keeps the full setup quorum for later reviews", () => {
+  const earlier = reported("2026-12-28T00:00:00.000Z", sol, "sonnet", glm);
+  const latest = { ...reported("2026-12-28T01:00:00.000Z", sol, "sonnet", glm), enabledOnly: true as const };
+  const quick = countRun("quick", [[sol, "SHIP"], ["sonnet", "SHIP"]]);
+  const full = countRun("full", [[sol, "SHIP"], ["sonnet", "SHIP"], [glm, "SHIP"]]);
+  assert.equal(counted([quick], { setUp: [earlier, latest] }).size, "quick");
+  const later = counted([quick, full], { setUp: [earlier, latest] });
+  assert.deepEqual([later.size, later.result], ["full", "passed"]);
+  assert.deepEqual(later, counted([quick, full], { setUp: [earlier] }));
+});
+
 void test("a family of two models supplies one vote and declines stay with their own HOLD", context => {
   const first = "review.gateway.high.glm-5.3", second = "review.gateway.high.glm-5.4";
   const pair = countRun("pair", [[first, "SHIP"], [second, "SHIP"]]);

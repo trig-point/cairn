@@ -3194,13 +3194,14 @@ void test("a chosen repository supplies the file and team check when the plan is
   Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: blob('{"version":1,"postMerge":{"statuses":["Plan"],"onMerge":"Plan"}}') });
   run.keel.reply = () => Response.json(response);
   run.workflow.text = '{"version":1,"postMerge":{"statuses":["Chosen"],"onMerge":"Done"}}';
-  assert.equal(run.store.setWorkflowOverride(run.itemId, { kind: "repository", repository: "sample/chosen" }).kind, "saved");
+  const chosen = { kind: "repository", repository: "sample/chosen" } as const;
+  assert.equal(run.store.setWorkflowOverride(run.itemId, chosen).kind, "saved");
   Object.assign(run.driver, { readWorkflowTeams: () => Promise.resolve({ result: { outcome: "read", snapshot: { teams: [{ id: "team", name: "Team", states: ["Chosen", "Done"] }] },
     readAt: NOW.toISOString(), sourceChangedAt: null }, cost: { requests: 1, points: 1 } }) });
   await run.poll(0);
   assert.deepEqual(run.workflow.asked, ["sample/chosen"]);
   const selection = run.page().selection;
-  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow : null, { statuses: ["Chosen", "Done"], problems: [] });
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow : null, { statuses: ["Chosen", "Done"], problems: [], source: chosen });
   assert.equal(run.store.setWorkflowOverride(run.itemId, null).kind, "saved");
   const restored = run.page().selection;
   assert.deepEqual(restored.kind === "project" ? restored.detail.workflow?.statuses : null, ["Plan"]);

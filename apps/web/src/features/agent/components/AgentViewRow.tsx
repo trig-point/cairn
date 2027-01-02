@@ -1,8 +1,9 @@
 import { useContext, useState } from "react";
 import { createPortal } from "react-dom";
+import { PINNED_PANE_SIZE } from "@cairn/contract";
 import type { AgentRow } from "../../../shared/fleet/model.ts";
 import { fixedSizeNotice, keepsSize, PaneSizeContext } from "../../../shared/paneSize.ts";
-import { cn, Tabs, TabsList, TabsTrigger } from "../../../shared/ui/index.ts";
+import { cn, Popover, PopoverContent, PopoverTrigger, Tabs, TabsList, TabsTrigger } from "../../../shared/ui/index.ts";
 
 export type AgentView = "terminal" | "chat";
 
@@ -94,13 +95,16 @@ function FixedSizeSwitch({ agent, noticeTarget }: { agent: AgentRow; noticeTarge
   if (send === null || paneSize === undefined) return null;
   const key = JSON.stringify([agent.machine, cairnAgentId ?? agent.id]);
   const notice = fixedSizeNotice(paneSize, notSavedFor, key);
+  const description = `Keeps this terminal ${PINNED_PANE_SIZE.columns}x${PINNED_PANE_SIZE.rows} on every device`;
   return (
     <>
-      <label
-        className="flex h-7 shrink-0 items-center gap-1 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)]"
-        title="120x40 on every device"
+      <div className="relative flex shrink-0 items-center gap-2 in-data-[agent-surface-layout=phone]:gap-0"><label
+        className="flex h-7 shrink-0 items-center gap-0.5 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)]"
+        title={description}
       >
         <input
+          aria-label="Fixed size"
+          aria-description={description}
           checked={keepsSize(paneSize)}
           className="size-4 shrink-0"
           data-fixed-size-toggle
@@ -115,8 +119,12 @@ function FixedSizeSwitch({ agent, noticeTarget }: { agent: AgentRow; noticeTarge
           }}
           type="checkbox"
         />
-        Fixed size
+        <span className="in-data-[agent-surface-layout=phone]:invisible">Fixed size</span>
       </label>
+      <Popover>
+        <PopoverTrigger aria-label="About fixed size" title={description} className="size-4 shrink-0 cursor-pointer underline text-step--1 pointer-coarse:size-11 in-data-[agent-surface-layout=phone]:absolute in-data-[agent-surface-layout=phone]:right-0 in-data-[agent-surface-layout=phone]:left-4.5 in-data-[agent-surface-layout=phone]:top-1/2 in-data-[agent-surface-layout=phone]:h-11 in-data-[agent-surface-layout=phone]:w-auto! in-data-[agent-surface-layout=phone]:min-w-11 in-data-[agent-surface-layout=phone]:border-0! in-data-[agent-surface-layout=phone]:bg-transparent! in-data-[agent-surface-layout=phone]:p-0! in-data-[agent-surface-layout=phone]:[&&]:px-0! in-data-[agent-surface-layout=phone]:-translate-y-1/2" type="button"><span className="in-data-[agent-surface-layout=phone]:hidden">?</span><span className="hidden in-data-[agent-surface-layout=phone]:inline">Fixed size</span></PopoverTrigger>
+        <PopoverContent align="start" className="w-auto p-2 text-step--1">{description}</PopoverContent>
+      </Popover></div>
       {notice === undefined || noticeTarget === null ? null : createPortal(
         <span
           className="whitespace-nowrap text-step--1 text-ink"

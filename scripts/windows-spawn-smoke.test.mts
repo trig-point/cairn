@@ -59,6 +59,18 @@ const rejectedRows: [string, Partial<SpawnSmokeFacts>][] = [
   ["a blank endpoint", { herdrEndpoint: " " }],
   ["a blank log reference", { sourceLog: "" }],
 ];
+
+void test("Windows start checks pin each cheap model and reject other pins", async context => {
+  const base = ["--target", target, "--machine", "win-test", "--expect-computer-name", "WIN-TEST-1"];
+  for (const [kind, model] of [["claude", "claude-haiku-5-5"], ["codex", "gpt-6-luna"], ["gemini", "gemini-3.8-flash"]] as const) {
+    await context.test(kind, () => {
+      const parsed = readSmokeArgs([...base, "--kind", kind]);
+      assert.deepEqual([parsed.model, parsed.effort], [model, "low"]);
+      assert.throws(() => readSmokeArgs([...base, "--kind", kind, "--model", model]), { code: "ERR_PARSE_ARGS_UNKNOWN_OPTION" });
+      assert.throws(() => readSmokeArgs([...base, "--kind", kind, "--effort", "low"]), { code: "ERR_PARSE_ARGS_UNKNOWN_OPTION" });
+    });
+  }
+});
 for (const [title, change] of rejectedRows) {
   void test(`the writer refuses a receipt with ${title} and leaves no file`, () => {
     const folder = scratch();
@@ -81,7 +93,7 @@ void test("the argument reader refuses a run that does not name the expected com
   assert.throws(() => readSmokeArgs(["--target", target, "--machine", "win-test", "--expect-computer-name", " "]), /--expect-computer-name/u);
   assert.throws(() => readSmokeArgs(["--target", "3d53925", "--machine", "win-test", "--expect-computer-name", "WIN-TEST-1"]), /full 40-character/u);
   assert.deepEqual(readSmokeArgs(["--target", target, "--machine", "win-test", "--expect-computer-name", "WIN-TEST-1"]),
-    { target, machine: "win-test", expectComputerName: "WIN-TEST-1", kind: "claude", model: "claude-haiku-4-5", effort: "low", evidenceDirectory: undefined });
+    { target, machine: "win-test", expectComputerName: "WIN-TEST-1", kind: "claude", model: "claude-haiku-5-5", effort: "low", evidenceDirectory: undefined });
 });
 
 type Answers = { facts?: Record<string, unknown>; start?: Record<string, unknown>; stop?: Record<string, unknown> };

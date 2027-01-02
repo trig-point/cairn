@@ -313,7 +313,7 @@ void test("gateway transfer failures keep private values out of answers and diag
     ["leftover helper", coded("GATEWAY_LEFTOVER"), "A gateway helper may remain"],
     ["missing receiver", coded("MOVE_RECEIVER"), "The current move receiver is unavailable"],
     ["damaged data", coded("MOVE_DAMAGED"), "The gateway transfer data is damaged"],
-    ["unknown error", new TypeError(secret), "Gateway transfer failed. Retry the step or go back."],
+    ["unknown error", new TypeError(secret), "Gateway transfer failed. Start a new move after going back."],
   ] as const;
   let failure: Error = new Error(secret);
   const steps = gatewayStepParticipant(environment, "old", stop.signal, () => Promise.reject(failure),

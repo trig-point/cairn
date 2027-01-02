@@ -260,7 +260,7 @@ export class AgentRestartHandler {
 
   async #paidKeyRefusal(nodeId: string, name: string, kind: RestartableKind, sessionId: string): Promise<string | undefined> {
     if (kind === "codex") {
-      const answer = await paidCodexModelAnswer(() => this.#options.port.readPaidModel?.(nodeId, { name, sessionId }),
+      const answer = await paidCodexModelAnswer(name, () => this.#options.port.readPaidModel?.(nodeId, { name, sessionId }),
         error => this.#options.onDiagnostic?.(new Error("Paid model question failed", { cause: error })));
       return typeof answer === "string" ? answer : undefined;
     }

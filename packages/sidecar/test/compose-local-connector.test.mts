@@ -38,6 +38,7 @@ import {
   HerdrSocketFeedSource,
 } from "@cairn/herdr-client";
 import {
+  CHECK_AGENT_MODELS,
   LEASE_RENEW_CAPABILITY,
   LOCAL_SIGN_IN_HEADER,
   LINEAR_TEAM_KEYS_PATH,
@@ -2867,8 +2868,8 @@ void nodeTest("published managed web spawn sends the approved identity and prese
       assert.match(missingResume.message, /^Conversation not found on node-compose\. \(request=[a-f0-9-]{36}\)$/u);
       await mkdir(join(world.root, ".cairn", "setup-check"), { recursive: true });
       const setupName = "setup-check-abcdef0123456789abcd";
-      const setupOptions = { setupCheck: true, workingDirectory: ".cairn/setup-check" };
-      assert.partialDeepStrictEqual(await spawn("setup-check-fedcba9876543210fedc", { ...setupOptions, kind: "claude", paidKey: "work" }, host),
+      const setupOptions = { setupCheck: true, workingDirectory: ".cairn/setup-check", ...CHECK_AGENT_MODELS.codex };
+      assert.partialDeepStrictEqual(await spawn("setup-check-fedcba9876543210fedc", { ...setupOptions, kind: "claude", ...CHECK_AGENT_MODELS.claude, paidKey: "work" }, host),
         { type: "error", code: "unauthorized" });
       const setup = await spawn(setupName, setupOptions, host);
       assert.equal(setup?.type, "agent.spawned");
