@@ -37,6 +37,7 @@ import {
   outputSliceOf,
   pageAfter,
   pageBefore,
+  parseTimeBound,
   RecordChain,
   recordedAtOf,
   rereadIndexedRecord,
@@ -45,6 +46,7 @@ import {
   SessionLocks,
   stringField,
   touchLruSession,
+  withinTimeBound,
   type ClippedText,
   type Position,
 } from "../indexed-paging.ts";
@@ -548,8 +550,8 @@ function permissionState(state: SessionState): SessionState {
 }
 
 /** With no mask the records are read for their live readings alone; an API error's text is masked when handed out. */
-function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, mask: TextMask | undefined): ParsedRecord[] {
-  const parsed = records.map((record) => parseClaudeRecord(record, clipBytes, mask));
+function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, mask: TextMask | undefined, boundMs?: number): ParsedRecord[] {
+  const parsed = records.map((record) => parseClaudeRecord(record, clipBytes, mask, boundMs));
   return mask === undefined ? parsed.filter((record) => record.permissionMode !== undefined || record.recordedAt !== null) : parsed;
 }
 
@@ -623,23 +625,33 @@ export class ClaudeTranscriptReader implements TranscriptReader {
 
   public async read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {
     const cursor = CURSOR_CODEC.decode(request.cursor);
+    const boundMs = parseTimeBound(request.recordedAtOrBefore);
     request.signal.throwIfAborted();
-    const since = await this.options.processStartedAt?.(request.sessionId);
-    const idlePage = await this.tryColdIdlePoll(request, cursor);
-    if (idlePage !== undefined) return idlePage;
+    const since = boundMs === undefined ? await this.options.processStartedAt?.(request.sessionId) : undefined;
+    request.signal.throwIfAborted();
+    if (boundMs === undefined && request.requireExisting !== true) {
+      const idlePage = await this.tryColdIdlePoll(request, cursor);
+      if (idlePage !== undefined) return idlePage;
+    }
+    const boundedState = boundMs === undefined
+      ? undefined
+      : await this.buildFull(request.sessionId, this.options.openMask(), undefined, boundMs);
     return await this.withReadPass(request.sessionId, request.signal, since, async (pass, built) => {
       this.evictIdle();
-      const state = pass === 0
-        ? await this.refreshForRead(request, cursor, this.options.openMask(), since)
-        : await this.refreshComplete(request.sessionId, this.options.openMask(), since, built);
+      const state = boundMs !== undefined
+        ? boundedState
+        : pass === 0
+          ? await this.refreshForRead(request, cursor, this.options.openMask(), since)
+          : await this.refreshComplete(request.sessionId, this.options.openMask(), since, built);
       request.signal.throwIfAborted();
-      if (
-        state === "need-full"
-        || (pass === 0 && state !== undefined && !state.complete && !canAnswerFromTail(state, request, cursor))
-      ) {
+      if (state === "need-full") {
+        return "need-full";
+      }
+      if (boundMs === undefined && pass === 0 && state !== undefined && !state.complete && !canAnswerFromTail(state, request, cursor)) {
         return "need-full";
       }
       if (state === undefined) {
+        if (request.requireExisting) throw new TranscriptReadRefusal("not-found", "no Claude session file was found");
         if (cursor !== undefined && cursor.kind === "position") {
           throw new TranscriptReadRefusal("cursor-stale", "the Claude session file is gone");
         }
@@ -1057,6 +1069,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     sessionId: string,
     mask: TextMask,
     since: number | undefined,
+    boundMs?: number,
   ): Promise<SessionState | undefined> {
     return await this.retryOnStale(async () => {
       const index = new ClaudeSessionIndex(this.options.inlineClipBytes, false);
@@ -1069,7 +1082,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
           stepRecords: this.options.recordPageLimit ?? FORWARD_STEP_RECORDS,
           ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
           onRecord: (rawRecord, nextOffset) => {
-            index.apply(parseClaudeRecord(rawRecord, this.options.inlineClipBytes, mask), nextOffset);
+            index.apply(parseClaudeRecord(rawRecord, this.options.inlineClipBytes, mask, boundMs), nextOffset);
           },
         });
       } catch (error: unknown) {
@@ -1415,10 +1428,10 @@ function appendClipped(base: ClippedText | null, addition: ClippedText, clipByte
 }
 
 /** Maps one raw line to what the index needs. It never throws: a line it cannot use is a counted drop. */
-function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMask | undefined): ParsedRecord {
+function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMask | undefined, boundMs?: number): ParsedRecord {
   const base = {
     startOffset: raw.startOffset, digest: createHash("sha256").update(raw.raw).digest("hex"),
-    ...(mask !== undefined && raw.raw.includes('"queue-operation"') ? { queueLine: raw.raw } : {}),
+    ...(boundMs === undefined && mask !== undefined && raw.raw.includes('"queue-operation"') ? { queueLine: raw.raw } : {}),
   };
   let record: unknown;
   try {
@@ -1429,11 +1442,15 @@ function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMa
   if (!isRecord(record)) {
     return { ...base, permissionMode: null, turn: null, uuid: undefined, parentKey: undefined, recordedAt: null, body: { kind: "none" }, drops: ["unparseable"], sentIdProblems: [] };
   }
+  const recordedAt = recordedAtOf(record.timestamp);
+  if (boundMs !== undefined && !withinTimeBound(recordedAt, boundMs)) {
+    return { ...base, permissionMode: null, turn: null, uuid: undefined, parentKey: undefined, recordedAt: null, body: { kind: "none" }, drops: [], sentIdProblems: [] };
+  }
   const shared = {
     ...base,
     uuid: stringField(record, "uuid"),
     parentKey: stringField(record, "parentUuid") ?? stringField(record, "logicalParentUuid"),
-    recordedAt: recordedAtOf(record.timestamp),
+    recordedAt,
   };
   const drops: string[] = [];
   const problems: string[] = [];

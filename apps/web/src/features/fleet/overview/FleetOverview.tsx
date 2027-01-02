@@ -20,6 +20,7 @@ import "../../../shared/components/statusDot.css";
 import "./FleetOverview.css";
 
 export interface FleetOverviewProps {
+  readonly canReadOutput?: (row: AgentRow) => boolean;
   /** The fleet rows with machine feeds already applied, as the rail receives them. */
   readonly rows: readonly AgentRow[];
   readonly machineFeeds: readonly MachineFeed[];
@@ -54,6 +55,7 @@ function waitsOnYou(status: LaneStatus): boolean {
 }
 
 interface RowContext {
+  readonly canReadOutput: ((row: AgentRow) => boolean) | undefined;
   readonly feedFor: (machine: string) => MachineFeed | undefined;
   readonly open: (row: AgentRow) => void;
   readonly renderNewLane: ((orchestrator: AgentRow) => React.ReactNode) | undefined;
@@ -93,7 +95,7 @@ function LastLine({ row, status, context }: { readonly row: AgentRow; readonly s
   } else if (row.assignment === "unknown") {
     content = <span className="fleet-overview__notice">{inputUnknownShortReason(row.inputUnknownReason)}</span>;
   } else {
-    content = <LastOutputLine row={row} machineFeed={context.feedFor(row.machine)} />;
+    content = <LastOutputLine row={row} machineFeed={context.feedFor(row.machine)} canRead={() => context.canReadOutput?.(row) ?? true} />;
   }
   return <span className="fleet-overview__last-line" data-overview-last-line="">{content}</span>;
 }
@@ -273,6 +275,7 @@ function useScrollToCard(fragment: string, targetKey: string | undefined, groups
 
 /** The desktop home: every orchestrator as a card of lanes in aligned columns, across the full width. */
 export function FleetOverview({
+  canReadOutput,
   rows,
   machineFeeds,
   railGroups,
@@ -289,6 +292,7 @@ export function FleetOverview({
   const target = fragment.length === 0 ? undefined : overviewCardTree(cards).find((card) => card.anchor === fragment);
   useScrollToCard(fragment, target?.key, railGroups.read.kind !== "unreadable");
   const context: RowContext = {
+    canReadOutput,
     renderNewLane,
     feedFor: (machine) => machineFeeds.find((machineFeed) => machineFeed.machine === machine),
     open: (row) => {

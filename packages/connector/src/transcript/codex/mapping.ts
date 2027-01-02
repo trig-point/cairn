@@ -7,7 +7,7 @@ import { serializeFrame, type TranscriptItem } from "@cairn/contract/fleet";
 
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import { codexSkillPrompt } from "../../slash-commands.ts";
-import { boundedLine, outputSliceOf, SentIdCounts, sentIdProblems } from "../indexed-paging.ts";
+import { boundedLine, outputSliceOf, parseTimeBound, SentIdCounts, sentIdProblems } from "../indexed-paging.ts";
 import { maskedJson, type MaskedItem, type MaskedText, type OpenMask, type TextMask } from "../mask.ts";
 import {
   fitTranscriptPage,
@@ -22,6 +22,7 @@ import { CodexAppServerError, isRecord, type CodexTranscriptServer } from "./app
 
 /** How codex 0.159.0 answers thread/items/list for a thread with no rollout written yet. */
 const CODEX_NOT_SUPPORTED_YET_CODE = -32601;
+const CODEX_THREAD_NOT_LOADED_CODE = -32600;
 /** The largest cursor this reader mints, in bytes; a vendor cursor longer than its cap is refused. */
 const MAX_CODEX_TRANSCRIPT_CURSOR_BYTES = 3_072;
 const ESTIMATE_CURSOR = "c".repeat(MAX_CODEX_TRANSCRIPT_CURSOR_BYTES);
@@ -105,7 +106,7 @@ type TranscriptReadResultShape = Parameters<Parameters<typeof fitTranscriptPage>
 
 type VendorPage = Readonly<{ entries: readonly RawEntry[]; nextCursor: string | null }>;
 
-type ReadContext = Readonly<{ mask: TextMask; threadId: string; skills: readonly string[]; signal: AbortSignal; deadline: number }>;
+type ReadContext = Readonly<{ mask: TextMask; threadId: string; skills: readonly string[]; signal: AbortSignal; deadline: number; boundMs?: number }>;
 
 type LocatedItem = Readonly<{ page: VendorPage; from: string | null; index: number }>;
 
@@ -150,23 +151,25 @@ export class CodexTranscriptReader implements TranscriptReader {
         this.#options.onDiagnostic(`codex skill lookup failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    const boundMs = parseTimeBound(request.recordedAtOrBefore);
     const context: ReadContext = {
       mask: this.#options.openMask(),
       threadId,
       skills,
       signal: request.signal,
       deadline,
+      ...(boundMs === undefined ? {} : { boundMs }),
     };
     try {
       if (cursor === undefined) {
         return await this.#newest(context, request.direction, request.limit);
       }
       return request.direction === "before"
-        ? await this.#before(context, cursor, request.limit)
+        ? await this.#before(context, cursor, request.limit, request.requireExisting === true)
         : await this.#after(context, cursor, request.limit);
     } catch (error: unknown) {
       if (isNotSupportedYet(error)) {
-        return await this.#notSupportedYet(context);
+        return request.requireExisting ? await this.#missingOrUnavailable(context) : await this.#notSupportedYet(context);
       }
       throw refusalFor(error);
     }
@@ -220,8 +223,9 @@ export class CodexTranscriptReader implements TranscriptReader {
     });
   }
 
-  async #before(context: ReadContext, cursor: CodexCursor, limit: number): Promise<TranscriptReaderPage> {
+  async #before(context: ReadContext, cursor: CodexCursor, limit: number, requireExisting: boolean): Promise<TranscriptReaderPage> {
     if (cursor.older === null) {
+      if (requireExisting) await this.#listPage(context, null, "desc", 1);
       return { entries: [], cursor: encodeCursor(cursor), reachedEnd: true };
     }
     return this.#backwardPage(context.threadId, await this.#walkBack(context, cursor.older, limit), cursor);
@@ -287,11 +291,15 @@ export class CodexTranscriptReader implements TranscriptReader {
     const resolved = await this.#resolveStart(context, start);
     let { from, skip } = resolved;
     let prefetched = resolved.page;
+    const bound = context.boundMs, within = (entry: RawEntry): boolean => bound === undefined || withinCodexBound(entry, bound);
+    const hitCap = (calls: number): boolean => calls >= MAX_WALK_VENDOR_CALLS && (bound === undefined || collected.length > 0);
+    const pageLimit = (): number => bound === undefined ? Math.min(VENDOR_PAGE_LIMIT, skip + limit - mapped) : VENDOR_PAGE_LIMIT;
     for (let calls = 1; ; calls += 1) {
-      const page = prefetched ?? await this.#listPage(context, from, "desc", Math.min(VENDOR_PAGE_LIMIT, skip + limit - mapped));
+      const page = prefetched ?? await this.#listPage(context, from, "desc", pageLimit());
       prefetched = undefined;
       const fresh = page.entries.slice(skip);
       for (const [index, entry] of fresh.entries()) {
+        if (!within(entry)) continue;
         collected.push(entry);
         if (entry.mapped().item !== undefined) {
           mapped += 1;
@@ -307,7 +315,7 @@ export class CodexTranscriptReader implements TranscriptReader {
       if (page.nextCursor === null) {
         return { entries: collected, older: null };
       }
-      if (calls >= MAX_WALK_VENDOR_CALLS) {
+      if (hitCap(calls)) {
         return { entries: collected, older: { from: page.nextCursor, skip: 0 } };
       }
       from = page.nextCursor;
@@ -530,6 +538,16 @@ export class CodexTranscriptReader implements TranscriptReader {
       signal: context.signal,
     });
     return parseVendorPage(result, from, context.mask, context.skills);
+  }
+
+  async #missingOrUnavailable(context: ReadContext): Promise<never> {
+    try {
+      await this.#options.server.call({ method: "thread/read", params: { threadId: context.threadId, includeTurns: false }, remainingMs: () => context.deadline - this.#now(), signal: context.signal });
+    } catch (error: unknown) {
+      if (error instanceof CodexAppServerError && error.reason === "rpc-error" && error.rpcCode === CODEX_THREAD_NOT_LOADED_CODE) throw new TranscriptReadRefusal("not-found", "codex holds no thread with that id");
+      if (error instanceof CodexAppServerError && error.reason === "cancelled") throw error;
+    }
+    throw new TranscriptReadRefusal("reader-unavailable", "codex app-server cannot list items for this thread");
   }
 
   async #notSupportedYet(context: ReadContext): Promise<TranscriptReaderPage> {
@@ -782,6 +800,13 @@ function isoTime(milliseconds: unknown): string | null {
     return null;
   }
   return new Date(milliseconds).toISOString();
+}
+
+function withinCodexBound(entry: Pick<RawEntry, "startedAtMs" | "completedAtMs">, boundMs: number): boolean {
+  const valid = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 253_402_300_799_999 ? value : undefined;
+  const started = valid(entry.startedAtMs), completed = valid(entry.completedAtMs), latest = completed ?? started;
+  return (entry.startedAtMs == null || started !== undefined) && (entry.completedAtMs == null || completed !== undefined)
+    && latest !== undefined && (started === undefined || started <= boundMs) && latest <= boundMs;
 }
 
 /** A bounded id built from the vendor's, so an item keeps its id on every page and every poll. */

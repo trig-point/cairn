@@ -9,7 +9,7 @@ import { findSentIds, type SentId } from "@cairn/contract";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import { resolveMuseHome } from "../../muse-session-launch.ts";
 import {
-  boundedLine, clipText, inputSummaryOf, isRecord, itemIdFor, kindName, recordedAtOf, sentIdProblems, stringField,
+  boundedLine, clipText, inputSummaryOf, isRecord, itemIdFor, kindName, recordedAtOf, sentIdProblems, stringField, withinTimeBound,
   type ClippedText,
 } from "../indexed-paging.ts";
 import {
@@ -74,8 +74,8 @@ export class MuseTranscriptReader extends JsonlTranscriptReader<ParsedRecord, Mu
 
   protected createIndex(): MuseSessionIndex { return new MuseSessionIndex(); }
 
-  protected parse(record: JsonlRawRecord, mask: TextMask): ParsedRecord {
-    return parseMuseLine(record, this.options.inlineClipBytes, mask);
+  protected parse(record: JsonlRawRecord, mask: TextMask, boundMs?: number): ParsedRecord {
+    return parseMuseLine(record, this.options.inlineClipBytes, mask, boundMs);
   }
 
   // One line can hold several results, so the item's id picks its own.
@@ -144,7 +144,7 @@ export function museTranscriptReaderFromConfig(
   });
 }
 
-function parseMuseLine(line: Pick<JsonlRawRecord, "raw" | "startOffset">, clipBytes: number, mask: TextMask): ParsedRecord {
+function parseMuseLine(line: Pick<JsonlRawRecord, "raw" | "startOffset">, clipBytes: number, mask: TextMask, boundMs?: number): ParsedRecord {
   const events: Array<ParsedRecord["events"][number]> = [];
   const drops: string[] = [];
   const problems: string[] = [];
@@ -157,6 +157,7 @@ function parseMuseLine(line: Pick<JsonlRawRecord, "raw" | "startOffset">, clipBy
     // A retained marker stands where a record was left out of the file.
     if (value.retained_marker !== undefined) { drops.push("retained-marker"); return; }
     const recordedAt = recordedAtOf(typeof value.recorded_at === "number" ? value.recorded_at / 1_000 : null);
+    if (boundMs !== undefined && !withinTimeBound(recordedAt, boundMs)) return;
     for (const event of eventsOf(value, clipBytes, drops, problems, mask)) events.push({ event, recordedAt });
   };
   read(parsedJson(line.raw));

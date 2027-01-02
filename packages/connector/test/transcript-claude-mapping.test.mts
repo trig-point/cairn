@@ -1003,6 +1003,22 @@ void test("a message Claude took back out of its queue is a canceled item; other
   });
 });
 
+void test("requireExisting refuses missing or deleted Claude files with not-found and recordedAtOrBefore bounds before masking", async () => {
+  const masked: string[] = [];
+  await withSession({}, async ({ claudeHome, write, sessionPath }) => {
+    const reader = new ClaudeTranscriptReader({ claudeHome, inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES, onDiagnostic: () => undefined, openMask: () => (text) => { masked.push(text); return transcriptMask([])()(text); } });
+    const empty = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal });
+    assert.deepEqual([empty.entries, empty.reachedEnd], [[], true]);
+    await assert.rejects(reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal, requireExisting: true }), (error: unknown) => error instanceof TranscriptReadRefusal && error.code === "not-found");
+    const [before, untimed, after] = chain([await prompt("pre-handover"), await prompt("no-timestamp"), await prompt("post-handover-secret")]);
+    await write([{ ...before!, timestamp: "2026-06-01T11:59:00.000Z" }, { ...untimed!, timestamp: undefined }, { ...after!, timestamp: "2026-06-01T12:05:00.000Z" }]);
+    const bounded = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal, requireExisting: true, recordedAtOrBefore: "2026-06-01T12:00:00.000Z" });
+    assert.deepEqual([bounded.entries.map((entry) => entry.item.kind === "you" ? entry.item.text : ""), bounded.reachedEnd, masked], [["pre-handover"], true, ["pre-handover"]]);
+    await rm(sessionPath);
+    await assert.rejects(reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, cursor: bounded.cursor, signal, requireExisting: true }), (error: unknown) => error instanceof TranscriptReadRefusal && error.code === "not-found");
+  });
+});
+
 void test("a taken-back message does not split the reply it arrived inside", async () => {
   const [popped] = (await fixture("claude-queue-pop-all.jsonl")).filter((record) => record.operation === "popAll");
   await withSession({}, async ({ reader, write }) => {
@@ -1193,6 +1209,23 @@ void test("stepped full indexing shares one build, isolates aborts and live read
       assert.deepEqual(summary(replaced.entries.map((entry) => entry.item)), ["you:replaced session"]);
     });
   }
+});
+
+void test("bounded and normal reads of one conversation stay separate in either order", async () => {
+  await withSession({}, async ({ reader, write }) => {
+    const [early, late] = chain([await prompt("before-handover"), await prompt("after-handover")]);
+    await write([
+      { ...early!, timestamp: "2026-06-01T11:59:00.000Z" },
+      { ...late!, timestamp: "2026-06-01T12:05:00.000Z" },
+    ]);
+    const bound = "2026-06-01T12:00:00.000Z";
+    const boundedFirst = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal, recordedAtOrBefore: bound });
+    assert.deepEqual([summary(boundedFirst.entries.map((entry) => entry.item)), reader.heldSessions], [["you:before-handover"], 0]);
+    const normalAfter = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal });
+    assert.deepEqual(summary(normalAfter.entries.map((entry) => entry.item)), ["you:after-handover", "you:before-handover"]);
+    const boundedSecond = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal, recordedAtOrBefore: bound });
+    assert.deepEqual(summary(boundedSecond.entries.map((entry) => entry.item)), ["you:before-handover"]);
+  });
 });
 
 const nextTick = (): Promise<void> => new Promise((resolve) => {
