@@ -266,6 +266,38 @@ for (const { title, agents, expected } of [
   });
 }
 
+void test("orchestrator on a member node under a director on the host node is not counted as a lane", (context) => {
+  const directorSource = new ScriptedFeedSource("host-node");
+  const memberSource = new ScriptedFeedSource("member-node");
+  const consumer = new FeedConsumer([directorSource, memberSource], { heartbeatSilenceMs: 200 });
+  context.after(() => consumer.close());
+  directorSource.open();
+  memberSource.open();
+  directorSource.emit({ event: "agent.list", agents: [
+    rawAgent("director", { name: "boss", role: "director", agent_status: "working" }),
+  ] });
+  memberSource.emit({ event: "agent.list", agents: [
+    rawAgent("lead", { name: "lead", role: "orchestrator", agent_status: "working", parent_name: "boss", parent_node: "host-node" }),
+    rawAgent("worker", { name: "worker", role: "lane", agent_status: "working", parent_name: "lead", parent_node: "member-node" }),
+  ] });
+  const counts = countLiveLanes(consumer.laneCountInventory());
+  const { nodes } = readFleetOccupancy(consumer.occupancyInventory(), [], performance.now(), Infinity, Infinity);
+  const hostNode = nodes["host-node"]!;
+  const memberNode = nodes["member-node"]!;
+  assert.deepEqual(
+    {
+      counts,
+      hostOccupancy: { liveLanes: hostNode.liveLanes, idleLanes: hostNode.idleLanes, slotOccupancy: hostNode.slotOccupancy },
+      memberOccupancy: { liveLanes: memberNode.liveLanes, idleLanes: memberNode.idleLanes, slotOccupancy: memberNode.slotOccupancy },
+    },
+    {
+      counts: { machines: [{ machine: "host-node", liveLanes: 0 }, { machine: "member-node", liveLanes: 1 }], total: 1 },
+      hostOccupancy: { liveLanes: 0, idleLanes: 0, slotOccupancy: 0 },
+      memberOccupancy: { liveLanes: 1, idleLanes: 0, slotOccupancy: 1 },
+    },
+  );
+});
+
 void test("only the current inventory session can replace a known empty list in source order", (context) => {
   const source = new ScriptedFeedSource("node-ordered");
   const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 200 });
