@@ -339,7 +339,6 @@ void test("a model restart keeps waiting when switching arrives before the row s
   assert.equal(restartNotice(store.get(target)), "A switch is already open");
   assert.equal(store.settleSwitch(target, modelRow({ model: "gemini-3.8-flash", modelSource: "live" })), undefined);
   assert.equal(store.get(target), undefined);
-  // Start with <old> on another screen is not a success of the picked model.
   startModel(store, "model-from-1", "sw-from");
   const back = { id: "sw-from", permissionMode: "default" as const, state: "waiting" as const, launch: { ...modelLaunch, next: "from" as const } };
   assert.equal(store.settleSwitch(target, modelRow({ agentSwitch: back })), undefined);

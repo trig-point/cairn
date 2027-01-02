@@ -602,11 +602,9 @@ void test("The live Gemini agent page switches models via restart, shows route e
     await page.getByRole("heading", { name: "Gemini test agent" }).waitFor();
     const select = page.getByRole("combobox", { name: "Model" });
     const notices = page.locator("[data-agent-notices]");
-    // Point 3: unreadable route disables control and offers no route models.
     assert.equal(await select.isDisabled(), true);
     assert.equal(await select.getAttribute("title"), "Route unknown");
     assert.deepEqual(await select.locator("option").allTextContents(), ["Route unknown", "gemini-3.8-flash"]);
-    // Points 1, 2, 3: confirmed gateway route shows only gateway list and restart notice.
     const send = await feedSender.promise;
     send(baseAgent);
     await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("select[aria-label=\"Model\"]")?.disabled === false);
@@ -626,7 +624,6 @@ void test("The live Gemini agent page switches models via restart, shows route e
     send({ ...baseAgent, agentSwitch: undefined, modelObservation: { value: "gemini-3.8-flash", source: "unconfirmed" } });
     await notices.getByText("gemini-3.8-flash, changing").waitFor();
     assert.equal(await notices.getByText("Restart outcome unknown").count(), 0);
-    // Point 4: split model+effort matches combined offered name without adding a duplicate base option.
     send({ ...baseAgent, model: "gemini-4-neon", effort: "high", modelObservation: { value: "gemini-4-neon", source: "live" } });
     await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("select[aria-label=\"Model\"]")?.value === "gemini-4-neon-high");
     assert.equal(await select.isDisabled(), false);
