@@ -1856,6 +1856,7 @@ export class FleetConnector {
         this.options.keepaliveIntervalMs ?? DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS,
       keepaliveTimeoutMilliseconds:
         this.options.keepaliveTimeoutMs ?? DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS,
+      ...(token === undefined ? { dialTimeoutMilliseconds: null } : {}),
       onDiagnostic: this.onDiagnostic,
       heartbeatFields: (nonce, sentAt) => {
         const currentControl = token !== undefined && token === this.activeControlToken;
@@ -1920,6 +1921,18 @@ export class FleetConnector {
     }
   }
 
+  private handleControlOpenStopped(link: OwnedSocket, revocationBeforeDial: string | undefined): boolean {
+    if (this.controlLink !== link || this.stopped) {
+      link.release("stale control connection opened");
+      if (link.socket.isOpen()) link.socket.terminate();
+      return true;
+    }
+    if (this.revocationAwaitingReceipt === undefined) return false;
+    if (revocationBeforeDial !== undefined) this.stopOnRevocation(revocationBeforeDial);
+    else link.release(this.revocationAwaitingReceipt);
+    return true;
+  }
+
   private signInPairFields(nonce: string, currentControl: boolean) {
     return currentControl && this.ownsSignInPairLink(this.controlLink) ? this.signInPair?.fields(nonce) : undefined;
   }
@@ -1981,11 +1994,7 @@ export class FleetConnector {
     this.fence.controlLinkChanged();
 
     socket.onOpen(() => {
-      if (this.revocationAwaitingReceipt !== undefined) {
-        if (revocationBeforeDial !== undefined) this.stopOnRevocation(revocationBeforeDial);
-        else link.release(this.revocationAwaitingReceipt);
-        return;
-      }
+      if (this.handleControlOpenStopped(link, revocationBeforeDial)) return;
       const hello = this.helloFrame(true);
       this.rememberHelloMuseCatalog(hello, link);
       this.offeredKnowledgeRecordLink = hello.type === "connector.hello" && hello.knowledgeRecord === true ? link : undefined;

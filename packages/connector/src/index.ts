@@ -105,6 +105,7 @@ export {
   type NodeLock,
 } from "./actions/node-lock.ts";
 export {
+  DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS,
   OwnedSocket,
   UplinkKeepaliveConfigurationError,
   keepaliveSocketFactory,
