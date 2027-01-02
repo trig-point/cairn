@@ -2822,7 +2822,7 @@ void test("the agent under a member's latest name takes its place in either row 
   }
 });
 
-void test("readDirectorDesignation reuses cached value across 50 unchanged calls and sees a second connection's write", async context => {
+async function directorCacheStore(context: TestContext) {
   const folder = await mkdtemp(join(tmpdir(), "director-cache-"));
   const path = join(folder, "asks.sqlite");
   const asks = operatorAskDisposition(path, "https://127.0.0.1");
@@ -2832,42 +2832,59 @@ void test("readDirectorDesignation reuses cached value across 50 unchanged calls
   });
   const firstRef = { kind: "cairn" as const, node: "host", value: "director-one" };
   const secondRef = { kind: "cairn" as const, node: "host", value: "director-two" };
-  const successorRef = { kind: "cairn" as const, node: "host", value: "director-three" };
+  const thirdRef = { kind: "cairn" as const, node: "host", value: "director-three" };
   const database = asks.openDatabase()!;
   database.prepare("INSERT INTO director_designation VALUES (1, ?)").run(
     JSON.stringify({ ref: firstRef, label: "first", updatedAt: "2027-01-01T00:00:00.000Z" }),
   );
-
-  let designationQueries = 0;
-  let switchVersionQueries = 0;
+  const counts = { designation: 0, version: 0, failSwitchOnce: false };
   const originalPrepare = database.prepare.bind(database);
   database.prepare = (sql: string) => {
     const statement = originalPrepare(sql);
-    if (sql.includes("FROM director_designation")) {
+    if (sql.includes("FROM director_designation") || sql.includes("pragma_data_version")) {
+      const key = sql.includes("FROM director_designation") ? "designation" : "version";
       const originalGet = statement.get.bind(statement);
       statement.get = (...args: Parameters<typeof originalGet>) => {
-        designationQueries += 1;
+        counts[key] += 1;
         return originalGet(...args);
       };
     }
-    if (sql.includes("pragma_data_version")) {
-      const originalGet = statement.get.bind(statement);
-      statement.get = (...args: Parameters<typeof originalGet>) => {
-        switchVersionQueries += 1;
-        return originalGet(...args);
+    if (sql.includes("FROM harness_switches")) {
+      const originalAll = statement.all.bind(statement);
+      statement.all = (...args: Parameters<typeof originalAll>) => {
+        if (counts.failSwitchOnce) {
+          counts.failSwitchOnce = false;
+          throw new Error("database is locked");
+        }
+        return originalAll(...args);
       };
     }
     return statement;
   };
+  const saveSwitch = (conn: DatabaseSync, from: typeof firstRef, to: typeof firstRef, fromName: string, toName: string) => {
+    const identity = (ref: typeof firstRef, name: string) => ({
+      ref, name, agentId: `term-${name}`,
+      sessionRef: { kind: "session" as const, node: ref.node, value: JSON.stringify(["claude", `session-${name}`]) },
+    });
+    const predecessor = { ...identity(from, fromName), folder, role: "director", roleSetter: "operator", parent: null, ticket: null, operatorOnly: false };
+    conn.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run(
+      "director-switch", `${from.node}\u0000cairn\u0000${from.value}`,
+      JSON.stringify({ predecessor, children: [] }), JSON.stringify(identity(to, toName)),
+    );
+  };
+  return { path, asks, database, firstRef, secondRef, thirdRef, counts, saveSwitch };
+}
 
+void test("readDirectorDesignation reuses cached value across 50 unchanged calls and sees a second connection's write", async context => {
+  const { path, asks, firstRef, secondRef, thirdRef, counts, saveSwitch } = await directorCacheStore(context);
   assert.deepEqual(asks.readDirectorDesignation()?.ref, firstRef);
-  designationQueries = 0;
-  switchVersionQueries = 0;
+  counts.designation = 0;
+  counts.version = 0;
   for (let index = 0; index < 50; index += 1) {
     assert.deepEqual(asks.readDirectorDesignation()?.ref, firstRef);
   }
-  assert.equal(designationQueries, 0, "unchanged designation calls skip re-reading director_designation");
-  assert.equal(switchVersionQueries, 50, "each call checks the SQLite version stamp once, without a second pragma check inside harnessSuccessors");
+  assert.equal(counts.designation, 0, "unchanged designation calls skip re-reading director_designation");
+  assert.equal(counts.version, 50, "each call checks the SQLite version stamp once, without a second pragma check inside harnessSuccessors");
 
   const writer = openAsks(path);
   try {
@@ -2878,70 +2895,22 @@ void test("readDirectorDesignation reuses cached value across 50 unchanged calls
     writer.close();
   }
   assert.deepEqual(asks.readDirectorDesignation()?.ref, secondRef);
-  assert.equal(designationQueries, 1, "a second connection's designation write is read on the next call");
+  assert.equal(counts.designation, 1, "a second connection's designation write is read on the next call");
 
   const switchWriter = openAsks(path);
   try {
-    const identity = (ref: typeof secondRef, name: string) => ({
-      ref,
-      name,
-      agentId: `term-${name}`,
-      sessionRef: { kind: "session" as const, node: ref.node, value: JSON.stringify(["claude", `session-${name}`]) },
-    });
-    const predecessor = { ...identity(secondRef, "second"), folder, role: "director", roleSetter: "operator", parent: null, ticket: null, operatorOnly: false };
-    switchWriter.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run(
-      "director-switch",
-      `${secondRef.node}\u0000cairn\u0000${secondRef.value}`,
-      JSON.stringify({ predecessor, children: [] }),
-      JSON.stringify(identity(successorRef, "third")),
-    );
+    saveSwitch(switchWriter, secondRef, thirdRef, "second", "third");
   } finally {
     switchWriter.close();
   }
-  assert.deepEqual(asks.readDirectorDesignation()?.ref, successorRef);
-  assert.equal(designationQueries, 2, "a second connection's switch write invalidates the cached designation");
+  assert.deepEqual(asks.readDirectorDesignation()?.ref, thirdRef);
+  assert.equal(counts.designation, 2, "a second connection's switch write invalidates the cached designation");
 });
 
 void test("readDirectorDesignation retries under the same stamp after a failed harness_switches read and reports without a callback", async context => {
-  const folder = await mkdtemp(join(tmpdir(), "director-switch-fail-"));
-  const path = join(folder, "asks.sqlite");
-  const asks = operatorAskDisposition(path, "https://127.0.0.1");
-  context.after(async () => {
-    asks.close();
-    await rm(folder, { recursive: true, force: true });
-  });
-  const firstRef = { kind: "cairn" as const, node: "host", value: "director-one" };
-  const successorRef = { kind: "cairn" as const, node: "host", value: "director-two" };
-  const database = asks.openDatabase()!;
-  database.prepare("INSERT INTO director_designation VALUES (1, ?)").run(
-    JSON.stringify({ ref: firstRef, label: "first", updatedAt: "2027-01-01T00:00:00.000Z" }),
-  );
-  const identity = (ref: typeof firstRef, name: string) => ({
-    ref, name, agentId: `term-${name}`,
-    sessionRef: { kind: "session" as const, node: ref.node, value: JSON.stringify(["claude", `session-${name}`]) },
-  });
-  const predecessor = { ...identity(firstRef, "first"), folder, role: "director", roleSetter: "operator", parent: null, ticket: null, operatorOnly: false };
-  database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run(
-    "director-switch", `${firstRef.node}\u0000cairn\u0000${firstRef.value}`,
-    JSON.stringify({ predecessor, children: [] }), JSON.stringify(identity(successorRef, "second")),
-  );
-
-  let failOnce = true;
-  const originalPrepare = database.prepare.bind(database);
-  database.prepare = (sql: string) => {
-    const statement = originalPrepare(sql);
-    if (sql.includes("FROM harness_switches")) {
-      const originalAll = statement.all.bind(statement);
-      statement.all = (...args: Parameters<typeof originalAll>) => {
-        if (failOnce) {
-          failOnce = false;
-          throw new Error("database is locked");
-        }
-        return originalAll(...args);
-      };
-    }
-    return statement;
-  };
+  const { asks, database, firstRef, secondRef, counts, saveSwitch } = await directorCacheStore(context);
+  saveSwitch(database, firstRef, secondRef, "first", "second");
+  counts.failSwitchOnce = true;
 
   const logged: unknown[] = [];
   const originalConsoleError = console.error;
@@ -2951,6 +2920,6 @@ void test("readDirectorDesignation retries under the same stamp after a failed h
   } finally {
     console.error = originalConsoleError;
   }
-  assert.deepEqual(asks.readDirectorDesignation()?.ref, successorRef, "next call under the same stamp retries and returns the successor director");
+  assert.deepEqual(asks.readDirectorDesignation()?.ref, secondRef, "next call under the same stamp retries and returns the successor director");
   assert.equal(logged.length, 1, "unreadable harness_switches logs via console.error when no report callback is set");
 });
