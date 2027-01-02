@@ -36,6 +36,11 @@ export const move = (id: string, createdAt: string, from: string | null, to: str
   fromState: from && { type: from }, toState: to && { type: to },
 });
 
+function linkPage(list: readonly Fields[], after: unknown, query: string): Fields {
+  const asked = /externalLinks\(first: (\d+)/u.exec(query)?.[1];
+  return page(list, after, asked === undefined ? list.length : Number(asked));
+}
+
 function page(list: readonly Fields[], after: unknown, size: number): Fields {
   const start = typeof after === "string" ? Number(after) : 0;
   const hasNextPage = start + size < list.length;
@@ -130,7 +135,7 @@ export function fakeLinear(source: Source) {
     if (name === "ProjectIssues") {
       const visible = source.issues.filter((node) => query.includes("includeArchived: true") || !source.archived?.has(String(node.id)))
         .map((node) => node.updatedAt === undefined ? { ...node, updatedAt: version(node, source.details?.[String(node.id)]) } : node);
-      return { data: { project: { id: source.projectId ?? PROJECT_UUID, name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work", updatedAt: source.projectUpdatedAt ?? "2026-12-04T01:33:01.325Z", externalLinks: { nodes: source.externalLinks ?? [] }, issues: page(visible, variables.after, Number(variables.first)) } } };
+      return { data: { project: { id: source.projectId ?? PROJECT_UUID, name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work", updatedAt: source.projectUpdatedAt ?? "2026-12-04T01:33:01.325Z", externalLinks: linkPage(source.externalLinks ?? [], null, query), issues: page(visible, variables.after, Number(variables.first)) } } };
     }
     if (name === "InitiativeProjects") {
       const { initiative } = source;
@@ -147,6 +152,7 @@ export function fakeLinear(source: Source) {
     }
     const commentsOf = (id: unknown) => source.comments?.[String(id)] ?? [];
     if (name === "IssueComments") return { data: { issue: { comments: page(commentsOf(variables.id), variables.after, nested) } } };
+    if (name === "ProjectLinkPages") return { data: { project: { externalLinks: linkPage(source.externalLinks ?? [], variables.after, query) } } };
     const lists = (detail: Detail) => detail === "missing" ? { description: null, history: [], relations: [], attachments: [] }
       : { description: detail.description ?? null, history: detail.history ?? [], relations: detail.relations ?? [], attachments: (detail.attachments ?? []).map((url) => ({ url })) };
     if (name === "IssueAttachments") return { data: { issue: { attachments: page(lists(detailOf(variables.id)).attachments, variables.after, Number(variables.first)) } } };
@@ -158,6 +164,7 @@ export function fakeLinear(source: Source) {
     return { data: Object.fromEntries(aliases.map(([alias, id]) => {
       const { description, history, relations, attachments } = lists(detailOf(id));
       if (name === "IssueLinks") return [alias, { attachments: page(attachments, null, Number(variables.first)) }];
+      if (name === "ProjectLinks") return [alias, { externalLinks: linkPage(source.externalLinks ?? [], null, query) }];
       if (name === "IssueCommentPages") return [alias, { comments: page(commentsOf(id), null, nested) }];
       if (name === "IssuePlacements") return [alias, source.placements?.[String(id)] ?? { trashed: false, project: { id: "8e1f0a3c-2b5d-4c7e-9f60-1a2b3c4d5e6f" } }];
       return [alias, {

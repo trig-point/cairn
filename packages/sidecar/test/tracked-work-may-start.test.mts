@@ -58,6 +58,8 @@ type World = {
   blockersRateLimited?: boolean;
   ticketRateLimited?: boolean;
   projectLinksRateLimited?: boolean;
+  /** The ticket's project links run past one page, and the page after fails. */
+  ticketLinkSecondPageFails?: boolean;
   initialPollsFull?: boolean;
   initialSinglesFull?: boolean;
   initialRateLimit?: boolean;
@@ -82,6 +84,9 @@ const LINK = `https://${GITHUB_HOST}/acme/app/tree/main/openspec/changes`;
 const STORED: Rows = [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }, { task: "1.3", ticket: "CAI-3" }];
 
 const boardLinkOf = ({ boardLink }: World) => boardLink ?? `${LINK}/board-plan`;
+const ticketProjectLinks = (world: World, project: Project) => world.ticketLinkSecondPageFails
+  ? { nodes: Array.from({ length: 10 }, () => ({ label: "Spec", url: `${LINK}/spec` })), pageInfo: { hasNextPage: true, endCursor: "p1" } }
+  : { nodes: project === "planless" ? [] : [{ label: "Keel", url: project === "board" ? boardLinkOf(world) : `${LINK}/${project}-plan` }], pageInfo: { hasNextPage: false, endCursor: null } };
 
 /** Linear's reply to one request for the Keel links of several projects. */
 function projectLinks(world: World, variables: Call["variables"]) {
@@ -91,7 +96,7 @@ function projectLinks(world: World, variables: Call["variables"]) {
   const other = asked.find(([, id]) => id === UUIDS.other)?.[0];
   if (other !== undefined && typeof otherLinks === "string") return { errors: [otherLinks === "refused" ? { message: "refused", path: [other] } : notFound(other, "Project")], data: null };
   const urlsOf = (id: unknown) => id === UUIDS.board ? [boardLinkOf(world)] : id === UUIDS.other ? otherLinks as readonly string[] : [];
-  return { data: Object.fromEntries(asked.map(([alias, id]) => [alias, { externalLinks: { nodes: urlsOf(id).map((url) => ({ label: "Keel", url })) } }])) };
+  return { data: Object.fromEntries(asked.map(([alias, id]) => [alias, { externalLinks: { nodes: urlsOf(id).map((url) => ({ label: "Keel", url })), pageInfo: { hasNextPage: false, endCursor: null } } }])) };
 }
 
 function storedProjectSource(project: string, world: World): KeelSource | null {
@@ -183,9 +188,10 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
       const ticket = ticketOf(variables.id);
       if (ticket === undefined) return { errors: [notFound("issue")], data: null };
       const project = ticket.project === null ? null : { id: UUIDS[ticket.project], slugId: `slug-${ticket.project}`, name: ticket.project,
-        externalLinks: { nodes: ticket.project === "planless" ? [] : [{ label: "Keel", url: ticket.project === "board" ? boardLinkOf(world) : `${LINK}/${ticket.project}-plan` }] } };
+        externalLinks: ticketProjectLinks(world, ticket.project) };
       return { data: { issue: { id: `uuid-${String(variables.id)}`, identifier: variables.id, previousIdentifiers: world.earlierKeys ?? [], title: "A ticket", updatedAt: NOW.toISOString(), trashed: null, state: { name: ticket.type, type: ticket.type }, ...holdFields(world.holds?.[String(variables.id)]), project } } };
     }
+    if (name === "ProjectLinkPages") return world.ticketLinkSecondPageFails ? { errors: [{ message: "boom" }], data: null } : undefined;
     if (name === "IssueBlockers") return { data: { issue: { inverseRelations: holdFields({ blockers: world.holds?.[String(variables.id).replace("uuid-", "")]?.later ?? [] }).inverseRelations } } };
     if (name === "ProjectLinks") return projectLinks(world, variables);
     if (name !== "IssueTickets") return undefined;
@@ -806,4 +812,13 @@ void test("may-start carries ticket facts from the same read and omits them when
     if (row.expected.ticketFacts === undefined) assert.equal("ticketFacts" in result, false, row.name);
     else assert.equal(run.linearCalls.filter(({ name }) => name === "TicketByKey").length, 1, row.name);
   }
+});
+
+void test("CAI-8406: a start check whose ticket link page two fails is not read, never ready or no plan", async (context) => {
+  const run = setup(context, { tickets: { "CAI-2": { type: "unstarted", project: "board" } }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] },
+    storedNoBoardPlan: true, ticketLinkSecondPageFails: true });
+  await run.ready;
+  const result = await run.ask("CAI-2");
+  assert.deepEqual(result, { kind: "not-read", reason: "Linear could not be read" });
+  assert.equal("ticketFacts" in result, false, "the ticket was not read, so no facts are carried");
 });

@@ -7,7 +7,7 @@ import {
 } from "@cairn/contract/tracked-work";
 import type { InitiativeRead, LinkReads, ListedProject, MembershipBaseline, MembershipRead, MirrorWrite, MoveTicketRead, ReadCost, TrackerDriver, TrackerMirror } from "./tracked-work-drivers.ts";
 import { LinearMirror, readLinearWriteSource, writeLinearWriteSource, type Exchange } from "./tracked-work-linear-mirror.ts";
-import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type LinearQuotaKind, type Spend } from "./tracked-work-linear-quota.ts";
+import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type LinearQuotaKind, type LinearSingleKind, type Spend } from "./tracked-work-linear-quota.ts";
 import { LIGHT_BATCH, REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
 import type { WebhookRead } from "./linear-webhook-registry.ts";
@@ -37,7 +37,7 @@ type GraphReply = Readonly<{ data: Fields | null; errors: readonly Fields[] }>;
 /** A send's raw outcome. `errors` is null when an error entry is not an object; `body` is undefined when the reply is not JSON. */
 type Sent = Readonly<{ kind: "no-reply"; reason: "timeout" | "unreachable" | "aborted" }>
   | Readonly<{ kind: "replied"; status: number; ok: boolean; cost: number | null; limited: boolean; bodyLate: boolean; body: Fields | undefined; errors: readonly Fields[] | null }>;
-type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null; kind?: LinearQuotaKind };
+type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null; kind?: LinearQuotaKind; detail?: LinearSingleKind | undefined };
 
 const linkQuotaKind = (keepReserve: boolean): LinearQuotaKind => keepReserve ? "single" : "poll";
 type Move = Readonly<{ fromCategory: WorkflowCategory | null; toCategory: WorkflowCategory; changedAt: string }>;
@@ -62,6 +62,8 @@ const RELATION_PAGE = `nodes { type issue { id identifier state { type name } } 
 const DETAIL_FIELDS = `description history(first: 50) { ${HISTORY_PAGE} } inverseRelations(first: 50) { ${RELATION_PAGE} }`;
 const LINK_FIELDS = `attachments(first: $first) { nodes { url } ${PAGE_INFO} }`;
 const MAX_PAGE_SIZE = 250;
+/** What a read asks for first of a project's links; Linear charges for the size asked, so it stays small and reads on only while the Keel link is missing. */
+const KEEL_LINK_PAGE_SIZE = 10;
 const MOVE_TICKET_QUERY = `query MergeMoveTicket($id: String!) {
   issue(id: $id) { id trashed project { id slugId } state { id type }
     history(first: 50, orderBy: createdAt) { nodes { toStateId createdAt sourceActor { type subType } } pageInfo { hasNextPage } }
@@ -79,7 +81,7 @@ const earlierKeysOf = (keys: unknown): Readonly<{ previousIdentifiers?: string[]
 };
 
 const PROJECT_QUERY = `query ProjectIssues($id: String!, $first: Int!, $after: String) {
-  project(id: $id) { id name url updatedAt externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } } issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt) {
+  project(id: $id) { id name url updatedAt externalLinks(first: ${KEEL_LINK_PAGE_SIZE}) { nodes { label url } ${PAGE_INFO} } issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt) {
     nodes { id identifier previousIdentifiers title url priority updatedAt completedAt team { id } state { id type name } labelIds } ${PAGE_INFO} } } }`;
 const INITIATIVE_QUERY = `query InitiativeProjects($id: String!, $first: Int!, $after: String) {
   initiative(id: $id) { id name projects(first: $first, after: $after, includeArchived: true, includeSubInitiatives: true) {
@@ -96,7 +98,7 @@ const VIEWER_QUERY = "query SettingsCheck { viewer { organization { id urlKey } 
 const TEAM_KEYS_QUERY = `query WorkspaceTeams($first: Int!, $after: String) {
   organization { urlKey } teams(first: $first, after: $after, includeArchived: true) { nodes { key } ${PAGE_INFO} } }`;
 const ticketQuery = (extra: string) => `query TicketByKey($id: String!) {
-  issue(id: $id) { identifier previousIdentifiers title updatedAt trashed state { name type } project { id slugId name externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } } }${extra} } }`;
+  issue(id: $id) { identifier previousIdentifiers title updatedAt trashed state { name type } project { id slugId name externalLinks(first: ${KEEL_LINK_PAGE_SIZE}) { nodes { label url } ${PAGE_INFO} } }${extra} } }`;
 const TICKET_QUERY = ticketQuery("");
 const TICKET_TEXT_QUERY = ticketQuery(" id description");
 const TICKET_START_QUERY = ticketQuery(` id description labels(first: ${MAY_START_MAX_LABELS}) { nodes { name parent { name } } pageInfo { hasNextPage } } inverseRelations(first: ${MAY_START_MAX_BLOCKERS}) { ${RELATION_PAGE} }`);
@@ -126,7 +128,9 @@ const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, 
 const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: `id identifier url updatedAt trashed description state { name type } project { name url } inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
 const DESCRIPTION_BATCH_SHAPE: BatchShape = { name: "IssueDescriptions", fields: "description", variables: "", size: DETAIL_BATCH };
 const DECISION_TICKET_BATCH: BatchShape = { name: "DecisionTicketStates", fields: "trashed state { type }", variables: "", size: LIGHT_BATCH };
-const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } }`, variables: "", size: DETAIL_BATCH, entity: "Project" };
+const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${KEEL_LINK_PAGE_SIZE}) { nodes { label url } ${PAGE_INFO} }`, variables: "", size: DETAIL_BATCH, entity: "Project" };
+const PROJECT_LINK_PAGES_QUERY = `query ProjectLinkPages($id: String!, $after: String) {
+  project(id: $id) { externalLinks(first: ${MAX_PAGE_SIZE}, after: $after) { nodes { label url } ${PAGE_INFO} } } }`;
 const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "", size: DETAIL_BATCH };
 
 function batchQuery(shape: BatchShape, count: number): string {
@@ -191,6 +195,21 @@ function keelFieldsOfLinks(links: unknown): KeelLink {
     return keelSource === null ? { keelSource, keelLinkUnreadable: true } : { keelSource };
   }
   return { keelSource: null };
+}
+
+/** What one page of a project's links settled: its link, whether a Keel link decided it, and the next cursor. */
+type KeelPage = Readonly<{ link: KeelLink; decided: boolean; more: boolean; endCursor: string | null }>;
+
+function keelPageOf(links: unknown): KeelPage {
+  const connection = fields(links);
+  const { nodes } = connection;
+  if (!Array.isArray(nodes)) return malformed();
+  const link = keelFieldsOfLinks(links);
+  const pageInfo = fields(connection.pageInfo);
+  if (typeof pageInfo.hasNextPage !== "boolean") return malformed();
+  const more = pageInfo.hasNextPage;
+  const endCursor = more && typeof pageInfo.endCursor === "string" && pageInfo.endCursor !== "" ? pageInfo.endCursor : null;
+  return { link, decided: nodes.some((node) => fields(node).label === KEEL_LINK_LABEL), more, endCursor };
 }
 
 class ReadFailure extends Error {
@@ -504,7 +523,7 @@ export class LinearDriver implements TrackerDriver {
   }
 
   readMoveTicket(issueId: string, projectId: string, pullRequests: readonly string[], signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<MoveTicketRead> {
-    return readLinearWriteSource((query, variables) => this.#mirrorSend(query, variables, signal, "single", spend), MOVE_TICKET_QUERY, { id: issueId }, signal, (data): MoveTicketRead => {
+    return readLinearWriteSource((query, variables) => this.#mirrorSend(query, variables, signal, "single", spend, "moves"), MOVE_TICKET_QUERY, { id: issueId }, signal, (data): MoveTicketRead => {
       try {
         const issue = fields(data.issue);
         if (text(issue.id) !== issueId) return malformed();
@@ -543,7 +562,7 @@ export class LinearDriver implements TrackerDriver {
   }
 
   writeMoveTicket(issueId: string, stateId: string, signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<MirrorWrite> {
-    return writeLinearWriteSource((query, variables) => this.#mirrorSend(query, variables, signal, "single", spend), MOVE_TICKET_MUTATION, { id: issueId, stateId }, signal, "issueUpdate", "status-rejected");
+    return writeLinearWriteSource((query, variables) => this.#mirrorSend(query, variables, signal, "single", spend, "moves"), MOVE_TICKET_MUTATION, { id: issueId, stateId }, signal, "issueUpdate", "status-rejected");
   }
 
   openRound(): () => void {
@@ -565,7 +584,7 @@ export class LinearDriver implements TrackerDriver {
         const root = single(await this.#post(session, PROJECT_QUERY, { id: projectId, first: this.#pageSize, after }), "project", "Project");
         if (root === MISSING) throw new RootMissing();
         projectUuid ??= text(root.id);
-        project ??= { outcome: "read", snapshot: { name: text(root.name), url: text(root.url), ...keelFieldsOfLinks(root.externalLinks) }, readAt: this.#readAt(), sourceChangedAt: text(root.updatedAt) };
+        project ??= { outcome: "read", snapshot: { name: text(root.name), url: text(root.url), ...await this.#keelLink(session, projectUuid, root.externalLinks) }, readAt: this.#readAt(), sourceChangedAt: text(root.updatedAt) };
         return root.issues;
       });
       const ids = issues.map((issue) => text(issue.id));
@@ -651,7 +670,8 @@ export class LinearDriver implements TrackerDriver {
   async readTicket(key: string, signal: AbortSignal, withStart: boolean | "text" = false, kind: LinearQuotaKind = "single"): Promise<TicketRead> {
     let opened: Session | undefined;
     try {
-      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, kind };
+      // One deadline for the ticket request and its project link pages, as the one request had on its own; the budget covers the pages too.
+      const session: Session = { token: await this.#token(), signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]), requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, kind, detail: "ticket" };
       opened = session;
       const issue = single(await this.#post(session, ticketQueryFor(withStart), { id: key }), "issue", "Issue");
       if (issue === MISSING || issue.trashed === true) return { kind: "not-found" };
@@ -662,7 +682,7 @@ export class LinearDriver implements TrackerDriver {
         key: text(issue.identifier), title: text(issue.title), status: { name: text(state.name), category: categoryOf(state.type) },
         project: project === null ? null : text(project.name), updatedAt: text(issue.updatedAt),
       };
-      return { kind: "read", ticket, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: keelFieldsOfLinks(project.externalLinks) }, ...withStart === true ? { start: this.#ticketStart(issue, ticket) } : {},
+      return { kind: "read", ticket, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: await this.#keelLink(session, text(project.id), project.externalLinks) }, ...withStart === true ? { start: this.#ticketStart(issue, ticket) } : {},
         ...withStart ? ticketTextOf(issue) : {} };
     } catch (error) {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
@@ -680,7 +700,7 @@ export class LinearDriver implements TrackerDriver {
       const relations = await this.#morePages(session, issueId, RELATIONS_QUERY, "inverseRelations", reply.inverseRelations);
       const blockedBy = this.#blockedBy(relations).map(({ issueRef, identifier, category }): OutsideBlocker => ({ issueId: issueRef.externalId, identifier, category }));
       return { kind: "answered", ticket: outsideTicket(reply, issueId, blockedBy) } as const;
-    }, signal, askedAt, kind);
+    }, signal, askedAt, kind, "plan tickets");
     return { ...read, askedAt };
   }
 
@@ -702,20 +722,20 @@ export class LinearDriver implements TrackerDriver {
 
   /** Where each project's Keel link points now, under the same limits as `readTickets`. */
   async readProjectLinks(projectIds: readonly string[], signal: AbortSignal): Promise<ProjectLinkReads> {
-    return (await this.#readNow(PROJECT_LINK_BATCH_SHAPE, projectIds, (reply) => {
+    return (await this.#readNow(PROJECT_LINK_BATCH_SHAPE, projectIds, async (reply, session, projectId) => {
       if (reply instanceof ReadFailure) throw reply;
-      return { kind: "answered", link: reply === MISSING ? null : keelFieldsOfLinks(reply.externalLinks) } as const;
-    }, signal, undefined, "single")).reads;
+      return { kind: "answered", link: reply === MISSING ? null : await this.#keelLink(session, projectId, reply.externalLinks) } as const;
+    }, signal, undefined, "single", "project links")).reads;
   }
 
-  async #readNow<Answer>(shape: BatchShape, keys: readonly string[], answerOf: (reply: BatchReply, session: Session) => Answer | Promise<Answer>, signal: AbortSignal, askedAt?: Map<string, string>, kind: LinearQuotaKind = "poll") {
+  async #readNow<Answer>(shape: BatchShape, keys: readonly string[], answerOf: (reply: BatchReply, session: Session, key: string) => Answer | Promise<Answer>, signal: AbortSignal, askedAt?: Map<string, string>, kind: LinearQuotaKind = "poll", detail?: LinearSingleKind) {
     const reads = new Map<string, Answer | Readonly<{ kind: "failed"; reason: string }>>();
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const limit = AbortSignal.any([signal, timeout]);
     const failed = (error: unknown) => ({ kind: "failed", reason: signal.aborted ? "aborted" : timeout.aborted ? "timeout" : error instanceof ReadFailure ? error.reason : "read-error" }) as const;
     let session: Session;
     try {
-      session = { token: await within(limit, this.#token()), signal: limit, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, kind };
+      session = { token: await within(limit, this.#token()), signal: limit, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, kind, detail };
     } catch (error) {
       return { reads: new Map(keys.map((key) => [key, failed(error)])), cost: costOf(undefined) };
     }
@@ -729,7 +749,7 @@ export class LinearDriver implements TrackerDriver {
       }
       for (const [key, reply] of replies) {
         try {
-          reads.set(key, await answerOf(reply, session));
+          reads.set(key, await answerOf(reply, session, key));
         } catch (error) {
           reads.set(key, failed(error));
         }
@@ -981,7 +1001,7 @@ export class LinearDriver implements TrackerDriver {
     return { kind: "replied", status: response.status, ok: response.ok, cost, limited, bodyLate, body, errors };
   }
 
-  async #mirrorSend(query: string, variables: Fields, signal: AbortSignal, kind: LinearQuotaKind, spend?: (cost: ReadCost) => void): Promise<Exchange> {
+  async #mirrorSend(query: string, variables: Fields, signal: AbortSignal, kind: LinearQuotaKind, spend?: (cost: ReadCost) => void, detail?: LinearSingleKind): Promise<Exchange> {
     if (signal.aborted) return { kind: "unsent", reason: "aborted", deferred: true };
     let token: string;
     try {
@@ -991,7 +1011,7 @@ export class LinearDriver implements TrackerDriver {
       const unavailable = error instanceof ReadFailure && error.reason === "credential-store-unavailable";
       return { kind: "unsent", reason: unavailable ? "credential-store-unavailable" : "token-unreadable", deferred: unavailable };
     }
-    const admission = this.#quota.admit(kind);
+    const admission = this.#quota.admit(kind, detail);
     if ("refusal" in admission) return { kind: "unsent", reason: admission.refusal, deferred: true };
     const sent = await LinearDriver.#send({ fetch: this.#fetch, quota: this.#quota }, token, signal, query, variables, admission.spend);
     spend?.({ requests: 1, points: sent.kind === "replied" ? sent.cost : null });
@@ -1014,7 +1034,7 @@ export class LinearDriver implements TrackerDriver {
   static #admit(quota: LinearQuota, session: Session): Spend {
     if (session.refusal === null && ++session.requests > (session.uncounted ? Math.min(session.budget, UNCOUNTED_REQUEST_CEILING) : session.budget)) session.refusal = "request-budget";
     if (session.refusal !== null) throw new ReadFailure(session.refusal);
-    const admission = quota.admit(session.kind);
+    const admission = quota.admit(session.kind, session.detail);
     if ("refusal" in admission) {
       session.refusal = admission.refusal;
       throw new ReadFailure(admission.refusal);
@@ -1156,6 +1176,31 @@ export class LinearDriver implements TrackerDriver {
     const externalIds = new Set(attachments.map((attachment) => pullRequestExternalId(text(attachment.url))).filter((id) => id !== null));
     return [...externalIds].sort(compareText)
       .map((externalId) => ({ prRef: { connectionId: this.#connection.pullRequestConnectionId, externalId } }));
+  }
+
+  /** The project's Keel link, reading further pages only while none was found and more remain; a failed page fails the read. */
+  async #keelLink(session: Session, projectId: string, firstLinks: unknown): Promise<KeelLink> {
+    return this.#keelLinkPages(session, projectId, keelPageOf(firstLinks));
+  }
+
+  async #keelLinkPages(session: Session, projectId: string, first: KeelPage): Promise<KeelLink> {
+    let page = first;
+    const cursors = new Set<string>();
+    // Every further page shares the one deadline the pages were asked under, not a fresh limit each.
+    const original = session.signal;
+    session.signal = AbortSignal.any([original, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+    try {
+      while (!page.decided && page.more) {
+        if (page.endCursor === null || cursors.has(page.endCursor)) throw new ReadFailure("cursor-stuck");
+        cursors.add(page.endCursor);
+        const root = single(await this.#post(session, PROJECT_LINK_PAGES_QUERY, { id: projectId, after: page.endCursor }), "project", "Project");
+        if (root === MISSING) throw new ReadFailure("source-changed");
+        page = keelPageOf(root.externalLinks);
+      }
+      return page.link;
+    } finally {
+      session.signal = original;
+    }
   }
 
   async #morePages(session: Session, issueId: string, query: string, field: string, firstPage: unknown): Promise<Fields[]> {
