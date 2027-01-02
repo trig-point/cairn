@@ -103,13 +103,12 @@ void test("workflow setting notes flag deploySource mismatches and release probl
   const teams = [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["Queued", "Live", "Done"] }] })];
   const notesOf = (postMerge: NonNullable<StoredSnapshot<"workflow">["postMerge"]>, releaseProblem?: string) =>
     detail(page([{ item: item("one"), evidence: { ...evidence([]), workflow: [row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge })], workflowTeams: teams, releaseProblem } }])).workflow?.problems;
-  assert.deepEqual(notesOf({ onMerge: "Done" }), []);
-  assert.deepEqual(notesOf({ onMerge: "Queued", onDeploy: "Live" }), [{ kind: "status", text: ".cairn/workflow.json: onDeploy has no deploySource" }]);
-  assert.deepEqual(notesOf({ onMerge: "Done", deploySource: { kind: "release" } }), [{ kind: "status", text: ".cairn/workflow.json: deploySource has no onDeploy" }]);
-  assert.deepEqual(notesOf({ onMerge: "Done", onDeploy: "Done", deploySource: { kind: "release" } }), [{ kind: "status", text: ".cairn/workflow.json: onDeploy equals onMerge" }]);
-  assert.deepEqual(notesOf({ onMerge: "Queued", onDeploy: "Live", deploySource: { kind: "deployment", environment: "prod" } }), [{ kind: "status", text: ".cairn/workflow.json: GitHub deployments aren't supported yet" }]);
-  assert.deepEqual(notesOf({ onMerge: "Queued", onDeploy: "Live", deploySource: { kind: "release" } }, "releases-truncated"),
-    [{ kind: "read", text: "GitHub releases list exceeded 100; older unhandled releases may be missing" }]);
+  assert.deepEqual([notesOf({ onMerge: "Done" }), notesOf({ onMerge: "Queued", onDeploy: "Live" }), notesOf({ onMerge: "Done", deploySource: { kind: "release" } }),
+    notesOf({ onMerge: "Done", onDeploy: "Done", deploySource: { kind: "release" } }), notesOf({ onMerge: "Queued", onDeploy: "Live", deploySource: { kind: "deployment", environment: "prod" } }),
+    notesOf({ onMerge: "Queued", onDeploy: "Live", deploySource: { kind: "release" } }, "releases-truncated")], [
+    [], [{ kind: "status", text: ".cairn/workflow.json: onDeploy has no deploySource" }], [{ kind: "status", text: ".cairn/workflow.json: deploySource has no onDeploy" }],
+    [{ kind: "status", text: ".cairn/workflow.json: onDeploy equals onMerge" }], [{ kind: "status", text: ".cairn/workflow.json: GitHub deployments aren't supported yet" }],
+    [{ kind: "read", text: "GitHub releases list exceeded 100; older unhandled releases may be missing" }]]);
 });
 
 void test("a failed workflow read reports its problem while retaining the confirmed file", () => {

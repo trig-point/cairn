@@ -104,13 +104,11 @@ void test("deploy source times reset on switch or disable and release writes che
   assert.equal(store.deploySourceSince(projectRef), null);
   store.recordDeploySource(projectRef, "org/one", at(5)); store.recordDeploySource(projectRef, "org/one", at(6));
   const afterSame = store.deploySourceSince(projectRef);
-  store.recordDeploySource(projectRef, "org/two", at(7));
-  const afterSwitch = store.deploySourceSince(projectRef);
-  store.recordDeploySource(projectRef, null, null);
-  assert.deepEqual([afterSame, afterSwitch, store.deploySourceSince(projectRef)], [at(5), at(7), null]);
-  assert.equal(store.seedRepositoryReleases("org/one", commitOne, [{ id: "rel-1", publishedAt: at(1), commitOid: commitOne }], at(2), null), "saved");
-  assert.equal(store.recordHandledRelease("org/one", "3".repeat(40), { id: "rel-2", publishedAt: at(3), commitOid: commitTwo }, [commitTwo], commitTwo, at(4), null), "conflict");
-  assert.deepEqual([store.releaseCommits("org/one"), store.releaseRepository("org/one")?.handledIds.has("rel-2")], [[], false]);
+  store.recordDeploySource(projectRef, "org/two", at(7)); const afterSwitch = store.deploySourceSince(projectRef); store.recordDeploySource(projectRef, null, null);
+  assert.deepEqual([afterSame, afterSwitch, store.deploySourceSince(projectRef),
+    store.seedRepositoryReleases("org/one", commitOne, [{ id: "rel-1", publishedAt: at(1), commitOid: commitOne }], at(2), null),
+    store.recordHandledRelease("org/one", "3".repeat(40), { id: "rel-2", publishedAt: at(3), commitOid: commitTwo }, [commitTwo], commitTwo, at(4), null),
+    store.releaseCommits("org/one"), store.releaseRepository("org/one")?.handledIds.has("rel-2")], [at(5), at(7), null, "saved", "conflict", [], false]);
 });
 
 void test("ticket move writes leave both tables unchanged while the database is busy", (context) => {

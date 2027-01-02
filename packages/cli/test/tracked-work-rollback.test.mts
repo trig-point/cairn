@@ -77,10 +77,9 @@ for (const version of [22, 23]) {
       upgraded.store.close();
     }
     withDatabase(storePath, (database) => database.prepare("INSERT INTO ticket_move_workflows VALUES (?, ?, ?)").run("tracker", "project", "2026-12-05T11:00:00.000Z"));
-    withDatabase(storePath, (database) => database.prepare(`INSERT INTO ticket_moves
-      (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, outcome)
-      VALUES (?, ?, 'merge', ?, ?, ?, ?, ?, 'settled', 'left')`).run("tracker", "issue", '["github","example/project#1"]', "project", "EXAMPLE-1", "2026-12-05T12:00:00.000Z", "1234567"));
     withDatabase(storePath, (database) => {
+      database.prepare(`INSERT INTO ticket_moves (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, outcome)
+        VALUES (?, ?, 'merge', ?, ?, ?, ?, ?, 'settled', 'left')`).run("tracker", "issue", '["github","example/project#1"]', "project", "EXAMPLE-1", "2026-12-05T12:00:00.000Z", "1234567");
       database.prepare("INSERT INTO deploy_sources VALUES (?, ?, ?, ?)").run("tracker", "project", "example/project", "2026-12-05T11:00:00.000Z");
       database.prepare("INSERT INTO release_repositories VALUES (?, 1, ?, ?, NULL)").run("example/project", "a".repeat(40), "2026-12-05T11:00:00.000Z");
       database.prepare("INSERT INTO handled_releases VALUES (?, ?, ?, ?)").run("example/project", "rel-1", "2026-12-05T11:00:00.000Z", "a".repeat(40));

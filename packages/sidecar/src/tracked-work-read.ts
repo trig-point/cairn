@@ -95,6 +95,12 @@ export type TrackedWorkAccess = Readonly<{
   startPulls?: EarlierWork["pulls"];
 }>;
 
+function releaseProblemFor(store: TrackedWorkStore, resolved: ReturnType<typeof resolvePostMerge>): Pick<ItemEvidence, "releaseProblem"> {
+  if (!releaseDeployActive(resolved.postMerge) || !resolved.repository) return {};
+  const problem = store.releaseRepository(storedRepositoryNames(store).first(resolved.repository).toLowerCase())?.problem ?? null;
+  return problem === null ? {} : { releaseProblem: problem };
+}
+
 /**
  * The rows one item reads: its project and membership, the link rows at each completed member's current completion in
  * the newest confirmed membership, and the merge rows at the scope each of those links gives. A row stamped under an
@@ -131,9 +137,7 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     workflowTeams: store.listObservations("workflow-teams", item.projectRef),
   };
   const resolved = resolvePostMerge(item, evidence);
-  const repoKey = resolved.repository ? storedRepositoryNames(store).first(resolved.repository).toLowerCase() : null;
-  const releaseProblem = releaseDeployActive(resolved.postMerge) && repoKey !== null ? store.releaseRepository(repoKey)?.problem ?? null : null;
-  const withReleases = releaseProblem === null ? evidence : { ...evidence, releaseProblem };
+  const withReleases = { ...evidence, ...releaseProblemFor(store, resolved) };
   const target = resolved.postMerge?.onMerge;
   if (target === undefined || store.moveWorkflowSince(item.projectRef) === null) return withReleases;
   const completedOutsideTarget = new Set(members.flatMap((member) => member.presence === "present" && member.category === "completed"

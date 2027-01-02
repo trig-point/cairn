@@ -272,8 +272,7 @@ export const MIGRATIONS = [
   `CREATE TABLE deploy_sources (connection_id TEXT NOT NULL, project_id TEXT NOT NULL, repository TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (connection_id, project_id)) STRICT;
   CREATE TABLE release_repositories (repository TEXT PRIMARY KEY, seeded INTEGER NOT NULL CHECK (seeded IN (0, 1)), base_commit TEXT, read_at TEXT NOT NULL, problem TEXT) STRICT;
   CREATE TABLE handled_releases (repository TEXT NOT NULL, release_id TEXT NOT NULL, published_at TEXT NOT NULL, commit_oid TEXT NOT NULL, PRIMARY KEY (repository, release_id)) STRICT;
-  CREATE TABLE release_commits (repository TEXT NOT NULL, release_id TEXT NOT NULL, commit_oid TEXT NOT NULL, PRIMARY KEY (repository, release_id, commit_oid)) STRICT;
-  CREATE INDEX release_commits_by_commit ON release_commits (repository, commit_oid)`,
+  CREATE TABLE release_commits (repository TEXT NOT NULL, release_id TEXT NOT NULL, commit_oid TEXT NOT NULL, PRIMARY KEY (repository, release_id, commit_oid)) STRICT; CREATE INDEX release_commits_by_commit ON release_commits (repository, commit_oid)`,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -1350,30 +1349,27 @@ export class TrackedWorkStore {
       handledIds: new Set(this.#database.prepare("SELECT release_id FROM handled_releases WHERE repository = ?").all(key).map((entry) => text(entry.release_id))) };
   }
   public seedRepositoryReleases(repository: string, baseCommit: string | null, releases: readonly StoredRelease[], readAt: string, problem: string | null): "saved" | "conflict" | "busy" {
-    const key = repository.toLowerCase(), result = writeTransaction(this.#database, () => {
+    const key = repository.toLowerCase(), out = writeTransaction(this.#database, () => {
       if (this.#database.prepare("SELECT seeded FROM release_repositories WHERE repository = ?").get(key)?.seeded === 1) return "conflict" as const;
       this.#database.prepare("INSERT INTO release_repositories VALUES (?, 1, ?, ?, ?) ON CONFLICT (repository) DO UPDATE SET seeded = 1, base_commit = excluded.base_commit, read_at = excluded.read_at, problem = excluded.problem").run(key, baseCommit, readAt, problem);
       for (const release of releases) this.#database.prepare("INSERT OR IGNORE INTO handled_releases VALUES (?, ?, ?, ?)").run(key, release.id, release.publishedAt, release.commitOid);
       return "saved" as const;
     });
-    return typeof result === "string" ? result : "busy";
+    return typeof out === "string" ? out : "busy";
   }
   public recordHandledRelease(repository: string, expectedBase: string | null, release: StoredRelease, commits: readonly string[], nextBase: string | null, readAt: string, problem: string | null): "saved" | "conflict" | "busy" {
-    const key = repository.toLowerCase(), result = writeTransaction(this.#database, () => {
+    const key = repository.toLowerCase(), out = writeTransaction(this.#database, () => {
       if (this.#database.prepare("UPDATE release_repositories SET base_commit = ?, read_at = ?, problem = ? WHERE repository = ? AND seeded = 1 AND base_commit IS ?").run(nextBase, readAt, problem, key, expectedBase).changes !== 1) return "conflict" as const;
       this.#database.prepare("INSERT OR IGNORE INTO handled_releases VALUES (?, ?, ?, ?)").run(key, release.id, release.publishedAt, release.commitOid);
       for (const commit of commits) this.#database.prepare("INSERT OR IGNORE INTO release_commits VALUES (?, ?, ?)").run(key, release.id, commit);
       return "saved" as const;
     });
-    return typeof result === "string" ? result : "busy";
+    return typeof out === "string" ? out : "busy";
   }
-  public recordReleaseProblem(repository: string, readAt: string, problem: string | null): boolean {
-    return writeTransaction(this.#database, () => (this.#database.prepare("INSERT INTO release_repositories VALUES (?, 0, NULL, ?, ?) ON CONFLICT (repository) DO UPDATE SET read_at = excluded.read_at, problem = excluded.problem").run(repository.toLowerCase(), readAt, problem), true)) === true;
-  }
+  public recordReleaseProblem(repository: string, readAt: string, problem: string | null): boolean { return writeTransaction(this.#database, () => (this.#database.prepare("INSERT INTO release_repositories VALUES (?, 0, NULL, ?, ?) ON CONFLICT (repository) DO UPDATE SET read_at = excluded.read_at, problem = excluded.problem").run(repository.toLowerCase(), readAt, problem), true)) === true; }
   public releaseCommits(repository: string, releaseId?: string): readonly Readonly<{ releaseId: string; commitOid: string }>[] {
-    const key = repository.toLowerCase(), rows = releaseId === undefined
-      ? this.#database.prepare("SELECT release_id, commit_oid FROM release_commits WHERE repository = ? ORDER BY release_id, commit_oid").all(key)
-      : this.#database.prepare("SELECT release_id, commit_oid FROM release_commits WHERE repository = ? AND release_id = ? ORDER BY commit_oid").all(key, releaseId);
+    const rows = releaseId === undefined ? this.#database.prepare("SELECT release_id, commit_oid FROM release_commits WHERE repository = ? ORDER BY release_id, commit_oid").all(repository.toLowerCase())
+      : this.#database.prepare("SELECT release_id, commit_oid FROM release_commits WHERE repository = ? AND release_id = ? ORDER BY commit_oid").all(repository.toLowerCase(), releaseId);
     return rows.map((row) => ({ releaseId: text(row.release_id), commitOid: text(row.commit_oid) }));
   }
 

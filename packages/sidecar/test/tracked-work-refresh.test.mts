@@ -1317,18 +1317,15 @@ void test("missing GitHub history waits silently and then settles as unknown", a
 });
 
 void test("expired target omits sourceAt and a deploy trigger row is isolated from merge reads and mirror", async () => {
-  const run = moveSetup(), expired = moveSetup();
-  await run.enable();
-  let reads = 0;
-  const origRead = run.driver.readMoveTicket!;
+  const run = moveSetup(), expired = moveSetup(); await run.enable();
+  let reads = 0; const origRead = run.driver.readMoveTicket!;
   run.driver.readMoveTicket = (...args: Parameters<typeof origRead>) => { reads += 1; return origRead(...args); };
   assert.equal(run.store.saveTicketMove({ ...run.key, trigger: "deploy", projectId: projectRef().externalId, ticketKey: "CAI-900001",
     mergedAt: new Date(MERGED_AT).toISOString(), revision: "a".repeat(40), state: { kind: "pending", since: NOW.getTime(), failure: "deploy-err" } }), true);
   const before = run.page().selection;
   assert.deepEqual([run.store.hasPendingTicketMoves(projectRef(), "merge", NOW.getTime(), run.driver.refreshIntervalMs), before.kind === "project" ? before.detail.failedReads : "bad"], [false, undefined]);
   await run.pass(0); await expired.enable(); expired.merge(); expired.write.current = expired.targetId;
-  expired.history[0] = { toStateId: expired.targetId, at: Date.parse(MERGED_AT) - 1, sourceActor: null };
-  await expired.pass(0); await expired.pass(31);
+  expired.history[0] = { toStateId: expired.targetId, at: Date.parse(MERGED_AT) - 1, sourceActor: null }; await expired.pass(0); await expired.pass(31);
   assert.deepEqual([reads, expired.store.ticketMoveState(expired.key)], [0, { kind: "settled", outcome: "target", targetId: expired.targetId }]);
 });
 
@@ -1363,8 +1360,7 @@ void test("release tracking covers seeding, drafts, ordering, branches, rollback
   assert.deepEqual([run.store.releaseRepository(repo)?.seeded, run.store.releaseRepository(repo)?.baseCommit, run.store.releaseRepository(repo)?.handledIds.size], [true, null, 0]);
   assert.equal(run.store.updateInputs(run.addProject("project-2"), 1, { keelSource: KEEL_SOURCE }).kind, "updated");
   mock.nodes.unshift(rel("rel-1", "2026-12-02T00:00:00Z", c1));
-  const callsBefore = mock.releaseCalls;
-  await run.pass(15); await seeded.pass(0);
+  const callsBefore = mock.releaseCalls; await run.pass(15); await seeded.pass(0);
   assert.deepEqual([mock.releaseCalls - callsBefore, run.store.releaseRepository(repo)?.baseCommit, run.store.releaseCommits(repo).length,
     seeded.store.releaseRepository(repo)?.baseCommit, [...seeded.store.releaseRepository(repo)!.handledIds], seeded.store.releaseCommits(repo)], [2, c1, 0, c1, ["rel-1"], []]);
   mock.defaultOid = c4; mock.nodes = [rel("rel-draft", "2026-12-04T00:00:00Z", c4), rel("rel-2b", "2026-12-03T00:00:00Z", c3), rel("rel-2a", "2026-12-03T00:00:00Z", c2), rel("rel-1", "2026-12-02T00:00:00Z", c9)];
@@ -1376,23 +1372,19 @@ void test("release tracking covers seeding, drafts, ordering, branches, rollback
   await run.pass(45);
   assert.deepEqual([commitsOf("rel-hotfix"), commitsOf("rel-side"), commitsOf("rel-back"), commitsOf("rel-same"), commitsOf("rel-2a"), run.store.releaseRepository(repo)?.baseCommit], [[h1], [c5, s1], [], [], [c2], c5]);
   mock.defaultOid = c9; mock.nodes = [rel("rel-after", "2026-12-10T00:00:00Z", c9), rel("rel-inc", "2026-12-09T00:00:00Z", c4)];
-  putCompares([[cmpKey(c5, c4, 1), cmpOk("ahead", [c4], c5, 2)], [cmpKey(c5, c4, 2), cmpOk("ahead", [], c5, 2)]]);
-  await run.pass(60);
+  putCompares([[cmpKey(c5, c4, 1), cmpOk("ahead", [c4], c5, 2)], [cmpKey(c5, c4, 2), cmpOk("ahead", [], c5, 2)]]); await run.pass(60);
   assert.deepEqual([run.store.releaseRepository(repo)?.handledIds.has("rel-inc"), run.store.releaseRepository(repo)?.handledIds.has("rel-after"), hasProblem("incomplete")], [false, false, true]);
-  putCompares([[cmpKey(c5, c4, 2), cmpOk("ahead", [c3], c5, 2)], [cmpKey(c9, c4), cmpOk("behind", [], c4, 0)], [cmpKey(c4, c9), cmpOk("ahead", [c9], c4)]]);
-  await run.pass(75);
+  putCompares([[cmpKey(c5, c4, 2), cmpOk("ahead", [c3], c5, 2)], [cmpKey(c9, c4), cmpOk("behind", [], c4, 0)], [cmpKey(c4, c9), cmpOk("ahead", [c9], c4)]]); await run.pass(75);
   assert.deepEqual([commitsOf("rel-inc"), commitsOf("rel-after")], [[c3, c4], [c9]]);
   mock.compares.clear(); mock.defaultOid = c1; mock.nodes = [rel("rel-404", "2026-12-11T00:00:00Z", c1)]; await run.pass(90);
   assert.deepEqual([run.store.releaseRepository(repo)?.baseCommit, hasProblem("base commit unknown")], [c1, true]);
   mock.defaultOid = c2; mock.nodes = [rel("rel-cap", "2026-12-12T00:00:00Z", c2)]; mock.compares.set(cmpKey(c1, c2, 1), cmpOk("ahead", [c2], c1, RELEASE_COMPARE_MAX_PAGES * 100 + 1)); await run.pass(105);
   assert.deepEqual([run.store.releaseRepository(repo)?.baseCommit, commitsOf("rel-cap"), hasProblem("page cap")], [c2, [], true]);
   mock.hasNextPage = true; mock.nodes = [rel("rel-cut", "2026-12-13T00:00:00Z", c2)]; await run.pass(120);
-  assert.equal(hasProblem("exceeded 100"), true);
-  const webhookCalls = mock.releaseCalls, { signals, signal } = signalStore(() => NOW);
+  const truncated = hasProblem("exceeded 100"), webhookCalls = mock.releaseCalls, { signals, signal } = signalStore(() => NOW);
   signal(projectRef().externalId, [run.key.issue.externalId]); run.refresher.readSignals(signals); run.fireDue(130); await run.refresher.idle();
-  assert.equal(mock.releaseCalls, webhookCalls);
   mock.fail = true; run.merge(); await run.pass(200);
-  assert.deepEqual([run.write.attempts, hasProblem("GitHub releases not read")], [[run.targetId], true]);
+  assert.deepEqual([truncated, mock.releaseCalls, run.write.attempts, hasProblem("GitHub releases not read")], [true, webhookCalls + 1, [run.targetId], true]);
 });
 
 void test("stopping during a ticket write waits for the send to finish", async () => {
