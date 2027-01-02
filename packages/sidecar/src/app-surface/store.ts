@@ -49,11 +49,12 @@ ${protectionSchema}`;
 type Definition = { appId: string; definitionVersion: number; grantVersion: number; definitionJson: string; createdAt: string; updatedAt: string };
 const managedKeySettings = APP_SETTINGS_SCHEMAS.managedKey;
 type ManagedKeySettings = ReturnType<typeof managedKeySettings.parse>;
-type ManagedKeyRow = { keyId: string; settingsJson: string; createdAt: string; revokedAt: string | null; lastUsedAt: string | null };
-const managedKeyFields = "keyId, settingsJson, createdAt, revokedAt, lastUsedAt";
+type ManagedKeyRow = { keyId: string; settingsJson: string | null; createdAt: string; revokedAt: string | null; lastUsedAt: string | null };
+const managedKeyFields = "keyId, CASE WHEN json_valid(settingsJson) THEN settingsJson END AS settingsJson, createdAt, revokedAt, lastUsedAt";
 const lastUseIntervalMilliseconds = 60_000;
 function managedKeyView({ settingsJson, ...row }: ManagedKeyRow) {
-  return { ...row, ...managedKeySettings.parse(JSON.parse(settingsJson)) };
+  const settings = settingsJson === null ? null : managedKeySettings.safeParse(JSON.parse(settingsJson));
+  return settings?.success === true ? { ...row, kind: "readable" as const, ...settings.data } : { ...row, kind: "unreadable" as const };
 }
 type Section = { sectionId: string; name: string; allowedPrefixesJson: string; includedPathsJson: string;
   excludedPrefixesJson: string; createdAt: string; updatedAt: string };
@@ -233,14 +234,12 @@ function storeOperations(db: DatabaseSync) {
         .run(keyId, secretSha256, JSON.stringify(managedKeySettings.parse(settings)), createdAt).changes === 1;
     },
     getManagedKey(keyId: string) {
-      const row = db.prepare("SELECT * FROM managed_app_keys WHERE keyId = ?").get(keyId) as
+      const row = db.prepare(`SELECT ${managedKeyFields}, secretSha256 FROM managed_app_keys WHERE keyId = ?`).get(keyId) as
         (ManagedKeyRow & { secretSha256: string }) | undefined;
       if (row === undefined) return null;
       const { secretSha256, ...view } = row;
-      const settings = managedKeySettings.safeParse(JSON.parse(view.settingsJson));
-      if (!settings.success) return null;
-      const { keyId: id, createdAt, revokedAt, lastUsedAt } = view;
-      return { keyId: id, createdAt, revokedAt, lastUsedAt, secretSha256, ...settings.data };
+      const key = managedKeyView(view);
+      return key.kind === "unreadable" ? null : { ...key, secretSha256 };
     },
     listManagedKeys: () => (db.prepare(`SELECT ${managedKeyFields} FROM managed_app_keys ORDER BY createdAt, keyId`).all() as ManagedKeyRow[])
       .map(managedKeyView),

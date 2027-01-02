@@ -153,6 +153,30 @@ await withSharedPowerShell(async () => {
       assert.ok(live);
       assert.equal(reopened.revokeManagedKey(live.keyId, time(120).toISOString()), true);
       assert.equal(reopened.recordManagedKeyUse(live.keyId, time(121)), false);
+      const probe = new DatabaseSync(state + ".app-surface.sqlite");
+      try {
+        probe.exec("PRAGMA ignore_check_constraints = ON");
+        for (const settingsJson of [JSON.stringify({ ...settings, futurePermission: true }), "{"]) {
+          const unreadable = mintKey({ ...settings, expiresAt: null }, time(121), record => reopened.addManagedKey(record));
+          assert.ok(unreadable);
+          assert.equal(reopened.recordManagedKeyUse(unreadable.keyId, time(122)), true);
+          probe.prepare("UPDATE managed_app_keys SET settingsJson = ? WHERE keyId = ?").run(settingsJson, unreadable.keyId);
+          const list = reopened.listManagedKeys();
+          const view = { kind: "unreadable", keyId: unreadable.keyId, createdAt: time(121).toISOString(),
+            lastUsedAt: time(122).toISOString(), revokedAt: null };
+          assert.deepEqual(list.find(row => row.keyId === unreadable.keyId), view);
+          assert.ok(list.some(row => row.keyId === live.keyId && row.kind === "readable"));
+          assert.equal(reopened.getManagedKey(unreadable.keyId), null);
+          assert.equal(reopened.getKey(unreadable.keyId), null);
+          assert.equal(reopened.recordManagedKeyUse(unreadable.keyId, time(182)), false);
+          assert.equal(reopened.editManagedKey(unreadable.keyId, { ...settings, expiresAt: null }), true);
+          assert.equal(reopened.listManagedKeys().find(row => row.keyId === unreadable.keyId)?.kind, "readable");
+          probe.prepare("UPDATE managed_app_keys SET settingsJson = ? WHERE keyId = ?").run(settingsJson, unreadable.keyId);
+          assert.equal(reopened.revokeManagedKey(unreadable.keyId, time(183).toISOString()), true);
+          assert.deepEqual(reopened.listManagedKeys().find(row => row.keyId === unreadable.keyId),
+            { ...view, revokedAt: time(183).toISOString() });
+        }
+      } finally { probe.close(); }
     } finally { reopened.close(); }
   });
 });

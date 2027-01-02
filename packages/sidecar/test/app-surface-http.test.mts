@@ -399,7 +399,7 @@ await withSharedPowerShell(async () => {
     const { key, keyId, createdAt } = await minted.json() as { key: string; keyId: string; createdAt: string };
     assert.ok(key.startsWith(APP_KEY_PREFIX));
     const keyPath = keysPath + "/" + keyId;
-    const defaults = { keyId, name, agent: false, corpus: "none", topics: [], models: [], expiresAt: null,
+    const defaults = { kind: "readable", keyId, name, agent: false, corpus: "none", topics: [], models: [], expiresAt: null,
       createdAt, lastUsedAt: null, revokedAt: null };
     assert.deepEqual(await (await save(keyPath)).json(), defaults);
     const settingsUpdate = { name: "Renamed", agent: true, corpus: "read-write", topics: ["public"], models: ["sonnet"],
