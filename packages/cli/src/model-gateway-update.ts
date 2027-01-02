@@ -109,6 +109,7 @@ type MoveRun = Readonly<{
 export class MoveProblem extends Error {}
 /** Only a sign-in repairs these. */
 class AccountProblem extends MoveProblem {}
+class InterruptedOldStop extends MoveProblem {}
 
 /** Builds `docker create` arguments for a replacement container, keeping every per-kind flag and `--name`. */
 export function updateCreateArguments(plan: ContainerPlan, oldId: string): readonly string[] {
@@ -366,7 +367,15 @@ async function drain(run: MoveRun, id: string): Promise<void> {
 async function stopOld(run: MoveRun, id: string): Promise<void> {
   const { adapter } = run.context, { kind } = run;
   await docker(adapter, ["container", "update", "--restart", "no", id], `Docker could not change the old ${kind.name}.`);
-  await docker(adapter, ["container", "stop", "--time", String(kind.stopGraceSeconds), id], `Docker could not stop the old ${kind.name}.`);
+  const before = run.signals.count;
+  const result = await docker(adapter, ["container", "stop", "--time", String(kind.stopGraceSeconds), id], undefined);
+  if (result.exitCode !== 0) {
+    // Docker's client can exit before the interrupt is delivered here.
+    await new Promise((resolve) => setImmediate(resolve));
+    const message = `Docker could not stop the old ${kind.name}.`;
+    if (run.signals.count > before) throw new InterruptedOldStop(message);
+    throw new MoveProblem(message);
+  }
   const stopped = await inspectContainerById(adapter, kind.containerPlan(run, run.server.image), id);
   if ("reason" in stopped || !stopped.exists || stopped.running || stopped.settings.restarting || stopped.settings.restart !== "no") {
     throw new MoveProblem(`The old ${kind.name} is not confirmed stopped.`);
@@ -477,7 +486,7 @@ async function goBack(run: MoveRun, move: GatewayMove, cause: unknown): Promise<
   try {
     if (move.step !== "returning") await saveReturning(run, move);
     if (await keptNewServer(back, move)) return 1;
-    if (!await installWait(run, `putting the old ${kind.name} back`, run.clock, () => restoreOld(back, move, stopAdapter))) {
+    if (!await installWait(run, `putting the old ${kind.name} back`, run.clock, () => restoreOld(back, move, stopAdapter, cause instanceof InterruptedOldStop))) {
       await closeWithNoServer(back);
       return 1;
     }
@@ -555,33 +564,45 @@ async function containerState(adapter: ModelGatewayDockerAdapter, plan: Containe
   return listed.exitCode === 0 && listed.stdout.trim() === "" ? "gone" : "unread";
 }
 
+async function waitForStop(run: MoveRun, plan: ContainerPlan, id: string, which: "old" | "new"): Promise<"up" | "down" | "gone"> {
+  const { adapter } = run.context, { kind } = run;
+  const deadline = run.clock.now() + kind.stopGraceSeconds * 1000 + STOP_KILL_MARGIN_MILLISECONDS;
+  while (true) {
+    const state = await containerState(adapter, plan, id);
+    if (state === "gone" || state === "down") return state;
+    if (run.clock.now() >= deadline) {
+      // If the old container is still running, the interrupted client may never have sent the stop.
+      if (which === "old" && state === "up") return state;
+      throw new MoveProblem(`The ${which} ${kind.name} did not stop in time; the update stays open.`);
+    }
+    await run.clock.wait(STOP_POLL_MILLISECONDS, new AbortController().signal);
+  }
+}
+
 /** Sends one graceful stop without repeating on Ctrl+C, waits until down, then removes the container. */
 async function stopAndRemoveNew(run: MoveRun, stopAdapter: ModelGatewayDockerAdapter, move: GatewayMove, id: string): Promise<void> {
   const { adapter } = run.context, { kind } = run;
   const plan = kind.containerPlan(run, moveTargetImage(kind, move));
+  const restart = await docker(adapter, ["container", "update", "--restart", "no", id], undefined);
   const initial = await containerState(adapter, plan, id);
   if (initial === "gone") return;
+  if (restart.exitCode !== 0) throw new MoveProblem(`Docker could not change the new ${kind.name}; the update stays open.`);
   if (initial === "unread") throw new MoveProblem(`The new ${kind.name} could not be checked; the update stays open.`);
   if (initial === "up") {
-    const deadline = run.clock.now() + kind.stopGraceSeconds * 1000 + STOP_KILL_MARGIN_MILLISECONDS;
     // One stop only, outside survivingSignals: a second SIGTERM can end TeamClaude at once.
     await docker(stopAdapter, ["container", "stop", "--time", String(kind.stopGraceSeconds), id], undefined);
-    while (true) {
-      const state = await containerState(adapter, plan, id);
-      if (state === "gone") return;
-      if (state === "down") break;
-      if (run.clock.now() >= deadline) throw new MoveProblem(`The new ${kind.name} did not stop in time; the update stays open.`);
-      await run.clock.wait(STOP_POLL_MILLISECONDS, new AbortController().signal);
-    }
+    if (await waitForStop(run, plan, id, "new") === "gone") return;
   }
   await docker(adapter, ["container", "rm", id], undefined);
 }
 
 /** False when the old container turns out to be gone too. */
-async function restoreOld(run: MoveRun, move: GatewayMove, stopAdapter: ModelGatewayDockerAdapter): Promise<boolean> {
+async function restoreOld(run: MoveRun, move: GatewayMove, stopAdapter: ModelGatewayDockerAdapter, interruptedOldStop: boolean): Promise<boolean> {
   const { adapter } = run.context, { kind } = run;
   for (const id of await newIds(adapter, move)) await stopAndRemoveNew(run, stopAdapter, move, id);
   if ((await newIds(adapter, move)).length > 0) throw new MoveProblem(`The new ${kind.name} could not be removed.`);
+  // After the client exits on Ctrl+C, Docker itself can still be stopping the old container.
+  if (interruptedOldStop && await waitForStop(run, kind.containerPlan(run, move.oldImage), move.oldId, "old") === "gone") return false;
   const name = await nameOf(adapter, move.oldId);
   if (name === "") return false;
   if (name !== run.server.name) await docker(adapter, ["container", "rename", move.oldId, run.server.name], `Docker could not rename the old ${kind.name}.`);
