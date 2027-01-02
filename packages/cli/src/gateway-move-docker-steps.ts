@@ -10,7 +10,8 @@ import { admissionClock } from "./admission-probe.ts";
 import type { GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { confirmGatewayPackStop, packGateway, type PackGatewayInputs } from "./gateway-move-pack.ts";
 import { gatewayMoveOwnership, removeOwnedContainer, stageGatewayContainers } from "./gateway-move-plan.ts";
-import { readGatewayEngine, readHeldGatewayLaunch } from "./gateway-move-source.ts";
+import { approvedGatewayDigest, dockerText, readGatewayEngine, readHeldGatewayLaunch } from "./gateway-move-source.ts";
+import { readWithImageRecovery, removeTriedCodexImage } from "./gateway-move-images.ts";
 import { clearGatewayMoveState, readGatewayMoveState, saveGatewayMoveState } from "./gateway-move-state.ts";
 import { removeUnpacked, type unpackGateway, type UnpackGatewayInputs } from "./gateway-move-unpack.ts";
 import { readInstallRecord } from "./host-install-record.ts";
@@ -24,6 +25,7 @@ import { limited, withGatewayRecord, type OpenedRecord } from "./model-gateway-u
 
 type StepContext = Omit<GatewayStopContext, "adapter"> & Readonly<{
   entry: HostRecordEntry;
+  approvedImageId?: string | undefined;
   dockerHost: GatewayMoveStateIdentity["dockerHost"];
   dockerAt(host: string | undefined): ModelGatewayDockerAdapter;
   operations: ConfigWriteOperations;
@@ -39,7 +41,23 @@ type SourceDisposition = Readonly<{ entry: HostRecordEntry }> &
 
 type PackSourceInputs = Pick<PackGatewayInputs, "connector" | "connectorStateRoot" | "signal">;
 
-export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHost, dockerAt, operations, readHostStarted, readSourceDisposition, ...context }: StepContext) {
+async function verifyHoldImage(adapter: ModelGatewayDockerAdapter, codex: HeldGateway | undefined,
+  approved: string | undefined, signal?: AbortSignal): Promise<void> {
+  if (approved === undefined && codex === undefined) return;
+  const inspectImage = (args: string[]) => dockerText(adapter, args, "inspect codex-lb's image", signal).catch((cause: unknown) => {
+    if (signal?.aborted) throw cause;
+    throw Object.assign(new Error("Docker could not inspect codex-lb's image.", { cause }), { code: "GATEWAY_IMAGE_INSPECT" });
+  });
+  const [id, reference] = codex === undefined ? [] : (await inspectImage(["container", "inspect", "--format", "{{.Image}}|{{.Config.Image}}", codex.id])).split("|");
+  if (id !== undefined && reference !== undefined && (approved === undefined || id === approved)) {
+    const digests = await inspectImage(["image", "inspect", "--format", "{{join .RepoDigests \" \"}}", id]);
+    const pinned = approvedGatewayDigest("codex", reference, digests.split(" ")) !== undefined;
+    if (pinned === (approved === undefined)) return;
+  }
+  throw Object.assign(new Error("codex-lb does not run a tried and approved image."), { code: "GATEWAY_TRIED_IMAGE" });
+}
+
+export function gatewayMoveDockerSteps({ entry, approvedImageId, environment: supplied, dockerHost, dockerAt, operations, readHostStarted, readSourceDisposition, ...context }: StepContext) {
   const environment = withSystemHome(supplied);
   const move = { role: "gateways", number: entry.number, recordAt: entry.at, dockerHost } as const;
   const site = { environment, move, operations };
@@ -96,10 +114,11 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
   }
 
   return {
-    holdSource: () => lock(async (opened) => {
+    holdSource: (signal?: AbortSignal) => lock(async (opened) => {
       await requirePhase("old", "open");
-      const saved = await read();
-      const run = runFor(opened.record, opened);
+      const saved = await readWithImageRecovery(site, adapter());
+      const run = { ...runFor(opened.record, opened), signals: { get count() { return signal?.aborted ? 1 : 0; } } };
+      signal?.throwIfAborted();
       await clearPackHelper(run.adapter, saved, true);
       let originalHeld = saved?.held;
       const save = (held: readonly HeldGateway[]) => {
@@ -109,7 +128,8 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
           return original === undefined ? item : { ...item, wasDown: original };
         }) });
       };
-      const result = await stopGatewaysForMove(run, save, saved?.held);
+      const result = await stopGatewaysForMove(run, save, saved?.held,
+        codex => verifyHoldImage(run.adapter, codex, approvedImageId, signal));
       if (result.problems.length > 0) throw new Error(result.problems.join(" "));
       await save(result.held);
     }),
@@ -127,7 +147,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       await confirmGatewayPackStop({ run, held, signal: inputs.signal });
       const stateDirectory = opened.paths.cairnState;
       const containers = await readHeldGatewayLaunch({ adapter: run.adapter, gateway: run.gateway, stateDirectory,
-        signal: inputs.signal, codexGatewayImage: inputs.connector?.codexGatewayImage }, held);
+        signal: inputs.signal, codexGatewayImage: approvedImageId ?? inputs.connector?.codexGatewayImage }, held);
       const confirmOpen = async () => {
         await clean(true);
         await requireTransferPhase("old");
@@ -139,7 +159,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       const sourceId = packHelper?.sourceId ?? containers[0]!.id;
       let pumping: Promise<void> | undefined;
       try {
-        const packed = await packGateway({ ...inputs, signal, run, volumeAdapter: run.context.adapter, held, containers, stateDirectory,
+        const packed = await packGateway({ ...inputs, approvedImageId, signal, run, volumeAdapter: run.context.adapter, held, containers, stateDirectory,
           claudeCaPath: run.gateway.publicCaPath, confirmOpen, includeLaunch: true, progress: line => opened.progress.write(`${line}\n`),
           journal: () => ({ sourceId, save: async name => {
             await clean(true);
@@ -210,15 +230,19 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       apply: typeof unpackGateway) => lock(async ({ paths, clock, progress }) => {
       await requireTransferPhase("new");
       const docker = adapter();
-      await readGatewayEngine(limited(docker, clock), inputs.signal);
-      let saved = await read();
+      const engine = await readGatewayEngine(limited(docker, clock), inputs.signal);
+      let saved = await readWithImageRecovery(site, docker);
+      if (approvedImageId !== undefined && (saved?.triedImage?.id !== approvedImageId
+        || saved.triedImage.engine !== engine)) {
+        throw new Error("The approved codex-lb image trial is missing on this Docker engine.");
+      }
       if (saved?.containers !== undefined && saved.unpacked?.complete !== true) throw new Error("The saved containers have no completed unpack. Go back to clean up.");
       const persist = async (changes: Pick<GatewayMoveState, "unpacked" | "containers">) => {
         const next = { ...saved, ...changes };
         await saveGatewayMoveState(site, next);
         saved = { ...next, ...move, version: 1 };
       };
-      const { values } = await installWait({ progress, heartbeat: true }, "unpacking and staging gateways", clock, () => apply({ ...inputs, stateDirectory: paths.cairnState, adapter: docker, images: new Map(),
+      const { values } = await installWait({ progress, heartbeat: true }, "unpacking and staging gateways", clock, () => apply({ ...inputs, approvedImageId, stateDirectory: paths.cairnState, adapter: docker, images: new Map(),
         ...(saved?.unpacked === undefined ? {} : { leftovers: saved.unpacked }), save: async unpacked => {
           if (unpacked.complete) await requireTransferPhase("new");
           await persist({ unpacked });
@@ -232,15 +256,22 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     }),
     undoDestination: () => lock(async ({ clock, progress }) => {
       await requirePhase("new", "open", "went-back");
-      const saved = await read();
+      const saved = await readWithImageRecovery(site, adapter(), id => context.print(`Could not remove trial image ${id}.`));
+      let imageRemains = false;
       await installWait({ progress, heartbeat: true }, "undoing destination gateway changes", clock, async () => {
         const docker = limited(adapter(), clock);
         const stays: GatewayMoveRefusal[] = [];
         for (const container of saved?.containers ?? []) await removeOwnedContainer(docker, container.name, container.sourceId, stays);
         if (stays.length === 0 && saved?.unpacked !== undefined) stays.push(...await removeUnpacked(docker, saved.unpacked));
         if (stays.length > 0) throw new Error(stays.map(({ message }) => message).join(" "));
+        await removeTriedCodexImage(docker, saved).catch((error: unknown) => {
+          if (saved?.triedImage === undefined) throw error;
+          imageRemains = true;
+          context.print(`Could not remove trial image ${saved.triedImage.id}.`);
+        });
       });
-      await clearGatewayMoveState(site);
+      if (imageRemains) await saveGatewayMoveState(site, { triedImage: saved?.triedImage });
+      else await clearGatewayMoveState(site);
     }),
     startDestination: <Result>(start: (docker: ModelGatewayDockerAdapter) => Promise<Result>) => lock(async () => {
       await requirePhase("new", "started", "done");

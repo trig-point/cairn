@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { fleetParentRefFromWire, fleetParentRefKey, operatorAskResultSchema, type AgentParentLink } from "@cairn/contract";
 import { askTransaction } from "./ask-transaction.ts";
+import type { HarnessSuccessor } from "./harness-successors.ts";
 
 // The shape of a role ref; importing it from sender-identity would make an import loop.
 type AgentRoleRef = AgentParentLink["ref"];
@@ -25,9 +26,10 @@ export type DirectorCrewStore = Readonly<{
 const directedSchema = operatorAskResultSchema.shape.result.options[4].shape.directed;
 const keyOf = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref));
 const REMOVED_REF_PREFIX = ":removed:";
-const overlaps = (one: readonly AgentRoleRef[], other: readonly AgentRoleRef[]) => {
-  const keys = new Set(one.map(keyOf));
-  return other.some(ref => keys.has(keyOf(ref)));
+const overlaps = (one: readonly AgentRoleRef[], other: readonly AgentRoleRef[], successor?: HarnessSuccessor) => {
+  const key = (ref: AgentRoleRef) => keyOf(successor?.(ref)?.ref ?? ref);
+  const keys = new Set(one.map(key));
+  return other.some(ref => keys.has(key(ref)));
 };
 
 function readMarks(db: DatabaseSync): Map<string, Mark> {
@@ -50,21 +52,21 @@ const without = (names: readonly string[], name: string) => names.filter(other =
 
 type CrewIdentity = Readonly<{ name: string | undefined; refs: readonly AgentRoleRef[] }>;
 
-function hasRemoval(marks: ReadonlyMap<string, Mark>, agents: readonly CrewIdentity[]): boolean {
+function hasRemoval(marks: ReadonlyMap<string, Mark>, agents: readonly CrewIdentity[], successor?: HarnessSuccessor): boolean {
   return [...marks].some(([other, mark]) => mark.takenOffAt !== undefined
-    && agents.some(({ name, refs }) => (!other.startsWith(REMOVED_REF_PREFIX) && other === name) || overlaps(mark.refs, refs)));
+    && agents.some(({ name, refs }) => (!other.startsWith(REMOVED_REF_PREFIX) && other === name) || overlaps(mark.refs, refs, successor)));
 }
 
-export function crewTakenOff(db: DatabaseSync, agents: readonly CrewIdentity[]): boolean {
-  return hasRemoval(readMarks(db), agents);
+export function crewTakenOff(db: DatabaseSync, agents: readonly CrewIdentity[], successor?: HarnessSuccessor): boolean {
+  return hasRemoval(readMarks(db), agents, successor);
 }
 
 /** The crews that count now: a name the director added stops counting while another agent holds it. */
-export function countingCrews(db: DatabaseSync, configured: readonly string[], holders: CrewHolders): string[] {
+export function countingCrews(db: DatabaseSync, configured: readonly string[], holders: CrewHolders, successor?: HarnessSuccessor): string[] {
   const marks = readMarks(db);
   return readListed(db, configured).filter(name => {
     const mark = marks.get(name);
-    return mark?.added === undefined || holders(name).every(refs => overlaps(mark.refs, refs));
+    return mark?.added === undefined || holders(name).every(refs => overlaps(mark.refs, refs, successor));
   });
 }
 
@@ -77,7 +79,7 @@ export function directorAddedCrews(db: DatabaseSync, configured: readonly string
   });
 }
 
-export function setCrewByOperator(db: DatabaseSync, configured: readonly string[], name: string, directed: boolean, holders: CrewHolders): void {
+export function setCrewByOperator(db: DatabaseSync, configured: readonly string[], name: string, directed: boolean, holders: CrewHolders, successor?: HarnessSuccessor): void {
   askTransaction(db, () => {
     const listed = readListed(db, configured);
     const marks = readMarks(db);
@@ -85,15 +87,15 @@ export function setCrewByOperator(db: DatabaseSync, configured: readonly string[
     if (directed) {
       writeListed(db, [...without(listed, name), name]);
       deleteMark(db, name);
-      clearRestoredRefs(db, marks, name, liveRefs);
-      preserveRemovedRefs(db, marks.get(name), liveRefs);
+      clearRestoredRefs(db, marks, name, liveRefs, successor);
+      preserveRemovedRefs(db, marks.get(name), liveRefs, successor);
       return;
     }
     const refs = [...new Map([...(marks.get(name)?.refs ?? []), ...liveRefs].map(ref => [keyOf(ref), ref])).values()];
     // A renamed crew can be listed under two names; those the director added go together.
     const gone = new Set([name, ...listed.filter(other => {
       const mark = marks.get(other);
-      return mark?.added !== undefined && overlaps(mark.refs, refs);
+      return mark?.added !== undefined && overlaps(mark.refs, refs, successor);
     })]);
     writeListed(db, listed.filter(other => !gone.has(other)));
     const takenOffAt = new Date().toISOString();
@@ -101,34 +103,34 @@ export function setCrewByOperator(db: DatabaseSync, configured: readonly string[
   });
 }
 
-function preserveRemovedRefs(db: DatabaseSync, mark: Mark | undefined, liveRefs: readonly AgentRoleRef[]): void {
+function preserveRemovedRefs(db: DatabaseSync, mark: Mark | undefined, liveRefs: readonly AgentRoleRef[], successor?: HarnessSuccessor): void {
   if (mark?.takenOffAt === undefined) return;
   const { takenOffAt } = mark;
   // A restored name may now belong to a different crew, so keep the previous removal by identity.
   for (const ref of mark.refs) {
-    if (!overlaps([ref], liveRefs)) writeMark(db, `${REMOVED_REF_PREFIX}${keyOf(ref)}`, { refs: [ref], takenOffAt });
+    if (!overlaps([ref], liveRefs, successor)) writeMark(db, `${REMOVED_REF_PREFIX}${keyOf(ref)}`, { refs: [ref], takenOffAt });
   }
 }
 
-function clearRestoredRefs(db: DatabaseSync, marks: ReadonlyMap<string, Mark>, name: string, refs: readonly AgentRoleRef[]): void {
+function clearRestoredRefs(db: DatabaseSync, marks: ReadonlyMap<string, Mark>, name: string, refs: readonly AgentRoleRef[], successor?: HarnessSuccessor): void {
   for (const [alias, mark] of marks) {
-    if (alias === name || mark.takenOffAt === undefined || !overlaps(mark.refs, refs)) continue;
-    const remaining = mark.refs.filter(ref => !overlaps([ref], refs));
+    if (alias === name || mark.takenOffAt === undefined || !overlaps(mark.refs, refs, successor)) continue;
+    const remaining = mark.refs.filter(ref => !overlaps([ref], refs, successor));
     if (remaining.length === 0) deleteMark(db, alias);
     else writeMark(db, alias, { ...mark, refs: remaining });
   }
 }
 
 export function addCrewByDirector(db: DatabaseSync, configured: readonly string[], name: string, by: string | null,
-  refs: readonly AgentRoleRef[]): CrewChange {
+  refs: readonly AgentRoleRef[], successor?: HarnessSuccessor): CrewChange {
   return askTransaction(db, () => {
     const marks = readMarks(db);
     const listed = readListed(db, configured);
     const held = marks.get(name);
-    if (listed.includes(name) && (held?.added === undefined || overlaps(held.refs, refs))) {
+    if (listed.includes(name) && (held?.added === undefined || overlaps(held.refs, refs, successor))) {
       return { outcome: "done", reason: "already on the list" };
     }
-    if (hasRemoval(marks, [{ name, refs }])) {
+    if (hasRemoval(marks, [{ name, refs }], successor)) {
       return { outcome: "refused", reason: "the operator took this crew off the list" };
     }
     writeListed(db, [...without(listed, name), name]);

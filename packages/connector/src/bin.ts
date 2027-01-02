@@ -206,7 +206,8 @@ export function createTrustSeeder(
     const freshOptions = { ...seedOptions, kind: request.kind, homeDirectory: homedir(), readTrusted: request.readTrusted, checkOnly: request.checkOnly };
     const outcome = pinnedClaudeEnvironment !== undefined
       ? await seedClaudePolicyTrust(pinnedClaudeEnvironment, seedOptions)
-      : request.kind === "claude" ? await seedInheritedClaudeTrust(freshOptions) : await seedCodexTrust(freshOptions);
+      : request.kind === "claude" ? await seedInheritedClaudeTrust(freshOptions)
+      : await seedCodexTrust({ ...freshOptions, ...(request.codexHome === undefined ? {} : { configDirectory: request.codexHome }) });
     // A missing end marker only shows this write's run as unfinished, so it is reported rather than failing the seed.
     if (outcome === "seeded" && request.checkOnly !== true) {
       await receipt.end()

@@ -1,7 +1,10 @@
 import { isAbsolute, join } from "node:path";
+import { lstat } from "node:fs/promises";
 import { z } from "zod";
 import { gatewayDockerEndpointSchema, MODEL_BALANCER_IDS, withSystemHome, type ConfigEnvironment } from "./config.ts";
+import { customCodexImageIdSchema } from "./host-move-view.ts";
 import { recordNumberSchema } from "./fleet/role-number.ts";
+import { configuredNodeId } from "./host-record.ts";
 import { GATEWAY_ROLE_SAVED_FILE } from "./host-state-list.ts";
 import { resolveHostInstallPaths } from "./install-config.ts";
 
@@ -12,6 +15,18 @@ export const GATEWAY_ROLE_DISCARD_COMMAND = `cairn role-move end ${DISCARD_GATEW
 
 export function gatewayRoleSavedPath(environment: ConfigEnvironment): string {
   return join(resolveHostInstallPaths(withSystemHome(environment), "").cairnState, GATEWAY_ROLE_SAVED_FILE);
+}
+
+export async function pendingGatewayRolePlan(environment: ConfigEnvironment, machine?: string): Promise<string | undefined> {
+  const local = async () => machine ?? await configuredNodeId(environment).catch((error: unknown) => {
+    throw new Error(`Could not identify this machine for gateway role cleanup. Run ${GATEWAY_ROLE_CLEANUP_COMMAND} here.`, { cause: error });
+  });
+  try { await lstat(gatewayRoleSavedPath(environment)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`Could not check the saved gateway role plan on ${await local()}; run ${GATEWAY_ROLE_CLEANUP_COMMAND} there.`, { cause: error });
+  }
+  return `${await local()} has a saved gateway role plan; run ${GATEWAY_ROLE_CLEANUP_COMMAND} there.`;
 }
 
 const name = z.string().min(1);
@@ -55,6 +70,8 @@ const stagedContainer = z.strictObject({ name, sourceId: dockerId, createdId: do
 export const gatewayMoveStateSchema = stateIdentity.extend({
   version: z.literal(1),
   held: z.array(heldGateway).readonly().optional(),
+  triedImage: z.strictObject({ id: customCodexImageIdSchema, engine: name,
+    owned: z.array(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/@-]*$/u)).readonly() }).optional(),
   packHelper: z.strictObject({ name, sourceId: dockerId }).optional(),
   unpacked: unpackedGateway.optional(),
   containers: z.array(stagedContainer).readonly().optional(),
