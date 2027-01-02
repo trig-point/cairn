@@ -250,3 +250,8 @@
 - 2027-01-01 | 11.6, 11.38 | dependency | bug | Wait for machine check fix CAI-8241 and missing agent line CAI-8300.
 - 2027-01-01 | 11.50 | dependency | operator | Wait for updater self-switch CAI-8217.
 - 2027-01-01 | 11.48 | out-of-order | operator | CAI-8128 is Done in Linear while 11.45 (CAI-8125) stays unticked in this plan.
+- 2027-01-01 | 11.76, 11.77, 11.78, 11.79, 11.80, 11.81, 11.82, 11.83, 11.84 | added | split | CAI-8330 became nine pull requests (CAI-8360, 8361, 8372, 8375, 8362, 8363, 8366, 8364, 8365).
+- 2027-01-01 | 11.75 | dependency | split | CAI-8330 is done when its last parts are.
+- 2027-01-01 | 3.30 | added | bug | Add the installer's start from a PowerShell 7 window CAI-8371, found in a real run.
+- 2027-01-01 | 11.72 | out-of-order | operator | CAI-8275 is Done in Linear while 11.71 (CAI-8323) stays unticked in this plan.
+- 2027-01-01 | 11.64 | dependency | operator | CAI-8291 waits only for CAI-8328: the old check goes whether or not the new test is there.

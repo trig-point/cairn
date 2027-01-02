@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { homedir } from "node:os";
 import { resolveClaudeHome } from "../transcript/claude/mapping.ts";
-import { SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRoutes, type SupportedAgentKind } from "@cairn/contract";
+import { isGrokAccount, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRoutes, type SupportedAgentKind } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
 import type { DaemonFeedSource } from "@cairn/contract/fleet";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
@@ -530,12 +530,16 @@ async function launchManagedStatic(table: LaunchRouteTable, kind: string, paneId
 function paidLaunch(account: string, gateway: Pick<ModelGateway, "route" | "probe"> | undefined, kind: string, paneId: string,
   waitMs: number, workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>,
   managed?: boolean, extraSettings?: Readonly<Record<string, unknown>>): LaunchRouteOutcome | Promise<LaunchRouteOutcome> | undefined {
+  const grok = isGrokAccount(account);
+  if (grok && kind !== "codex") {
+    return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: GROK_CODEX_ONLY };
+  }
   // A paid Codex key is in the Gemini balancer.
   const balancer = kind === "codex" ? "gemini" : kind;
   if (kind !== "claude" && kind !== "codex" || profileSettings !== undefined
     || gateway?.route.covers(balancer) !== true) {
     return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration",
-      reason: kind === "codex" ? PAID_CODEX_ROUTE_REFUSAL : PAID_ROUTE_REFUSAL };
+      reason: grok ? GROK_ROUTE_REFUSAL : kind === "codex" ? PAID_CODEX_ROUTE_REFUSAL : PAID_ROUTE_REFUSAL };
   }
   // Never the Codex route's own check, a configured route or the machine's login.
   return kind === "codex" ? gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed, extraSettings) : undefined;
@@ -582,6 +586,8 @@ async function gatewayLaunchArgs(
 
 export const PAID_ROUTE_REFUSAL = "A paid key runs only on this machine's Claude gateway route.";
 const PAID_CODEX_ROUTE_REFUSAL = "A paid Codex key needs this machine's Gemini gateway route.";
+export const GROK_ROUTE_REFUSAL = "The Grok account needs this machine's Gemini gateway route.";
+const GROK_CODEX_ONLY = "The Grok account runs Codex only.";
 function geminiProbeReason(reach: Extract<GatewayReach, { reachable: false }>): GeminiGatewayRefusalReason {
   if ("refusal" in reach && reach.refusal === "unknown-balancer") return "balancer-missing";
   if (reach.detail === GEMINI_NO_UPSTREAM || reach.detail === MUSE_NO_UPSTREAM) return "model-not-served";

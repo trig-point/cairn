@@ -280,13 +280,17 @@ function takeControlDisabledReason(props: SendDisabledReasonProps): string | nul
 }
 
 export function promptComposerState(props: SendDisabledReasonProps): PromptComposerState {
-  const disabledReason = currentUserHoldsPane(props) || props.takeoverAvailable === false
-    ? sendDisabledReason(props)
-    : takeControlDisabledReason(props);
+  const disabledReason = promptComposerDisabledReason(props);
   return {
     inputDisabled: disabledReason !== null,
     buttonDisabled: disabledReason !== null,
   };
+}
+
+export function promptComposerDisabledReason(props: SendDisabledReasonProps): string | null {
+  return currentUserHoldsPane(props) || props.takeoverAvailable === false
+    ? sendDisabledReason(props)
+    : takeControlDisabledReason(props);
 }
 
 export function heldLeaseReconnecting(leaseState: LeaseState | undefined): boolean {

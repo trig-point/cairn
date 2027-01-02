@@ -10,11 +10,11 @@ import { test, type Browser, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { SpawnPage, spawnPageSnapshot } from "../pages/spawn.mts";
 import { AgentPage } from "../pages/agent.mts";
-import { BUILT_IN_LAUNCH_MODELS, isValidAgentName, type AgentStateMessage } from "@cairn/contract";
+import { isValidAgentName, type AgentStateMessage } from "@cairn/contract";
 import { settleWindowsHome } from "@cairn/contract/corpus-home-policy";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { PlaneClient, redactCredentials } from "../support/client.mts";
-import { browserFailureLine, browserPaneReadFailure, captureBrowserPane, forcedBrowserFailureLine, installedReadinessEvidence, waitForInstalledModelRequest } from "../support/install-access.mts";
+import { browserFailureLine, browserPaneReadFailure, captureBrowserPane, forcedBrowserFailureLine, installedAgentStartArgs, installedReadinessEvidence, waitForInstalledModelRequest } from "../support/install-access.mts";
 import { reportWindowsBrowserRoot } from "../support/install-windows.mts";
 import { RED_CONTROL_LINE, requireOperatorRefusal } from "../support/install-fixture-identity.mts";
 import { readSwapLane, stopLaneFromHost } from "../support/install-sidecar-swap.mts";
@@ -275,8 +275,7 @@ void test(browserJourney ? `installed browser: start a ${kind} lane and read its
       confirmModel = await observeInstalledModel(name, kind);
       readiness.start();
       const result = await new Promise<{ code: string | number | null | undefined; output: string }>(resolve => {
-        const model = kind === "claude" ? "sonnet" : BUILT_IN_LAUNCH_MODELS.codex[0];
-        const args = ["lane", "start", name, "--machine", nodeId, "--kind", kind, "--cwd", directory, "--model", model, "--effort", "medium", "--brief", brief];
+        const args = installedAgentStartArgs(name, nodeId, kind, directory, brief);
         const program = process.platform === "win32" ? "powershell.exe" : launcher;
         const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
         const commandArgs = process.platform === "win32" ? ["-NoProfile", "-NonInteractive", "-Command", `& ${[launcher, ...args].map(quote).join(" ")}; exit $LASTEXITCODE`] : args;

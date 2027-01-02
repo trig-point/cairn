@@ -55,6 +55,8 @@ export {
 export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-operation-id.ts";
 export {
   BUILT_IN_LAUNCH_MODELS,
+  CHECK_AGENT_MODELS,
+  checkAgentModelAvailability,
   CLAUDE_MODEL_ALIASES,
   DIRECT_START_KINDS,
   SETUP_AGENT_KINDS,
@@ -67,7 +69,7 @@ export {
   isDirectStartKind,
   supportedAgentKindFor,
 } from "./agent-kinds.ts";
-export type { AgentCliPresence, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
+export type { AgentCliPresence, GeminiRouteModels, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
 export * from "./lane-model-settings.ts";
 export * from "./review-model-settings.ts";
 export { CORPUS_BOOTSTRAP_COMMAND, NO_CORPUS_CONFIGURED_MESSAGE, NO_CORPUS_ON_MEMBER_MESSAGE, noCorpusMessageFor } from "./corpus-bootstrap.ts";
@@ -285,7 +287,7 @@ export { VAULT_DIRECTORIES } from "./vault-directories.ts";
 export { STUCK_STARTS_SECTION_ID } from "./settings-sections.ts";
 export { DEVICE_SIGN_IN_LONGEST_SECONDS, DEVICE_SIGN_IN_URL, deviceSignInCode, claudeSignInUrl, claudeSignInCode, providerSignInEnded, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerAccountsResultSchema, requestProviderAccounts, type ProviderAccount, type ProviderAccountsRequest, type ProviderAccountsWrite, type ProviderAccountsSignIn, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable } from "./provider-accounts.ts";
 export { GOOGLE_REDIRECT_URL, googleSignInUrl } from "./provider-accounts.ts";
-export { GROK_ACCOUNT_NAME, GROK_ACCOUNT_PREFIX } from "./provider-keys.ts";
+export { GROK_ACCOUNT_NAME, GROK_ACCOUNT_PREFIX, GROK_MODELS, grokModelLimits, isGrokAccount, paidAccountLabel, type GrokModelId, type GrokModelLimits } from "./provider-keys.ts";
 export { PROVIDER_ENDPOINT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsRequestSchema, providerEndpointsResultSchema, requestProviderEndpoints, type ProviderEndpointChange, type ProviderEndpoint, type ProviderEndpointsRequest, type ProviderEndpointsWrite, type ProviderEndpointsResult, type ProviderEndpointsUnavailable } from "./provider-endpoints.ts";
 export { otherProvidersKey, PAID_KEY_PREFIX, PAID_MODEL_PREFIX, paidKeyName, paidModel, unpaidModel, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, PROVIDER_KEYS_REASON_TEXT, providerKey, providerKeysRequestSchema, providerKeysResultSchema, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable } from "./provider-keys.ts";
 export { ONE_SHOT_NEEDS_PARENT, oneShotRefusal } from "./one-shot.ts";

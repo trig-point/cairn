@@ -12,7 +12,7 @@ import type { TrackedWorkPageView as TrackedWorkPageViewComponent } from "../src
 import { boardStopsText } from "../src/features/tracked-work/boardList.ts";
 import { INITIATIVE_STATE_ORDER, initiativeReading, initiatives, partitionDoneProjects, readyNote } from "../src/features/tracked-work/initiativeModel.ts";
 import type { InitiativeSummary as InitiativeSummaryComponent } from "../src/features/tracked-work/InitiativeSummary.tsx";
-import { noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
+import { effectiveWorkflow, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText, workflowDraftValue, workflowSourceText } from "../src/features/tracked-work/railText.ts";
 import type { SourceIndicators as SourceIndicatorsComponent } from "../src/features/tracked-work/SourceIndicators.tsx";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
 import type { LinearPausedLines as LinearPausedLinesComponent, NumberLines as NumberLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
@@ -500,4 +500,25 @@ void test("the source footer updates each last-read time independently of covera
     assert.doesNotMatch(markup, /last read|all read since/u);
   }
   assert.doesNotMatch(render({ linear: snapshot(null), github: empty }), /last read/u);
+});
+
+void test("workflowSourceText names the source of post-merge statuses in short words", () => {
+  assert.equal(workflowSourceText(undefined), "Not read");
+  assert.equal(workflowSourceText({ statuses: [], problems: [] }), "None");
+  assert.equal(workflowSourceText({ statuses: [], problems: [{ kind: "read", text: "failed" }] }), "Not read");
+  assert.equal(workflowSourceText({ statuses: [], problems: [{ kind: "access", text: "denied", owner: "example" }] }), "Not read");
+  assert.equal(workflowSourceText({ statuses: ["Done"], problems: [] }), "Project repository");
+  const repo = { kind: "repository", repository: "example/other" } as const;
+  assert.equal(workflowSourceText({ statuses: ["Done"], problems: [], source: repo }), "example/other");
+  assert.equal(workflowSourceText({ statuses: [], problems: [{ kind: "read", text: "not found", absent: true }], source: repo }), "example/other (none)");
+  assert.equal(workflowSourceText({ statuses: [], problems: [{ kind: "read", text: "failed" }], source: repo }), "example/other (not read)");
+  assert.equal(workflowSourceText({ statuses: [], problems: [{ kind: "access", text: "denied", owner: "example" }], source: repo }), "example/other (not read)");
+  assert.equal(workflowSourceText({ statuses: ["Done"], problems: [], source: { kind: "statuses", postMerge: { onMerge: "Done" } } }), "Project list");
+  assert.deepEqual(workflowDraftValue({ mode: "repository", repository: " example/other ", onMerge: "", statuses: "", onDeploy: "", onVerify: "" }), repo);
+  assert.deepEqual(workflowDraftValue({ mode: "statuses", repository: "", onMerge: " Merged ", statuses: " Wait, hold \n Next ", onDeploy: "   ", onVerify: " Done " }),
+    { kind: "statuses", postMerge: { statuses: ["Wait, hold", "Next"], onMerge: "Merged", onVerify: "Done" } });
+  const prior = { statuses: ["Done"], problems: [], source: repo };
+  assert.equal(workflowSourceText(effectiveWorkflow(prior, { kind: "saved", value: { kind: "repository", repository: "example/next" }, over: prior })), "example/next (not read)");
+  assert.equal(effectiveWorkflow(prior, { kind: "saved", value: null, over: prior }), undefined);
+  assert.equal(effectiveWorkflow({ statuses: ["Old"], problems: [] }, { kind: "saved", value: repo, over: prior })?.source, undefined);
 });

@@ -49,7 +49,7 @@ The roles and launches that wait for the trigger of CAI-5156, and what else wait
 - [x] 7.3 CAI-6653: the operator sets an agent's role (director, orchestrator or lane) from its menu in the agent list. The first real post with such a role is shown in 3.1 (merged: #366)
 - [ ] 7.4 CAI-7610: a role set on a running agent says that a restart is needed, and a resume from the page starts the agent with that role
 - [x] 7.5 CAI-7620: "Restart to apply" is a button: it restarts a Claude or Gemini agent with its new role, in the same permission mode (merged: #1422)
-- [ ] 7.6 CAI-7783: "Restart to apply" works for a Codex agent too: it ends and comes back in the same conversation with its new role (depends on: 7.5)
+- [x] 7.6 CAI-7783: "Restart to apply" works for a Codex agent too: it ends and comes back in the same conversation with its new role (depends on: 7.5) (merged: #1463)
 - [ ] 7.7 CAI-7934: the director closes a crew leader itself with cairn lane stop, so the operator never has to click "Kill" for an idle orchestrator
 - [ ] 7.8 CAI-7935: the director has an MCP tool that closes an orchestrator of its own crews, the same as cairn lane stop (depends on: 7.7)
 

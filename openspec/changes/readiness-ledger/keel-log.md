@@ -108,6 +108,8 @@
 - 2026-12-31 | 12.1 | dependency | split | Weakening-diff detector, verified operator acknowledgement, and rich CLI/web scope rendering wait on v5 verdict cutover in 12.1a (CAI-8066).
 - 2026-12-31 | 12.2a | added | split | Split base-tip .cairn/workflow.json schema, provenance-verified host ingestion, and cairn-adapter/v1 driver out of 12.2 (CAI-8008) per R2 approach check (CAI-8067).
 - 2026-12-31 | 12.2 | dependency | split | CTRF normalizer, 6-stack fixtures, and adapter gate wiring wait on workflow schema and ingestion in 12.2a (CAI-8067).
+- 2027-01-01 | 9.12 | added | split | Split merge delivery diff and hunk-location verification out of 9.10 (CAI-8057) into CAI-8246.
+- 2027-01-01 | 9.10 | dependency | split | Built proof verification waits on merge delivery verification in 9.12 (CAI-8246).
 
 Requirement, 2026-12-28, task 3.5 (CAI-7669): a named wait also stands at the start of a ticket's description, and a repair is one on a held ticket in work.
 Requirement, 2026-12-29, task 3.6 (CAI-7887): earlier work also counts when a resumed conversation worked on the ticket before in any open status, and unreadable or unresolvable lifts on a held ticket read not-read.
