@@ -12,6 +12,25 @@ import {
 } from "../src/features/spawn/statusCopy.ts";
 
 const requestId = "spawn-stage-request";
+
+void test("a busy profile read says to retry and nothing was created", () => {
+  const store = new SpawnStateStore();
+  store.prepareRequest(draft, requestId);
+  store.receive({ type: "error", requestId, code: "spawn-failed", fieldPath: "profile", message: "profile-busy", dispatch: "not dispatched" });
+  const record = store.get(requestId);
+  assert.ok(record);
+  assert.equal(spawnErrorNotice(record), "Cairn is busy. Try again. Nothing was created.");
+});
+
+void test("a busy placement says to retry and nothing was created", () => {
+  const store = new SpawnStateStore();
+  const request = store.prepareRequest({ ...draft, machine: "" }, requestId);
+  assert.ok(request?.type === "agent.spawn.managed");
+  store.receive({ type: "agent.spawn.placement", requestId, status: "reusable", message: "profile-busy (not dispatched)" });
+  const record = store.get(requestId);
+  assert.ok(record);
+  assert.equal(spawnErrorNotice(record), "Cairn is busy. Try again. Nothing was created.");
+});
 const draft: SpawnDraft = {
   machine: "jetliner",
   name: "lane-one",
