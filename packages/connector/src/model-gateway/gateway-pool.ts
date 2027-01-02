@@ -12,10 +12,10 @@ import { bridgeCounts } from "./client-ports.ts";
 export const POOL_REDIAL_INITIAL_MILLISECONDS = 1_000;
 const POOL_REDIAL_MAX_MILLISECONDS = 30_000;
 /** A dial without an answer by then stops counting toward the target so a replacement starts before the relay's 2 s wait expires. */
-export const POOL_DIAL_GRACE_MILLISECONDS = 1_000;
+const POOL_DIAL_GRACE_MILLISECONDS = 1_000;
 
 /** Caps idle plus in-flight dials from the pool target so a dead relay is hedged without flooding it. */
-export function poolDialLimit(target: number): number {
+function poolDialLimit(target: number): number {
   return target * 2;
 }
 
