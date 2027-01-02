@@ -99,17 +99,17 @@ const retired = new Set(["grok-4.7", "grok-4.7-gw", "deepseek-v4.1-flash", "deep
 
 function namedRows(roster: readonly ResolvedReviewRow[], id: string, callerFirst: boolean): readonly ResolvedReviewRow[] {
   const parsed = parseReviewSeatId(id, "review");
-  if (callerFirst && !id.startsWith("review.") && !retired.has(id) && parsed?.kind === "reviewer"
-    && parsed.model !== null && parsed.effort !== null && !isRetiredPaidGeminiReview(parsed)) {
-    const enabled = roster.filter(row => row.selection !== "off" && row.selection !== "paused"
-      && row.seat.kind !== "conventions" && row.provider === parsed.provider && row.seat.model === parsed.model);
+  const callers = roster.filter(row => row.seat.callerId === id);
+  if (callerFirst && !id.startsWith("review.") && !retired.has(id) &&
+    !(parsed?.kind === "reviewer" && parsed.model !== null && parsed.effort !== null && isRetiredPaidGeminiReview(parsed))) {
+    const enabled = roster.filter(row => row.selection !== "off" && row.selection !== "paused" && (callers.includes(row) ||
+      (parsed?.kind === "reviewer" && row.seat.kind !== "conventions" && row.provider === parsed.provider && row.seat.model === parsed.model)));
     if (enabled.length > 1) {
-      const choices = enabled.map(row => derivedSeatId("review", parsed.provider, row.seat.model, row.effort));
+      const choices = enabled.map(row => row.provider === null ? row.seat.id : derivedSeatId("review", row.provider, row.seat.model, row.effort));
       throw new Error(`Reviewer ${id} is ambiguous. Use ${choices.join(", ")}`);
     }
     if (enabled.length === 1) return enabled;
   }
-  const callers = roster.filter(row => row.seat.callerId === id);
   if (callerFirst && callers.length) return callers;
   const exact = roster.find(row => row.seat.id === id);
   if (exact) return [exact];

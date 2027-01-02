@@ -1776,8 +1776,9 @@ void test("a review names whether the checkout or base could not be read", posix
 
   const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
     environment: { HOME: process.env.HOME! }, repositoryRoot: fixture.repo, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
-  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: join(fixture.repo, "missing-key"),
+  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: join(process.env.XDG_CONFIG_HOME!, "fixture-key"),
     gemini: { port: 9 } };
+  writeFileSync(config.connector!.modelGateway.clientKeyPath, "fixture-gateway-key", { mode: 0o600 });
   const configPath = join(process.env.XDG_CONFIG_HOME!, "cairn", "config.json");
   mkdirSync(dirname(configPath), { recursive: true });
   writeFileSync(configPath, JSON.stringify(config));
@@ -2489,8 +2490,26 @@ void test("refuses configured API seats before admission when credential handoff
     { openAdmission, artifactRoot }), 2);
   assert.equal(openAdmission.mock.callCount(), 0);
   assert.match(stderr.join(""), /gateway-key-missing/u);
-  delete config.connector!.modelGateway;
+  config.connector!.modelGateway.gemini = { port: 10 };
   delete config.connector!.reviewSeatsUsePool;
+  writeFileSync(configPath, JSON.stringify(config));
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:4142/v1";
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prompt;
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("gemini-key-missing", "--include", "neon-agy,glm-5.3"),
+    () => assert.fail("Unexpected stdout"), { openAdmission, artifactRoot }), 2);
+  assert.match(stderr.join(""), /gateway-key-missing/u);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  config.connector!.modelGateway.clientKeyPath = scratch;
+  writeFileSync(configPath, JSON.stringify(config));
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("gemini-key-unsafe", "--include", "neon-agy,glm-5.3"),
+    () => assert.fail("Unexpected stdout"), { openAdmission, artifactRoot }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(stderr.join(""), /gateway-key-unsafe/u);
+  delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
+  delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE;
+  delete config.connector!.modelGateway;
   writeFileSync(configPath, JSON.stringify(config));
 
   // A mixed panel reaches admission even though its gateway seats lack a handoff.
@@ -2899,6 +2918,13 @@ void test("short reviewer names follow the enabled effort and reject ambiguity",
   const ambiguous = resolveReviewRoster([...rows, { ...rows[0], effort: "xhigh" }], defaults.conventions);
   const explicit = "review.codex.xhigh.gpt-6.2-sol";
   assert.throws(() => parseReviewPanelOptions(args, ambiguous), /Use review\.codex\.high\.gpt-6\.2-sol, review\.codex\.xhigh\.gpt-6\.2-sol/u);
+  const glm = defaults.full.find(row => row.provider === "gateway" && row.model.startsWith("glm-"));
+  assert.ok(glm);
+  const glmArgs = [...args.slice(0, 3), "glm-5.3"];
+  const selectedGlm = parseReviewPanelOptions(glmArgs, resolveReviewRoster([{ ...glm, effort: "low" }], defaults.conventions));
+  assert.ok(selectedGlm !== "help");
+  assert.equal(selectedGlm.seats[0]?.id, reviewSeatIdentity("review", glm.provider, glm.model, "low").id);
+  assert.throws(() => parseReviewPanelOptions(glmArgs, resolveReviewRoster([glm, { ...glm, effort: "low" }], defaults.conventions)), /is ambiguous/u);
   const pinned = parseReviewPanelOptions([...args.slice(0, 3), explicit], ambiguous);
   assert.ok(pinned !== "help");
   assert.equal(pinned.seats[0]?.id, "codex-gpt-6.2-sol");

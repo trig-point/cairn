@@ -16,7 +16,7 @@ import { trustedSeatPath } from "./seat-tools.ts";
 const NEON_MODEL = "gemini-4-neon";
 // Medium, not higher: the account is a small plan.
 export const neonReviewEffort = "medium";
-const agyModel = (model: string) => `${model}-${neonReviewEffort}`;
+const agyModel = (model: string, effort = neonReviewEffort) => `${model}-${effort}`;
 /** "Neon" or "Hydrogen", for the reasons a person reads. */
 const seatName = (model: string) => model.slice(model.lastIndexOf("-") + 1).replace(/^./u, first => first.toUpperCase());
 // agy's own timeout ends this much before the seat's limit, so that it can still report.
@@ -27,7 +27,7 @@ export type NeonReviewSeatInput = Pick<SignedInReviewSeatInput, "repo" | "head" 
   | "processGate" | "preparationGate" | "drainClock" | "exclusion" | "withCommitMessages" | "unverifiedDrain" | "snapshotCache"> & {
   readonly geminiRoute?: GeminiGatewayRoute; readonly gitCommand?: string;
   /** The roster row's model; absent means Neon's. */
-  readonly model?: string };
+  readonly model?: string; readonly effort?: string };
 
 type Line = {
   readonly init?: { readonly model?: unknown };
@@ -67,8 +67,8 @@ const samePath = (value: unknown, path: string, platform: NodeJS.Platform): bool
 
 /** Reads agy's stream-json answer. Reasons are fixed text: agy's own can carry a sign-in address. */
 export function captureNeonOutput(patchPath: string, logPath?: string, platform = process.platform, timeoutMs = DEFAULT_TIMEOUT_MS,
-  rowModel: string = NEON_MODEL): CliSeatCapture & { gateway(): SeatOutcome | undefined; printTimedOut(): boolean } {
-  const asked = agyModel(rowModel);
+  rowModel: string = NEON_MODEL, effort = neonReviewEffort): CliSeatCapture & { gateway(): SeatOutcome | undefined; printTimedOut(): boolean } {
+  const asked = agyModel(rowModel, effort);
   let patchRead = false;
   // A later finished step means a retry got past the last failed request.
   let stillFailing = false;
@@ -209,11 +209,11 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     writeFileSync(settings, JSON.stringify(neonSettings(view.root, rowModel)), { mode: 0o600 });
     const prompt = neonPrompt(input, view.root, snapshot);
     signal.throwIfAborted();
-    const capture = captureNeonOutput(join(view.root, NEON_PATCH_FILE), log, process.platform, timeoutMs, rowModel);
+    const capture = captureNeonOutput(join(view.root, NEON_PATCH_FILE), log, process.platform, timeoutMs, rowModel, input.effort);
     const launched = await runSeatCli({ command, cwd: view.root, env: neonEnvironment(home, route), drainClock: input.drainClock,
       windowsDeadline: deadline, unverifiedDrain: unverified, input: promptLine(prompt),
       // agy ends itself at the print timeout even if the kill is missed; --no-server leaves nothing running after it.
-      args: ["--settings", settings, "--no-server", "--agent", AGENT, "--disable-slash-commands", "--model", agyModel(rowModel),
+      args: ["--settings", settings, "--no-server", "--agent", AGENT, "--disable-slash-commands", "--model", agyModel(rowModel, input.effort),
         "--input-format", "stream-json", "--output-format", "stream-json", "--log-file", log,
         "--print-timeout", `${Math.max(1, Math.floor((deadline - PRINT_MARGIN_MS - Date.now()) / 1000))}s`] },
     signal, capture, input.processGate);

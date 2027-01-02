@@ -267,9 +267,12 @@ function parseDerivedSeat(id: string, family?: ReviewListFamily): ParsedReviewSe
   const model = decodeModel(encoded);
   if (!modelPattern.test(model) || !seatIdPattern.test(id) || derivedSeatId(rawFamily, rawProvider, model, effort) !== id) return undefined;
   const known = storedModel(rawProvider, model);
+  const builtIn = rawFamily === "review" ? reviewSeats.find(seat =>
+    seat.provider === rawProvider && seat.model === model && seat.id !== retiredPaidGemini) : undefined;
   return { kind: "reviewer", family: rawFamily, provider: rawProvider, model, effort, company: reviewerCompany(rawProvider, model),
-    name: known?.[2] ?? derivedReviewerName(rawProvider, model), readsFolder: rawProvider === "gateway" || rawProvider === "gemini",
-    whenAlone: rawFamily === "review" && known?.[3] === true, pool: providerPools[rawProvider] };
+    name: known?.[2] ?? (builtIn && reviewerNames.get(builtIn.id)) ?? derivedReviewerName(rawProvider, model),
+    readsFolder: rawProvider === "gateway" || (rawProvider === "gemini" && builtIn === undefined),
+    whenAlone: rawFamily === "review" && (builtIn?.whenAlone ?? known?.[3]) === true, pool: providerPools[rawProvider] };
 }
 
 export const reviewConventionsIdentity = Object.freeze({

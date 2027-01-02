@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,6 +13,7 @@ import {
   type ReviewRequestResult, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type ReviewSnapshotCache, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
 } from "@cairn/critic-harness";
+import { readClientKey } from "@cairn/connector";
 import { AtomicOpenError } from "@cairn/host-service";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
@@ -200,7 +201,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
     return { timedOut: false, outcome: { status: "unavailable", reason: login.refusal } };
   }
   // The operator's shared rules are left off the personal account on purpose.
-  if (seat.kind === "neon") return launchNeonReviewSeat({ ...context, model: seat.model, ...(login.geminiRoute && { geminiRoute: login.geminiRoute }) });
+  if (seat.kind === "neon") return launchNeonReviewSeat({ ...context, model: seat.model, ...(seat.effort && { effort: seat.effort }), ...(login.geminiRoute && { geminiRoute: login.geminiRoute }) });
   if (seat.kind !== "direct" && seat.kind !== "gateway" && seat.kind !== "gemini") {
     const expectedLauncher = profile[seat.kind];
     return launchSignedInReviewSeat({ ...context, kind: seat.kind, model: seat.model, effort: seat.effort, expectedLauncher,
@@ -232,8 +233,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
 }
 
 function askedSeatEffort(seat: Seat): string {
-  if (seat.kind === "neon") return neonReviewEffort;
-  return seat.effort;
+  return seat.effort ?? neonReviewEffort;
 }
 
 function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string): {
@@ -632,7 +632,10 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   let commits = execution.commits;
   // The patch check and the run must measure with the same tools and rules.
   const enabled = execution.calibration === undefined;
-  const setupRoster = options.panelChoice?.panel === "quick" ? options.seats : enabledReviewSeats(options.roster);
+  const setupRoster = enabledReviewSeats(options.settings?.roster ?? options.roster);
+  if (options.panelChoice?.panel === "quick") {
+    setupRoster.push(...options.seats.filter(seat => !setupRoster.some(full => full.id === seat.id)));
+  }
   const reviewerSetup = { setUp: reviewersSetUp(setupRoster, config, options.codexCommand), setUpAt };
   // Decided once, so a seat never set up here neither refuses the patch for the round nor raises its bar.
   const notSetUp = new Map(round.seats.map(seat => [seat.id, seatNotSetUp(seat, login, round.codexCommand)]));
@@ -1258,8 +1261,6 @@ export function reviewSeatUnavailable(seat: Seat, routes: ApiRoutes, login: Seat
   if (login.kind === "pool") {
     if (usesCodex(seat) && login.connector.modelGateway?.codex === undefined) return "This machine's config has no Codex gateway route";
     if (usesClaude(seat) && login.connector.modelGateway?.claude === undefined) return "This machine's config has no Claude gateway route";
-    const gateway = login.connector.modelGateway;
-    if (gateway && (usesCodex(seat) || usesClaude(seat)) && !existsSync(gateway.clientKeyPath)) return "The pool route is unusable: gateway-key-missing";
   }
   return seatNotSetUp(seat, login, codexCommand, env);
 }
@@ -1314,9 +1315,15 @@ function panelReadiness(options: PanelOptions, billing: Billing["requested"] | u
     const hint = program === "muse" ? `: ${museFloorNotice}` : "";
     return [seat.id, `${reason ?? `${program} launcher is unavailable`}${hint}`] as const;
   }));
+  const gateway = login.kind === "pool" ? login.connector.modelGateway : login.kind === "own" ? login.gemini?.modelGateway : undefined;
+  const needsKey = gateway !== undefined && options.seats.some(seat => !seat.unavailableReason &&
+    (usesGemini(seat) && gateway.gemini || login.kind === "pool" &&
+      (usesCodex(seat) && gateway.codex || usesClaude(seat) && gateway.claude)));
+  const key = needsKey ? readClientKey(gateway.clientKeyPath) : undefined;
   const reasons = [...unavailable].flatMap(([id, reason]) => reason === undefined ? [] : [`${id}: ${reason}`]);
   return { login, profile, unavailable,
     refusal: options.seats.length > MAX_PANEL_RUN_SEATS ? `A review can run at most ${MAX_PANEL_RUN_SEATS} reviewers (selected ${options.seats.length})`
+      : key?.kind === "unusable" ? `The pool route is unusable: ${key.reason}`
       : reasons.length === options.seats.length ? "No review seat can run. " + reasons.join("\n") : undefined };
 }
 

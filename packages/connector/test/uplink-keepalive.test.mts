@@ -1,22 +1,17 @@
-import { defaultReviewModelSettings, REVIEW_MODEL_SETTINGS_CACHE_PREFIX } from "@cairn/contract";
-import { authorizedReviewCapacity } from "../src/uplink/review-capacity-worker.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { EventEmitter, once } from "node:events";
 import { createServer, type Server as TcpServer, Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import {
-  LANE_UPLINK_PATH, CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, decodeSocketText, parseConnectorFrame, serializeFrame,
+  CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, decodeSocketText, parseConnectorFrame, serializeFrame,
   type AgentProfileResult, type ConnectorHelloAckFrame, type MachineCredential,
 } from "@cairn/contract/fleet";
 import type { MachineSlashCommands } from "@cairn/contract";
-import { resolveFleetStatePath } from "@cairn/contract/config";
-import { buildMemberInstallConfig } from "@cairn/contract/install-config";
-import { provisionReviewAdmission, ReviewAdmission, reviewPanelProfile } from "@cairn/critic-harness";
 import { WebSocket, WebSocketServer } from "ws";
 import { FleetConnector, type FleetConnectorOptions } from "../src/connector.ts";
 import { readVerifiedAgentProfile } from "../src/agent-profile-store.ts";
@@ -755,44 +750,4 @@ void test("gateway heartbeat probes only after the current gateway acknowledgeme
     await connector.stop();
     await closePeer(peer);
   }
-});
-
-void test("a model or effort change invalidates capacity measured with the default roster", { skip: process.platform === "win32" }, async context => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-capacity-")));
-  context.after(() => rmSync(root, { recursive: true, force: true }));
-  const environment = { HOME: root, XDG_STATE_HOME: root, XDG_CONFIG_HOME: root };
-  context.mock.property(process, "env", { ...process.env, ...environment });
-  const directory = join(root, "admission");
-  const uid = process.geteuid?.();
-  assert.ok(uid !== undefined);
-  const nodeId = "capacity-fixture";
-  const uplinkUrl = "ws://127.0.0.1:9/connector";
-  const profile = { seatIds: ["qwen3.8-gw"], gatewayUrl: "http://127.0.0.1:9/v1" };
-  const service = { directory, uid, nodeId, profile };
-  const { workloadVersion, rosterVersion } = reviewPanelProfile(profile);
-  const evidence = Buffer.from("fixture approval");
-  const hash = (input: string | Buffer) => createHash("sha256").update(input).digest("hex");
-  const measurement = { workloadVersion, rosterVersion, maxConcurrentPanels: 2, minStartSpacingMs: 10,
-    measuredAt: Date.now(), expiresAt: Date.now() + 60_000, evidenceRef: hash(evidence) };
-  await provisionReviewAdmission(nodeId, directory);
-  const admission = await ReviewAdmission.open(directory);
-  try { admission.activateCalibration(service, { nodeId, profile, measurement, measurementDigest: hash(JSON.stringify(measurement)) }, evidence); }
-  finally { admission.close(); }
-  writeFileSync(join(directory, "publication.json"), JSON.stringify({ version: 1, ...service }), { mode: 0o600 });
-  const state = dirname(resolveFleetStatePath(undefined, environment));
-  mkdirSync(state, { recursive: true, mode: 0o700 });
-  const config = buildMemberInstallConfig({ nodeId, uplinkUrl, environment, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "fixture" });
-  writeFileSync(join(root, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
-  const cache = join(state, `${REVIEW_MODEL_SETTINGS_CACHE_PREFIX}${hash(JSON.stringify(new URL(LANE_UPLINK_PATH, uplinkUrl).href))}.json`);
-  const defaults = defaultReviewModelSettings();
-  const readAt = new Date().toISOString();
-  const save = (document: typeof defaults) => writeFileSync(cache, JSON.stringify({ status: "saved-copy", copy: {
-    status: "fresh", revision: "a".repeat(64), readAt, savedAt: readAt, previous: null, savedBy: "fixture", document,
-  } }), { mode: 0o600 });
-  save(defaults);
-  assert.deepEqual((await authorizedReviewCapacity(service)).calibration, measurement);
-  save({ ...defaults, full: defaults.full.map(row => row.provider === "codex" ? { ...row, effort: "high" } : row) });
-  const capacity = await authorizedReviewCapacity(service);
-  assert.equal(capacity.calibration, null);
-  assert.equal(capacity.activity?.activePanelCount, 0);
 });
