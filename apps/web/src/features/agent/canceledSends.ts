@@ -8,8 +8,8 @@ import type { CanceledDraft, ComposerDraft } from "./composerDrafts.ts";
 
 /** Sends a Cancel is out for; a second press waits for its answer. */
 const asked = new Set<string>();
-/** Sends whose Edit is currently adding pictures, so a second press does nothing. */
-const editing = new Set<string>();
+/** Drafts whose Edit is currently adding pictures, so one Edit runs at a time per draft. */
+const editing = new WeakSet<ComposerDraft>();
 
 /** Said in the box if one shows the draft, and otherwise kept with the draft until one does. */
 function say(draft: ComposerDraft, notice: string): void {
@@ -40,24 +40,24 @@ function finishEdit(draft: ComposerDraft, entry: CanceledDraft): void {
 /** Puts text and pictures into the box and only then removes the entry; leaves both alone if pictures do not fit. */
 export async function editCanceled(draft: ComposerDraft, sendId: string): Promise<void> {
   const entry = draft.canceled.find((candidate) => candidate.sendId === sendId);
-  if (entry === undefined || draft.canceledReturned.has(sendId) || editing.has(sendId)) return;
+  if (entry === undefined || draft.canceledReturned.has(sendId) || editing.has(draft)) return;
   if (entry.images.length === 0) {
     finishEdit(draft, entry);
     return;
   }
+  if (draft.images.snapshot.reading) return;
   if (draft.images.snapshot.drafts.length + entry.images.length > MAX_PROMPT_ATTACHMENTS) {
     say(draft, "Remove a picture first");
     return;
   }
-  editing.add(sendId);
+  editing.add(draft);
   const addedIds: string[] = [];
   try {
     for (let index = 0; index < entry.images.length; index += 1) {
-      const before = new Set(draft.images.snapshot.drafts.map((item) => item.id));
-      const refusal = await draft.images.add([fileOfPicture(entry.images[index]!, index)]);
-      for (const item of draft.images.snapshot.drafts) {
-        if (!before.has(item.id)) addedIds.push(item.id);
-      }
+      const refusal = await draft.images.add([fileOfPicture(entry.images[index]!, index)], () => {
+        const added = draft.images.snapshot.drafts.at(-1);
+        if (added !== undefined) addedIds.push(added.id);
+      });
       if (refusal !== null) {
         for (const id of addedIds) draft.images.remove(id);
         say(draft, refusal === promptAttachmentProblemText("count") ? "Remove a picture first" : refusal);
@@ -70,7 +70,7 @@ export async function editCanceled(draft: ComposerDraft, sendId: string): Promis
     }
     finishEdit(draft, entry);
   } finally {
-    editing.delete(sendId);
+    editing.delete(draft);
   }
 }
 

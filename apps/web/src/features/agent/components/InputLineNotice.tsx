@@ -16,13 +16,16 @@ export function CanceledDraftsNotice({ canceled, onEdit, onDiscard, className = 
 }): React.JSX.Element | null {
   if (canceled.length === 0) return null;
   return (
-    <ul aria-label="Canceled messages" className={`m-0 flex min-w-0 list-none flex-col gap-1 p-0 text-step--1 ${className}`} data-canceled-drafts="">
+    <ul aria-label="Canceled messages" className={`m-0 flex max-h-24 w-full min-w-0 list-none flex-col gap-1 overflow-y-auto p-0 text-step--1 ${className}`} data-canceled-drafts="">
       {canceled.map((entry) => {
         const firstLine = entry.text.split(/\r?\n/u, 1)[0] ?? "";
+        const imageCount = entry.images.length;
+        const imageLabel = imageCount === 0 ? "" : `${String(imageCount)} ${imageCount === 1 ? "picture" : "pictures"}`;
         return (
           <li className="flex min-w-0 items-center gap-2 border border-border bg-bg px-2 py-1" data-canceled-draft={entry.sendId} key={entry.sendId}>
             <span className="shrink-0 text-caution">Canceled</span>
             <span className="min-w-0 flex-1 truncate text-ink">{firstLine}</span>
+            {imageLabel === "" ? null : <span className="shrink-0 text-ink-2">{imageLabel}</span>}
             <Button
               aria-label="Edit canceled message"
               className="shrink-0 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"

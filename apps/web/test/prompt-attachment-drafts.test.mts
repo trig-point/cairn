@@ -1062,6 +1062,52 @@ void test("a lost reply to a Cancel says the line was not read and drops the one
   });
 });
 
+void test("two Edits pressed right after each other run one at a time without losing pictures", async () => {
+  await withComposer(async (page, box) => {
+    await page.evaluate(() => {
+      const read = Object.getOwnPropertyDescriptor(Blob.prototype, "arrayBuffer")!.value as (this: Blob) => Promise<ArrayBuffer>;
+      const gate = new Promise<void>((resolve) => { (window as unknown as { finishRead: () => void }).finishRead = resolve; });
+      Blob.prototype.arrayBuffer = async function (this: Blob) {
+        document.body.dataset.imageReadStarted = "";
+        await gate;
+        return read.call(this);
+      };
+    });
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel two waiting");
+    const editOne = page.locator('[data-canceled-edit="one"]');
+    const editTwo = page.locator('[data-canceled-edit="two"]');
+    await editTwo.waitFor();
+    await editTwo.click();
+    await page.locator("[data-image-read-started]").waitFor({ state: "attached" });
+    await editOne.click();
+    assert.equal(await editOne.count(), 1);
+    assert.equal(await editTwo.count(), 1);
+    await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
+    await box.holds("second waiting");
+    await page.getByRole("img", { name: "canceled-1.png" }).waitFor({ state: "attached" });
+    assert.equal(await editTwo.count(), 0);
+    assert.equal(await editOne.count(), 1);
+    await editOne.click();
+    await box.holds("second waiting\n\nfirst waiting");
+    assert.equal(await page.getByRole("img", { name: "canceled-1.png" }).count(), 1);
+  });
+});
+
+void test("a canceled message with pictures shows its picture count", async () => {
+  await withComposer(async (page, box) => {
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel two waiting");
+    await box.press("Cancel five pictures");
+    const rowTwo = page.locator('[data-canceled-draft="two"]');
+    const rowFive = page.locator('[data-canceled-draft="five"]');
+    await rowTwo.waitFor();
+    await rowFive.waitFor();
+    assert.match(await rowTwo.innerText(), /1 picture/u);
+    assert.match(await rowFive.innerText(), /5 pictures/u);
+  });
+});
+
 void test("a Cancel notice for an agent that is not open waits with its draft", async () => {
   await withComposer(async (page, box) => {
     await cancelSent(page, box);
