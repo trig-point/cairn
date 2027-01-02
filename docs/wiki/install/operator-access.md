@@ -33,7 +33,7 @@ Use the original key to confirm cancellation.
 Programs running under your computer account can request a sign-in code too.
 Open pages show new local sign-ins. Choose **End it** to stop one.
 
-**Settings → Local sign-ins** shows the browser, start time, and last use.
+**Settings → Safety & Access → Local sign-ins** shows the browser, start time, and last use.
 Choose **End sign-in** to close that sign-in on every tab using it.
 Ended sign-ins stay visible for 30 days.
 

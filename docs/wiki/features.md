@@ -710,7 +710,11 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 
 ## Settings
 
-**Settings** has these sections, in order:
+**Settings** opens with a flat list of categories on the left (**Appearance**, **Display & Chat**,
+**Models**, **Providers**, **GitHub & Linear**, **External Apps**, **Machines & Fleet**, and
+**Safety & Access**), with a scope badge beside each setting or section (`This browser`,
+`Fleet-wide`, `Host`, or `Machine: <name>`) and the version line at the bottom of the list. Its
+sections cover:
 
 - **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval, on
   a macOS, Linux or Windows host. If you set up Cairn without a domain, sign in with a local code
