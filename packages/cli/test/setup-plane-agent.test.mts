@@ -77,6 +77,7 @@ void test("setup checks start when models are unreported and refuse unavailable 
         assert.deepEqual([spawn?.model, spawn?.effort], ["gpt-6-luna", "low"]);
       } else {
         assert.equal(result.code, "check-model-unavailable");
+        assert.match(result.reason ?? "", /gpt-6-luna is not available on .*\. Restart Cairn on .*\./u);
         assert.equal(spawn, undefined);
       }
     }));
@@ -706,6 +707,7 @@ for (const kind of ["claude", "codex", "gemini"] as const) {
         assert.equal(result.fault, "uncertain");
         assert.equal(result.code, "agent-time-limit");
         assert.match(result.reason ?? "", /started but didn't answer/u);
+        assert.ok(result.reason?.includes(({ claude: "claude-haiku-5-5", codex: "gpt-6-luna", gemini: "gemini-3.8-flash" } as const)[kind]), result.reason);
         assert.equal(JSON.stringify(result).includes("PRIVATE-CAUSE"), false);
         assert.equal(result.cleanup, "gone");
       } finally {

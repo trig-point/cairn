@@ -1721,7 +1721,7 @@ void test("the host canary pins its cheap model and refuses unavailable models",
     if (models === undefined || models.includes("gpt-6-luna")) assert.deepEqual([sent?.model, sent?.effort], ["gpt-6-luna", "low"]);
     else {
       assert.equal(sent, undefined);
-      assert.partialDeepStrictEqual(result, { code: "check-model-unavailable", closed: true });
+      assert.partialDeepStrictEqual(result, { stage: "validation", code: "check-model-unavailable", closed: true, dispatch: "not dispatched" });
     }
     });
   }

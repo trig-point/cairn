@@ -66,8 +66,8 @@ void test("Windows start checks pin each cheap model and reject other pins", asy
     await context.test(kind, () => {
       const parsed = readSmokeArgs([...base, "--kind", kind]);
       assert.deepEqual([parsed.model, parsed.effort], [model, "low"]);
-      assert.throws(() => readSmokeArgs([...base, "--kind", kind, "--model", "another-model"]), /check model/u);
-      assert.throws(() => readSmokeArgs([...base, "--kind", kind, "--effort", "high"]), /check model/u);
+      assert.throws(() => readSmokeArgs([...base, "--kind", kind, "--model", model]), { code: "ERR_PARSE_ARGS_UNKNOWN_OPTION" });
+      assert.throws(() => readSmokeArgs([...base, "--kind", kind, "--effort", "low"]), { code: "ERR_PARSE_ARGS_UNKNOWN_OPTION" });
     });
   }
 });

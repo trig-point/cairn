@@ -26,7 +26,7 @@ const literal = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 export function readSmokeArgs(args: readonly string[]): SmokeOptions {
   const { values } = parseArgs({ args: [...args], strict: true, options: {
     target: { type: "string" }, machine: { type: "string" }, "expect-computer-name": { type: "string" }, kind: { type: "string", default: "claude" },
-    model: { type: "string" }, effort: { type: "string" }, "evidence-dir": { type: "string" },
+    "evidence-dir": { type: "string" },
   } });
   if (values.target === undefined || !/^[0-9a-f]{40}$/u.test(values.target)) throw new Error("--target must be the full 40-character lowercase SHA");
   if (values.machine === undefined || values.machine.trim() === "") throw new Error("--machine must name a Windows test machine");
@@ -34,7 +34,6 @@ export function readSmokeArgs(args: readonly string[]): SmokeOptions {
   if (expected === undefined || expected.trim() === "") throw new Error("--expect-computer-name must name the test machine's Windows computer name");
   if (values.kind !== "claude" && values.kind !== "codex" && values.kind !== "gemini") throw new Error("No check model for this kind");
   const choice = CHECK_AGENT_MODELS[values.kind];
-  if ((values.model !== undefined && values.model !== choice.model) || (values.effort !== undefined && values.effort !== choice.effort)) throw new Error("Use the check model and effort");
   return { target: values.target, machine: values.machine, expectComputerName: expected.trim(), kind: values.kind, ...choice, evidenceDirectory: values["evidence-dir"] };
 }
 
