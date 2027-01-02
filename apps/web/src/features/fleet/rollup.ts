@@ -13,10 +13,20 @@ export function groupAgents(rows: AgentRow[], nestDirectors = false): AgentGroup
   return groupFleetAgents(rows, parentStub, { nestDirectors });
 }
 
+/** The rail's groups with directors nested, flattened so each director and orchestrator appears once. */
+export function nestedGroups(rows: readonly AgentRow[]): AgentGroup[] {
+  return groupAgents([...rows], true).flatMap((group) => [group, ...(group.childGroups ?? [])]);
+}
+
+/** Agents whose chats are loaded ahead: every real head of a nested group, directors and their orchestrators included. */
+export function prefetchedOrchestrators(rows: readonly AgentRow[]): AgentRow[] {
+  return nestedGroups(rows).flatMap((group) =>
+    group.orchestrator === null || group.orchestrator.isParentStub === true ? [] : [group.orchestrator]);
+}
+
 /** Whether the agent is drawn as the head of its own card, as the rail nests the roster. */
 export function headsCard(row: AgentRow, rows: readonly AgentRow[]): boolean {
-  return groupAgents([...rows], true)
-    .flatMap((group) => [group, ...(group.childGroups ?? [])])
+  return nestedGroups(rows)
     .some((group) => group.orchestrator?.machine === row.machine && group.orchestrator.id === row.id);
 }
 

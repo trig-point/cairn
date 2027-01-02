@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import {
   groupAgents,
+  prefetchedOrchestrators,
   workingLanesStatus,
 } from "../src/features/fleet/rollup.ts";
 import { agentWord, asksAbove, fitParts, laneLineParts, ownWord, railWord, type LinePart } from "../src/features/fleet/railCardWords.ts";
@@ -392,4 +393,20 @@ void test("the rail's card head says what a stopped feed last saw, as a word and
     renderToStaticMarkup(createElement(rail, { rows, machineFeeds: feeds, railWidth })));
   assert.match(wide!, />stale<span class="fleet-rail__hidden-text">: the feed stopped, last seen: question</u);
   assert.match(narrow!, /class="fleet-rail__hidden-text">stale: the feed stopped, last seen: question</u);
+});
+
+void test("chat prefetch includes a director and its nested orchestrator, omits lanes and missing-parent stubs, and keeps parentless heads", () => {
+  const rows = [
+    createRow("director", "director", { role: "director" }),
+    createRow("nested-orch", "nested-orch", { role: "orchestrator", ...under("director") }),
+    createRow("nested-lane", "nested-lane", { role: "lane", ...under("nested-orch") }),
+    createRow("solo-orch", "solo-orch", { role: "orchestrator" }),
+    createRow("orphan-lane", "orphan-lane", { role: "lane", ...under("missing-parent") }),
+    createRow("legacy-head", "legacy-head"),
+    createRow("legacy-child", "legacy-child", under("legacy-head")),
+  ];
+  assert.deepEqual(
+    prefetchedOrchestrators(rows).map((row) => row.id),
+    ["director", "nested-orch", "solo-orch", "legacy-head"],
+  );
 });

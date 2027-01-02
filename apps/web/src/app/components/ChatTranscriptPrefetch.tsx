@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import { browserChatClock, chatTranscriptCacheFor, chatTranscriptListing, useChatTranscriptTransport } from "../../features/chat/index.ts";
-import { groupAgents, useFleetSnapshot } from "../../features/fleet/index.ts";
+import { prefetchedOrchestrators, useFleetSnapshot } from "../../features/fleet/index.ts";
 import { useChatRefreshInterval } from "../../features/settings/index.ts";
 
 /**
@@ -18,9 +18,7 @@ export function ChatTranscriptPrefetch(): null {
     if (snapshot === undefined || snapshot.transport.state !== "live") {
       return;
     }
-    const orchestrators = groupAgents(snapshot.agents).flatMap((group) =>
-      group.orchestrator === null || group.orchestrator.isParentStub === true ? [] : [group.orchestrator]);
-    cache.sync(chatTranscriptListing(snapshot.agents, snapshot.feeds, orchestrators));
+    cache.sync(chatTranscriptListing(snapshot.agents, snapshot.feeds, prefetchedOrchestrators(snapshot.agents)));
   }, [cache, snapshot]);
   return null;
 }
