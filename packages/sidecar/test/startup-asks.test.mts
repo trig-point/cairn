@@ -583,6 +583,60 @@ void test("a dismissed card stays gone while its question waits and returns for 
   assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking about auto mode");
 });
 
+void test("an unknown screen closes the card only on the second reading in a row", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const id = live.open()[0]!.id;
+  live.show("Something new");
+  await live.pass(5_000);
+  assert.equal(live.open().length, 1);
+  await live.pass(5_000);
+  assert.equal(live.open().length, 0);
+  assert.equal((await live.detail(id)).status, "withdrawn");
+});
+
+void test("the known question again resets the count, and a failed read neither counts nor resets it", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  assert.equal(live.open().length, 1);
+  live.show("Something new");
+  await live.pass(5_000);
+  live.show(TRUST_SCREEN);
+  await live.pass(5_000);
+  live.show("Something new");
+  await live.pass(5_000);
+  assert.equal(live.open().length, 1);
+  live.show(new Error("pane-read-unavailable"));
+  await live.pass(5_000);
+  assert.equal(live.open().length, 1);
+  live.show("Something new");
+  await live.pass(5_000);
+  assert.equal(live.open().length, 0);
+});
+
+void test("a dismissed card stays dismissed when the watcher is rebuilt over the same store", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const first = live.open()[0]!.id;
+  const dismissed = await live.request({ action: "withdraw", id: first }, OPERATOR);
+  assert.ok(dismissed.type === "operator.ask.result" && dismissed.result.kind === "detail"
+    && dismissed.result.ask.status === "withdrawn", JSON.stringify(dismissed));
+  live.restartSidecar();
+  live.list(stuck());
+  await live.pass(120_000);
+  assert.equal(live.open().length, 0);
+  await live.pass(30_000);
+  assert.equal(live.open().length, 0);
+  live.show(`${SECRET}\nMake auto mode your default permission mode?\n❯ Yes, set auto mode as my default permission mode`);
+  await live.pass(5_000);
+  assert.equal(live.open().length, 1);
+  assert.notEqual(live.open()[0]!.id, first);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking about auto mode");
+});
+
 void test("a withdrawal that failed is made at the next list, though the agent asks a question by then", async context => {
   const live = await world(context);
   live.list(stuck());

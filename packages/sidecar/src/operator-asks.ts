@@ -56,6 +56,8 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   roleFaultHostNumber: askSchema.shape.reviewRound.unwrap().shape.pr.optional(),
   /** The host's word about a press. Only the signed-in operator may change it. */
   pressNotice: askSchema.shape.retryableDelivery,
+  /** Set only when the signed-in operator dismissed a start-up ask, so the dismissal survives a restart. */
+  operatorDismissed: askSchema.shape.retryableDelivery,
   reviewWriteStarted: askSchema.shape.retryableDelivery,
   reviewHostCounters: askSchema.shape.retryableDelivery,
   reviewClaimConflict: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
@@ -65,6 +67,8 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
 type StoredAsk = ReturnType<typeof storedAskSchema.parse>;
 export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
+/** A start-up ask the operator dismissed: its start and the words it was worded from. */
+export type DismissedStartupAsk = NonNullable<OperatorAsk["startup"]> & Readonly<{ body: string }>;
 export type StartupAskPost = Readonly<{ id: string; machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
   startup: NonNullable<OperatorAsk["startup"]> }>;
 /** `hostNumber` belongs to a host stop only. */
@@ -383,6 +387,8 @@ type AskDisposition = AskHandler & {
   openAskIds(): string[];
   withdrawCommandAsk(id: string): void;
   withdrawStartupAsk(id: string): void;
+  /** Start-up asks the operator dismissed, newest first. */
+  dismissedStartupAsks(): DismissedStartupAsk[];
   moveStartupAsk(id: string, occurrenceId: string): void;
   rewordStartupAsk(id: string, body: string): void;
 };
@@ -828,6 +834,10 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     if (!closed) changeStartupAsk(store(), id, () => ({ status: "withdrawn" }));
   }
 
+  function dismissedStartupAsks(): DismissedStartupAsk[] {
+    return closed ? [] : readDismissedStartupAsks(store());
+  }
+
   function moveStartupAsk(id: string, occurrenceId: string): void {
     if (!closed) changeStartupAsk(store(), id, startup => ({ startup: { ...startup, occurrenceId } }));
   }
@@ -849,7 +859,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
       if (closed) throw new Error("the operator asks store is closed");
       return crewTakenOff(store(), agents, successor);
     },
-    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store(), delivery?.onError), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store(), delivery?.onError), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, dismissedStartupAsks, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"
       || operation.action === "set-crew-repositories") return handleDirector(request.requestId, operation, context);
@@ -927,6 +937,21 @@ function readOpenRecords(db: DatabaseSync, field: string, otherField = field): S
 // Oldest first, so the watcher keeps the newer of two asks for one terminal.
 function readStartupAsks(db: DatabaseSync): StartupAsk[] {
   return readOpenRecords(db, "$.startup").map(ask => ({ id: ask.id, ...ask.startup! }));
+}
+
+/** The newest dismissed ask per terminal; a watcher withdrawal carries no operatorDismissed mark. */
+function readDismissedStartupAsks(db: DatabaseSync): DismissedStartupAsk[] {
+  const seen = new Set<string>();
+  const dismissed: DismissedStartupAsk[] = [];
+  for (const row of db.prepare("SELECT record FROM asks WHERE position > 0 AND json_extract(record, '$.status') = 'withdrawn' " +
+    "AND json_extract(record, '$.startup') IS NOT NULL AND json_extract(record, '$.operatorDismissed') = 1 ORDER BY position DESC").all()) {
+    const ask = readAsk(row.record);
+    const terminal = `${ask.startup!.nodeId}\0${ask.startup!.agentId}`;
+    if (seen.has(terminal)) continue;
+    seen.add(terminal);
+    dismissed.push({ ...ask.startup!, body: ask.body });
+  }
+  return dismissed;
 }
 
 function insertStartupAsk(db: DatabaseSync, post: StartupAskPost): string | undefined {
@@ -1112,6 +1137,7 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
   if (operation.action === "retry") return prepareRetry(ask, updatedAt, sending, access.delivery);
   const reason = changeAsk(ask, operation, updatedAt);
   if (reason !== undefined) return { code: "validation-failed", message: reason };
+  if (operation.action === "withdraw" && ask.startup !== undefined) ask.operatorDismissed = true;
   if (operation.action === "answer" && ask.reviewRound !== undefined && operation.option === APPROVE_REVIEW_ROUND
     && ask.options.includes(APPROVE_REVIEW_ROUND)) {
     ask.reviewReceipt = "pending";
