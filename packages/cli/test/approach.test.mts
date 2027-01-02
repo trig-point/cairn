@@ -10,14 +10,21 @@ import { text } from "node:stream/consumers";
 import { type AddressInfo } from "node:net";
 import { type CairnConfig } from "@cairn/contract/config";
 import test, { type TestContext } from "node:test";
+import { defaultReviewModelSettings, reviewSeatIdentity, type ReviewModelSettingsAnswer } from "@cairn/contract";
+import { deepseekReviewModelId } from "@cairn/contract/review-panel";
 import { approachRequirements, approachVerdict, ReviewAdmission } from "@cairn/critic-harness";
-import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/review-panel/approach.ts";
+import { approachCallerFingerprint, parseApproachOptions, prepareApproach, readApproachRun, resolveApproachSeats,
+  type ResolvedApproachOptions } from "../src/review-panel/approach.ts";
+import { resolveSettings, type ResolvedApproachRow } from "../src/review-panel/settings.ts";
 import { calibrationPanelIdentity, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { openSeatLogins } from "@cairn/connector/review-seat-login";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
 import { admissionFixture, fixtureHost, gitIn, posix, requestSandbox } from "./support/review-panel-fixtures.mts";
 import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { approachArgs, reviewStream, approachGateway, geminiGateway, poolFixture, writeGatewayHeader, refusedConnection } from "./support/review-panel-fixtures.mts";
+
+const noCairnAnswer = { status: "no-cairn", revision: "unset", readAt: "2027-01-01T00:00:00.000Z" } as const satisfies ReviewModelSettingsAnswer;
+const noCairnSettings = () => Promise.resolve<ReviewModelSettingsAnswer>({ ...noCairnAnswer });
 
 void test("approach accepts brief-only rounds and requires a full commit for repository evidence", () => {
   const args = approachArgs("brief.md", "approach-args");
@@ -31,12 +38,16 @@ void test("approach accepts brief-only rounds and requires a full commit for rep
   const options = parseApproachOptions(args);
   if (options === "help") assert.fail("Expected approach options");
   assert.equal(options.round, "R1");
-  assert.deepEqual(options.seats.map(seat => seat.id), ["muse-ember"]);
+  assert.deepEqual(options.includeIds, ["muse-ember"]);
+  assert.equal(options.list, "approach");
+  assert.throws(() => parseApproachOptions([...args, "--list", "bogus"]), /--list/u);
   const commit = "d".repeat(40);
   const repository = parseApproachOptions([...args, "--repo", ".", "--commit", commit]);
   if (repository === "help") assert.fail("Expected approach options");
   assert.deepEqual(repository.repository, { path: process.cwd(), commit });
-  assert.throws(() => parseApproachOptions([...args.slice(0, -1), "qwen3.8", "--repo", ".", "--commit", commit]), /needs a CLI seat/u);
+  const gatewayOnly = parseApproachOptions([...args.slice(0, -1), "qwen3.8", "--repo", ".", "--commit", commit]);
+  if (gatewayOnly === "help") assert.fail("Expected approach options");
+  assert.throws(() => resolveApproachSeats(gatewayOnly, resolveSettings(noCairnAnswer).approach), /needs a CLI seat/u);
 });
 
 void test("approach preserves the verdict formats for all three rounds", () => {
@@ -111,9 +122,9 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
   const output: string[] = [];
   const retry: string[] = [];
   const runId = "approach-first";
-  const first = runReviewPanelCommand(approachArgs(prompt, runId), line => output.push(line), { openAdmission: () => Promise.resolve(owner) });
+  const first = runReviewPanelCommand(approachArgs(prompt, runId), line => output.push(line), { openAdmission: () => Promise.resolve(owner), readSettings: noCairnSettings });
   await Promise.race([atFinish.promise, first.then(exit => assert.fail(`Owner stopped before finish: ${exit}`))]);
-  const second = runReviewPanelCommand(approachArgs(prompt, runId), line => retry.push(line), { openAdmission: () => Promise.resolve(waiter) });
+  const second = runReviewPanelCommand(approachArgs(prompt, runId), line => retry.push(line), { openAdmission: () => Promise.resolve(waiter), readSettings: noCairnSettings });
   let waiterState: string;
   try {
     waiterState = await Promise.race([sawWait.promise, second.then(exit => assert.fail(`Retry stopped before admission: ${exit}`))]);
@@ -130,7 +141,7 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
   const artifact = receipt.seats[0]!;
   assert.equal(artifact.exitCode, 3);
   assert.match(readFileSync(artifact.path, "utf8"), /^SEAT_STATUS: UNAVAILABLE Muse launcher is unavailable: Muse 1\.5\.4 or later is needed; run `muse` once to update it$/mu);
-  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) };
+  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), readSettings: noCairnSettings };
   assert.equal(await runReviewPanelCommand(args(runId), () => assert.fail("Cross-mode replay"), execution), 2);
   assert.equal(await runReviewPanelCommand(approachArgs(prompt, "approach-new"), line => output.push(line), execution), 2);
   assert.deepEqual(readdirSync(resolveReviewRunsRoot()).sort(), [runId, "approach-new"]);
@@ -143,7 +154,7 @@ void test("approach refuses an invalid repository before publishing a receipt", 
   const { prompt, scratch } = requestSandbox(context);
   const directory = await admissionFixture(context);
   const request = [...approachArgs(prompt, "invalid-repo"), "--repo", scratch, "--commit", "a".repeat(40)];
-  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) };
+  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), readSettings: noCairnSettings };
   assert.equal(await runReviewPanelCommand(request, () => {}, execution), 2);
   assert.equal(existsSync(join(resolveReviewRunsRoot(), "invalid-repo")), false);
 });
@@ -157,7 +168,7 @@ void test("approach publishes artifacts before recording success", posix, async 
   context.mock.method(owner, "finish", () => { throw new Error("Interrupted before success record"); });
   const command = approachArgs(prompt, runId);
   const output = () => assert.fail("Published an uncommitted receipt");
-  assert.equal(await runReviewPanelCommand(command, output, { openAdmission: () => Promise.resolve(owner) }), 2);
+  assert.equal(await runReviewPanelCommand(command, output, { openAdmission: () => Promise.resolve(owner), readSettings: noCairnSettings }), 2);
   const manifest = readReviewRunManifest(runDir);
   assert.equal(manifest.kind, "ok");
   assert.equal(manifest.manifest.status, "failed");
@@ -165,7 +176,7 @@ void test("approach publishes artifacts before recording success", posix, async 
   // Test contract corrected because: the Muse approach seat ID is now muse-ember.
   const artifact = join(runDir, "muse-ember.md");
   const digest = createHash("sha256").update(readFileSync(artifact)).digest("hex");
-  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost(undefined, () => "replacement-owner")) };
+  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost(undefined, () => "replacement-owner")), readSettings: noCairnSettings };
   assert.equal(await runReviewPanelCommand(command, output, execution), 2);
   assert.equal(createHash("sha256").update(readFileSync(artifact)).digest("hex"), digest);
 });
@@ -179,7 +190,7 @@ async function geminiRound(openAdmission: () => Promise<ReviewAdmission>, args: 
   const output: string[] = [];
   const stored: { arguments: unknown }[] = [];
   const storeApproach = (operation: { arguments: unknown }) => { stored.push(operation); return Promise.resolve(undefined); };
-  const exitCode = await runReviewPanelCommand(args, line => output.push(line), { openAdmission, storeApproach });
+  const exitCode = await runReviewPanelCommand(args, line => output.push(line), { openAdmission, storeApproach, readSettings: noCairnSettings });
   const seats = (JSON.parse(output[0] ?? '{"seats":[]}') as ApproachReceipt).seats
     .map(seat => ({ id: seat.seatId, exitCode: seat.exitCode, reason: seat.reason, answer: readFileSync(seat.path, "utf8") }));
   return { exitCode, seats, stored, printed: output.join("") + seats.map(seat => seat.answer).join("") };
@@ -336,7 +347,7 @@ void test("a machine with no Gemini gateway names the approach Gemini seat as no
 async function approachGatewayRound(context: TestContext, asked: (database: DatabaseSync) => void, opened?: (admission: ReviewAdmission) => void) {
   const { prompt, stderr, database, openAdmission } = await approachGateway(context, seen => { asked(seen); return "APPROVE"; }, opened);
   const args = [...approachArgs(prompt, "approach-gateway"), "--include", "qwen3.8"];
-  const exitCode = await runReviewPanelCommand(args, () => {}, { openAdmission });
+  const exitCode = await runReviewPanelCommand(args, () => {}, { openAdmission, readSettings: noCairnSettings });
   return { exitCode, stderr: stderr.join(""), rows: database.prepare("SELECT phase FROM panels").all().map(row => row.phase) };
 }
 
@@ -349,9 +360,9 @@ void test("a round-two check is stored after its verdicts are printed, and a rep
   const { prompt, scratch, stderr, openAdmission } = await approachGateway(context, () => { asked += 1; return reply; });
   const events: unknown[] = [];
   const storeApproach = (operation: unknown) => { events.push(operation); return Promise.resolve(undefined); };
-  const run = (args: string[], more: object = {}) => runReviewPanelCommand(args, line => events.push(line), { openAdmission, storeApproach, ...more });
+  const run = (args: string[], more: object = {}) => runReviewPanelCommand(args, line => events.push(line), { openAdmission, storeApproach, readSettings: noCairnSettings, ...more });
   const command = secondRound(prompt, "approach-stored", "--asked", "codex,qwen3.8");
-  assert.equal(await runReviewPanelCommand(command, line => events.push(line), { openAdmission }), 1, "no review store is configured here");
+  assert.equal(await runReviewPanelCommand(command, line => events.push(line), { openAdmission, readSettings: noCairnSettings }), 1, "no review store is configured here");
   assert.match(stderr.join(""), /not stored: .*not-configured.*\nRepeat the same request to store it/u);
   assert.deepEqual([await run(command), await run(command)], [0, 0]);
   assert.equal(await run([...command, "--ticket", "CAI-3"]), 2, "another list of tickets is another request");
@@ -395,7 +406,7 @@ void test("a round-two check at its time limit is stored as not complete, with t
   const { prompt, openAdmission } = await approachGateway(context, () => { limit.abort(new DOMException("Expired", "TimeoutError")); return undefined; });
   const stored: { arguments: unknown }[] = [];
   const storeApproach = (operation: { arguments: unknown }) => { stored.push(operation); return Promise.resolve(undefined); };
-  assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-limit", "--timeout-ms", "654321", "--asked", "qwen3.8"), () => {}, { openAdmission, storeApproach }), 2);
+  assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-limit", "--timeout-ms", "654321", "--asked", "qwen3.8"), () => {}, { openAdmission, storeApproach, readSettings: noCairnSettings }), 2);
   const { complete, seats } = stored[0]!.arguments as { complete: boolean; seats: unknown };
   assert.deepEqual([complete, seats], [false, [{ seatId: "qwen3.8", noWord: "time-limit" }]]);
 });
@@ -403,10 +414,12 @@ void test("a round-two check at its time limit is stored as not complete, with t
 void test("a wrong ticket key or asked seat stops an approach round before admission", async context => {
   const { prompt } = requestSandbox(context);
   const openAdmission = () => assert.fail("The round reached admission");
-  for (const more of [["--ticket", "not a key"], ["--ticket", ""], ["--asked", "codex"], ["--asked", "qwen3.8,nobody"], []]) {
+  for (const more of [["--ticket", "not a key"], ["--ticket", ""], ["--asked", "codex"], []]) {
     assert.throws(() => parseApproachOptions(secondRound(prompt, "approach-wrong", ...more)), /--ticket: Expected a ticket key|--asked requires|R2 requires --asked: name every/u, more.join(" "));
-    assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-wrong", ...more), () => {}, { openAdmission }), 2);
+    assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-wrong", ...more), () => {}, { openAdmission, readSettings: noCairnSettings }), 2);
   }
+  // An asked seat no reviewer list holds is refused once Settings resolves the roster, still before admission.
+  assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-wrong", "--asked", "qwen3.8,nobody"), () => {}, { openAdmission, readSettings: noCairnSettings }), 2);
 });
 
 void test("an approach round's start phase ends once every seat has launched or ended without a launch", posix, async context => {
@@ -463,7 +476,7 @@ async function approachPool(context: TestContext) {
     forget();
     const exitCode = await runReviewPanelCommand(["--mode", "approach", "--prompt-file", prompt, "--request-id", id, "--ticket", "CAI-7078",
       "--round", "R1", "--include", "codex,claude-opus,qwen3.8", ...more], line => output.push(line),
-    { openAdmission: () => ReviewAdmission.open(pool.directory, fixtureHost()), ...(signal && { signal }) });
+    { openAdmission: () => ReviewAdmission.open(pool.directory, fixtureHost()), admissionDirectory: pool.directory, readSettings: noCairnSettings, ...(signal && { signal }) });
     const receipt = JSON.parse(output[0] ?? "{}") as { seats?: { path: string; exitCode: number; reason?: string }[] };
     const answers = (receipt.seats ?? []).map(seat => readFileSync(seat.path, "utf8"));
     return { exitCode, printed: output.join("") + answers.join(""),
@@ -570,8 +583,9 @@ void test("an approach round closes the shared-account listeners when it is stop
   for (const port of failed) await refusedConnection(port);
 });
 
-void test("an approach round stored with the machine's own sign-in is not replayed once the setting is on", posix, async context => {
-  const { config, configure, stderr, run, launched } = await approachPool(context);
+// Test contract corrected because: CAI-8119 returns the stored run before sign-ins are read, so turning the pool setting on no longer refuses the repeat.
+void test("an approach round stored with the machine's own sign-in still replays once the setting is on", posix, async context => {
+  const { config, configure, run, launched } = await approachPool(context);
   configure("off", JSON.stringify(config));
   assert.equal((await run("approach-stored")).exitCode, 0);
   const repeated = await run("approach-stored");
@@ -579,25 +593,197 @@ void test("an approach round stored with the machine's own sign-in is not replay
   assert.deepEqual([launched("codex-launches"), launched("launches")], [[], []]);
   config.connector!.reviewSeatsUsePool = true;
   configure("on", JSON.stringify(config));
-  assert.equal((await run("approach-stored")).exitCode, 2);
-  assert.match(stderr.join(""), /Request ID was used for a different review/u);
+  assert.equal((await run("approach-stored")).exitCode, 0);
+  assert.deepEqual([launched("codex-launches"), launched("launches")], [[], []]);
 });
 
-void test("an approach round's record names the sign-in only when it is not the machine's own", async context => {
+// Test contract corrected because: CAI-8119 compares a repeat on what the caller asked for, so resolved reviewers and sign-in no longer enter the comparison; the workload key still names the sign-in.
+void test("an approach request compares only what the caller asked for, while its key still names the sign-in", async context => {
   const { scratch, prompt } = requestSandbox(context);
-  const options = parseApproachOptions([...approachArgs(prompt, "approach-record").slice(0, -1), "qwen3.8"]);
-  if (options === "help") assert.fail("Expected approach options");
+  const parsed = parseApproachOptions([...approachArgs(prompt, "approach-record").slice(0, -1), "qwen3.8"]);
+  if (parsed === "help") assert.fail("Expected approach options");
   const root = join(scratch, "runs");
   const brief = "a".repeat(64);
-  const record = (login: Parameters<typeof prepareApproach>[4]) =>
-    prepareApproach(options, { direct: undefined, gateway: undefined }, brief, root, login);
-  // The record format of the releases whose approach reviewers always used the machine's own sign-in.
-  const earlier = createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "approach",
-    options.seats.map(seat => [seat, null]), "CAI-4327", "R1", options.timeoutMs, root, brief, process.env.CODEX_HOME ?? null])).digest("hex");
+  const settings = resolveSettings(noCairnAnswer);
+  const resolved: ResolvedApproachOptions = { ...parsed, ...resolveApproachSeats(parsed, settings.approach), settingsUsed: settings.modelSettings };
+  const record = (login: Parameters<typeof prepareApproach>[3]) =>
+    prepareApproach(resolved, { direct: undefined, gateway: undefined }, root, login);
   const own = await record({ kind: "own" });
   const pool = await record({ kind: "pool", connector: undefined as never });
   const unreadable = await record({ kind: "unreadable", reason: "fixture" });
-  assert.equal(own.fingerprint, earlier);
-  assert.equal(new Set([own, pool, unreadable].map(prepared => prepared.fingerprint)).size, 3);
   assert.equal(new Set([own, pool, unreadable].map(prepared => prepared.key)).size, 3);
+  const print = approachCallerFingerprint(parsed, brief, root);
+  assert.ok(print.startsWith("approach-caller-v1:"));
+  assert.equal(print, approachCallerFingerprint({ ...parsed, tickets: [...parsed.tickets] }, brief, root));
+  assert.notEqual(print, approachCallerFingerprint({ ...parsed, tickets: ["CAI-1"] }, brief, root));
+  assert.notEqual(print, approachCallerFingerprint({ ...parsed, list: "crucible" }, brief, root));
+});
+
+void test("the approach roster falls back to the built-in list only when nothing is saved", () => {
+  const fallback = resolveSettings(noCairnAnswer);
+  assert.deepEqual(fallback.approach.map(row => row.seat.id), ["codex", "claude-opus", "claude-fable", "gemini-neon", "muse-ember", "qwen3.8"]);
+  assert.equal(fallback.modelSettings.source, "default");
+  const document = defaultReviewModelSettings();
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const reading = { status: "fresh", revision: "b".repeat(64), readAt, savedAt: readAt, savedBy: "fixture",
+    document: { ...document, approach: document.approach.map(row => row.provider === "gateway" ? { ...row, model: "qwen3.7" } : row) },
+    previous: null } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
+  const saved = resolveSettings({ status: "saved-copy", copy: reading });
+  assert.deepEqual(saved.modelSettings, { source: "saved-copy", revision: reading.revision, readAt });
+  assert.equal(saved.approach.find(row => row.provider === "gateway")?.seat.model, "qwen3.7");
+  assert.equal(saved.crucible.find(row => row.provider === "codex")?.seat.model, "gpt-6.3-astra");
+});
+
+void test("crucible resolves from its own Settings list and off or excess reviewers are refused", context => {
+  const { prompt } = requestSandbox(context);
+  const document = defaultReviewModelSettings();
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const reading = { status: "fresh", revision: "c".repeat(64), readAt, savedAt: readAt, savedBy: "fixture", document, previous: null } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
+  const settings = resolveSettings({ status: "saved-copy", copy: reading });
+  const codexId = reviewSeatIdentity("approach", "codex", "gpt-6.3-astra", "max").id;
+  const parsed = parseApproachOptions([...approachArgs(prompt, "approach-crucible").slice(0, -1), codexId, "--list", "crucible"]);
+  if (parsed === "help") assert.fail("Expected approach options");
+  assert.deepEqual(resolveApproachSeats(parsed, settings.crucible).seats.map(seat => [seat.id, seat.model]), [[codexId, "gpt-6.3-astra"]]);
+  const off = resolveSettings({ status: "saved-copy", copy: { ...reading, document: { ...document,
+    approach: document.approach.map(row => row.provider === "gateway" ? { ...row, on: false } : row) } } });
+  const gatewayOnly = parseApproachOptions([...approachArgs(prompt, "approach-off").slice(0, -1), "qwen3.8"]);
+  if (gatewayOnly === "help") assert.fail("Expected approach options");
+  assert.throws(() => resolveApproachSeats(gatewayOnly, off.approach), /Approach seat qwen3\.8 is off/u);
+  const many: readonly ResolvedApproachRow[] = Array.from({ length: 21 }, (_unused, index) => ({ seat: { id: `seat-${index}`, kind: "gateway" as const,
+    model: `model-${index}`, effort: "default", billing: "yo gateway" }, selection: "default" as const, provider: "gateway" as const }));
+  const excess = parseApproachOptions([...approachArgs(prompt, "approach-many").slice(0, -1), many.map(row => row.seat.id).join(",")]);
+  if (excess === "help") assert.fail("Expected approach options");
+  assert.throws(() => resolveApproachSeats(excess, many), /at most 20 reviewers \(selected 21\)/u);
+});
+
+void test("saved Settings choose the approach reviewers once and a repeat replays without reading them again", posix, async context => {
+  const { prompt, openAdmission, directory } = await approachGateway(context, () => "APPROVE");
+  const document = defaultReviewModelSettings();
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const reading = { status: "fresh", revision: "d".repeat(64), readAt, savedAt: readAt, savedBy: "fixture",
+    document: { ...document, approach: document.approach.map(row => row.provider === "gateway" ? { ...row, model: "qwen3.7" } : row) },
+    previous: null } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
+  const readSettings = context.mock.fn(() => Promise.resolve<ReviewModelSettingsAnswer>({ status: "saved-copy", copy: reading }));
+  const derivedId = reviewSeatIdentity("approach", "gateway", "qwen3.7", "default").id;
+  const args = [...approachArgs(prompt, "approach-configured").slice(0, -1), derivedId];
+  const execution = { openAdmission, admissionDirectory: directory, readSettings };
+  const output: string[] = [];
+  assert.equal(await runReviewPanelCommand(args, line => output.push(line), execution), 0);
+  const receipt = JSON.parse(output[0]!) as { seats: { seatId: string; path: string; exitCode: number }[] };
+  assert.match(readFileSync(receipt.seats[0]!.path, "utf8"), /^REQUESTED_MODEL: qwen3\.7$/mu);
+  const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), "approach-configured"));
+  assert.ok(manifest.kind === "ok" && manifest.manifest.mode === "approach");
+  assert.deepEqual(manifest.manifest.settingsUsed, { source: "saved-copy", revision: reading.revision, readAt });
+  assert.equal(manifest.manifest.list, "approach");
+  assert.equal(readSettings.mock.callCount(), 1);
+  const repeated: string[] = [];
+  assert.equal(await runReviewPanelCommand(args, line => repeated.push(line), execution), 0);
+  assert.deepEqual(repeated, output);
+  assert.equal(readSettings.mock.callCount(), 1, "the repeat returned the stored run before Settings were read again");
+});
+
+void test("a repeat returns the stored run even when its reviewer was switched off since", posix, async context => {
+  const { prompt, openAdmission, directory } = await approachGateway(context, () => "APPROVE");
+  const document = defaultReviewModelSettings();
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const on = { status: "fresh", revision: "f".repeat(64), readAt, savedAt: readAt, savedBy: "fixture", document, previous: null } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
+  const off = { ...on, document: { ...document, approach: document.approach.map(row => row.provider === "gateway" ? { ...row, on: false } : row) } } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
+  let current: ReviewModelSettingsAnswer = { status: "saved-copy", copy: on };
+  const readSettings = context.mock.fn(() => Promise.resolve(current));
+  const args = [...approachArgs(prompt, "approach-off-replay").slice(0, -1), "qwen3.8"];
+  const execution = { openAdmission, admissionDirectory: directory, readSettings };
+  const output: string[] = [];
+  assert.equal(await runReviewPanelCommand(args, line => output.push(line), execution), 0);
+  current = { status: "saved-copy", copy: off };
+  const repeated: string[] = [];
+  assert.equal(await runReviewPanelCommand(args, line => repeated.push(line), execution), 0);
+  assert.deepEqual(repeated, output);
+  assert.equal(readSettings.mock.callCount(), 1, "the repeat returned the stored run before Settings were read again");
+});
+
+void test("a Settings read error starts no approach reviewer", posix, async context => {
+  const { prompt } = requestSandbox(context);
+  const code = await runReviewPanelCommand(approachArgs(prompt, "approach-settings-error"), () => assert.fail("Review started"), {
+    readSettings: () => Promise.resolve<ReviewModelSettingsAnswer>({ status: "unreadable", error: "Saved copy is damaged" }),
+    openAdmission: () => assert.fail("Admission opened"),
+  });
+  assert.equal(code, 2);
+});
+
+void test("a seat off in the default list stays usable when named and reset keeps it so", context => {
+  const { prompt } = requestSandbox(context);
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const reading = { status: "fresh", revision: "2".repeat(64), readAt, savedAt: readAt, savedBy: "fixture", document: defaultReviewModelSettings(), previous: null } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
+  const saved = resolveSettings({ status: "saved-copy", copy: reading });
+  const fable = parseApproachOptions([...approachArgs(prompt, "approach-fable").slice(0, -1), "claude-fable"]);
+  if (fable === "help") assert.fail("Expected approach options");
+  assert.deepEqual(resolveApproachSeats(fable, saved.approach).seats.map(seat => [seat.id, seat.effort]), [["claude-fable", "xhigh"]]);
+  const paired = parseApproachOptions([...approachArgs(prompt, "approach-fable-pair").slice(0, -1), "claude-opus,claude-fable"]);
+  if (paired === "help") assert.fail("Expected approach options");
+  assert.throws(() => resolveApproachSeats(paired, saved.approach), /Choose one Claude seat/u);
+  const reset = resolveSettings({ status: "not-set", revision: "unset", previous: null, readAt });
+  assert.deepEqual(resolveApproachSeats(fable, reset.approach).seats.map(seat => seat.id), ["claude-fable"]);
+  const unknownInclude = parseApproachOptions([...approachArgs(prompt, "approach-unknown").slice(0, -1), "nobody"]);
+  if (unknownInclude === "help") assert.fail("Expected approach options");
+  assert.throws(() => resolveApproachSeats(unknownInclude, saved.approach),
+    /Unknown approach seat in --include: nobody\. Approach seats: codex, claude-opus, claude-fable, gemini-neon, muse-ember, qwen3\.8/u);
+  const unknownAsked = parseApproachOptions([...secondRound(prompt, "approach-unknown-asked", "--asked", "qwen3.8,nobody")]);
+  if (unknownAsked === "help") assert.fail("Expected approach options");
+  assert.throws(() => resolveApproachSeats(unknownAsked, saved.approach),
+    /Unknown approach seat in --asked: nobody\. Approach seats:/u);
+});
+
+void test("a request ID held by a failed pull request review is refused as a different review", posix, async context => {
+  const { prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const admission = await ReviewAdmission.open(directory, fixtureHost());
+  const id = "approach-clash";
+  admission.admit(id, "fixture", `review-caller-v2:${"a".repeat(64)}`);
+  await admission.grant(id, new AbortController().signal);
+  await admission.finish(id, true, { exitCode: 2, stdout: "", stderr: "failed review" });
+  admission.close();
+  const errors: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { errors.push(String(chunk)); return true; });
+  const code = await runReviewPanelCommand(approachArgs(prompt, id), () => assert.fail("Stored run replayed"), {
+    openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), admissionDirectory: directory, readSettings: noCairnSettings });
+  assert.equal(code, 2);
+  assert.match(errors.join(""), /Request ID was used for a different review/u);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), id)), false);
+});
+
+void test("an added DeepSeek approach reviewer starts at temperature 1 over a repository view", posix, async context => {
+  const { prompt, scratch } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const bodies: { model: string; temperature?: number }[] = [];
+  const server = createHttpServer((request, response) => {
+    void text(request).then(body => {
+      const parsed = JSON.parse(body) as { model: string; temperature?: number };
+      bodies.push(parsed);
+      response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(parsed.model, "APPROVE"));
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeGatewayHeader(scratch, baseUrl);
+  const document = defaultReviewModelSettings();
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const reading = { status: "fresh", revision: "3".repeat(64), readAt, savedAt: readAt, savedBy: "fixture", previous: null,
+    document: { ...document, approach: [...document.approach, { provider: "gateway" as const, model: deepseekReviewModelId, effort: "high", on: true }] } } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
+  const readSettings = () => Promise.resolve<ReviewModelSettingsAnswer>({ status: "saved-copy", copy: reading });
+  const derivedId = reviewSeatIdentity("approach", "gateway", deepseekReviewModelId, "high").id;
+  const checkout = join(scratch, "plan");
+  mkdirSync(checkout);
+  gitIn(checkout, ["init", "--quiet"]);
+  writeFileSync(join(checkout, "plan.md"), "The judged plan.\n");
+  gitIn(checkout, ["add", "plan.md"]);
+  gitIn(checkout, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "plan"]);
+  const commit = gitIn(checkout, ["rev-parse", "HEAD"]).trim();
+  const output: string[] = [];
+  const code = await runReviewPanelCommand([...approachArgs(prompt, "approach-deepseek").slice(0, -1), `${derivedId},muse-ember`, "--repo", checkout, "--commit", commit],
+    line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), admissionDirectory: directory, readSettings });
+  assert.equal(code, 0, output.join(""));
+  assert.equal(bodies[0]?.model, deepseekReviewModelId);
+  assert.equal(bodies[0]?.temperature, 1);
 });

@@ -27,6 +27,7 @@ export interface ApproachSeat {
   /** "gemini" takes the gateway too, at the Gemini port instead of the one the round was started with. */
   kind: "codex" | "claude" | "muse" | "gateway" | "gemini";
   tokens?: number;
+  temperature?: number;
 }
 
 export const approachSeats: readonly ApproachSeat[] = [
@@ -156,6 +157,7 @@ export interface ApproachAnswer {
   exitCode: 0 | 2 | 3 | 4;
   text?: string | undefined;
   reason?: string;
+  cannotRunHere?: boolean | undefined;
   observedModel?: string | undefined;
   reasoningTokens?: number | undefined;
   repoAccess?: string | undefined;
@@ -215,6 +217,7 @@ async function apiSeat(input: ApproachSeatInput, route: SeatProviderRoute): Prom
     const response = await request(endpoint.href, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: seat.model, messages, stream: true, stream_options: { include_usage: true },
         ...(seat.effort !== "default" && { reasoning_effort: seat.effort }),
+        ...(seat.temperature !== undefined && { temperature: seat.temperature }),
         max_completion_tokens: seat.tokens }) });
     if (!response.ok) throw new SeatUnavailable(`Gateway answered HTTP ${response.status} for model ${seat.model}`);
     const assembly = assembleStreamedResponse(await response.text(), { model: seat.model, answerLimit: approachAnswerLimit });
@@ -254,6 +257,7 @@ async function harnessSeat(input: ApproachSeatInput, route: SeatProviderRoute, v
       input: { prompt: text }, provider: seat.id, model: seat.model, route,
       providerUrls: { gateway: base },
       maxCompletionTokens: tokens, reasoningEffort: seat.effort, requireServedModel: true, stream: true,
+      ...(seat.temperature !== undefined && { temperature: seat.temperature }),
       signal: input.signal, processGate: input.processGate, preparationGate: input.preparationGate,
       // What is left of the round, so neither the first call nor the follow-up gets a fresh budget.
       timeoutMs: Math.max(1, Math.floor(input.deadline - Date.now())) });
@@ -277,7 +281,7 @@ async function harnessSeat(input: ApproachSeatInput, route: SeatProviderRoute, v
 
 async function cliSeat(input: ApproachSeatInput, binary: "codex" | "claude" | "muse"): Promise<ApproachAnswer> {
   const { launcher, view, signal } = input;
-  if (binary === "muse" && process.platform === "win32") return { exitCode: 3, reason: "Muse approach seats are unavailable on Windows" };
+  if (binary === "muse" && process.platform === "win32") return { exitCode: 3, reason: "Muse approach seats are unavailable on Windows", cannotRunHere: true };
   if (binary === "muse" && view) return { exitCode: 3, reason: "Muse repository reads are unqualified" };
   if (!launcher) return { exitCode: 3, reason: binary === "muse" ? `Muse launcher is unavailable: ${museFloorNotice}` : "CLI executable check failed (unknown version)" };
   const deadline = Date.now() + 3 * cliCheckLimitMs;

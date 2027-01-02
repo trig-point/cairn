@@ -3,10 +3,12 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdte
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  apiStageBudgetMs, approachAnswerLimit, approachBriefLimit, approachLauncher, approachRequirements, approachSeats, approachVerdict, createApproachView, launchApproachSeat, refusePausedSeats, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, setViewDirectories,
+  apiStageBudgetMs, approachAnswerLimit, approachBriefLimit, approachLauncher, approachRequirements, approachVerdict, createApproachView, launchApproachSeat, refusePausedSeats, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, setViewDirectories,
   type ApproachAnswer, type ApproachRepository, type ApproachRound, type ApproachSeat, type ApproachView, type ReviewAdmission, type ReviewRequestResult,
   type SeatProcessGate, type SeatProviderRoute,
 } from "@cairn/critic-harness";
+import type { ReviewSettingsUsed } from "@cairn/contract";
+import type { ResolvedApproachRow } from "./settings.ts";
 import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
 import { APPROACH_RUN_STAGING_PREFIX, REVIEW_NO_CHECKOUT_DIRECTORY } from "@cairn/contract/host-state-list";
 import { approachTickets, type ApproachRecord } from "@cairn/contract/review-history-tools";
@@ -18,34 +20,75 @@ import { atomicWriteReviewText, ensureReviewRunDirectory, finishReviewRunManifes
   parseReviewRunManifest, writeReviewRunManifest, type ReviewRunManifest } from "./run-state.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 
-export const APPROACH_USAGE = "usage: cairn review-panel --mode approach --request-id <id> --prompt-file <file> --ticket <key[,key...]> --round <R1|R2|R3> --include <seats> [--asked <seats>] [--repo <path> --commit <full-sha>] [--timeout-ms <ms>]\n"
+export const APPROACH_USAGE = "usage: cairn review-panel --mode approach --request-id <id> --prompt-file <file> --ticket <key[,key...]> --round <R1|R2|R3> --include <seats> [--list approach|crucible] [--asked <seats>] [--repo <path> --commit <full-sha>] [--timeout-ms <ms>]\n"
+  + "Reviewers come from Settings: the approach list, or crucible with --list crucible. Without saved Settings the built-in list is used.\n"
   + "An R2 result is stored with its tickets, so R2 requires --asked: every seat the check asked, those of this run included.";
 const artifactLimit = approachAnswerLimit + 4_096;
 type Routes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 
+type ApproachList = "approach" | "crucible";
+const approachMaxSeats = 20;
+export const APPROACH_CALLER_PREFIX = "approach-caller-v1:";
+
+/** What the caller asked for, before Settings resolves it to reviewers. */
 export interface ApproachOptions {
   mode: "approach";
   requestId: string;
   promptFile: string;
   tickets: readonly string[];
   round: ApproachRound;
-  seats: readonly ApproachSeat[];
-  /** Asked seats that this run does not hold; the stored check says they did not run. */
-  notRun: readonly string[];
+  list: ApproachList;
+  includeIds: readonly string[];
+  askedIds?: readonly string[];
   timeoutMs: number;
   repository?: ApproachRepository;
 }
 
+export interface ResolvedApproachOptions extends ApproachOptions {
+  seats: readonly ApproachSeat[];
+  /** Asked seats that this run does not hold; the stored check says they did not run. */
+  notRun: readonly string[];
+  settingsUsed: ReviewSettingsUsed;
+}
+
 const listed = (values: readonly string[] = []) => values.flatMap(value => value.split(",").map(entry => entry.trim()));
 
-function askedButNotRun(option: readonly string[] | undefined, ids: readonly string[], required: boolean): string[] {
+function askedIds(option: readonly string[] | undefined, ids: readonly string[], required: boolean): string[] | undefined {
   // A default would store one seat that ran alone as the whole check.
   if (required && option === undefined) throw new Error("--round R2 requires --asked: name every asked seat, those of this run included");
-  const asked = option === undefined ? ids : listed(option);
-  if (ids.some(id => !asked.includes(id)) || new Set(asked).size !== asked.length || asked.some(id => !approachSeats.some(seat => seat.id === id))) {
+  if (option === undefined) return undefined;
+  const asked = listed(option);
+  if (ids.some(id => !asked.includes(id)) || new Set(asked).size !== asked.length || asked.some(id => id === "")) {
     throw new Error("--asked requires unique approach seat IDs, the --include seats among them");
   }
-  return asked.filter(id => !ids.includes(id)).sort();
+  return asked;
+}
+
+/** The reviewers Settings chose for this request, or why none can start. */
+export function resolveApproachSeats(options: ApproachOptions, roster: readonly ResolvedApproachRow[]): { seats: readonly ApproachSeat[]; notRun: readonly string[] } {
+  const byId = new Map(roster.map(row => [row.seat.id, row]));
+  const known = roster.map(row => row.seat.id).join(", ");
+  for (const id of options.includeIds) {
+    const row = byId.get(id);
+    if (row === undefined) throw new Error(`Unknown approach seat in --include: ${id}. Approach seats: ${known}`);
+    if (row.selection === "off") throw new Error(`Approach seat ${id} is off`);
+  }
+  const seats = roster.filter(row => options.includeIds.includes(row.seat.id)).map(row => row.seat);
+  if (seats.length > approachMaxSeats) throw new Error(`An approach check can run at most ${approachMaxSeats} reviewers (selected ${seats.length})`);
+  if (options.includeIds.includes("claude-opus") && options.includeIds.includes("claude-fable")) throw new Error("Choose one Claude seat");
+  const asked = options.askedIds ?? options.includeIds;
+  const unknownAsked = asked.find(id => !byId.has(id));
+  if (unknownAsked !== undefined) throw new Error(`Unknown approach seat in --asked: ${unknownAsked}. Approach seats: ${known}`);
+  if (options.repository && seats.every(seat => seat.kind === "gateway" || seat.kind === "gemini")) throw new Error("Repository evidence needs a CLI seat");
+  return { seats, notRun: asked.filter(id => !options.includeIds.includes(id)).sort() };
+}
+
+/** Compared on a repeat: what the caller asked for, never the reviewers or sign-in Settings resolved. */
+export function approachCallerFingerprint(options: ApproachOptions, briefHash: string, root: string): string {
+  return APPROACH_CALLER_PREFIX + digest(JSON.stringify(["approach-caller-v1", options.list,
+    [...options.includeIds].sort(), options.askedIds === undefined ? null : [...options.askedIds].sort(),
+    options.tickets.join(","), options.round, options.timeoutMs, root, briefHash,
+    ...(options.repository ? [options.repository.path, options.repository.commit] : [])]));
 }
 
 /** `stored` is false for an isolated run, whose result never reaches the review store. */
@@ -53,7 +96,7 @@ export function parseApproachOptions(args: string[], stored = true): ApproachOpt
   const { values } = parseArgs({ args, options: {
     mode: { type: "string" }, "request-id": { type: "string" }, "prompt-file": { type: "string" },
     ticket: { type: "string", multiple: true }, round: { type: "string" }, include: { type: "string", multiple: true },
-    asked: { type: "string", multiple: true }, "timeout-ms": { type: "string" }, repo: { type: "string" }, commit: { type: "string" }, help: { type: "boolean" },
+    list: { type: "string" }, asked: { type: "string", multiple: true }, "timeout-ms": { type: "string" }, repo: { type: "string" }, commit: { type: "string" }, help: { type: "boolean" },
   } });
   if (values.mode !== "approach") throw new Error("Expected --mode approach");
   if (values.help) return "help";
@@ -63,12 +106,12 @@ export function parseApproachOptions(args: string[], stored = true): ApproachOpt
   const tickets = approachTickets.safeParse(listed(values.ticket));
   if (!tickets.success) throw new Error(`Invalid --ticket: ${tickets.error.issues[0]!.message}`);
   if (round !== "R1" && round !== "R2" && round !== "R3") throw new Error("--round must be R1, R2, or R3");
+  const list = values.list ?? "approach";
+  if (list !== "approach" && list !== "crucible") throw new Error("--list must be approach or crucible");
   const ids = listed(values.include);
+  if (!ids.length || ids.some(id => id === "") || new Set(ids).size !== ids.length) throw new Error("--include requires unique approach seat IDs");
   refusePausedSeats(ids);
-  const seats = approachSeats.filter(seat => ids.includes(seat.id));
-  if (!seats.length || seats.length !== ids.length) throw new Error("--include requires unique approach seat IDs");
-  if (ids.includes("claude-opus") && ids.includes("claude-fable")) throw new Error("Choose one Claude seat");
-  const notRun = askedButNotRun(values.asked, ids, stored && round === "R2");
+  const asked = askedIds(values.asked, ids, stored && round === "R2");
   const timeout = values["timeout-ms"];
   const timeoutMs = timeout === undefined ? apiStageBudgetMs : Number(timeout);
   if (timeout !== undefined && (!/^\d+$/u.test(timeout) || timeoutMs < 1 || timeoutMs > apiStageBudgetMs)) {
@@ -80,11 +123,10 @@ export function parseApproachOptions(args: string[], stored = true): ApproachOpt
     if (!repo?.trim() || !commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit)) {
       throw new Error("Pair --repo with a full --commit SHA");
     }
-    if (seats.every(seat => seat.kind === "gateway" || seat.kind === "gemini")) throw new Error("Repository evidence needs a CLI seat");
     repository = { path: resolve(repo), commit };
   }
-  return { mode: "approach", requestId, promptFile: resolve(values["prompt-file"]), tickets: tickets.data, round, seats,
-    notRun, timeoutMs, ...(repository && { repository }) };
+  return { mode: "approach", requestId, promptFile: resolve(values["prompt-file"]), tickets: tickets.data, round, list, includeIds: ids,
+    ...(asked !== undefined && { askedIds: asked }), timeoutMs, ...(repository && { repository }) };
 }
 
 function digest(content: string | Buffer): string {
@@ -117,13 +159,12 @@ export function readApproachBrief(file: string) {
   return { prompt, digest: digest(bytes) };
 }
 
-export async function prepareApproach(options: ApproachOptions, routes: Routes, briefHash: string, root: string, login: SeatLogin): Promise<{
+export async function prepareApproach(options: ResolvedApproachOptions, routes: Routes, root: string, login: SeatLogin): Promise<{
   cwd: string;
   repository?: ApproachRepository;
   excluded: string[];
   entries: { seat: ApproachSeat; route: SeatProviderRoute | undefined; launcher: Awaited<ReturnType<typeof approachLauncher>> }[];
   key: string;
-  fingerprint: string;
   login: SeatLogin;
 }> {
   // Without a repository no checkout is read, so an empty folder of our own stands in for one.
@@ -146,15 +187,9 @@ export async function prepareApproach(options: ApproachOptions, routes: Routes, 
     return { seat, route, launcher };
   }));
   const workload = entries.map(({ seat, route, launcher }) => [seat, route?.baseUrl ?? null, launcher]);
-  // "own" adds nothing to either digest, so a round stored without a sign-in choice is still found.
+  // "own" adds nothing, so a round stored without a sign-in choice keeps its key.
   const key = `approach-panel-v1:${digest(JSON.stringify(login.kind === "own" ? workload : [...workload, login.kind]))}`;
-  const requested = entries.map(({ seat, route }) => [seat, route?.baseUrl ?? null]);
-  const fingerprint = digest(JSON.stringify(["review-panel-request-v1", "approach", requested, options.tickets.join(","),
-    options.round, options.timeoutMs, root, briefHash, process.env.CODEX_HOME ?? null,
-    ...(options.repository ? [options.repository.path, options.repository.commit] : []),
-    ...(options.notRun.length > 0 ? [{ notRun: options.notRun }] : []),
-    ...(login.kind === "own" ? [] : [{ login: login.kind }])]));
-  return { cwd, entries, key, fingerprint, excluded, login, ...(repository && { repository }) };
+  return { cwd, entries, key, excluded, login, ...(repository && { repository }) };
 }
 
 function startRun(root: string, manifest: ReviewRunManifest): string {
@@ -189,7 +224,7 @@ function billingPath(seat: ApproachSeat, login: SeatLogin, refused: boolean): st
   return login.kind === "pool" && (usesClaude(seat) || usesCodex(seat)) ? `${seat.billing}, gateway shared accounts` : seat.billing;
 }
 
-function persistSeat(runDir: string, seat: typeof approachSeats[number], answer: ApproachAnswer & { timedOut?: boolean; refused?: boolean; cannotRunHere?: boolean },
+function persistSeat(runDir: string, seat: ApproachSeat, answer: ApproachAnswer & { timedOut?: boolean; refused?: boolean },
   round: ApproachRound, login: SeatLogin) {
   const { exitCode, text, reason, reasoningTokens } = answer;
   const observedModel = answer.observedModel ?? null;
@@ -230,17 +265,19 @@ export function readApproachRun(result: ReviewRequestResult, root: string, optio
     || manifest.manifest.runId !== options.requestId || manifest.manifest.tickets.join(",") !== options.tickets.join(",")
     || manifest.manifest.round !== options.round || manifest.manifest.commit !== options.repository?.commit || !manifest.manifest.endedAt
     || receipt.version !== 1 || receipt.mode !== "approach" || receipt.runId !== options.requestId
-    || receipt.manifestPath !== manifestPath || receipt.seats.length !== options.seats.length) {
+    || receipt.manifestPath !== manifestPath || receipt.seats.length !== manifest.manifest.selectedSeatIds.length) {
     throw new Error("Recorded approach artifacts could not be verified");
   }
-  for (const [index, seat] of options.seats.entries()) {
+  for (const [index, seatId] of manifest.manifest.selectedSeatIds.entries()) {
     const artifact = receipt.seats[index];
-    const path = join(runDir, `${seat.id}.md`);
-    if (artifact?.seatId !== seat.id || artifact.path !== path) throw new Error("Invalid approach artifact path");
+    const path = join(runDir, `${seatId}.md`);
+    if (artifact?.seatId !== seatId || artifact.path !== path) throw new Error("Invalid approach artifact path");
     const bytes = boundedFile(path, artifactLimit);
     if (bytes.length !== artifact.bytes || digest(bytes) !== artifact.sha256) throw new Error("Recorded approach artifact changed");
   }
   if (options.round !== "R2") return undefined;
+  const asked = options.askedIds ?? manifest.manifest.selectedSeatIds;
+  const notRun = asked.filter(id => !manifest.manifest.selectedSeatIds.includes(id)).sort();
   // The ID and the end time come from the finished run, so a repeat sends the same write.
   return { name: "approach_record", operationId: `approach-${digest(options.requestId)}`, arguments: {
     tickets: [...options.tickets], runId: options.requestId, round: options.round, endedAt: manifest.manifest.endedAt, complete: result.exitCode === 0,
@@ -248,7 +285,7 @@ export function readApproachRun(result: ReviewRequestResult, root: string, optio
       const word = APPROACH_WORDS.find(known => verdict === known || !known.startsWith("APPROVE") && verdict?.startsWith(`${known} `));
       return word !== undefined ? { seatId, word, ...(requirements !== undefined && { requirements }) }
         : { seatId, noWord: notRun ? "not-run" as const : exitCode === 4 ? "no-verdict" as const : timedOut ? "time-limit" as const : "unavailable" as const };
-    }), ...options.notRun.map(seatId => ({ seatId, noWord: "not-run" as const }))],
+    }), ...notRun.map(seatId => ({ seatId, noWord: "not-run" as const }))],
   } satisfies ApproachRecord };
 }
 
@@ -308,12 +345,12 @@ export function approachGates(options: { requestId: string; seats: readonly Pick
   return { forSeat, preparing, seatStartedOrFailed, failure };
 }
 
-export async function runReservedApproach(options: ApproachOptions, prompt: string, root: string,
+export async function runReservedApproach(options: ResolvedApproachOptions, prompt: string, root: string,
   prepared: Awaited<ReturnType<typeof prepareApproach>>, admission: ReviewAdmission, signal: AbortSignal,
   unverifiedDrain: (words?: string) => void, refused: (seat: string, error: unknown) => void, deadline: number): Promise<ReviewRequestResult> {
   const runId = options.requestId;
   const manifest: ReviewRunManifest = {
-    mode: "approach", runId, tickets: options.tickets, round: options.round, promptFile: basename(options.promptFile),
+    mode: "approach", runId, tickets: options.tickets, round: options.round, list: options.list, settingsUsed: options.settingsUsed, promptFile: basename(options.promptFile),
     ...(options.repository && { commit: options.repository.commit }),
     pid: process.pid, startedAt: new Date().toISOString(), selectedSeatIds: options.seats.map(seat => seat.id),
     expectedSeats: options.seats.length,
@@ -345,7 +382,7 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     const opened = openSeatLogins(prepared.login, options.seats, signal);
     logins = opened;
     const answers = await Promise.all(prepared.entries.map(async entry => {
-      const launch = async (): Promise<ApproachAnswer & { refused?: true; cannotRunHere?: true }> => {
+      const launch = async (): Promise<ApproachAnswer & { refused?: true }> => {
         const { refusal, cannotRunHere, ...signIn } = await opened.for(entry.seat);
         // A refused reviewer never starts, so it cannot fall back to the machine's own sign-in.
         if (refusal !== undefined) return { exitCode: 3, reason: refusal, refused: true, ...(cannotRunHere && { cannotRunHere }) };

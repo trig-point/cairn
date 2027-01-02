@@ -26,8 +26,8 @@ import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
 import { reviewersSetUp, openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, seatNotSetUp, companyIsAlone, usesClaude, usesCodex, usesGemini, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "@cairn/connector/review-seat-login";
-import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, readApproachRun,
-  type ApproachOptions } from "./approach.ts";
+import { APPROACH_CALLER_PREFIX, APPROACH_USAGE, approachCallerFingerprint, parseApproachOptions, prepareApproach, readApproachBrief, resolveApproachSeats, runReservedApproach, readApproachRun,
+  type ApproachOptions, type ResolvedApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
 import { reviewTimeoutRefusal, parseReviewCallerOptions, parseReviewPanelOptions, quickPanelSeats, requiredPromptFile, REVIEW_PANEL_USAGE, selectReviewPanel, type ReviewCallerOptions } from "./options.ts";
@@ -38,7 +38,7 @@ import { DELIVERY_LIMIT_MILLISECONDS, deliverPanelRuns, draftPanelRun, nameRecor
 import { defaultReviewSettingsUsed, readReviewRosterSettings } from "./settings.ts";
 import { recordFindings } from "./record-findings.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
-import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
+import { ensureReviewRunDirectory, finishReviewRunManifest, readReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
 
 type PanelOptions = Exclude<ReturnType<typeof parseReviewPanelOptions>, "help">;
@@ -60,7 +60,7 @@ interface PreparedStart {
     pullRequestAgent?: PullRequestAgentRecord) => Promise<PanelRun>;
 }
 interface RepairRound { mode: "repair"; requestId: string; timeoutMs: number; start: PreparedStart }
-type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string }) | RepairRound;
+type StartOptions = (PanelOptions & { mode?: undefined }) | (ResolvedApproachOptions & { briefHash: string; callerFingerprint: string }) | RepairRound;
 type Seat = PanelOptions["seats"][number];
 type LaunchedSeat = PanelSeatResult & { readonly seat: Seat };
 type Billing = PanelEnvelope["billing"];
@@ -608,9 +608,9 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   if (options.mode === "repair") return options.start;
   if (options.mode === "approach") {
     const root = execution.artifactRoot ?? resolveReviewRunsRoot();
-    const approach = await prepareApproach(options, routes, options.briefHash, root, readSeatLogin(options.seats, config));
+    const approach = await prepareApproach(options, routes, root, readSeatLogin(options.seats, config));
     return {
-      key: approach.key, fingerprint: () => approach.fingerprint,
+      key: approach.key, fingerprint: () => options.callerFingerprint,
       verifyReplay: (result: ReviewRequestResult) => readApproachRun(result, root, options),
       store: async (result: ReviewRequestResult) => {
         const operation = execution.artifactRoot === undefined ? readApproachRun(result, root, options) : undefined;
@@ -1370,6 +1370,41 @@ async function runPullRequestPanel(caller: ReviewCallerOptions, output: (text: s
   return exitCode;
 }
 
+/** A repeat gives back the stored run before Settings or sign-ins are read; a miss reads Settings once. */
+async function runApproachPanel(options: ApproachOptions, brief: ReturnType<typeof readApproachBrief>, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
+  const root = execution.artifactRoot ?? resolveReviewRunsRoot();
+  const callerPrint = approachCallerFingerprint(options, brief.digest, root);
+  const prior = await ReviewAdmission.requestFingerprint(options.requestId, execution.admissionDirectory).catch((error: unknown) => ({ error }));
+  // A fingerprint without our prefix is an old approach run only when its stored manifest says approach; anything else falls through to the admission refusal.
+  const storedRun = typeof prior === "string" && !prior.startsWith(APPROACH_CALLER_PREFIX) ? readReviewRunManifest(join(root, options.requestId)) : undefined;
+  const replayPrint = typeof prior !== "string" ? undefined : prior.startsWith(APPROACH_CALLER_PREFIX) ? callerPrint
+    : storedRun?.kind === "ok" && storedRun.manifest.mode === "approach" ? prior : undefined;
+  if (replayPrint !== undefined) {
+    removeEndedSeatScratch(reviewSeatScratchRoot());
+    const admission = await (execution.openAdmission?.() ?? ReviewAdmission.open(execution.admissionDirectory));
+    const abort = new AbortController();
+    const unwatch = watchPanelStop(abort, execution.signal);
+    try {
+      const recorded = await waitForRequest(admission, options.requestId, replayPrint, abort.signal, options.timeoutMs, admission.wall());
+      if (recorded) {
+        readApproachRun(recorded, root, options);
+        announceReplay(options.requestId);
+        return await emitAndStore(recorded, output, async result => {
+          const operation = execution.artifactRoot === undefined ? readApproachRun(result, root, options) : undefined;
+          return operation && await (execution.storeApproach ?? storeApproachCheck)(operation);
+        });
+      }
+    } finally { unwatch(); admission.close(); }
+  }
+  const read = execution.readSettings;
+  const settings = read ? await readReviewRosterSettings(process.env, read)
+    : await installWait({ progress: bindInstallProgress(), elapsed: true, heartbeat: true }, "reading review model settings", installProgressClock,
+      endLine => readReviewRosterSettings(process.env, undefined, line => { endLine(); process.stderr.write(`${line}\n`); }));
+  const { seats, notRun } = resolveApproachSeats(options, options.list === "crucible" ? settings.crucible : settings.approach);
+  const resolved: ResolvedApproachOptions = { ...options, seats, notRun, settingsUsed: settings.modelSettings };
+  return runPanel({ ...resolved, briefHash: brief.digest, callerFingerprint: callerPrint }, brief.prompt, output, execution);
+}
+
 async function checkCallerPanel(caller: ReviewCallerOptions, prior: string | { error: unknown } | undefined, execution: ReviewExecution): Promise<PanelOptions | string> {
   let options: PanelOptions;
   try {
@@ -1412,7 +1447,7 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       exitCode = 0;
     } else if ("mode" in options) {
       const brief = readApproachBrief(options.promptFile);
-      exitCode = await runPanel({ ...options, briefHash: brief.digest }, brief.prompt, output, execution);
+      exitCode = await runApproachPanel(options, brief, output, execution);
     } else {
       exitCode = await runPullRequestPanel(options, output, execution);
     }

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import {execFileSync} from "node:child_process";
 import {basename, dirname, isAbsolute, join, resolve} from "node:path";
+import { reviewSettingsUsedSchema, type ReviewSettingsUsed } from "@cairn/contract";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 
 const REVIEW_RUN_MANIFEST_FILE = "run.json";
@@ -45,7 +46,8 @@ interface ReviewRunDetails {
 type ReviewRunManifestWithStatus<Status extends string> = ReviewRunDetails & (
   | { readonly mode?: undefined; readonly repo: string; readonly targetBranch: string; readonly baseRemote: string;
       readonly baseCommit?: string; readonly panelChoice?: PanelRunWrite["panelChoice"] }
-  | { readonly mode: "approach"; readonly tickets: readonly string[]; readonly round: "R1" | "R2" | "R3"; readonly commit?: string }
+  | { readonly mode: "approach"; readonly tickets: readonly string[]; readonly round: "R1" | "R2" | "R3"; readonly commit?: string;
+      readonly list?: "approach" | "crucible"; readonly settingsUsed?: ReviewSettingsUsed }
 ) & { readonly status?: Status };
 
 export type ReviewRunManifest = ReviewRunManifestWithStatus<ReviewRunTerminalStatus>;
@@ -210,6 +212,10 @@ function reviewSubjectProblem(record: Record<string, unknown>): string | undefin
     if (commit !== undefined && (typeof commit !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit))) {
       return "Expected a full approach commit SHA";
     }
+    const list = record["list"];
+    if (list !== undefined && list !== "approach" && list !== "crucible") return "Expected an approach list";
+    const settingsUsed = record["settingsUsed"];
+    if (settingsUsed !== undefined && !reviewSettingsUsedSchema.safeParse(settingsUsed).success) return "Expected the settings a run used";
     return undefined;
   }
   if (record["mode"] !== undefined) return "Unknown review mode";

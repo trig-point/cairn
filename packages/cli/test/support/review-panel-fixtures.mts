@@ -230,7 +230,7 @@ export async function approachGateway(context: TestContext, asked: (database: Da
     opened(admission);
     return admission;
   };
-  return { prompt, scratch, stderr, database, openAdmission };
+  return { prompt, scratch, stderr, database, openAdmission, directory };
 }
 
 export type GeminiRequest = { authorization: string | undefined; body: { model: string; reasoning_effort?: string; messages: { role: string; content: string | null }[] } };
