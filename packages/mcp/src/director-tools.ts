@@ -328,7 +328,10 @@ type LinkOperation = Extract<ClientMessage, {type: "repository.rename.request"}>
 function changeLink(options: DirectorToolOptions, operation: LinkOperation) {
 	return readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
 		{type: "repository.rename.request", requestId: randomUUID(), operation}, reply => {
-		if (reply.type === "error") return failure(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "host-too-old" : "refused");
+		if (reply.type === "error") {
+			if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+			return failure(reply.code === "internal" ? "unconfirmed" : "refused");
+		}
 		if (reply.type !== "repository.rename.result") return failure("invalid-reply");
 		return reply.outcome === "done" ? line(reply.reason) : {...line(reply.reason), isError: true as const};
 	}, "unconfirmed");
