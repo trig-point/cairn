@@ -44,10 +44,11 @@ void test("the double-click starter runs install.ps1 from its own folder and kee
   assert.match(script, /^param\(\[switch\]\$KeepWindowOpen\)/u);
   assert.ok(script.indexOf("try {") < script.indexOf("$identity ="), "early bootstrap errors must reach the wait");
   assert.match(script, /catch \{\s+if \(-not \$KeepWindowOpen\) \{ throw \}\s+\[Console\]::Error.WriteLine\(\$_.ToString\(\)\)\s+\$result = 1/u);
-  assert.match(script, /^param\(\[switch\]\$KeepWindowOpen\)\n\$result = 130\ntry/u, "a stopped pipeline retains a nonzero result");
+  assert.match(script, /^param\(\[switch\]\$KeepWindowOpen\)\n\$result = 130\n\$callerModulePath = \[Environment\]::GetEnvironmentVariable\('PSModulePath', 'Process'\)\ntry/u, "a stopped pipeline retains a nonzero result");
   assert.ok(script.includes('$childResult = $LASTEXITCODE'), "save the child status before cleanup");
   assert.ok(script.includes('$lock.Dispose()\n}\n$result = $childResult'), "publish the child status only after cleanup");
   assert.ok(script.endsWith(`finally {
+    [Environment]::SetEnvironmentVariable('PSModulePath', $callerModulePath, 'Process')
     if ($KeepWindowOpen) {
         try {
             if (-not [Console]::IsInputRedirected) {

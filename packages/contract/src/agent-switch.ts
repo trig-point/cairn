@@ -138,6 +138,8 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   signIn: "Sign-in unavailable",
   paidChanged: "Paid key changed",
   paidUnreadable: "Paid key unreadable",
+  grokChanged: "Grok account changed",
+  grokUnreadable: "Grok account unreadable",
   launchUnreadable: "Could not recognize Claude in this pane",
   github: "GitHub worktree unavailable",
   trust: "Claude workspace trust unconfirmed",

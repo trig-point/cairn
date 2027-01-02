@@ -36,6 +36,7 @@ interface ShellMenuItem {
 
 export interface ShellProps {
   headerContent?: ReactNode;
+  floatingNotice?: ReactNode;
   /** Extra items for the app bar menu. */
   menuItems?: readonly ShellMenuItem[];
   topStrip?: ReactNode;
@@ -63,6 +64,7 @@ function railGridStyle(railWidth: number, railless: boolean): CSSProperties {
 
 export function Shell({
   headerContent,
+  floatingNotice,
   menuItems = [],
   topStrip,
   rail,
@@ -138,6 +140,7 @@ export function Shell({
       data-layout-range={layoutRange}
       data-shell-fullscreen={showsFullScreen ? "" : undefined}
     >
+      {floatingNotice}
       {showsFullScreen ? null : (
         <ShellHeader
           homeLink={layoutRange !== "desktop"}
