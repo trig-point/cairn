@@ -150,3 +150,49 @@ void test("TokenProof renders every owned token family cleanly", async () => {
   }
   assert.ok(!html.includes("\u2014"), "TokenProof must not contain em dashes");
 });
+
+const fleetCssFiles = [
+  "src/features/fleet/overview/FleetOverview.css",
+  "src/features/fleet/dashboard/FleetDashboard.css",
+  "src/features/fleet/components/FleetRail.css",
+  "src/features/fleet/components/GroupBox.css",
+  "src/shared/components/NeedsYouStrip.css",
+  "src/features/fleet/components/RailRowMenu.css",
+] as const;
+
+void test("fleet and needs-you stylesheets contain no ad-hoc color mixes", () => {
+  for (const file of fleetCssFiles) {
+    const css = readFileSync(resolve(webRoot, file), "utf8");
+    assert.ok(!css.includes("color-mix("), `${file} still mixes colors locally`);
+    assert.ok(!/border-radius:\s*var\(--radius\);/u.test(css), `${file} still uses the raw radius token`);
+  }
+  const railRowMenuCss = readFileSync(resolve(webRoot, "src/features/fleet/components/RailRowMenu.css"), "utf8");
+  assert.match(railRowMenuCss, /z-index:\s*var\(--z-dropdown\);/u, "RailRowMenu.css z-index must use --z-dropdown");
+  assert.match(railRowMenuCss, /box-shadow:\s*var\(--shadow-floating\);/u, "RailRowMenu.css shadow must use --shadow-floating");
+  const fleetOverviewCss = readFileSync(resolve(webRoot, "src/features/fleet/overview/FleetOverview.css"), "utf8");
+  assert.ok(fleetOverviewCss.includes("box-shadow: var(--shadow-ring-accent);"), "FleetOverview.css highlighted card must use the outer ring token");
+});
+
+void test("shared styles define fleet tint edge and bar tokens at their exact mixes", () => {
+  for (const definition of [
+    "--color-caution-tint: color-mix(in srgb, var(--color-caution) 8%, var(--color-surface));",
+    "--color-caution-edge: color-mix(in srgb, var(--color-caution) 45%, var(--color-border));",
+    "--color-needs-human-tint: color-mix(in srgb, var(--color-needs-human) 8%, var(--color-surface));",
+    "--color-needs-human-edge: color-mix(in srgb, var(--color-needs-human) 45%, var(--color-border));",
+    "--color-surface-sunk: color-mix(in srgb, var(--color-surface) 45%, var(--color-bg));",
+    "--color-surface-sunk-soft: color-mix(in srgb, var(--color-surface) 60%, var(--color-bg));",
+    "--shadow-inset-bar-caution: inset 3px 0 0 var(--color-caution);",
+    "--shadow-inset-bar-needs-human: inset 3px 0 0 var(--color-needs-human);",
+    "--shadow-ring-accent: 0 0 0 1px var(--color-accent);",
+  ]) {
+    assert.ok(rootBlock.includes(definition), `:root missing ${definition}`);
+  }
+  const lightRailTint = "--fleet-rail-needs-tint: color-mix(in srgb, var(--color-needs-human) 7%, var(--color-surface));";
+  const darkRailTint = "--fleet-rail-needs-tint: color-mix(in srgb, var(--color-needs-human) 9%, var(--color-surface));";
+  assert.ok(rootBlock.includes(lightRailTint), ":root must define the rail tint at 7%");
+  assert.ok(!rootBlock.includes(darkRailTint), ":root must not define the rail tint at 9%");
+  assert.ok(mediaDarkBlock.includes(darkRailTint), "prefers-color-scheme dark block must lift the rail tint to 9%");
+  assert.ok(!mediaDarkBlock.includes(lightRailTint), "prefers-color-scheme dark block must not keep the rail tint at 7%");
+  assert.ok(dataDarkBlock.includes(darkRailTint), "data-theme dark block must lift the rail tint to 9%");
+  assert.ok(!dataDarkBlock.includes(lightRailTint), "data-theme dark block must not keep the rail tint at 7%");
+});

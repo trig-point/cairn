@@ -42,9 +42,9 @@
   display: grid;
   width: 100%;
   min-width: 0;
-  min-height: calc(var(--spacing-6) * 2);
+  min-height: 64px;
   align-content: center;
-  gap: calc(var(--spacing-3) / 4);
+  gap: 3px;
   border: 0;
   border-radius: var(--radius-control);
   padding: var(--spacing-3) var(--spacing-4);
@@ -92,10 +92,10 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
 .fleet-dashboard__card {
   display: grid;
   min-width: 0;
-  min-height: calc(var(--spacing-6) * 2 + var(--spacing-3));
+  min-height: 76px;
   grid-column: span var(--span, 1);
   align-content: center;
-  gap: calc(var(--spacing-1) + var(--spacing-1) / 2);
+  gap: 6px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
   padding: var(--spacing-3);
@@ -118,7 +118,7 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
 }
 
 .fleet-dashboard__card--needs {
-  min-height: calc(var(--spacing-5) * 2 + var(--spacing-3));
+  min-height: 60px;
   border-color: var(--color-needs-human-edge);
   background: var(--color-needs-human-tint);
   box-shadow: var(--shadow-inset-bar-needs-human);

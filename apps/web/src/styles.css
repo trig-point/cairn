@@ -60,7 +60,6 @@
   /* The settings page's interface zoom. Root CSS zoom would scale getBoundingClientRect but not offsetWidth, and the layout code mixes the two. */
   --ui-zoom: 1;
 
-  --step--2: calc(10.5px * var(--ui-zoom));
   --step--1: calc(11.5px * var(--ui-zoom));
   --step-0: calc(13px * var(--ui-zoom));
   --step-1: calc(15px * var(--ui-zoom));
@@ -109,6 +108,7 @@
   --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
   --shadow-floating: 0 2px 8px var(--color-border-strong);
   --shadow-inset-accent: inset 0 0 0 1px var(--color-accent);
+  --shadow-ring-accent: 0 0 0 1px var(--color-accent);
   --shadow-inset-bar-caution: inset 3px 0 0 var(--color-caution);
   --shadow-inset-bar-needs-human: inset 3px 0 0 var(--color-needs-human);
 
