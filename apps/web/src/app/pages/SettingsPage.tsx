@@ -26,8 +26,7 @@ import { githubAppReturn } from "../../features/settings/github-apps/githubAppRe
 import { LinearAccessSection } from "../../features/settings/linear-access/LinearAccessSection.tsx";
 import { ExternalAppsSection } from "../../features/settings/app-surface/ExternalAppsSection.tsx";
 import { FleetSettingsSection } from "../../features/settings/fleet/FleetSettingsSection.tsx";
-import { LaneModelSettingsSection } from "../../features/settings/models/LaneModelSettingsSection.tsx";
-import { ReviewModelSettingsSection } from "../../features/settings/models/ReviewModelSettingsSection.tsx";
+import { ModelsSettingsSection } from "../../features/settings/models/ModelsSettingsSection.tsx";
 import { ProviderSettingsSection } from "../../features/settings/providers/ProviderSettingsSection.tsx";
 import {
   applyFeeds,
@@ -502,7 +501,7 @@ export function SettingsPage(): React.JSX.Element {
       externalApps={<ExternalAppsSection />}
       startStops={auth === null ? undefined : <StartStopsSection />}
       providers={<ProviderSettingsSection operator={operator} signInNeeded={operator ? undefined : personNeeded(auth)} usage={usage} fleetLive={fleetQuery.data?.transport.state === "live"} />}
-      models={auth === null ? undefined : (<><LaneModelSettingsSection accessToken={accessToken} feeds={feeds} /><ReviewModelSettingsSection accessToken={accessToken} feeds={feeds} /></>)}
+      models={auth === null ? undefined : <ModelsSettingsSection accessToken={accessToken} feeds={feeds} />}
       versionFooter={isPhone ? versionFooter : undefined}
       interval={interval}
       storageAvailable={storageAvailable}

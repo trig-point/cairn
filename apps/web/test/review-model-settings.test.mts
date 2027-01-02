@@ -92,6 +92,7 @@ async function mount(page: Page, models: LaunchModels): Promise<void> {
 }
 const review = (page: Page) => page.getByRole("region", { name: "Review models" });
 const list = (page: Page, name: string) => review(page).getByRole("region", { name });
+const showList = async (page: Page, name: string): Promise<void> => { await review(page).getByRole("tab", { name }).click(); };
 const waitForWrite = (page: Page) => page.waitForResponse((entry) => entry.url().includes(REVIEW_MODEL_SETTINGS_PATH) && entry.request().method() !== "GET");
 async function changeAndSaved(page: Page, action: () => Promise<unknown>): Promise<void> {
   const response = waitForWrite(page);
@@ -103,9 +104,10 @@ void test("defaults, immediate saves, undo, conflict recovery and plain validati
   const { page, close } = await openHostPage(host);
   try {
     const full = list(page, "Full review");
-    for (const name of ["Full review", "Cheap review", "Fast review", "Approach check", "Crucible", "Conventions"]) await review(page).getByRole("heading", { name }).waitFor();
-    assert.equal(await full.getByRole("combobox", { name: "Full review row 1 model" }).inputValue(), "gpt-6.2-sol");
+    for (const name of ["Full review", "Cheap review", "Fast review", "Approach check", "Crucible", "Conventions"]) { await showList(page, name); await review(page).getByRole("heading", { name }).waitFor(); }
     assert.equal(await review(page).getByRole("combobox", { name: "Conventions model" }).inputValue(), "claude-sonnet-5-6");
+    await showList(page, "Full review");
+    assert.equal(await full.getByRole("combobox", { name: "Full review row 1 model" }).inputValue(), "gpt-6.2-sol");
     assert.equal(host.writes.length, 0);
     await changeAndSaved(page, async () => { await full.getByRole("combobox", { name: "Full review row 1 effort" }).selectOption("high"); });
     assert.deepEqual([host.writes[0]?.method, host.writes[0]?.body.revision,
@@ -118,6 +120,7 @@ void test("defaults, immediate saves, undo, conflict recovery and plain validati
     const rowTwoModel = full.getByRole("combobox", { name: "Full review row 2 model" });
     await changeAndSaved(page, async () => { await rowTwoModel.fill("gpt-custom-9"); await rowTwoModel.press("Enter"); });
     assert.equal((host.writes.at(-1)?.body.document as ReviewModelSettings).full[1]?.model, "gpt-custom-9");
+    await showList(page, "Fast review");
     const fast = list(page, "Fast review");
     const addedFastRow = defaults.fast.length + 1;
     await fast.getByRole("button", { name: "Add row" }).click();
@@ -138,16 +141,19 @@ void test("defaults, immediate saves, undo, conflict recovery and plain validati
     await fastEffort.selectOption("medium");
     assert.equal((await refused).status(), 409);
     await review(page).getByRole("status").filter({ hasText: "changed elsewhere" }).waitFor();
+    await showList(page, "Conventions");
     const missing = list(page, "Conventions").getByText("Not offered now");
     assert.equal(await missing.isVisible(), true);
     assert.equal(await review(page).getByRole("button", { name: "Undo" }).isVisible(), true);
     host.offerMissing = false;
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await missing.waitFor({ state: "hidden" });
+    await showList(page, "Fast review");
     assert.equal(await fastEffort.inputValue(), "medium");
     await changeAndSaved(page, () => review(page).getByRole("button", { name: "Retry save" }).click());
     assert.equal(host.doc?.fast[0]?.effort, "medium");
     const writesBeforeFloor = host.writes.length;
+    await showList(page, "Full review");
     const switchFor = (model: string) => {
       const index = (host.doc ?? defaults).full.findIndex((row) => row.provider === "gateway" && row.model === model);
       assert.notEqual(index, -1, model);
@@ -163,6 +169,8 @@ void test("defaults, immediate saves, undo, conflict recovery and plain validati
     assert.equal(await qwen.isChecked(), true);
     await qwen.click();
     await review(page).getByRole("alert").filter({ hasText: "Full review needs at least 5 models" }).waitFor();
+    assert.equal(await qwen.isChecked(), false);
+    await showList(page, "Conventions");
     const conventions = review(page).getByRole("combobox", { name: "Conventions model" });
     await conventions.fill("claude-sonnet-latest");
     await conventions.press("Enter");
@@ -171,7 +179,6 @@ void test("defaults, immediate saves, undo, conflict recovery and plain validati
     assert.match(errors, /Full review needs at least 5 models/u);
     assert.doesNotMatch(errors, /\b(seat|roster|pin|pinned)\b/iu);
     assert.equal(host.writes.length, writesBeforeFloor + 3);
-    assert.equal(await qwen.isChecked(), false);
     await conventions.fill("bad model"); await conventions.press("Enter");
     assert.match(await review(page).getByRole("alert").innerText(), /^Enter a valid model name\nFull review needs at least 5 models$/u);
   } finally { await close(); }
@@ -183,7 +190,9 @@ void test("provider defaults, model availability and phone layout", async () => 
   const { page, close } = await openHostPage(host, { width: 390, height: 844 });
   try {
     await list(page, "Full review").getByText("Not offered now").first().waitFor();
+    await showList(page, "Conventions");
     await list(page, "Conventions").getByText("Not offered now").waitFor();
+    await showList(page, "Full review");
     const provider = list(page, "Full review").getByRole("combobox", { name: "Full review row 2 provider" });
     await provider.selectOption("claude");
     assert.equal(await list(page, "Full review").getByRole("combobox", { name: "Full review row 2 model" }).inputValue(), "claude-sonnet-5-7");
@@ -249,6 +258,7 @@ void test("provider switches skip missing offers and preserve a repair across li
   host.revision = revisionOf(++host.counter);
   const { page, close } = await openHostPage(host);
   try {
+    await showList(page, "Cheap review");
     const cheap = list(page, "Cheap review");
     await cheap.getByRole("combobox", { name: "Cheap review row 2 provider" }).selectOption("muse");
     assert.equal(await cheap.getByRole("combobox", { name: "Cheap review row 2 model" }).inputValue(), "muse-ember-1.1");
@@ -264,6 +274,7 @@ void test("provider switches skip missing offers and preserve a repair across li
     host.revision = revisionOf(++host.counter);
     await page.reload();
     await mount(page, host.models);
+    await showList(page, "Full review");
     const fullSwitch = list(page, "Full review").getByRole("switch", { name: `Full review row ${saved.full.length} on` });
     await fullSwitch.click();
     await review(page).getByRole("status").waitFor();
@@ -275,6 +286,7 @@ void test("provider switches skip missing offers and preserve a repair across li
     await review(page).getByRole("button", { name: "Undo" }).waitFor();
     assert.equal(await review(page).getByRole("status").innerText(), "Review models changed elsewhere");
     assert.equal(await fullSwitch.isChecked(), false);
+    await showList(page, "Cheap review");
     await changeAndSaved(page, () => cheap.getByRole("switch", { name: `Cheap review row ${saved.cheap.length} on` }).click());
     assert.deepEqual([host.doc?.full.at(-1)?.on, host.doc?.cheap.at(-1)?.on], [false, false]);
   } finally { await close(); }
@@ -291,6 +303,7 @@ void test("Gateway switches skip a saved model the host says is unavailable", as
   host.revision = revisionOf(++host.counter);
   const { page, close } = await openHostPage(host);
   try {
+    await showList(page, "Cheap review");
     const cheap = list(page, "Cheap review");
     await cheap.getByRole("combobox", { name: "Cheap review row 2 provider" }).selectOption("gateway");
     assert.equal(await cheap.getByRole("combobox", { name: "Cheap review row 2 model" }).inputValue(), "glm-5.4");
