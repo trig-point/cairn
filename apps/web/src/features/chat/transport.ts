@@ -90,9 +90,12 @@ function chunkOutcome(request: TranscriptItemReadRequest, message: TranscriptIte
   };
 }
 
+const MAX_ABANDONED_READS = 128;
+
 /** Routes each transcript reply to the read that asked for it, by request ID. */
 export class ChatTranscriptStore {
   readonly #pending = new Map<string, PendingRead>();
+  readonly #abandoned = new Set<string>();
 
   public begin(requestId: string, request: TranscriptReadRequest, onSettle: SettleListener): void {
     this.#pending.set(requestId, { kind: "page", request, onSettle });
@@ -109,7 +112,23 @@ export class ChatTranscriptStore {
 
   /** Forgets a read its caller has ended, so a reply that comes later is not claimed. */
   public abandon(requestId: string): void {
-    this.#pending.delete(requestId);
+    if (this.#pending.delete(requestId)) {
+      if (this.#abandoned.size >= MAX_ABANDONED_READS) {
+        const oldest = this.#abandoned.values().next().value;
+        if (oldest !== undefined) this.#abandoned.delete(oldest);
+      }
+      this.#abandoned.add(requestId);
+    }
+  }
+
+  /** False for an abandoned read's late page or a wrong-session reply, so it never settles a prompt. */
+  public acceptsPage(message: TranscriptPageMessage): boolean {
+    if (message.requestId !== undefined && this.#abandoned.has(message.requestId)) return false;
+    const read = message.requestId === undefined ? undefined : this.#pending.get(message.requestId);
+    if (read !== undefined && read.kind === "page") {
+      return message.nodeId === read.request.nodeId && message.sessionId === read.request.sessionId;
+    }
+    return true;
   }
 
   public receive(message: ServerMessage): boolean {
@@ -121,6 +140,7 @@ export class ChatTranscriptStore {
     }
     const read = this.#pending.get(message.requestId);
     if (read === undefined) {
+      this.#abandoned.delete(message.requestId);
       return false;
     }
     if (read.kind === "item") {
@@ -168,6 +188,7 @@ export class ChatTranscriptStore {
 
   /** Settles every pending read as unanswered, so nothing waits on a reply that can no longer come. */
   public reset(): void {
+    this.#abandoned.clear();
     this.markConnectionLost("the page signed out before the machine answered");
   }
 

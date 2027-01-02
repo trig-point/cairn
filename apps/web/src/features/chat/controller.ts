@@ -61,6 +61,8 @@ export interface ChatSessionOptions {
   readonly abandonRead: (requestId: string) => void;
   readonly clock: ChatClock;
   readonly intervalMs: number;
+  /** Called when this chat starts or stops blocking background reads while opening. */
+  readonly onOpeningChange?: (opening: boolean) => void;
 }
 
 export interface ChatSessionController {
@@ -136,6 +138,9 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
   let backgroundIntervalMs: number | null = null;
   let active = false;
   let disposed = false;
+  let wasOpening = false;
+  /** The next poll after reopening must jump to newest if it has not reached the end. */
+  let jumpToNewest = false;
   let thread: TranscriptThread = emptyTranscriptThread;
   let headCursor: CursorPosition | null = null;
   let tailCursor: CursorPosition | null = null;
@@ -175,6 +180,16 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     newestRecordedAt: null,
   };
 
+  // One rule for "who is being opened": a shown chat with a non-older read in flight, still loading
+  // and without a connection note. Every transition out (answer, failure, Terminal, leave, dispose) calls this.
+  function notifyOpening(): void {
+    const opening = !disposed && active && inFlight !== null && inFlight !== "older"
+      && state.status === "loading" && state.connectionNote === null;
+    if (opening === wasOpening) return;
+    wasOpening = opening;
+    options.onOpeningChange?.(opening);
+  }
+
   // Only fields that changed are applied, and nothing is announced when none did, so a poll that
   // finds nothing new re-renders nothing and an unchanged list keeps its identity.
   function publish(next: Partial<ChatSessionState>): void {
@@ -184,6 +199,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       return;
     }
     state = { ...state, ...Object.fromEntries(changedKeys.map((key) => [key, next[key]])) };
+    notifyOpening();
     for (const listener of listeners) listener();
   }
 
@@ -227,6 +243,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     historyLoaded = false;
     rejoinWanted = false;
     olderWanted = false;
+    jumpToNewest = false;
     bridgePagesLeft = BRIDGE_PAGE_LIMIT;
     lastPollSentAt = null;
     publish({
@@ -256,6 +273,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     historyLoaded = false;
     rejoinWanted = false;
     olderWanted = false;
+    jumpToNewest = false;
     bridgePagesLeft = BRIDGE_PAGE_LIMIT;
     lastPollSentAt = null;
     replacing = true;
@@ -370,10 +388,8 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     let hedgeSent = false;
     const attempts = new Set<string>();
     const cancelTimers = (): void => {
-      cancelDeadline?.();
-      cancelDeadline = null;
-      cancelHedge?.();
-      cancelHedge = null;
+      cancelDeadline?.(); cancelDeadline = null;
+      cancelHedge?.(); cancelHedge = null;
       armHedge = null;
     };
     const abandonOther = (keepRequestId: string | null): void => {
@@ -389,12 +405,14 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       abandonOther(winningId);
       stopInFlight = null;
       inFlight = null;
-      if (disposed) return;
-      // A refused poll was not a poll: it is still due, and only the floor holds it back.
-      if (purpose === "poll" && outcome.kind === "refused" && outcome.code === "too-soon") {
-        lastPollSentAt = previousPollSentAt;
+      if (disposed) {
+        notifyOpening();
+        return;
       }
+      // A refused poll was not a poll: it is still due, and only the floor holds it back.
+      if (purpose === "poll" && outcome.kind === "refused" && outcome.code === "too-soon") lastPollSentAt = previousPollSentAt;
       settle(purpose, byOperator, outcome, sentHeadCursor, sentTailCursor);
+      notifyOpening();
       publishFilling();
       pump();
     };
@@ -444,12 +462,14 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       armHedge = scheduleHedge;
       scheduleHedge();
     }
+    notifyOpening();
     stopInFlight = () => {
       settled = true;
       cancelTimers();
       abandonOther(null);
       stopInFlight = null;
       inFlight = null;
+      notifyOpening();
       if (purpose === "poll") lastPollSentAt = previousPollSentAt;
       if (byOperator) publish({ loadingOlder: false });
     };
@@ -497,6 +517,13 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       publish({ status: "ready", failure: null });
     }
     const ordered = placedItems();
+    if (purpose === "poll" && jumpToNewest) {
+      jumpToNewest = false;
+      if (!outcome.reachedEnd) {
+        replace();
+        return;
+      }
+    }
     // An empty newest page gives a cursor with no item behind it, and the history read may have
     // shown items from either side of it, so nothing on the page can be placed against it.
     if (purpose === "poll" && sentTailCursor?.anchorId === undefined && ordered.length > 0) {
@@ -612,23 +639,25 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       active = nextActive;
       clearWake();
       if (!active) {
+        jumpToNewest = false;
+        cancelHedge?.();
+        cancelHedge = null;
         // An older page may still load while hidden, for a session above a divider; a read that
         // keeps a hidden transcript current may finish too; nothing else may.
         if (inFlight !== "older" && backgroundIntervalMs === null) {
           stopInFlight?.();
         }
+        notifyOpening();
         pump();
         return;
       }
       // Opening the chat refreshes it at once, and reads again a transcript whose last read failed.
-      if (state.status === "failed") {
-        retryFailed();
-      }
+      if (state.status === "failed") retryFailed();
+      jumpToNewest = newestLoaded;
       lastPollSentAt = null;
       retryNotBefore = null;
-      if (inFlight === "newest") {
-        armHedge?.();
-      }
+      if (inFlight === "newest") armHedge?.();
+      notifyOpening();
       pump();
     },
     setBackgroundIntervalMs: (nextIntervalMs) => {
@@ -637,9 +666,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       }
       backgroundIntervalMs = nextIntervalMs;
       clearWake();
-      if (backgroundIntervalMs === null && !active && inFlight !== "older") {
-        stopInFlight?.();
-      }
+      if (backgroundIntervalMs === null && !active && inFlight !== "older") stopInFlight?.();
       pump();
     },
     setIntervalMs: (nextIntervalMs) => {
@@ -678,6 +705,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       disposed = true;
       clearWake();
       stopInFlight?.();
+      notifyOpening();
       listeners.clear();
     },
   };

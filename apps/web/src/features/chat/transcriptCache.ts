@@ -126,7 +126,7 @@ interface CachedTranscript {
   unpin: (() => void) | null;
   echoUnpin: (() => void) | null;
   paneKey: string | undefined;
-  stopStateWatch: () => void;
+  opening: boolean;
 }
 
 interface ChatTranscriptHold {
@@ -228,16 +228,11 @@ export class ChatTranscriptCache {
       if (listed.has(id)) {
         entry.listed = true;
         entry.paneKey = listing.panesBySession?.get(id) ?? entry.paneKey;
+        if (!orchestratorIds.has(id)) this.#unpin(entry);
       } else if (completeNodes.has(entry.key.nodeId)) {
-        // An agent still listed with no session ID has not left or changed session yet.
-        if (entry.paneKey !== undefined && listing.sessionlessPanes?.has(entry.paneKey) === true) {
-          continue;
-        }
-        this.remove(entry.key);
-        continue;
-      }
-      if (!orchestratorIds.has(id)) {
-        this.#unpin(entry);
+        // Still listed without a session: keep cached, but stop pinning and count in the idle bound.
+        if (entry.paneKey !== undefined && listing.sessionlessPanes?.has(entry.paneKey) === true) this.#unpin(entry);
+        else this.remove(entry.key);
       }
     }
     for (const key of listing.orchestrators) {
@@ -275,6 +270,7 @@ export class ChatTranscriptCache {
 
   #create(key: ChatTranscriptKey): CachedTranscript {
     const id = keyId(key);
+    const entryRef: { current: CachedTranscript | undefined } = { current: undefined };
     const controller = createChatSessionController({
       nodeId: key.nodeId,
       sessionId: key.sessionId,
@@ -283,15 +279,18 @@ export class ChatTranscriptCache {
       abandonRead: (requestId) => this.#transport.store.abandon(requestId),
       clock: this.#clock,
       intervalMs: this.#intervalMs,
+      onOpeningChange: (opening) => {
+        if (entryRef.current === undefined) return;
+        entryRef.current.opening = opening;
+        this.#syncBackground();
+      },
     });
     const query: TranscriptQuery = this.queryClient.getQueryCache().build(
       this.queryClient,
       this.queryClient.defaultQueryOptions({ queryKey: chatTranscriptQueryKey(key), gcTime: CHAT_TRANSCRIPT_GC_TIME_MS }),
     );
-    const entry: CachedTranscript = { key, controller, query, listed: true, viewers: 0, unpin: null, echoUnpin: null, paneKey: undefined, stopStateWatch: () => undefined };
-    entry.stopStateWatch = controller.subscribe(() => {
-      if (entry.viewers > 0 && !this.#hasOpeningViewer()) this.#syncBackground();
-    });
+    const entry: CachedTranscript = { key, controller, query, listed: true, viewers: 0, unpin: null, echoUnpin: null, paneKey: undefined, opening: false };
+    entryRef.current = entry;
     query.setData(entry, { manual: true });
     this.#entries.set(id, entry);
     this.#syncEchoPins();
@@ -305,11 +304,7 @@ export class ChatTranscriptCache {
   }
 
   #hasOpeningViewer(): boolean {
-    for (const entry of this.#entries.values()) {
-      const state = entry.controller.getState();
-      if (entry.viewers > 0 && state.status === "loading" && state.connectionNote === null) return true;
-    }
-    return false;
+    return [...this.#entries.values()].some((entry) => entry.opening);
   }
 
   #syncBackground(): void {
@@ -331,8 +326,10 @@ export class ChatTranscriptCache {
 
   /** With its pin gone and nobody viewing it, TanStack keeps it until the idle bound or removal. */
   #unpin(entry: CachedTranscript): void {
-    entry.unpin?.();
+    if (entry.unpin === null) return;
+    entry.unpin();
     entry.unpin = null;
+    this.#touch(keyId(entry.key), entry);
     this.#applyBackground(entry, this.#hasOpeningViewer());
     this.#prune();
   }
@@ -379,7 +376,7 @@ export class ChatTranscriptCache {
       if (entry.query !== query) {
         continue;
       }
-      entry.stopStateWatch();
+      entry.opening = false;
       entry.controller.dispose();
       this.#entries.delete(id);
       entry.echoUnpin?.();

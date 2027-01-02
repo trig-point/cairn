@@ -489,3 +489,30 @@ void test("stopping a background opening read abandons it and opening an in-flig
   clock.advance(0);
   assert.equal(sent.length, 3, "opening an in-flight background read arms the hedge");
 });
+
+void test("reopening a chat whose poll has not reached the end reads the newest page and keeps old items until it lands", () => {
+  const harness = createHarness();
+  openWithHistory(harness);
+  harness.controller.setActive(false);
+  harness.clock.advance(60_000);
+  harness.controller.setActive(true);
+  assert.equal(harness.sent.at(-1)?.request.cursor, "after-3");
+  harness.sent.at(-1)?.settle(page([message(sid(4))], "after-4", false));
+  assert.deepEqual(itemIds(harness.controller), [2, 3].map(sid), "old items stay shown until newest lands");
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  assert.deepEqual({ direction: harness.sent.at(-1)?.request.direction, cursor: harness.sent.at(-1)?.request.cursor }, { direction: "after", cursor: undefined });
+  harness.sent.at(-1)?.settle(page([message(sid(9)), message(sid(10))], "after-10", true));
+  assert.deepEqual(itemIds(harness.controller), [9, 10].map(sid));
+});
+
+void test("leaving an orchestrator chat during the first read clears the two-second timer", () => {
+  const harness = createHarness();
+  harness.controller.setBackgroundIntervalMs(30_000);
+  harness.controller.setActive(true);
+  assert.equal(harness.sent.length, 1);
+  assert.equal(harness.clock.pendingTasks, 2, "deadline and hedge timers scheduled");
+  harness.controller.setActive(false);
+  assert.equal(harness.clock.pendingTasks, 1, "only deadline timer remains after leaving");
+  harness.clock.advance(FIRST_READ_RETRY_DELAY_MS + 500);
+  assert.equal(harness.sent.length, 1, "no hedge fires after leaving the orchestrator chat");
+});

@@ -5,6 +5,7 @@ import type { AgentSpawnManagedMessage } from "@cairn/contract";
 import { LeaseStateStore, occurrenceLeaseKey } from "../src/features/lease/state.ts";
 import { KeyboardStateStore } from "../src/features/keyboard/state.ts";
 import { SendStateStore } from "../src/features/send/state.ts";
+import { ChatTranscriptStore } from "../src/features/chat/transport.ts";
 import {
   emptySpawnDraft,
   readStoredSpawnDraft,
@@ -32,9 +33,11 @@ function createBridgeFixture(
   keyboardStore: KeyboardStateStore;
   spawnStore: SpawnStateStore;
   source: LiveFleetSource;
+  chatTranscriptStore: ChatTranscriptStore;
 } {
   const sentPayloads: string[] = [];
   const source = new LiveFleetSource();
+  const chatTranscriptStore = new ChatTranscriptStore();
   const leaseStore = new LeaseStateStore();
   leaseStore.setConnectionIdentity("operator");
   leaseStore.beginClaim(leaseKey, "claim-request");
@@ -70,8 +73,16 @@ function createBridgeFixture(
     undefined,
     undefined,
     keyboardStore,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    chatTranscriptStore,
   );
-  return { bridge, leaseStore, sentPayloads, sendStore, keyboardStore, spawnStore, source };
+  return { bridge, leaseStore, sentPayloads, sendStore, keyboardStore, spawnStore, source, chatTranscriptStore };
 }
 
 function deliverMessage(
@@ -702,4 +713,16 @@ void test("each tab and each reload gives a prompt its own delivery ID, and a tr
   }
   assert.deepEqual(tabs.map(({ sendStore }) => sendStore.list(leaseKey.nodeId, leaseKey.sessionId).map(({ id, status }) => [id === first || id === second, status])),
     [[[true, "sent"], [true, "seen"]], [[false, "sent"], [false, "sent"]], [[false, "sent"], [false, "sent"]]]);
+});
+
+void test("an abandoned transcript page does not mark a sent prompt as seen", () => {
+  const { bridge, sendStore, sentPayloads, chatTranscriptStore } = createBridgeFixture();
+  assert.equal(bridge.sendPrompt(leaseKey, 4, "hello"), true);
+  const sendId = (JSON.parse(sentPayloads[0] ?? "null") as { requestId: string }).requestId;
+  chatTranscriptStore.begin("read-lost", { ...leaseKey, vendor: "claude", direction: "after", limit: 50 }, () => undefined);
+  chatTranscriptStore.abandon("read-lost");
+  deliverMessage(bridge, { type: "transcript.page", requestId: "read-lost", ...leaseKey, cursor: "c1", reachedEnd: true, items: [
+    { kind: "you", itemId: "rec-1", revision: 1, recordedAt: null, text: "hello", clip: { clipped: false }, abandoned: false, sends: [sendId] },
+  ] });
+  assert.equal(sendStore.list(leaseKey.nodeId, leaseKey.sessionId)[0]?.status, "sent");
 });
