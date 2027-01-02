@@ -24,6 +24,7 @@ type Listing = Readonly<{
 export type GeminiReading = Readonly<{
   accounts: Read<readonly GeminiAccountReading[]>; keys: Read<readonly Row[]>; identities: readonly (GoogleIdentity | null)[];
   pausedModels?: readonly GeminiPausedModel[];
+  readPausedModels?: (leftMs?: () => number) => Promise<readonly GeminiPausedModel[]>;
 }>;
 
 const modelFamily = (alias: string): GeminiPausedModel["family"] | undefined =>
@@ -160,16 +161,18 @@ async function readModels(manage: CliproxyManagement, name: string, signal?: Abo
 
 type OfferedAccount = Readonly<{ account: GeminiAccountReading; cooldowns: ReturnType<typeof activeCooldowns>; models: ReadonlySet<string> }>;
 
-function familyPause(offered: readonly OfferedAccount[], alias: string, target: string): number | null | "free" | "none" {
+function familyPause(offered: readonly OfferedAccount[], alias: string): number | null | "free" | "none" {
   const inFamily = (id: string) => id === alias || id.startsWith(`${alias}-`);
   const candidates = offered.filter(({ models }) => [...models].some(inFamily));
   if (candidates.length === 0) return "none";
   const blocks: (number | null)[] = [];
   for (const { account, cooldowns, models } of candidates) {
-    const matching = cooldowns.filter(item => item.scope === "credential"
-      || (item.modelKey !== null && models.has(item.modelKey) && inFamily(item.modelKey)
-        && (item.reason === "quota" || item.modelKey === target || item.modelKey === alias)));
-    if (matching.length > 0) blocks.push(Math.max(...matching.map(item => item.untilMs)));
+    const names = [...models].filter(inFamily);
+    const wideOrQuota = cooldowns.filter(item => item.scope === "credential"
+      || (item.modelKey !== null && item.reason === "quota" && inFamily(item.modelKey) && models.has(item.modelKey)));
+    const allNamesBlocked = names.map(name => cooldowns.filter(item => item.modelKey === name).map(item => item.untilMs));
+    if (wideOrQuota.length > 0) blocks.push(Math.max(...wideOrQuota.map(item => item.untilMs)));
+    else if (allNamesBlocked.every(times => times.length > 0)) blocks.push(Math.max(...allNamesBlocked.flat()));
     else if (cooldowns.length === 0 && account.state === "paused") blocks.push(account.pausedUntil === null ? null : Date.parse(account.pausedUntil));
     else return "free";
   }
@@ -202,9 +205,9 @@ async function pausedModelFamilies(
     offered.push({ account, cooldowns, models: result.ids });
   }
   const paused: GeminiPausedModel[] = [];
-  for (const [alias, target] of GOOGLE_MODEL_NAMES) {
+  for (const [alias] of GOOGLE_MODEL_NAMES) {
     const family = modelFamily(alias);
-    const result = family === undefined ? "none" : familyPause(offered, alias, target);
+    const result = family === undefined ? "none" : familyPause(offered, alias);
     if (family !== undefined && result !== "free" && result !== "none") {
       paused.push({ family, until: result === null ? null : new Date(result).toISOString() });
     }
@@ -242,16 +245,18 @@ async function readKeyCounts(manage: CliproxyManagement,
 /** The Google accounts and the keys of one balancer; either can fail without the other. */
 export async function readCliproxyGeminiUsage(manage: CliproxyManagement,
   readPool: (signal?: AbortSignal) => Promise<readonly string[]>, signal?: AbortSignal, now = Date.now(),
-  onDiagnostic?: (message: string) => void, leftMs?: () => number): Promise<GeminiReading> {
+  onDiagnostic?: (message: string) => void): Promise<GeminiReading> {
   const counted = await readKeyCounts(manage, readPool, signal);
   const listing = await readListing(manage, now, signal);
-  const pausedModels = listing.rows === null ? [] : await pausedModelFamilies(manage, listing.rows, now, signal, onDiagnostic, leftMs);
+  const listingRows = listing.rows;
   return {
-    accounts: listing.rows === null ? listing : { rows: listing.rows.accounts, failure: null },
-    identities: listing.rows?.identities ?? [],
-    ...(pausedModels.length > 0 ? { pausedModels } : {}),
+    accounts: listingRows === null ? listing : { rows: listingRows.accounts, failure: null },
+    identities: listingRows?.identities ?? [],
+    ...(listingRows === null ? {} : {
+      readPausedModels: (leftMs?: () => number) => pausedModelFamilies(manage, listingRows, now, signal, onDiagnostic, leftMs),
+    }),
     keys: counted.rows === null ? counted : { failure: null, rows: [...counted.rows.pool].sort().map(fingerprint => ({
-      fingerprint, counts: counted.rows.counts.get(fingerprint) ?? null, credential: listing.rows?.credentials.get(fingerprint) ?? null,
+      fingerprint, counts: counted.rows.counts.get(fingerprint) ?? null, credential: listingRows?.credentials.get(fingerprint) ?? null,
     })) },
   };
 }

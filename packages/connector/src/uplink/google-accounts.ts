@@ -131,14 +131,15 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, museUsage, no
     const code = await balancerCode();
     const { manage } = current;
     let reading = await code.readCliproxyGeminiUsage(
-      manage, code.createCliproxyGeminiPool(manage).list, undefined, now(), onDiagnostic, current.left,
+      manage, code.createCliproxyGeminiPool(manage).list, undefined, now(), onDiagnostic,
     );
     if (limits !== undefined && reading.accounts.rows !== null) {
       withLimits ??= Promise.resolve(code.createGoogleLimits({ ...limits, stepBudgetMs: STEP_BUDGET_MILLISECONDS, onDiagnostic, now }));
       const rows = await (await withLimits)(reading.accounts.rows, reading.identities, ask, current);
       reading = { ...reading, accounts: { rows, failure: null } };
     }
-    const lists = code.geminiLists(reading);
+    const pausedModels = reading.readPausedModels === undefined ? undefined : await reading.readPausedModels(current.left);
+    const lists = code.geminiLists(pausedModels === undefined ? reading : { ...reading, pausedModels });
     if (!resetAccountIds && lists.accounts.status === "read") {
       for (const account of lists.accounts.rows) delete account.resetAccountId;
     }

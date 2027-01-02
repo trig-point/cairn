@@ -64,8 +64,8 @@ export function activeCooldowns(value: unknown, now: number): ActiveCooldown[] {
 export function googleAccountPause(entry: Record<string, unknown>, now: number): GooglePause | undefined {
   if (entry.quota_blocked !== true || googleAccountState(entry) !== "active") return undefined;
   const retry = typeof entry.next_retry_after === "string" ? Date.parse(entry.next_retry_after) : Number.NaN;
-  const cooldowns = activeCooldowns(entry.cooldowns, now);
-  // next_retry_after can reflect an earlier short timer; prefer the latest active block.
+  const cooldowns = activeCooldowns(entry.cooldowns, now).filter(item => item.scope === "credential" || item.reason === "quota");
+  // next_retry_after can reflect an earlier short timer; prefer the latest account-wide or quota block.
   const until = cooldowns.length > 0 ? Math.max(Number.isNaN(retry) ? 0 : retry, ...cooldowns.map(item => item.untilMs)) : retry;
   return until <= now ? undefined : { until: Number.isNaN(until) ? null : new Date(until).toISOString() };
 }
