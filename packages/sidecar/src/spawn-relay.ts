@@ -278,7 +278,7 @@ function relayRefusal(code: string, message: string, dispatch: string, ticket?: 
 }
 
 function managedErrorReply(result: Extract<ServerMessage, { type: "error" }>, refusedTicket: string | undefined): SpawnRelayReply {
-  const code = result.fieldPath === "profile" && isProfileSpawnRefusal(result.message) ? result.message : undefined;
+  const code = result.fieldPath === "profile" && (isProfileSpawnRefusal(result.message) || result.message === "profile-busy") ? result.message : undefined;
   const finalCode = code ?? result.code ?? "spawn-failed";
   return relayRefusal(finalCode, code === undefined ? result.message : "", result.dispatch ?? DISPATCH_UNCONFIRMED,
     finalCode === "ticket-waits" ? refusedTicket : undefined);
@@ -329,25 +329,29 @@ export class SpawnRelay {
     }
     return savedNode === undefined ? `Searched machines ${nodes.join(" and ")}` : `Searched machine ${savedNode}`;
   }
-  private async approveProfile(profile: SpawnProfile | undefined, signal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal> {
+  private async approveProfile(profile: SpawnProfile | undefined, signal: AbortSignal, sourceSignal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal | "profile-busy"> {
     const identity = profile === undefined ? null : profile.identity;
     if (identity === undefined) return "profile-missing";
     if (identity === "malformed") return "profile-malformed";
-    if (signal.aborted) return "profile-unverified";
+    if (signal.aborted) return sourceSignal.aborted ? "profile-unverified" : "profile-busy";
     if (this.#options.readSpawnProfile === undefined) return checkSpawnProfile(identity, null) ?? identity;
     const done = new AbortController();
     try {
       const approved = await Promise.race([
         this.#options.readSpawnProfile(signal),
-        once(signal, "abort", { signal: done.signal }).then(() => "unavailable" as const),
+        once(signal, "abort", { signal: done.signal }).then(() => "busy" as const),
       ]);
       return checkSpawnProfile(identity, approved) ?? identity;
     } finally { done.abort(); }
   }
-  private async relayIdentity(frame: TargetedRelayFrame, unmanaged: boolean, signal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal> {
+  private async relayIdentity(frame: TargetedRelayFrame, unmanaged: boolean, signal: AbortSignal, sourceSignal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal | "profile-busy"> {
     // Skipping approveProfile keeps its reply to an already aborted start.
     if (unmanaged) return signal.aborted ? "profile-unverified" : null;
-    return frame.kind === "muse" || frame.kind === "gemini" || frame.resumeSessionId !== undefined ? null : await this.approveProfile(frame.profile, signal);
+    return frame.kind === "muse" || frame.kind === "gemini" || frame.resumeSessionId !== undefined ? null : await this.approveProfile(frame.profile, signal, sourceSignal);
+  }
+  private profileRefusal(code: ProfileSpawnRefusal | "profile-busy", nodeId: string, signal: AbortSignal): SpawnRelayReply {
+    if (code === "profile-busy" && !signal.aborted) this.#options.onDiagnostic?.(new Error(`Start on ${nodeId} refused: profile read busy`));
+    return relayRefusal(code, "", NOT_DISPATCHED);
   }
   public async relay(source: string, request: ConnectorAgentSpawnFrame, sourceSignal: AbortSignal): Promise<SpawnRelayReply> {
     const heldNode = this.#options.updateHeldOn?.();
@@ -396,8 +400,8 @@ export class SpawnRelay {
     const origin: StartSource = { via: host === undefined ? "command" : "host", machine: source,
       agent: this.#options.senders?.agentNameInPane?.(source, senderPane, this.#options.feed.getRoster({ completedOnly: true })) };
     const spawned = "placement" in request
-      ? await this.startManaged(source, request, ownerId, fleet, signal, origin, copyTimeLeft, host)
-      : await this.startForRelay(source, request, ownerId, fleet, signal, origin, copyTimeLeft);
+      ? await this.startManaged(source, request, ownerId, fleet, signal, sourceSignal, origin, copyTimeLeft, host)
+      : await this.startForRelay(source, request, ownerId, fleet, signal, sourceSignal, origin, copyTimeLeft);
     if (!("type" in spawned)) return spawned;
     // Written before the brief, so the new agent has its role when it first acts.
     const facts = { ...spawnFacts(spawned), ...this.recordDirectorStart(request, spawned, director) };
@@ -544,7 +548,7 @@ export class SpawnRelay {
     });
   }
   private async startManaged(source: string, frame: ManagedRelayFrame,
-    ownerId: string, fleet: FleetBrief, signal: AbortSignal, origin: StartSource, copyTimeLeft: () => number, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
+    ownerId: string, fleet: FleetBrief, signal: AbortSignal, sourceSignal: AbortSignal, origin: StartSource, copyTimeLeft: () => number, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, orchestrator, ...intent } = frame;
     void type; void orchestrator;
     const { resumeSessionId } = intent;
@@ -566,7 +570,7 @@ export class SpawnRelay {
     let refusalCode: string | undefined;
     let refusedTicket: string | undefined;
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
-      ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, signal, ...(ticket === undefined ? {} : { ticket }),
+      ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, signal, profileCancelSignal: sourceSignal, ...(ticket === undefined ? {} : { ticket }),
       oneShot,
       source: origin,
       ...orchestratorField(frame),
@@ -581,10 +585,11 @@ export class SpawnRelay {
       ...host,
       admissionPayload, kickoffBytes: kickoffBytes(firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory), roleGuideBytes(frame, fleet)),
       ...(frame.kind === "muse" || frame.kind === "gemini" || resumeSessionId !== undefined ? { profile: null, ...relayProfileException(frame) } : {
-        readApprovedProfile: async () => {
-          if (host !== undefined) return await this.#options.readSpawnProfile?.(signal) ?? null;
-          const approved = await this.approveProfile(frame.profile, signal);
-          return typeof approved === "string" ? "unavailable" : approved;
+        readApprovedProfile: async (readSignal?: AbortSignal) => {
+          const combined = readSignal === undefined ? signal : AbortSignal.any([signal, readSignal]);
+          if (host !== undefined) return await this.#options.readSpawnProfile?.(combined) ?? null;
+          const approved = await this.approveProfile(frame.profile, combined, sourceSignal);
+          return approved === "profile-busy" ? "busy" : typeof approved === "string" ? "unavailable" : approved;
         },
       }),
     }, undefined, async request => {
@@ -625,9 +630,9 @@ export class SpawnRelay {
   }
 
   private async startForRelay(source: string, frame: Extract<PromptRelayFrame, { nodeId: string }>,
-    ownerId: string, fleet: FleetBrief, signal: AbortSignal, origin: StartSource, copyTimeLeft: () => number): Promise<AgentSpawnedMessage | SpawnRelayReply> {
+    ownerId: string, fleet: FleetBrief, signal: AbortSignal, sourceSignal: AbortSignal, origin: StartSource, copyTimeLeft: () => number): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
-    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory), roleGuideBytes(frame, fleet)), isCurrent: () => !signal.aborted, signal,
+    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory), roleGuideBytes(frame, fleet)), isCurrent: () => !signal.aborted, signal, profileCancelSignal: sourceSignal,
       source: origin, oneShot: frame.oneShot, copyTimeLeft, ...orchestratorField(frame), ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
@@ -640,8 +645,8 @@ export class SpawnRelay {
       claim = this.#options.spawn.claimReservation?.(frame, requester);
       if (claim !== undefined && "reply" in claim) return { ...spawnFacts(claim.reply), outcome: "delivery-unconfirmed" };
       const unmanaged = isUnmanagedRelayStart(frame);
-      const identity = await this.relayIdentity(frame, unmanaged, signal);
-      if (typeof identity === "string") return relayRefusal(identity, "", NOT_DISPATCHED);
+      const identity = await this.relayIdentity(frame, unmanaged, signal, sourceSignal);
+      if (typeof identity === "string") return this.profileRefusal(identity, frame.nodeId, sourceSignal);
       const parent = frame.parentName === undefined ? undefined : this.findNamedParent(source, frame.nodeId, frame.parentName, frame.parentNode);
       if (typeof parent === "string") return relayRefusal("parent-not-found", parent, NOT_DISPATCHED);
       handedToHandler = true;
@@ -800,7 +805,7 @@ export class SpawnRelay {
     const nodeId = frame.nodeId;
     if (reply.type === "error") {
       const dispatch = reply.dispatch ?? DISPATCH_UNCONFIRMED;
-      if (reply.fieldPath === "profile" && isProfileSpawnRefusal(reply.message)) {
+      if (reply.fieldPath === "profile" && (isProfileSpawnRefusal(reply.message) || reply.message === "profile-busy")) {
         return relayRefusal(reply.message, "", dispatch);
       }
       const code = refusalCode ?? reply.code ?? "spawn-failed";
