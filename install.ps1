@@ -3,6 +3,7 @@ $result = 130
 try {
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# PowerShell 7 hands its module folders down; Windows PowerShell has to look in its own first.
 $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
 # Keep redirected timing lines for the nightly; terminal runs record the same lines in the named file.
 $timed = [Console]::IsOutputRedirected
