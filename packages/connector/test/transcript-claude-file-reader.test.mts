@@ -371,10 +371,17 @@ void test("backward reading scans each block once across borders, long lines, UT
     },
     {
       name: "multi-byte characters across block borders",
-      source: `${"a".repeat(14)}😀${"b".repeat(13)}中${"c".repeat(14)}é\n${"d".repeat(15)}😀\n`,
+      source: `${"é中😀".repeat(20)}\n`,
       blockSize: 16,
       pageLimits: [10],
       maxReads: 10,
+    },
+    {
+      name: "Windows line ends",
+      source: "first-line-01234567890123\r\n\r\nlast-0123456\r\n",
+      blockSize: 16,
+      pageLimits: [10],
+      maxReads: 8,
     },
     {
       name: "empty lines",
