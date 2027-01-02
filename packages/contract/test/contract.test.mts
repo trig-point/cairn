@@ -1255,6 +1255,13 @@ void test("urgent agent messages validate the fault reason and prompt receipt", 
     assert.deepEqual(parseServerMessage({ ...result, urgentPrompt }), { ...result, urgentPrompt });
   }
   assert.throws(() => parseServerMessage({ ...result, urgentPrompt: "other" }), ZodError);
+  const prompt = { type: "session.prompt", requestId: "rpt", nodeId: "n", sessionId: "s", epoch: 1, prompt: "hi" };
+  for (const kind of ["live-fault", "operator-waiting"] as const) {
+    assert.deepEqual(parseClientMessage({ ...prompt, urgent: { kind, reason: "Needs attention" } }),
+      { ...prompt, urgent: { kind, reason: "Needs attention" } });
+  }
+  assert.throws(() => parseClientMessage({ ...prompt, urgent: { kind: "other", reason: "Needs attention" } }), ZodError);
+  assert.throws(() => parseClientMessage({ ...prompt, urgent: { kind: "operator-waiting", reason: "One\nTwo" } }), ZodError);
 });
 
 void test("every Grok model in the contract table lists its exact limits and levels", () => {

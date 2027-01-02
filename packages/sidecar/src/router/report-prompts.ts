@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AgentParentLink, ErrorMessage, LeaseReleaseMessage, PromptSender, ReportStatusGetMessage, ReportStatusMessage, ServerMessage, SessionPromptMessage, TurnCompletionIdentity } from "@cairn/contract";
+import type { AgentParentLink, ErrorMessage, LeaseReleaseMessage, PromptSender, ReportStatusGetMessage, ReportStatusMessage, ServerMessage, SessionPromptMessage, TurnCompletionIdentity, UrgentPromptMark } from "@cairn/contract";
 import { REPORT_QUEUED_CAPABILITY, resolveFleetParentRef } from "@cairn/contract";
 import { laneSenderSuffix, readCompletionReport } from "@cairn/contract/fleet";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
@@ -79,7 +79,7 @@ type InboxRecipient = Readonly<{ kind: "director" | "orchestrator"; ref: AgentPa
 export type ReportInbox = Readonly<{
   destination: (target: QueuedReport["target"]) => InboxRecipient | "direct" | undefined;
   notice: (target: NoticeTarget, text: string, receipts?: NoticeReceipts, delivery?: NoticeDelivery) => boolean | undefined;
-  report: (owner: InboxRecipient | "direct" | undefined, report: Omit<QueuedReport, "attemptId" | "completionHeadline"> & { id: string; text: string },
+  report: (owner: InboxRecipient | "direct" | undefined, report: Omit<QueuedReport, "attemptId" | "completionHeadline"> & { id: string; text: string; urgent?: UrgentPromptMark },
     attempts?: ReportAttemptSource, queuedId?: string) => "direct" | "wait" | "stored" | { error: string } | false | undefined;
 }>;
 type ReportRecord = {
@@ -293,7 +293,8 @@ export class ReportPrompts {
     const owner = inbox.destination(target), senderNodeId = context.laneNodeId!, suffix = laneSenderSuffix(senderNodeId);
     const text = message.prompt.endsWith(suffix) ? message.prompt.slice(0, -suffix.length) : message.prompt;
     const result = inbox.report(owner, { id: record.lookupKey, text, sendId: record.sendId, senderNodeId, target,
-      sender: attempt.sender ?? this.senderOf(senderNodeId, text) }, this.attempts, attempt.announced ? record.id : undefined);
+      sender: attempt.sender ?? this.senderOf(senderNodeId, text),
+      ...(message.urgent === undefined ? {} : { urgent: message.urgent }) }, this.attempts, attempt.announced ? record.id : undefined);
     if (result === "wait") { this.defer(attempt); return true; }
     if (result === "direct") { if (typeof owner === "object") attempt.delivery = "direct"; return false; }
     const { requestId, sessionId, epoch } = message;

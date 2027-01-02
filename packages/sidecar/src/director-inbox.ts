@@ -8,8 +8,8 @@ import {
   DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS,
   DIRECTOR_MESSAGE_MAX_BYTES, DIRECTOR_RESET_NOTICE_SENDER, directorInboxResultSchema, fleetParentRefFromWire, fleetParentRefKey, resolveFleetParentRef, validateDirectorReport,
   AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, HOST_INBOX_LIMITS, hostInboxEntrySchema, inboxJsonBytes, MESSAGE_KEPT_MS,
-  type AgentInboxRequestMessage, type AgentInboxResultMessage, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorMessage, type DirectorReport,
-  type HostInboxBox, type HostInboxEntry, type HostInboxPriority, type HostInboxUrgent, type TurnCompletionIdentity,
+  type AgentInboxRequestMessage, type AgentInboxResultMessage, type AgentRole, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorMessage, type DirectorReport,
+  type HostInboxBox, type HostInboxEntry, type HostInboxPriority, type HostInboxUrgent, type PromptSender, type TurnCompletionIdentity, type UrgentPromptMark,
 } from "@cairn/contract";
 import { readCompletionReport } from "@cairn/contract/fleet";
 import { DIRECTOR_INBOX_STAGING_PREFIX } from "@cairn/contract/host-state-list";
@@ -48,6 +48,14 @@ export const DIRECTOR_MESSAGE_QUESTION_PREFIX = "Answer needed.\n";
 
 type MessageIdentity = Readonly<{ senderKey: string; written: string }>;
 
+type UrgentAttempt = Readonly<{ id: string; at: string; status: "typed" | "unconfirmed" }>;
+type DirectorUrgentMeta = Readonly<{
+  urgentAttempt?: UrgentAttempt | undefined;
+  question?: boolean | undefined;
+  senderRole?: AgentRole | undefined;
+  senderRelation?: PromptSender["relation"] | undefined;
+}>;
+
 export type DirectorInboxMessage = Readonly<{
   id: string;
   sender: AgentRoleRef;
@@ -57,6 +65,9 @@ export type DirectorInboxMessage = Readonly<{
   hostNotice?: boolean;
   question?: boolean | undefined;
   identity?: MessageIdentity | undefined;
+  urgent?: UrgentPromptMark | undefined;
+  senderRole?: AgentRole | undefined;
+  senderRelation?: PromptSender["relation"] | undefined;
   /** The proven sending lane and the parent it has now, when the sender is a lane. */
   report?: Readonly<{ sender: ReportSender; target: QueuedReport["target"] }> | undefined;
 }>;
@@ -66,6 +77,8 @@ export type DirectorInboxWaiting = Readonly<{
   onChange(listener: (change: "changed" | "read") => void): () => void;
   openEntries(director: AgentRoleRef): readonly Entry[];
   setWakeProblem(ids: readonly string[], problem: string | undefined): void;
+  urgentAttempt?: (entryId: string, action: "attempt" | "typed" | "pending", attemptId: string) => Readonly<{ kind: "updated"; changed: boolean }> | InboxFailure;
+  openDirectorUrgent?: (director: AgentRoleRef) => ReadonlyMap<string, DirectorUrgentMeta>;
 }>;
 
 const maxOpen = HOST_INBOX_LIMITS.boxEntries;
@@ -435,8 +448,8 @@ function acknowledgeInbox(db: DatabaseSync, keys: string, target: HostInboxAddre
 
 function agentInboxEntry(row: SqlRow, at: string): HostInboxEntry {
   if (row.origin !== "director") return hostEntryFrom({ ...row, read_at: at, wake_problem: null });
-  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown };
-  const { id, director, sender, body, postedAt, askId } = entrySchema.parse(saved);
+  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown; urgentAttempt?: unknown; senderRole?: unknown; senderRelation?: unknown };
+  const { id, director, sender, body, postedAt, askId, urgent } = entrySchema.parse(saved);
   const text = body.kind === "message" ? body.text : [
     `${body.ticket} ${body.kind}`, askBody(body),
     body.kind === "decision" && body.options?.length ? `Options: ${body.options.join(", ")}` : undefined,
@@ -447,6 +460,10 @@ function agentInboxEntry(row: SqlRow, at: string): HostInboxEntry {
     ackedAt: null, wakeProblem: null, kind: "message", source: "agent", senderRef: sender,
     senderName: body.kind === "message" ? body.from.name : sender.value,
     senderMachine: body.kind === "message" ? body.from.machine : sender.node, question: saved.messageQuestion === true,
+    ...(urgent === undefined ? {} : { urgent }),
+    ...(saved.urgentAttempt === undefined ? {} : { urgentAttempt: saved.urgentAttempt }),
+    ...(saved.senderRole === undefined ? {} : { senderRole: saved.senderRole }),
+    ...(saved.senderRelation === undefined ? {} : { senderRelation: saved.senderRelation }),
   });
 }
 
@@ -806,6 +823,18 @@ function writeNotice(db: DatabaseSync, owner: HostInboxOwner, keys: DirectorKeys
   return { kind: "stored", id: parsed.data.id };
 }
 
+function updateUrgentAttempt(db: DatabaseSync, table: "inbox_entries" | "entries", unreadSql: string,
+  entryId: string, action: "attempt" | "typed" | "pending", attemptId: string, at: string) {
+  const mark = action === "attempt";
+  const update = action === "pending" ? "json_remove(record, '$.urgentAttempt')"
+    : `json_set(record, '$.urgentAttempt', json_object('at', ?3, 'id', ?2, 'status', '${mark ? "unconfirmed" : "typed"}'))`;
+  const eligible = mark ? `${unreadSql} AND json_extract(record, '$.urgentAttempt') IS NULL`
+    : "json_extract(record, '$.urgentAttempt.status') = 'unconfirmed' AND json_extract(record, '$.urgentAttempt.id') = ?2";
+  const result = db.prepare(`UPDATE ${table} SET record = ${update} WHERE id = ?1 AND ${eligible}`)
+    .run(entryId, attemptId, ...(action === "pending" ? [] : [at]));
+  return { kind: "updated" as const, changed: result.changes === 1 };
+}
+
 /** The caller proves the recipient and any alias. Both roles use the same boxes, with earlier director mail in the orchestrators box. */
 export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unknown) => void, now: () => Date = () => new Date(),
   onChange?: () => void, readStore?: () => DatabaseSync | undefined) {
@@ -877,16 +906,8 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
         return { ...item, key };
       }));
     },
-    urgentAttempt: (entryId: string, action: "attempt" | "typed" | "pending", attemptId: string) => transaction(db => {
-      const mark = action === "attempt";
-      const update = action === "pending" ? "json_remove(record, '$.urgentAttempt')"
-        : `json_set(record, '$.urgentAttempt', json_object('at', ?3, 'id', ?2, 'status', '${mark ? "unconfirmed" : "typed"}'))`;
-      const eligible = mark ? "read_at IS NULL AND acked_at IS NULL AND json_extract(record, '$.urgentAttempt') IS NULL"
-        : "json_extract(record, '$.urgentAttempt.status') = 'unconfirmed' AND json_extract(record, '$.urgentAttempt.id') = ?2";
-      const statement = db.prepare(`UPDATE inbox_entries SET record = ${update} WHERE id = ?1 AND ${eligible}`);
-      const result = statement.run(entryId, attemptId, ...(action === "pending" ? [] : [now().toISOString()]));
-      return { kind: "updated" as const, changed: result.changes === 1 };
-    }),
+    urgentAttempt: (entryId: string, action: "attempt" | "typed" | "pending", attemptId: string) => transaction(db =>
+      updateUrgentAttempt(db, "inbox_entries", "read_at IS NULL AND acked_at IS NULL", entryId, action, attemptId, now().toISOString())),
     setWakeProblem: (owner: HostInboxOwner, targets: readonly HostInboxAddress[], problem: string | null) => transaction(db => {
       const keys = keysJson(db, owner), detail = problem?.slice(0, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS) || null;
       for (const target of targets) {
@@ -968,13 +989,14 @@ function inboxEntryProblem(entry: Entry, askKey: string): Refusal | undefined {
 
 /** One entry for each ID: a repeat by the same sender with the same body answers with the saved one. */
 function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: AgentRoleRef, director: AgentRoleRef,
-  directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal, question?: boolean, identity?: MessageIdentity, hostNotice = false): Extract<Result, { kind: "entry" | "error" }> {
+  directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal, question?: boolean, identity?: MessageIdentity, hostNotice = false,
+  meta?: Pick<DirectorInboxMessage, "urgent" | "senderRole" | "senderRelation">): Extract<Result, { kind: "entry" | "error" }> {
   const existing = db.prepare("SELECT record FROM entries WHERE id = ?").get(id);
   if (existing !== undefined) {
     const saved = JSON.parse(String(existing.record)) as { messageIdentity?: unknown; messageQuestion?: unknown };
     if (identity !== undefined && (saved.messageQuestion !== question || !isDeepStrictEqual(saved.messageIdentity, identity))) return refuse("conflict", "Entry ID already used");
     const entry = entrySchema.parse(saved);
-    return refKey(entry.sender) === refKey(sender) && isDeepStrictEqual(entry.body, body)
+    return refKey(entry.sender) === refKey(sender) && isDeepStrictEqual(entry.body, body) && isDeepStrictEqual(entry.urgent, meta?.urgent)
       ? entryResult(entry) : refuse("conflict", "Entry ID already used");
   }
   const checked = check();
@@ -982,11 +1004,15 @@ function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: A
   const counts = db.prepare(`SELECT count(*) AS unread, sum(open) AS open FROM entries WHERE ${inKeys} AND unread = 1 AND coalesce(json_extract(record, '$.hostNotice'), 0) = ?`).get(JSON.stringify(directorKeys), Number(hostNotice));
   if (Number(counts?.unread) >= maxUnread) return refuse("inbox-full", "Too many unread entries");
   if (Number(counts?.open) >= maxOpen) return refuse("inbox-full", "Too many open entries");
-  const entry: Entry = { id, sender, director, postedAt: now.toISOString(), body: checked, acknowledgedAt: null, askId: null };
+  const entry: Entry = { id, sender, director, postedAt: now.toISOString(), body: checked, acknowledgedAt: null, askId: null,
+    ...(meta?.urgent === undefined ? {} : { urgent: meta.urgent }) };
   const askKey = randomUUID();
   const problem = inboxEntryProblem(entry, askKey);
   if (problem !== undefined) return problem;
-  const record = JSON.stringify({ ...entry, messageQuestion: question, messageIdentity: identity, ...(hostNotice ? { hostNotice } : {}) });
+  const record = JSON.stringify({ ...entry, messageQuestion: question, messageIdentity: identity,
+    ...(hostNotice ? { hostNotice } : {}),
+    ...(meta?.senderRole === undefined ? {} : { senderRole: meta.senderRole }),
+    ...(meta?.senderRelation === undefined ? {} : { senderRelation: meta.senderRelation }) });
   if (!hostNotice && !hasSpace(db, JSON.stringify(directorKeys), "orchestrators", record, null)) return refuse("inbox-full", "Inbox box is full");
   db.prepare("INSERT INTO entries (id, director, crew, ask_key, record) VALUES (?, ?, ?, ?, ?)")
     .run(id, directorKeys[0], crew ?? null, askKey, record);
@@ -1049,7 +1075,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
   postMessage(message: DirectorInboxMessage): Result;
   holds(owner: AgentRoleRef, target: QueuedReport["target"]): boolean;
   postResetNotice(key: string, node: string, text: string, confirmation?: boolean | "landed"): boolean;
-  findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean, identity?: MessageIdentity): "same" | "differs" | undefined;
+  findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean, identity?: MessageIdentity, urgent?: UrgentPromptMark): "same" | "differs" | undefined;
+  directorUrgentStatus(id: string): "pending" | "typed" | "unconfirmed" | undefined;
   open(): void;
   hostInbox: ReturnType<typeof hostInboxStorage>;
   onHostInboxChange(listener: () => void): () => void;
@@ -1195,6 +1222,35 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       return database.prepare(`SELECT record FROM entries WHERE ${inKeys} AND unread = 1 AND open = 1 ORDER BY sequence`)
         .all(JSON.stringify(keysOf(database, director))).map(row => entrySchema.parse(JSON.parse(String(row.record))));
     },
+    openDirectorUrgent(director) {
+      const meta = new Map<string, DirectorUrgentMeta>();
+      if (closed) return meta;
+      const database = store();
+      const rows = database.prepare(`SELECT id, record FROM entries WHERE ${inKeys} AND unread = 1 AND open = 1 AND json_extract(record, '$.urgent') IS NOT NULL ORDER BY sequence`)
+        .all(JSON.stringify(keysOf(database, director)));
+      for (const row of rows) {
+        const saved = JSON.parse(String(row.record)) as { urgentAttempt?: UrgentAttempt; messageQuestion?: boolean; senderRole?: AgentRole; senderRelation?: PromptSender["relation"] };
+        meta.set(String(row.id), { urgentAttempt: saved.urgentAttempt, question: saved.messageQuestion === true, senderRole: saved.senderRole, senderRelation: saved.senderRelation });
+      }
+      return meta;
+    },
+    urgentAttempt(entryId, action, attemptId) {
+      try {
+        if (closed) return inboxRefusal("unavailable", "Inbox unavailable");
+        const database = store();
+        return inTransaction(database, () => updateUrgentAttempt(database, "entries", "open = 1 AND json_extract(record, '$.readAt') IS NULL",
+          entryId, action, attemptId, now().toISOString()));
+      } catch (error) {
+        options.onError(error);
+        return inboxRefusal("unavailable", error instanceof Error ? error.message : String(error));
+      }
+    },
+    directorUrgentStatus(id) {
+      if (closed) return undefined;
+      const found = store().prepare("SELECT json_extract(record, '$.urgentAttempt.status') AS status FROM entries WHERE id = ?").get(id);
+      if (found === undefined) return undefined;
+      return found.status === "typed" || found.status === "unconfirmed" ? found.status : "pending";
+    },
     setWakeProblem(ids, problem) {
       if (closed || ids.length === 0) return;
       const database = store();
@@ -1274,7 +1330,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         const keys = keysOf(database, director);
         const body: DirectorMessage = { kind: "message", text: message.text, from: { name: message.name, machine: message.machine } };
         result = inTransaction(database, () => storeEntry(database, message.id, body, message.sender, director, keys,
-          options.crewFor(message.sender.node), now(), () => body, message.question, message.identity, message.hostNotice));
+          options.crewFor(message.sender.node), now(), () => body, message.question, message.identity, message.hostNotice,
+          { urgent: message.urgent, senderRole: message.senderRole, senderRelation: message.senderRelation }));
       } catch (error) {
         options.onError(error);
         return refuse("unavailable", "Director inbox unavailable");
@@ -1289,7 +1346,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       }
       return result;
     },
-    findMessage(id, sender, text, question, identity) {
+    findMessage(id, sender, text, question, identity, urgent) {
       if (closed) return undefined;
       const found = store().prepare("SELECT record FROM entries WHERE id = ?").get(id);
       if (found === undefined) return undefined;
@@ -1300,7 +1357,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       const sameQuestion = saved.messageQuestion === undefined
         ? !question && !entry.body.text.startsWith(DIRECTOR_MESSAGE_QUESTION_PREFIX)
         : saved.messageQuestion === question;
-      return sameQuestion && entry.body.text === text && (identity === undefined || (saved.messageIdentity === undefined ? identity.written === "--parent" : isDeepStrictEqual(saved.messageIdentity, identity)))
+      return sameQuestion && entry.body.text === text && isDeepStrictEqual(entry.urgent, urgent)
+        && (identity === undefined || (saved.messageIdentity === undefined ? identity.written === "--parent" : isDeepStrictEqual(saved.messageIdentity, identity)))
         ? "same" : "differs";
     },
     close() { closed = true; db?.close(); db = undefined; },

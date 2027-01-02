@@ -26,10 +26,17 @@ const boxSchema = z.enum(HOST_INBOX_BOXES);
 const prioritySchema = z.enum(["director", "normal"]);
 const stableRef = z.object({ kind: z.enum(["cairn", "session"]), node: nonEmpty, value: nonEmpty });
 const urgentSchema = z.object({ kind: nonEmpty, reason: nonEmpty });
+const urgentReasonSchema = z.string().max(DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS)
+  .regex(/^(?=.*\S)[^\p{Cc}\p{Cf}\u2028\u2029]+(?![\s\S])/u);
+export const URGENT_PROMPT_KINDS = ["live-fault", "operator-waiting"] as const;
+export const urgentPromptSchema = z.strictObject({
+  kind: z.enum(URGENT_PROMPT_KINDS),
+  reason: urgentReasonSchema,
+});
+export type UrgentPromptMark = z.infer<typeof urgentPromptSchema>;
 export const liveFaultSchema = z.strictObject({
   kind: z.literal("live-fault"),
-  reason: z.string().max(DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS)
-    .regex(/^(?=.*\S)[^\p{Cc}\p{Cf}\u2028\u2029]+(?![\s\S])/u),
+  reason: urgentReasonSchema,
 });
 export type LiveFault = z.infer<typeof liveFaultSchema>;
 const completionSchema = z.object({ generation: z.int().nonnegative(), sequence: z.int().nonnegative() });

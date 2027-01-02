@@ -1,7 +1,7 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, UNRECORDED_LAUNCH_VALUE, checkAgentMessageText, fleetParentRefFromWire, fleetParentRefKey, fleetParentRefToWire, resolveFleetParentRef, resolveRelativeAgentSender,
-  liveFaultSchema, stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type AgentStateMessage, type FleetAgentsResultMessage, type PromptSender } from "@cairn/contract";
+  liveFaultSchema, stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type AgentStateMessage, type FleetAgentsResultMessage, type PromptSender, type UrgentPromptMark } from "@cairn/contract";
 import { WAITING_FOR_BATCH_WORD } from "@cairn/contract/tracked-work";
 
 import { listedAgents, mayBeAgent, messageRole, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
@@ -43,7 +43,8 @@ export const hiddenPanes = (record: Pick<TerminalRecord, "rows">, protection: Pi
 type AgentMessageOptions = Fleet & Readonly<{
   /** Undefined when the host could not open its saved messages. */
   messages: Readonly<{ store: AgentMessageStore; delivery: Pick<AgentMessageDelivery, "submit"> }> | undefined;
-  inbox: Pick<ReturnType<typeof directorInboxDisposition>, "postMessage" | "findMessage" | "hostInbox">;
+  inbox: Pick<ReturnType<typeof directorInboxDisposition>, "postMessage" | "findMessage" | "hostInbox">
+    & Partial<Pick<ReturnType<typeof directorInboxDisposition>, "directorUrgentStatus">>;
   diagnostics: (error: unknown) => void;
   inboxAttempts?: ReportAttemptSource;
   tryUrgent?: ReturnType<typeof directorInboxWake>["tryUrgent"];
@@ -51,7 +52,7 @@ type AgentMessageOptions = Fleet & Readonly<{
 
 const refused = (reason: string): Answer => ({ outcome: "refused", reason });
 const CONFLICTING_ID: Answer = { outcome: "not-confirmed", reason: AGENT_MESSAGE_ID_CONFLICT };
-const URGENT_TARGET = "Urgent messages require a proven orchestrator";
+const URGENT_TARGET = "Urgent messages require a proven orchestrator or director";
 const INBOX_UNAVAILABLE = "Host inbox unavailable";
 const RECEIPT_UNREAD: Answer = { outcome: "not-confirmed", reason: "Inbox receipt unavailable. Retry with the same ID" };
 const NOT_KEPT = "the host can't keep messages";
@@ -364,11 +365,11 @@ async function deliver(send: Send, target: MessageAgent, to: number | undefined)
   const message: NewAgentMessage = { ...request, targetKey: agentMessageTargetKey(target), target, sender: senderOf(send, to, target.byParent) };
   const destination = to === undefined ? offlineDestination(options, target) : liveDestination(options, agents, to);
   if (request.urgent !== undefined) {
-    if (destination === undefined || destination === "direct" || destination.kind !== "orchestrator") return refused(URGENT_TARGET);
-    return await deliverUrgent(send, message, destination.ref, request.urgent, to);
+    if (destination === undefined || destination === "direct") return refused(URGENT_TARGET);
+    return await deliverUrgent(send, message, destination, request.urgent, to);
   }
   if (destination && destination !== "direct") return destination.kind === "director"
-    ? postToDirector(send, options.director()!, to ?? -1) : recordInbox(send, message, destination, to);
+    ? await postToDirector(send, options.director()!, to ?? -1) : recordInbox(send, message, destination, to);
   let outcome: Awaited<ReturnType<AgentMessageDelivery["submit"]>>;
   try {
     outcome = await options.messages!.delivery.submit(message);
@@ -410,8 +411,12 @@ function inboxAnswer(options: InboxRouting, request: InboxRequest, sender: Agent
       if (result.code === "conflict") return CONFLICTING_ID;
       return result.code === "sender-unavailable" || request.urgent !== undefined ? RECEIPT_UNREAD : refused(INBOX_UNAVAILABLE);
     }
-    const saved = options.inbox.findMessage(request.id, sender, inboxText(request), request.question, messageIdentity(request));
-    if (saved !== undefined) return saved === "same" && request.urgent === undefined ? { outcome: "delivered" } : CONFLICTING_ID;
+    const saved = options.inbox.findMessage(request.id, sender, inboxText(request), request.question, messageIdentity(request), request.urgent);
+    if (saved !== undefined) {
+      if (saved !== "same") return CONFLICTING_ID;
+      return request.urgent === undefined ? { outcome: "delivered" }
+        : { outcome: "delivered", urgentPrompt: options.inbox.directorUrgentStatus?.(request.id) ?? "pending" };
+    }
   } catch (error: unknown) {
     options.diagnostics(error);
     return request.urgent === undefined ? refused(INBOX_UNAVAILABLE) : RECEIPT_UNREAD;
@@ -419,7 +424,30 @@ function inboxAnswer(options: InboxRouting, request: InboxRequest, sender: Agent
   return undefined;
 }
 
-async function deliverUrgent(send: Send, message: NewAgentMessage, recipient: AgentRoleRef, urgent: NonNullable<InboxRequest["urgent"]>, to: number | undefined): Promise<Answer> {
+type StoredUrgent = Readonly<{ entryId: string; createdAt: string; replayed?: true; urgentPrompt?: Answer["urgentPrompt"] }> | Answer;
+
+function storeUrgent(send: Send, destination: AgentMessageInbox, sender: MessageAgent, ref: AgentRoleRef,
+  urgent: NonNullable<InboxRequest["urgent"]>, report: ReturnType<typeof reportOf>): StoredUrgent {
+  const { options, request } = send;
+  const senderRole = sender.role === "director" || sender.role === "orchestrator" ? sender.role : "lane";
+  if (destination.kind === "director") {
+    const result = options.inbox.postMessage({ id: request.id, sender: ref, name: sender.name!, machine: sender.node,
+      text: inboxText(request), question: request.question, identity: messageIdentity(request), report, urgent,
+      senderRole, senderRelation: sender.relation });
+    if (result.kind === "error") return result.code === "unavailable" ? RECEIPT_UNREAD : inboxFailure(result);
+    return result.kind === "entry" ? { entryId: result.entry.id, createdAt: result.entry.postedAt } : RECEIPT_UNREAD;
+  }
+  const box = sender.role === "lane" ? "lanes" : "orchestrators";
+  const result = options.inbox.hostInbox.send({ ref: destination.ref }, inboxRequest(request, ref), {
+    box, priority: "normal", senderName: sender.name!, senderMachine: sender.node, senderRole, senderRelation: sender.relation,
+  });
+  if (result.kind === "error") return result.code === "unavailable" ? RECEIPT_UNREAD : inboxFailure(result);
+  return result.replayed === true
+    ? { entryId: result.receipt.entryId, createdAt: result.receipt.createdAt, replayed: true, urgentPrompt: result.urgentPrompt }
+    : result.receipt;
+}
+
+async function deliverUrgent(send: Send, message: NewAgentMessage, destination: AgentMessageInbox, urgent: NonNullable<InboxRequest["urgent"]>, to: number | undefined): Promise<Answer> {
   const { options, request, unsearched } = send;
   const target = message.target as MessageAgent;
   if (target.byParent && to !== undefined) {
@@ -429,22 +457,18 @@ async function deliverUrgent(send: Send, message: NewAgentMessage, recipient: Ag
   const sender = message.sender as MessageAgent;
   const ref = refOf(sender);
   if (ref === undefined) return refused("the host can't identify the sender");
-  const { hostInbox } = options.inbox;
-  const owner = { ref: recipient };
-  const box = sender.role === "lane" ? "lanes" : "orchestrators";
-  const result = hostInbox.send(owner, inboxRequest(request, ref), {
-    box, priority: "normal", senderName: sender.name!, senderMachine: sender.node,
-    senderRole: sender.role === "director" || sender.role === "orchestrator" ? sender.role : "lane", senderRelation: sender.relation,
-  });
-  if (result.kind === "error") return result.code === "unavailable" ? RECEIPT_UNREAD : inboxFailure(result);
-  if (result.replayed === true) return { outcome: "delivered", urgentPrompt: result.urgentPrompt };
-  const { entryId, createdAt } = result.receipt;
+  const report = reportOf(send, to, target);
+  const stored = storeUrgent(send, destination, sender, ref, urgent, report);
+  if ("outcome" in stored) return stored;
+  if (stored.replayed === true) return { outcome: "delivered", urgentPrompt: stored.urgentPrompt };
   try {
-    options.diagnostics(`Urgent live fault ${createdAt} from ${sender.name} on ${sender.node}: ${urgent.reason}`);
-    if (options.inboxAttempts !== undefined) announceStored(options.inboxAttempts, { id: request.id, text: request.text, report: reportOf(send, to, target) });
-    await options.tryUrgent?.(recipient, entryId);
+    options.diagnostics(`Urgent ${urgent.kind} ${stored.createdAt} from ${sender.name} on ${sender.node}: ${urgent.reason}`);
+    if (options.inboxAttempts !== undefined && destination.kind === "orchestrator") {
+      announceStored(options.inboxAttempts, { id: request.id, text: request.text, report });
+    }
+    await options.tryUrgent?.(destination.ref, stored.entryId);
   } catch (error: unknown) {
-    options.diagnostics(new Error(`Urgent prompt failed for entry ${entryId}`, { cause: error }));
+    options.diagnostics(new Error(`Urgent prompt failed for entry ${stored.entryId}`, { cause: error }));
   }
   const saved = inboxAnswer(options, request, ref);
   return { ...(saved?.outcome === "delivered" ? saved : { reason: RECEIPT_UNREAD.reason }), outcome: "delivered", target: { name: target.name!, machine: target.node }, unsearched };
@@ -547,12 +571,20 @@ export function reportInbox(options: InboxRouting & { inbox: Pick<ReturnType<typ
       return index === undefined || duplicate !== undefined ? undefined : liveDestination(options, agents, index);
     } catch (error) { diagnostics(error); return undefined; }
   };
-  const storeReport = (owner: AgentMessageInbox, message: HostInboxSend, sender: Parameters<ReportInbox["report"]>[1]["sender"]) => {
+  const storeReport = (owner: AgentMessageInbox, message: HostInboxSend & { urgent?: UrgentPromptMark }, sender: Parameters<ReportInbox["report"]>[1]["sender"]) => {
     const row = sender && feed.getRoster({ completedOnly: true }).find(entry => entry.nodeId === sender.nodeId && entry.message.occurrenceId === sender.occurrenceId);
     const name = row?.message.agentName ?? row?.message.name ?? "cairn-report", machine = message.senderRef.node;
     const result = owner.kind === "director" ? inbox.postMessage({ ...message, sender: message.senderRef, name, machine })
       : inbox.hostInbox.send({ ref: owner.ref }, message, { box: "lanes", priority: "normal", senderName: name, senderMachine: machine });
-    return result.kind !== "error" ? undefined : result.code === "invalid" ? "direct" as const : { error: result.detail ?? "Inbox refused the report" };
+    if (result.kind === "error") return result.code === "invalid" ? "direct" as const : { error: result.detail ?? "Inbox refused the report" };
+    if (message.urgent !== undefined) {
+      const entryId = result.kind === "committed" ? result.receipt.entryId : result.kind === "entry" ? result.entry.id : undefined;
+      if (entryId !== undefined && !(result.kind === "committed" && result.replayed === true)) {
+        diagnostics(`Urgent ${message.urgent.kind} from ${name} on ${machine}: ${message.urgent.reason}`);
+        void options.tryUrgent?.(owner.ref, entryId).catch(error => diagnostics(new Error(`Urgent prompt failed for entry ${entryId}`, { cause: error })));
+      }
+    }
+    return undefined;
   };
   return {
     destination,
@@ -578,11 +610,11 @@ export function reportInbox(options: InboxRouting & { inbox: Pick<ReturnType<typ
       } catch (error) { diagnostics(error); }
       receipts?.settled(stored ? "written" : "not-written"); return true;
     },
-    report: (owner, { id, text, sendId, sender, senderNodeId, target }, attempts, queuedId) => {
+    report: (owner, { id, text, sendId, sender, senderNodeId, target, urgent }, attempts, queuedId) => {
       if (options.hosted === false) return "direct";
-      const message = { id: inboxId("report", id), senderRef: hostSender(senderNodeId), text, question: false, written: "report" };
+      const message = { id: inboxId("report", id), senderRef: hostSender(senderNodeId), text, question: false, written: "report", ...(urgent === undefined ? {} : { urgent }) };
       try {
-        const legacy = inbox.findMessage(message.id, message.senderRef, text, false), receipt = inbox.hostInbox.receipt(message);
+        const legacy = inbox.findMessage(message.id, message.senderRef, text, false, undefined, urgent), receipt = inbox.hostInbox.receipt(message);
         if (legacy === "differs" || (receipt.kind === "error" && receipt.code !== "invalid")) return { error: "Report receipt unavailable or conflicting" };
         if (legacy !== "same" && receipt.kind !== "committed") {
           if (owner === "direct") return "direct";
@@ -667,9 +699,13 @@ function inboxFailure(result: { code: string; detail?: string | undefined }): An
   return refused(result.code === "unavailable" ? INBOX_UNAVAILABLE : result.detail ?? "Inbox refused the message");
 }
 
-function postToDirector(send: Send, director: DirectorDesignation, to: number): Answer {
-  if (send.request.urgent !== undefined) return refused(URGENT_TARGET);
-  const target = { node: director.ref.node, name: send.agents[to] ? nameOf(send.agents[to]) : director.label ?? "the director", sessionId: "" };
+async function postToDirector(send: Send, director: DirectorDesignation, to: number): Promise<Answer> {
+  const target = { node: director.ref.node, agentKind: "", sessionId: "", name: send.agents[to] ? nameOf(send.agents[to]) : director.label ?? "the director",
+    ...(director.ref.kind === "cairn" ? { cairnAgentId: director.ref.value } : {}) };
+  if (send.request.urgent !== undefined) {
+    const message: NewAgentMessage = { ...send.request, targetKey: `director:${target.node}`, target, sender: senderOf(send, undefined) };
+    return await deliverUrgent(send, message, { kind: "director", ref: director.ref }, send.request.urgent, to < 0 ? undefined : to);
+  }
   return recordInbox(send, { ...send.request, target, targetKey: `director:${target.node}`, sender: senderOf(send, undefined) },
     { kind: "director", ref: director.ref }, to);
 }
@@ -687,7 +723,7 @@ async function toParent(send: Send): Promise<Answer> {
   const director = options.director();
   // The link names the director's own ID, and a listed row that may be it hasn't settled.
   if (to < 0 && director !== null && sameRef(wire, director.ref) && agents.some((agent, at) => agent.hidden !== true && mayBeDirector(options, agents, at))) return refused(UNREADABLE);
-  if (director !== null && (to < 0 ? sameRef(wire, director.ref) : to === directorAt(options, agents))) return postToDirector(send, director, to);
+  if (director !== null && (to < 0 ? sameRef(wire, director.ref) : to === directorAt(options, agents))) return await postToDirector(send, director, to);
   if (to < 0) {
     const parent = unlistedParent(wire);
     return parent === undefined ? refused(withUnread("your parent isn't listed", send.unsearched)) : await deliver(send, parent, undefined);
@@ -701,13 +737,26 @@ async function toParent(send: Send): Promise<Answer> {
     ...(parent.cairnAgentIdStatus === "bound" && parent.cairnAgentId ? { cairnAgentId: parent.cairnAgentId } : {}) }, to);
 }
 
+async function unlistedDirectorByName(send: Send, director: DirectorDesignation, name: string): Promise<Answer> {
+  const { options, agents, from } = send;
+  if (send.request.urgent === undefined) return refused(`${name} is the named director; use cairn director post`);
+  if (agents.some((agent, at) => agent.hidden !== true && mayBeDirector(options, agents, at))) return refused(UNREADABLE);
+  if (from === directorAt(options, agents)) return refused(YOURSELF);
+  if (parentWalk(agents, from).end === "circle") return refused(CIRCLE);
+  const parentRef = agents[from]!.parentRef;
+  const directlyUnder = parentRef !== undefined && sameRef(fleetParentRefToWire(parentRef), director.ref);
+  if (!isOrchestrator(agents, from) && !directlyUnder) return refused("a lane writes only up its chain");
+  return await deliver(send, { node: director.ref.node, agentKind: "", sessionId: "", name, byParent: true,
+    ...(director.ref.kind === "cairn" ? { cairnAgentId: director.ref.value } : {}) }, undefined);
+}
+
 async function byName(send: Send, name: string): Promise<Answer> {
   const { options, message, agents, from, unsearched } = send;
   const director = options.director();
   const searched = (node: string) => message.machine === undefined || node === message.machine;
   const found = agents.flatMap((agent, index) => (agent.herdrName === name && searched(agent.nodeId) && agent.hidden !== true ? [index] : []));
   if (found.length === 0 && director !== null && director.label === name && searched(director.ref.node)) {
-    return refused(`${name} is the named director; use cairn director post`);
+    return await unlistedDirectorByName(send, director, name);
   }
   if (found.some((index) => agents[index]!.hidden === undefined)) return refused(CANT_CHECK);
   const [to, another] = found;

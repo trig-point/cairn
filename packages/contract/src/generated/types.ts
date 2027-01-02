@@ -2,6 +2,7 @@ import type {
   DirectorReport,
   DirectorStatus,
   DirectorEntryBody,
+  UrgentPromptMark,
   HostInboxEntry,
   LiveFault,
 } from "../director-inbox.ts";
@@ -403,6 +404,7 @@ export type DirectorInboxResultMessage = {
       askId: string | null;
       readAt?: string | undefined;
       wakeProblem?: string | undefined;
+      urgent?: UrgentPromptMark | undefined;
     };
   } | {
     kind: "unread";
@@ -424,6 +426,7 @@ export type DirectorInboxResultMessage = {
       askId: string | null;
       readAt?: string | undefined;
       wakeProblem?: string | undefined;
+      urgent?: UrgentPromptMark | undefined;
     }>;
     hasMore: boolean;
   } | {
@@ -3069,6 +3072,7 @@ export type SessionPromptMessage = {
   } | undefined;
   expectsReply?: boolean | undefined;
   delivery?: "now" | "queue" | undefined;
+  urgent?: UrgentPromptMark | undefined;
 };
 
 export type ReportStatusGetMessage = {
