@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CANNOT_RUN_COMMANDS, type AskResult, type OperatorAsk } from "@cairn/contract";
 import { useFleetSnapshot } from "../../features/fleet/index.ts";
-import { fleetForDisplay } from "../../shared/fleet/derive.ts";
 import { AskRefusal } from "../../features/transport/index.ts";
 import { TerminalPanel, type TerminalFrameProps } from "../../features/terminal/index.ts";
 import { useTerminalClient } from "../../shared/fleet/terminals.ts";
@@ -114,11 +113,8 @@ export function AskCommand({ ask, changed = false, panel = false }: {
   const onGone = useCallback(() => setGoneRun(runId), [runId]);
   if (command === undefined) return null;
   const going = run !== undefined && !runEnded(run);
-  // Capabilities and the offline line draw from the held picture; whether Run may start reads the live feed.
-  const feed = fleet.data === undefined ? undefined : fleetForDisplay(fleet.data).feeds.find(candidate => candidate.machine === command.nodeId);
-  const liveFeed = fleet.data?.feeds.find(candidate => candidate.machine === command.nodeId);
+  const feed = fleet.data?.feeds.find(candidate => candidate.machine === command.nodeId);
   const away = feed !== undefined && feed.feed !== "live";
-  const liveAway = liveFeed !== undefined && liveFeed.feed !== "live";
   // An empty list says nothing yet, and the fence hides "terminal.run" for a moment after a connect; the read stays listed.
   const listed = feed?.feed === "live" ? feed.actionCapabilities ?? [] : [];
   const cannotRun = listed.length > 0 && !listed.includes("terminal.run.read");
@@ -139,7 +135,7 @@ export function AskCommand({ ask, changed = false, panel = false }: {
     <div className="flex flex-wrap items-center gap-3">
       {open && !changed && cannotRun && <p className="m-0" role="status">{CANNOT_RUN_COMMANDS}</p>}
       {/* Run keeps its place: a late tap on a button that took another's place would start the command again. */}
-      {open && !changed && !cannotRun && <Button disabled={going || click.isPending || liveAway || connection === 0}
+      {open && !changed && !cannotRun && <Button disabled={going || click.isPending || away || connection === 0}
         onClick={() => click.mutate()}>{click.isPending ? "Starting" : "Run"}</Button>}
       {(run?.state === "sending" || run?.state === "running") && run.terminalId !== undefined && goneRun !== run.id && <>
         <Link className="underline" to="/terminals/$terminalId" params={{ terminalId: run.terminalId }}>Open terminal</Link>

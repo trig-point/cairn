@@ -40,7 +40,6 @@ import { RestartNotices } from "../../features/restart/components/RestartNotices
 import { stuckRailActions } from "./StuckRailActions.tsx";
 import { railRowShell } from "./RailRowShell.tsx";
 import { agentRouteSearch, type AgentSelection } from "../../shared/fleet/selection.js";
-import { fleetForDisplay } from "../../shared/fleet/derive.ts";
 
 function QueryState({ message, error }: { message: string; error?: boolean }): React.JSX.Element {
   return (
@@ -224,8 +223,7 @@ export function SpawnPage(): React.JSX.Element {
   }
 
   const snapshot = fleetQuery.data;
-  // The forms draw from the held picture; starting anything still goes through the transport, which refuses while down.
-  const visibleSnapshot = dropUnreachable(applyFeeds(fleetForDisplay(snapshot)));
+  const visibleSnapshot = dropUnreachable(applyFeeds(snapshot));
   const navigateToAgent = (selection: AgentSelection): void => {
     void navigate({
       to: "/agents/$sessionId",
