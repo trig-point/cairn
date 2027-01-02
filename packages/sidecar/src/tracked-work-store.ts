@@ -278,6 +278,7 @@ export const MIGRATIONS = [
     finished INTEGER NOT NULL CHECK (finished IN (0, 1)), read_at TEXT NOT NULL, tick INTEGER, idle_tick INTEGER, failure_tick INTEGER,
     PRIMARY KEY (address, head)
   ) STRICT;
+  CREATE INDEX pr_check_episodes_by_read ON pr_check_episodes (read_at);
   CREATE TABLE pr_check_wakes (
     address TEXT NOT NULL, head TEXT NOT NULL, episode INTEGER NOT NULL,
     result TEXT NOT NULL CHECK (result IN ('passed', 'none', 'failed', 'unknown')),
@@ -286,7 +287,7 @@ export const MIGRATIONS = [
   ) STRICT;
   INSERT OR IGNORE INTO pr_check_episodes
     SELECT lower(json_extract(confirmed_snapshot, '$.repositoryRef.externalId') || substr(external_id, instr(external_id, '#'))),
-      json_extract(confirmed_snapshot, '$.headOid'), 1, 1, confirmed_read_at, NULL, NULL, NULL
+      json_extract(confirmed_snapshot, '$.headOid'), 1, 1, strftime('%Y-%m-%dT%H:%M:%fZ', confirmed_read_at), NULL, NULL, NULL
     FROM observations WHERE role = 'pr-status' AND instr(external_id, '#') > 0
       AND json_extract(confirmed_snapshot, '$.state') = 'open'
       AND json_extract(confirmed_snapshot, '$.checks') IN ('passed', 'none', 'failed')
@@ -294,6 +295,7 @@ export const MIGRATIONS = [
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 const RUNNING_FAILURE_WAIT_MS = 15 * 60_000;
+const CHECK_EPISODE_KEEP_MS = 7 * 24 * 60 * 60_000;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
 export const MIRROR_COLUMNS = {
   projectId: "project_id", statusConfirmed: "status_confirmed", updateConfirmed: "update_confirmed", statusSent: "status_sent",
@@ -1030,7 +1032,7 @@ export class TrackedWorkStore {
       this.#observationStatement("DELETE FROM pr_check_episodes WHERE address = ?").run(address);
     } else if (ticket.role === "pr-status") {
       if (status !== null && "checksActivity" in status && status.checksActivity !== undefined) {
-        return this.#advanceCheckEpisode(address, status, latest, ticket.sequence, readAt, tick);
+        return this.#advanceCheckEpisode(address, status, latest, ticket.sequence, new Date(readAt).toISOString(), tick);
       }
       this.#observationStatement("UPDATE pr_check_episodes SET idle_tick = NULL, failure_tick = NULL WHERE address = ?").run(address);
     }
@@ -1061,14 +1063,9 @@ export class TrackedWorkStore {
     return written.changes === 1 ? { kind: "wake", address, head, episode, result, waiting } : undefined;
   }
 
-  public pruneCheckEpisodes(linked: () => readonly ExternalRef[]) {
-    if (this.#observationStatement("SELECT 1 FROM pr_check_episodes LIMIT 1").get() === undefined) return { kind: "pruned" } as const;
-    const names = storedRepositoryNames(this);
-    const kept = [...new Set(linked().map(ref => filedAddress(ref.externalId.toLowerCase(), names)))];
-    return writeTransaction(this.#database, () => {
-      this.#observationStatement("DELETE FROM pr_check_episodes WHERE address NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify(kept));
-      return { kind: "pruned" } as const;
-    });
+  public pruneCheckEpisodes(now: number): void {
+    this.#observationStatement("DELETE FROM pr_check_episodes WHERE read_at < ?")
+      .run(new Date(now - CHECK_EPISODE_KEEP_MS).toISOString());
   }
 
   /** The reads this handle lost to a busy store since their last accepted commit; a copy, so a reader cannot change the record. */

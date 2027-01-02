@@ -114,18 +114,10 @@ void test("confirmed failure spends an episode and unknown activity resets the i
   assert.equal(unknown.kind === "accepted" && unknown.checkEvent?.kind === "wake" && unknown.checkEvent.result, "unknown");
 });
 
-void test("a failed wake write keeps its status and pending wakes survive closure and unlinking", context => {
+void test("a failed wake write keeps its status and pending wakes survive closure and expiry", context => {
   const path = scratch(context, () => { raw.close(); store.close(); });
   const store = openStore(path);
   const raw = new DatabaseSync(path);
-  const projectRef = ref("project");
-  assert.equal(store.register(registration("project")).kind, "registered");
-  const other = { ...completedMember, issueRef: ref("ISSUE-2"), identifier: "CAI-2" };
-  store.commitRefresh(begin(store, projectRef, { role: "membership" }), read<"membership">({ members: [completedMember, other] }));
-  const link = (issue: ExternalRef, linked: boolean) => store.commitRefresh(begin(store, issue, { role: "open-links" }),
-    read<"open-links">({ links: linked ? [{ prRef: checkPull }] : [] }));
-  link(completedMember.issueRef, true);
-  link(other.issueRef, true);
   checkRead(store, 1, "pending", "running");
   checkRead(store, 3, "passed", "idle");
   raw.exec("CREATE TRIGGER reject_wake BEFORE INSERT ON pr_check_wakes BEGIN SELECT RAISE(ABORT, 'wake rejected'); END");
@@ -136,21 +128,24 @@ void test("a failed wake write keeps its status and pending wakes survive closur
   assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_wakes").get()?.count, 0);
   raw.exec("DROP TRIGGER reject_wake");
   assert.equal(checkRead(store, 7, "passed", "idle").kind, "accepted");
-  link(completedMember.issueRef, false);
-  store.pruneCheckEpisodes(() => [checkPull]);
-  assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 1);
-  link(other.issueRef, false);
-  store.pruneCheckEpisodes(() => []);
-  assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 0);
-  link(other.issueRef, true);
+  const cutoff = Date.parse("2026-12-12T10:07:00.000Z");
+  const count = (table: "pr_check_episodes" | "pr_check_wakes") => raw.prepare(`SELECT count(*) AS count FROM ${table}`).get()?.count;
+  store.pruneCheckEpisodes(cutoff - 1);
+  assert.equal(count("pr_check_episodes"), 1);
+  assert.equal(count("pr_check_wakes"), 1);
+  store.pruneCheckEpisodes(cutoff);
+  assert.equal(count("pr_check_episodes"), 1, "exactly seven days is still kept");
+  store.pruneCheckEpisodes(cutoff + 1);
+  assert.equal(count("pr_check_episodes"), 0);
+  assert.equal(count("pr_check_wakes"), 1);
   checkRead(store, 8, "failed", "idle");
-  checkRead(store, 10, "failed", "idle");
+  assert.deepEqual(checkRead(store, 10, "failed", "idle"), { kind: "accepted" }, "a retained wake suppresses a second one after expiry");
   checkRead(store, 11, "failed", "idle", { state: "closed" });
-  assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 0);
+  assert.equal(count("pr_check_episodes"), 0);
   checkRead(store, 13, "pending", "running");
-  const mergeScope = { role: "merge", memberRef: other.issueRef, completion: completion(1), linkGeneration: 1 } as const;
+  const mergeScope = { role: "merge", memberRef: completedMember.issueRef, completion: completion(1), linkGeneration: 1 } as const;
   store.commitRefresh(begin(store, checkPull, mergeScope, 15), read<"merge">({ ...merged, repositoryRef: checkSnapshot.repositoryRef }, 15));
-  assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 0);
+  assert.equal(count("pr_check_episodes"), 0);
   assert.deepEqual(raw.prepare("SELECT result, head FROM pr_check_wakes ORDER BY episode").all().map(row => [row.result, row.head]),
     [["passed", checkHead]]);
 });
