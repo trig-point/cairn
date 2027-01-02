@@ -1129,7 +1129,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       if (status === "unreadable") return refuse("unavailable", switchInboxUnavailable);
     }
     const database = store();
-    const keys = directorKeys(database, director.ref, options.identities.alternateRef(director.ref, roster), options.onError);
+    const keys = directorKeys(database, director.ref, options.identities.alternateRef(director.ref, roster), error => { options.onError(error); });
     if (operation.action === "read") return readUnread(database, keys, now().toISOString(), error => { options.onError(error); });
     if (operation.action === "status-read") {
       const rows = database.prepare(`SELECT record FROM snapshots WHERE ${inKeys} ORDER BY sender`).all(JSON.stringify(keys));
