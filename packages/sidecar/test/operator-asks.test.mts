@@ -1361,7 +1361,8 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   const replacementOwner = askOwner(credential(nextSecret, 2));
   await context.test("a read rebinds an ask after the machine is readmitted", async () => {
     const id = forRead.ask.id;
-    assert.deepEqual(await refusal(otherMachine, { action: "get", id }), ["not-found", "Ask not found"]);
+    assert.deepEqual(await detail(otherMachine, { action: "get", id }), forRead);
+    assert.equal(storedOwner("asks", id), askOwner(credential(originalSecret, 1)));
     assert.deepEqual(await detail(replacement, { action: "get", id }), forRead);
     assert.equal(storedOwner("asks", id), replacementOwner);
     assert.deepEqual(await refusal(member, { action: "get", id }), ["unauthorized", "Ask access denied"]);
@@ -2314,7 +2315,7 @@ void test("a repeated post without its pane is the same ask and keeps the stored
   assert.equal(await send({ ...post, body: "Another plan?" }), "Ask ID already used");
 });
 
-void test("CAI-5886: a member reads an ask posted on the host, but not another member's ask, and cannot change a host ask", async context => {
+void test("CAI-5886/CAI-8424: every machine reads any ask, cannot change another machine's ask, and never sees Ask not found for an existing ask", async context => {
   const directory = await mkdtemp(join(tmpdir(), "operator-asks-host-read-"));
   const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
   context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
@@ -2325,26 +2326,62 @@ void test("CAI-5886: a member reads an ask posted on the host, but not another m
     await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation },
       { ...lane(nodeId), send: (message: ServerMessage) => sent.push(message) } as unknown as RouterHandlerContext);
     const [reply] = sent.map(message => parseServerMessage(JSON.parse(JSON.stringify(message))));
-    return reply?.type === "operator.ask.result" && reply.result.kind === "detail" ? reply.result.ask : reply?.type === "error" ? reply.message : assert.fail();
+    return reply?.type === "operator.ask.result" && reply.result.kind === "detail" ? reply.result.ask
+      : reply?.type === "error" ? [reply.code, reply.message] as const : assert.fail();
   };
-  const post = (id: string) => ({ action: "post" as const, id, crew: "build", title: "Plan?", body: "Which plan?", options: [] });
+  const post = (id: string, body = "Which plan?") => ({ action: "post" as const, id, crew: "build", title: "Plan?", body, options: [] });
   const [hostAsk, memberAsk] = [randomUUID(), randomUUID()];
   const posted = await send(post(hostAsk), "host");
-  assert.equal(typeof posted === "object" && posted.machine, "host");
-  assert.equal(typeof await send(post(memberAsk), "m5"), "object");
-  const storedOwner = () => disposition.openDatabase()!.prepare("SELECT json_extract(record, '$.owner') AS owner FROM asks WHERE id = ?").get(hostAsk)?.owner;
+  const postedMember = await send(post(memberAsk), "m5");
+  assert.equal(!Array.isArray(posted) && posted.machine, "host");
+  assert.equal(!Array.isArray(postedMember) && postedMember.machine, "m5");
+  const storedOwner = (id: string) => disposition.openDatabase()!.prepare("SELECT json_extract(record, '$.owner') AS owner FROM asks WHERE id = ?").get(id)?.owner;
 
   assert.deepEqual(await send({ action: "get", id: hostAsk }, "m1"), posted, "a member reads the host ask");
-  assert.equal(storedOwner(), "host-owner", "a member read leaves the host ask's owner alone");
-  const refusals: readonly [string, AskOperation, string][] = [
-    ["another member's ask stays private", { action: "get", id: memberAsk }, "Ask not found"],
-    ["an unknown id is not found", { action: "get", id: randomUUID() }, "Ask not found"],
-    ["a member cannot withdraw a host ask", { action: "withdraw", id: hostAsk }, "Ask not found"],
+  assert.equal(storedOwner(hostAsk), "host-owner", "a member read leaves the host ask's owner alone");
+  assert.deepEqual(await send({ action: "get", id: memberAsk }, "host"), postedMember, "the host reads a member ask");
+  assert.deepEqual(await send({ action: "get", id: memberAsk }, "m1"), postedMember, "another member reads a member ask");
+  assert.equal(storedOwner(memberAsk), "m5-owner", "cross-machine reads leave the member ask's owner alone");
+  const refusals: readonly [string, AskOperation, string, readonly [string, string]][] = [
+    ["an unknown id is not found", { action: "get", id: randomUUID() }, "m1", ["not-found", "Ask not found"]],
+    ["a member cannot withdraw a host ask", { action: "withdraw", id: hostAsk }, "m1", ["unauthorized", "Ask access denied"]],
+    ["a member cannot withdraw another member's ask", { action: "withdraw", id: memberAsk }, "m1", ["unauthorized", "Ask access denied"]],
+    ["the host cannot withdraw a member ask", { action: "withdraw", id: memberAsk }, "host", ["unauthorized", "Ask access denied"]],
+    ["a member cannot update another member's ask", { action: "update", id: memberAsk, body: "Changed?" }, "m1", ["unauthorized", "Ask access denied"]],
+    ["a member cannot collide with another member's ask id", post(memberAsk, "Different body"), "m1", ["unauthorized", "Ask access denied"]],
   ];
   const outcomes = [];
-  for (const [name, operation] of refusals) outcomes.push([name, await send(operation, "m1")]);
-  assert.deepEqual(outcomes, refusals.map(([name, , expected]) => [name, expected]));
+  for (const [name, operation, caller] of refusals) outcomes.push([name, await send(operation, caller)]);
+  assert.deepEqual(outcomes, refusals.map(([name, , , expected]) => [name, expected]));
   assert.equal((await send({ action: "get", id: hostAsk }, "host") as { status: string }).status, "open", "the host ask stays open");
+  assert.equal((await send({ action: "get", id: memberAsk }, "m5") as { status: string }).status, "open", "the member ask stays open");
+});
+
+void test("CAI-8424: an answer holding a key is withheld from other machines and shown to the poster and operator", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-key-read-"));
+  const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
+  context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
+  const sendAs = async (operation: AskOperation, caller: Record<string, unknown>) => {
+    const sent: ServerMessage[] = [];
+    await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "request-1", operation },
+      { nodeIdDefault: "host", version: PROTOCOL_VERSION_MAX, ...caller, send: (message: ServerMessage) => sent.push(message) } as unknown as RouterHandlerContext);
+    const [reply] = sent.map(message => parseServerMessage(JSON.parse(JSON.stringify(message))));
+    return reply?.type === "operator.ask.result" && reply.result.kind === "detail" ? reply.result.ask : assert.fail(JSON.stringify(reply));
+  };
+  const lane = (nodeId: string) => ({ laneNodeId: nodeId, laneAskOwner: `${nodeId}-owner`, revoked: { aborted: false }, laneCredentialCurrent: () => true });
+  const askId = randomUUID();
+  const fakeKey = ["ghp", "a".repeat(36)].join("_");
+  const answerText = `Use ${fakeKey}`;
+  const posted = await sendAs({ action: "post", id: askId, crew: "build", title: "Token?", body: "Which token?", options: [] }, lane("m5"));
+  const answered = await sendAs({ action: "answer", id: askId, updatedAt: posted.updatedAt, answer: answerText }, operatorCaller);
+
+  assert.equal(answered.answer, answerText, "the operator sees the full answer");
+  const fromPoster = await sendAs({ action: "get", id: askId }, lane("m5"));
+  assert.equal(fromPoster.answer, answerText, "the posting machine sees the full answer");
+  const fromOther = await sendAs({ action: "get", id: askId }, lane("m1"));
+  assert.equal(fromOther.answer, "Answer withheld, it holds a key", "another member gets the note instead of the answer");
+  assert.equal(fromOther.answer?.includes(fakeKey), false, "another member never receives the key");
+  assert.equal(fromOther.body, "Which token?", "only the answer is withheld");
 });
 
 void test("CAI-6450: a failure part way through schema creation leaves no new table and no lock", async context => {
