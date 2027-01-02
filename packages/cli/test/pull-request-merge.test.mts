@@ -18,11 +18,14 @@ const head = "a".repeat(40);
 const sha = "b".repeat(40);
 const title = "Change the relay";
 const reason = { kind: "future-reason", missing: "A future condition", owner: "orchestrator" } as const;
+const scope = { riskLevel: { state: "observed", value: "quick" }, panelTier: { state: "observed", value: "quick" },
+  roundsRun: { state: "observed", value: 1 }, reviewServiceVersion: { state: "unavailable" },
+  tools: [{ name: "readiness-ledger", version: "5" }], excludedChecks: [], excludedPaths: [], assumptions: [], notProven: [] } as const;
 const verdict: Extract<MergeCheckAnswer, { kind: "reading" }> = {
   kind: "reading", repository: "acme/app", repositoryId: 654, pr: 42,
   state: "OPEN", headSha: head, targetBranch: "main", stops: "on", enforcementSource: "github-rule",
   baseTip: sha, titleBodyDigest: createHash("sha256").update(JSON.stringify([title, ""])).digest("hex"),
-  designDecision: "none", mayMerge: { answer: "may-merge", ruleVersion: 99, factsAt: new Date().toISOString(), reasons: [] },
+  designDecision: "none", mayMerge: { answer: "may-merge", ruleVersion: 99, factsAt: new Date().toISOString(), reasons: [], scope, packets: [] },
   rawReasons: [{ ...reason, missing: "Lifted condition" }],
 };
 const waiting: typeof verdict.mayMerge = { ...verdict.mayMerge, answer: "waits", reasons: [reason] };
@@ -148,6 +151,8 @@ void test("merge refuses a placeholder host verdict with Stops off", bounds, asy
   const { run } = await fixture(context);
   const result = await run({ ...verdict, stops: "off", mayMerge: { ...verdict.mayMerge, ruleVersion: MAY_MERGE_RULE_VERSION - 1 } });
   assert.deepEqual([result.code, result.calls], [1, ["ledger"]]);
+  const inconclusive = await run({ ...verdict, mayMerge: { ...verdict.mayMerge, answer: "inconclusive", reasons: [reason] } });
+  assert.deepEqual([inconclusive.code, inconclusive.calls, inconclusive.result?.message], [1, ["ledger"], "The ledger is inconclusive"]);
 });
 
 void test("merge refuses invalid or missing ledger evidence before calling gh", bounds, async context => {

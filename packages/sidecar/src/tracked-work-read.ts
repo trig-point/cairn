@@ -389,7 +389,17 @@ function wirePullChecks(checks: Extract<FreshPullReading, { kind: "reading" }>["
   if (checks.kind === "not-read") return checks;
   const { value } = checks;
   if (value.answer === "list-not-read") return { kind: "not-read", reason: value.reason };
-  if (value.answer === "conflict") return { kind: "read", readAt: checks.readAt, value: { answer: "conflict" } };
+  const wireChecks = (items: readonly Extract<typeof value, { checks: unknown }>["checks"][number][]) => items.map(({ name, app, answer, reason, checkRun, workflowRun }) => ({
+    name, app, answer, ...(reason === undefined ? {} : { reason }), ...(checkRun === undefined ? {} : { checkRun }), ...(workflowRun === undefined ? {} : { workflowRun }),
+  }));
+  if (value.answer === "conflict") {
+    return { kind: "read", readAt: checks.readAt, value: {
+      answer: "conflict", ...(value.inQueue === true ? { inQueue: true as const } : {}),
+      ...(value.mergeCommitIncomplete === true ? { mergeCommitIncomplete: true as const } : {}),
+      ...(value.listNotRead === undefined ? {} : { listNotRead: value.listNotRead }),
+      ...(value.checks === undefined ? {} : { checks: wireChecks(value.checks) }),
+    } };
+  }
   if (value.answer === "nothing-required") return { kind: "read", readAt: checks.readAt, value };
   const inQueue = value.inQueue === true ? { inQueue: true as const } : {};
   const conflictUnknown = value.conflictUnknown === true ? { conflictUnknown: true as const } : {};
@@ -402,14 +412,7 @@ function wirePullChecks(checks: Extract<FreshPullReading, { kind: "reading" }>["
       ...inQueue,
       ...conflictUnknown,
       ...mergeCommitIncomplete,
-      checks: value.checks.map(({ name, app, answer, reason, checkRun, workflowRun }) => ({
-        name,
-        app,
-        answer,
-        ...(reason === undefined ? {} : { reason }),
-        ...(checkRun === undefined ? {} : { checkRun }),
-        ...(workflowRun === undefined ? {} : { workflowRun }),
-      })),
+      checks: wireChecks(value.checks),
     },
   };
 }

@@ -1,4 +1,7 @@
-import { MAY_MERGE_RULE_VERSION, READINESS_CHECK_NAMES, pullRequestReasonText, type JudgedCheck, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
+import {
+  MAY_MERGE_RULE_VERSION, READINESS_CHECK_NAMES, pullRequestReasonText,
+  type JudgedCheck, type MayMergeAnswer, type ReadinessChecks, type VerdictScope,
+} from "@cairn/contract";
 import { mergeReasonsLeft, type CoveringLift } from "@cairn/contract/lifted-stops";
 import { isOpenAndSerious, requiredReviewLevel, type MergeReview } from "@cairn/contract/review-history-tools";
 
@@ -21,11 +24,17 @@ type Input = Readonly<{
 
 export { MAY_MERGE_RULE_VERSION } from "@cairn/contract";
 const note = "Watching only.";
+const bounded = (values: readonly string[], maxItems: number, maxChars = 512) =>
+  [...new Set(values.filter((v) => v.length > 0))].slice(0, maxItems).map((v) => v.slice(0, maxChars));
 
 export function readinessWait(missing: string, factsAt: string): MayMergeAnswer {
   return { answer: "waits", reasons: [{ kind: "readiness", missing, owner: "orchestrator" }],
     ruleVersion: MAY_MERGE_RULE_VERSION, factsAt, watchingOnly: true, note, declaredWrong: [], declinedHolds: [],
-    reviewNeed: { status: "could-not-decide", required: "full", reasons: ["Readiness has not been checked"] } };
+    reviewNeed: { status: "could-not-decide", required: "full", reasons: ["Readiness has not been checked"] },
+    scope: { riskLevel: { state: "unavailable" }, panelTier: { state: "unavailable" }, roundsRun: { state: "unavailable" },
+      reviewServiceVersion: { state: "unavailable" }, tools: [{ name: "readiness-ledger", version: String(MAY_MERGE_RULE_VERSION) }],
+      excludedChecks: [], excludedPaths: [], assumptions: ["Readiness evaluation has not completed"], notProven: [missing.slice(0, 512)] },
+    packets: [] };
 }
 const ownCheck = ({ name, app }: Pick<JudgedCheck, "name" | "app">, ownApp: Input["ownCheckAppId"]) =>
   ownApp != null && app === ownApp && READINESS_CHECK_NAMES.some((ownName) => ownName === name);
@@ -33,8 +42,10 @@ const includesResult = (result: JudgedCheck, required: Required[number]) =>
   result.name === required.name && (required.app === null || result.app === required.app);
 
 const checkMessage: Readonly<Record<JudgedCheck["answer"], string>> = {
-  failed: "failed", "not-read": "could not be read", running: "is still running", missing: "has no result on this commit",
-  "from-queue": "comes from the merge queue", skipped: "was skipped", neutral: "reported neutral", passed: "passed",
+  failed: "failed", "not-read": "could not be read", timed_out: "timed out", cancelled: "was cancelled",
+  stale: "is stale", action_required: "requires action", running: "is still running",
+  missing: "has no result on this commit", "from-queue": "comes from the merge queue",
+  skipped: "was skipped", neutral: "reported neutral", passed: "passed",
 };
 
 const mergeableUnknown = "GitHub is still determining whether the pull request can merge";
@@ -44,22 +55,24 @@ function checkReason(check: JudgedCheck): Reason {
   const detail = reason === "mergeable-unknown" ? mergeableUnknown
     : `${name} ${checkMessage[answer]}${reason === undefined ? "" : ` (${pullRequestReasonText(reason)})`}`;
   const owner = answer === "failed" || answer === "missing" || answer === "skipped" || answer === "neutral"
+    || answer === "timed_out" || answer === "cancelled" || answer === "stale" || answer === "action_required"
     ? "pull-request-agent" : "github-ci";
   return { kind: "required-check", missing: detail, owner, check: { ...check } };
 }
 
 function checkReasons({ required, checks, ownCheckAppId }: Input): Reason[] {
-  if (checks.kind === "read" && checks.value.answer === "conflict") {
-    return [{ kind: "conflict", missing: "Resolve the merge conflict", owner: "pull-request-agent" }];
-  }
-  if (required.kind === "not-read") {
-    return [{ kind: "required-checks-not-read", missing: `Could not read branch rules (${pullRequestReasonText(required.reason)})`, owner: "github-ci" }];
-  }
-  const unread = (cause: string): Reason[] => [{ kind: "checks-not-read", missing: `Could not read required checks (${pullRequestReasonText(cause)})`, owner: "github-ci" }];
-  if (checks.kind === "not-read") return unread(checks.reason);
-  if (checks.value.answer === "list-not-read") return unread(checks.value.reason);
   const reasons: Reason[] = [];
+  const hasConflict = checks.kind === "read" && checks.value.answer === "conflict";
+  if (hasConflict) reasons.push({ kind: "conflict", missing: "Resolve the merge conflict", owner: "pull-request-agent" });
+  if (required.kind === "not-read") {
+    reasons.push({ kind: "required-checks-not-read", missing: `Could not read branch rules (${pullRequestReasonText(required.reason)})`, owner: "github-ci" });
+    return reasons;
+  }
+  const unread = (cause: string): Reason => ({ kind: "checks-not-read", missing: `Could not read required checks (${pullRequestReasonText(cause)})`, owner: "github-ci" });
+  if (checks.kind === "not-read") return [...reasons, unread(checks.reason)];
   const value = checks.value;
+  if (value.answer === "list-not-read") return [...reasons, unread(value.reason)];
+  if (value.answer === "conflict" && value.listNotRead !== undefined) reasons.push(unread(value.listNotRead));
   if ("conflictUnknown" in value && value.conflictUnknown === true) {
     reasons.push({ kind: "mergeable-unknown", missing: mergeableUnknown, owner: "github-ci" });
   }
@@ -69,7 +82,8 @@ function checkReasons({ required, checks, ownCheckAppId }: Input): Reason[] {
   if ("inQueue" in value && value.inQueue) {
     reasons.push({ kind: "in-merge-queue", missing: "GitHub is processing the pull request in the merge queue", owner: "github-ci" });
   }
-  const judged = "checks" in value ? value.checks : [];
+  if (hasConflict && (!("checks" in value) || value.checks === undefined)) return reasons;
+  const judged = "checks" in value && value.checks !== undefined ? value.checks : [];
   reasons.push(...judged.filter((check) => check.answer !== "passed" && !ownCheck(check, ownCheckAppId)).map(checkReason));
   for (const check of required.value.filter((check) => !ownCheck(check, ownCheckAppId) && !judged.some((result) => includesResult(result, check)))) {
     reasons.push({ kind: "checks-not-read", missing: `${check.name} has no reading`, owner: "github-ci", check: { ...check, answer: "not-read" } });
@@ -198,6 +212,35 @@ function reviewStopsForText(stops: readonly Reason[]): Reason[] {
   });
 }
 
+const scopeOr = <Value>(value: Value | undefined, inapplicable: boolean): { state: "observed"; value: Value } | { state: "unavailable" | "inapplicable" } =>
+  value !== undefined ? { state: "observed", value } : { state: inapplicable ? "inapplicable" : "unavailable" };
+
+function buildScope(input: Input, stored: MergeReview | undefined, need: ReviewNeed): VerdictScope {
+  const proof = need.creditedBasis === undefined ? stored?.proof : stored?.basisProof;
+  const serviceVersion = proof?.reviewServiceVersion;
+  const noReview = need.required === "none";
+  const riskLevel = scopeOr(stored?.risk?.state === "answered" ? stored.risk.level : undefined, false);
+  const panelTier = scopeOr(noReview || need.status !== "answered" ? undefined : need.required, noReview);
+  const rounds = stored?.round != null ? stored.round.number
+    : stored?.headCount.result === "not-recorded" && stored.basis === null ? 0 : undefined;
+  const roundsRun = scopeOr(rounds, noReview && stored?.round == null);
+  const reviewServiceVersion = scopeOr(serviceVersion?.slice(0, 128), noReview && serviceVersion === undefined);
+  const excludedChecks = bounded(input.required.kind === "read"
+    ? input.required.value.filter((check) => ownCheck(check, input.ownCheckAppId)).map((check) => check.name).sort() : [], 64, 256);
+  const excludedPaths = bounded([...(proof?.excludedPaths ?? [])].sort(), 128);
+  const tools: VerdictScope["tools"] = [
+    { name: "readiness-ledger", version: String(MAY_MERGE_RULE_VERSION) },
+    ...(serviceVersion === undefined ? [] : [{ name: "review-service", version: serviceVersion.slice(0, 128) }]),
+    ...(input.checks.kind === "read" ? [{ name: "github-checks", version: "graphql-v4" }] : []),
+  ];
+  const notProven = bounded([
+    ...(excludedPaths.length > 0 ? ["Excluded paths were not reviewed"] : []),
+    ...(excludedChecks.length > 0 ? ["Ledger's own checks were excluded"] : []),
+  ], 64);
+  return { riskLevel, panelTier, roundsRun, reviewServiceVersion, tools, excludedChecks, excludedPaths,
+    assumptions: ["Judges observed GitHub rules, checks, and stored review records"], notProven };
+}
+
 export function evaluateMayMerge(input: Input) {
   const stored = input.review.kind === "read" ? input.review.value : undefined;
   const need = reviewNeed(stored);
@@ -212,8 +255,8 @@ export function evaluateMayMerge(input: Input) {
       missing: `Pull request has ${lines} changed lines, exceeding the ${limit}-line ceiling` });
   }
   const reasons = input.lifts === undefined || input.lifts.length === 0 ? rawReasons : mergeReasonsLeft(rawReasons, input.lifts).left;
-  const conflict = rawReasons.some(({ kind }) => kind === "conflict");
-  const reads = [input.headReadAt, ...[input.review, input.checks, ...conflict ? [] : [input.required]]
+  const bareConflict = input.checks.kind === "read" && input.checks.value.answer === "conflict" && input.checks.value.checks === undefined;
+  const reads = [input.headReadAt, ...[input.review, input.checks, ...bareConflict ? [] : [input.required]]
     .flatMap((fact) => fact.kind === "read" ? [fact.readAt] : [])];
   const factsAt = reads.reduce((oldest, at) => Date.parse(at) < Date.parse(oldest) ? at : oldest);
   const declaredWrong = stored?.findings.flatMap((finding) =>
@@ -225,6 +268,7 @@ export function evaluateMayMerge(input: Input) {
     answer: {
       answer: reasons.length === 0 ? "may-merge" : "waits", reasons, ruleVersion: MAY_MERGE_RULE_VERSION, factsAt, watchingOnly: true,
       note, declaredWrong, declinedHolds: stored?.declinedHolds ?? [], reviewNeed: need,
+      scope: buildScope(input, stored, need), packets: [],
     } satisfies MayMergeAnswer,
   };
 }

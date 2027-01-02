@@ -304,7 +304,8 @@ export {
   GITHUB_PULL_REQUEST_PATH, githubRepositoryNameSchema, githubPullRequestRequestSchema, githubPullRequestResponseSchema, githubPullRequestSchema, requestGitHubPullRequest,
   type GitHubLookupRefusal, type GitHubPullRequest, type GitHubPullRequestRequest, type GitHubPullRequestResponse,
   GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS,
-  githubMergeShaSchema, mergeCheckAnswerSchema, mergeCheckJudgmentSchema, pullTitleBodyDigest, type MergeCheckAnswer, type PullVerification,
+  githubMergeShaSchema, mergeCheckAnswerSchema, mergeCheckJudgmentSchema, pullTitleBodyDigest,
+  type MergeCheckAnswer, type PacketSummary, type PullVerification, type VerdictScope,
 } from "./github-pull-request.ts";
 export {
   GITHUB_COMMIT_PATH, githubCommitRequestSchema, githubCommitResponseSchema, githubCommitSchema, requestGitHubCommit,
@@ -374,6 +375,7 @@ export {
 export {
   READINESS_CHECK_NAMES,
   REQUIRED_CHECK_ANSWERS,
+  isInconclusiveCheckAnswer,
   type JudgedCheck,
   type ReadinessChecks,
   type RequiredCheckAnswer,

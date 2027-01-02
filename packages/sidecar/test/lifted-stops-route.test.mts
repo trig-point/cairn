@@ -92,7 +92,9 @@ async function host(context: TestContext, world: World) {
       review: { kind: "read", value: { kind: "none-for-this-commit", olderCommit: null }, readAt: at },
       ticket: { kind: "not-read", reason: "Linear lookup omitted" },
       mayMerge: {
-        answer: left.length === 0 ? "may-merge" : "waits", reasons: left, ruleVersion: 1, factsAt: at, watchingOnly: true,
+        answer: left.length === 0 ? "may-merge" : "waits", reasons: left, ruleVersion: 5, factsAt: at, watchingOnly: true,
+        scope: { riskLevel: { state: "unavailable" }, panelTier: { state: "unavailable" }, roundsRun: { state: "unavailable" },
+          reviewServiceVersion: { state: "unavailable" }, tools: [], excludedChecks: [], excludedPaths: [], assumptions: [], notProven: [] }, packets: [],
         note: "Watching only.", declaredWrong: [], declinedHolds: [],
       },
       rawReasons: pull.reasons,

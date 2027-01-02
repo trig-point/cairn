@@ -179,10 +179,19 @@ const pullChecksField: FieldDefinition = {
   kind: "union",
   discriminator: "answer",
   variants: {
-    conflict: {},
+    conflict: {
+      checks: { kind: "array", items: pullJudgedCheck, optional: true },
+      inQueue: { kind: "literal", value: true, optional: true },
+      mergeCommitIncomplete: { kind: "literal", value: true, optional: true },
+      listNotRead: { kind: "string", minLength: 1, optional: true },
+    },
     "nothing-required": { inQueue: { kind: "literal", value: true, optional: true }, conflictUnknown: { kind: "literal", value: true, optional: true } },
     failed: pullJudgedCheckList,
     "not-read": pullJudgedCheckList,
+    timed_out: pullJudgedCheckList,
+    cancelled: pullJudgedCheckList,
+    stale: pullJudgedCheckList,
+    action_required: pullJudgedCheckList,
     running: pullJudgedCheckList,
     missing: pullJudgedCheckList,
     "from-queue": pullJudgedCheckList,
@@ -310,12 +319,14 @@ const reviewShortfallFields = {
 const pullMayMergeField = {
   kind: "object",
   fields: {
-    answer: { kind: "enum", values: ["may-merge", "waits"] },
+    answer: { kind: "enum", values: ["may-merge", "waits", "inconclusive"] },
     ruleVersion: { kind: "integer", min: 1 },
     decisionsHash: optionalTextField,
     factsAt: nonEmptyStringField,
     watchingOnly: { kind: "literal", value: true },
     note: nonEmptyStringField,
+    scope: { kind: "schema", module: "../github-pull-request.ts", schema: "verdictScopeSchema", type: "VerdictScope" },
+    packets: { kind: "schema", module: "../github-pull-request.ts", schema: "packetSummariesSchema", type: "PacketSummaries" },
     reviewNeed: { kind: "object", optional: true, fields: {
       status: { kind: "enum", values: ["answered", "calculating", "could-not-decide"] },
       required: requiredReviewField,
@@ -329,7 +340,7 @@ const pullMayMergeField = {
       } as const)),
       { kind: "field-nullability", field: "cause", when: { field: "kind", operator: "equals", value: "design-decision-not-read" }, requirement: "non-null" },
     ], fields: {
-      kind: { kind: "enum", values: ["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read"] },
+      kind: { kind: "enum", values: ["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read", "verification-packet"] },
       missing: nonEmptyStringField,
       owner: { kind: "enum", values: ["pull-request-agent", "orchestrator", "github-ci"] },
       decisionId: optionalTextField, line: decisionMergeText, evidenceHash: optionalTextField,

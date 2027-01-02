@@ -218,9 +218,16 @@ async function pullChecks(github: GitHub, options: Options, address: HeadReading
 }
 
 function finalCheckFacts(head: VerifiedHead, checks: Fact<ReadinessChecks>): Fact<ReadinessChecks> {
-  if (checks.kind !== "read" || checks.value.answer === "conflict" || checks.value.answer === "list-not-read") return checks;
+  if (checks.kind !== "read") return checks;
   const { mergeable, inQueue } = head.value;
-  if (mergeable === "CONFLICTING") return read({ answer: "conflict" }, head.readAt);
+  if (mergeable === "CONFLICTING") {
+    if (checks.value.answer === "conflict") return read({ ...checks.value, ...(inQueue && { inQueue: true }) }, head.readAt);
+    if (checks.value.answer === "list-not-read") return read({ answer: "conflict", listNotRead: checks.value.reason }, head.readAt);
+    if (checks.value.answer === "nothing-required") return read({ answer: "conflict", ...(inQueue && { inQueue: true }) }, head.readAt);
+    return read({ answer: "conflict", checks: checks.value.checks, ...(inQueue && { inQueue: true }),
+      ...(checks.value.mergeCommitIncomplete && { mergeCommitIncomplete: true }) }, head.readAt);
+  }
+  if (checks.value.answer === "conflict" || checks.value.answer === "list-not-read") return checks;
   const current = { ...checks.value };
   delete current.inQueue; delete current.conflictUnknown;
   return read({ ...current, ...(inQueue && { inQueue: true }), ...(mergeable !== "MERGEABLE" && { conflictUnknown: true }) }, head.readAt);
@@ -422,7 +429,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const plan = await within(async () => read(await mergePlan(source, identity, required.value), now().toISOString()), mergeSignal);
       if (plan.kind === "not-read") return plan;
       const stopped = mergeEnforcement(plan.value, required.value, ownApp, enabled()).stops === "on"
-        && judge(previous, initialLifts).answer.answer === "waits";
+        && judge(previous, initialLifts).answer.answer !== "may-merge";
       const decisionsHash = stopped ? undefined : runMetered(() => merge.decisionsHash?.());
       const compliance = new AbortController();
       const cancelDecision = options.schedule(DESIGN_MERGE_WAIT_MS, () => compliance.abort());

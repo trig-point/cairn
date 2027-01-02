@@ -11,6 +11,8 @@ import {
 } from "../pull-request-authorship.ts";
 import {
   mergeCheckAnswerSchema,
+  verdictScopeSchema,
+  packetSummariesSchema,
   pullVerificationSchema,
 } from "../github-pull-request.ts";
 import {
@@ -2111,12 +2113,14 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       "changedAt": zod.string().min(1),
       "bundle": zod.boolean(),
       "mayMerge": zod.object({
-        "answer": zod.enum(["may-merge", "waits"]),
+        "answer": zod.enum(["may-merge", "waits", "inconclusive"]),
         "ruleVersion": zod.number().int().min(1),
         "decisionsHash": zod.string().min(1).optional(),
         "factsAt": zod.string().min(1),
         "watchingOnly": zod.literal(true),
         "note": zod.string().min(1),
+        "scope": verdictScopeSchema,
+        "packets": packetSummariesSchema,
         "reviewNeed": zod.object({
           "status": zod.enum(["answered", "calculating", "could-not-decide"]),
           "required": zod.enum(["none", "quick", "full"]),
@@ -2125,7 +2129,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "creditedBasis": zod.string().min(1).optional(),
         }).strip().optional(),
         "reasons": zod.array(zod.object({
-          "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read"]),
+          "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read", "verification-packet"]),
           "missing": zod.string().min(1),
           "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
           "decisionId": zod.string().min(1).optional(),
@@ -2139,7 +2143,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "check": zod.object({
             "name": zod.string().min(1),
             "app": zod.number().int().min(1).nullable(),
-            "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+            "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
             "reason": zod.string().min(1).optional(),
             "checkRun": zod.number().int().min(1).optional(),
             "workflowRun": zod.number().int().min(1).optional(),
@@ -2283,6 +2287,17 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       "kind": zod.literal("read"),
       "value": zod.discriminatedUnion("answer", [zod.object({
         "answer": zod.literal("conflict"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
+        }).strip()).optional(),
+        "inQueue": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
+        "listNotRead": zod.string().min(1).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("nothing-required"),
         "inQueue": zod.literal(true).optional(),
@@ -2292,7 +2307,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
           "checkRun": zod.number().int().min(1).optional(),
           "workflowRun": zod.number().int().min(1).optional(),
@@ -2305,7 +2320,59 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
+        }).strip()),
+        "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
+      }).strict(), zod.object({
+        "answer": zod.literal("timed_out"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
+        }).strip()),
+        "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
+      }).strict(), zod.object({
+        "answer": zod.literal("cancelled"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
+        }).strip()),
+        "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
+      }).strict(), zod.object({
+        "answer": zod.literal("stale"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
+        }).strip()),
+        "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
+      }).strict(), zod.object({
+        "answer": zod.literal("action_required"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
           "checkRun": zod.number().int().min(1).optional(),
           "workflowRun": zod.number().int().min(1).optional(),
@@ -2318,7 +2385,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
           "checkRun": zod.number().int().min(1).optional(),
           "workflowRun": zod.number().int().min(1).optional(),
@@ -2331,7 +2398,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
           "checkRun": zod.number().int().min(1).optional(),
           "workflowRun": zod.number().int().min(1).optional(),
@@ -2344,7 +2411,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
           "checkRun": zod.number().int().min(1).optional(),
           "workflowRun": zod.number().int().min(1).optional(),
@@ -2357,7 +2424,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
           "checkRun": zod.number().int().min(1).optional(),
           "workflowRun": zod.number().int().min(1).optional(),
@@ -2370,7 +2437,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
           "checkRun": zod.number().int().min(1).optional(),
           "workflowRun": zod.number().int().min(1).optional(),
@@ -2383,7 +2450,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
           "checkRun": zod.number().int().min(1).optional(),
           "workflowRun": zod.number().int().min(1).optional(),
@@ -2456,12 +2523,14 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       "reason": zod.string().min(1),
     }).strict()]),
     "mayMerge": zod.object({
-      "answer": zod.enum(["may-merge", "waits"]),
+      "answer": zod.enum(["may-merge", "waits", "inconclusive"]),
       "ruleVersion": zod.number().int().min(1),
       "decisionsHash": zod.string().min(1).optional(),
       "factsAt": zod.string().min(1),
       "watchingOnly": zod.literal(true),
       "note": zod.string().min(1),
+      "scope": verdictScopeSchema,
+      "packets": packetSummariesSchema,
       "reviewNeed": zod.object({
         "status": zod.enum(["answered", "calculating", "could-not-decide"]),
         "required": zod.enum(["none", "quick", "full"]),
@@ -2470,7 +2539,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "creditedBasis": zod.string().min(1).optional(),
       }).strip().optional(),
       "reasons": zod.array(zod.object({
-        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read"]),
+        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read", "verification-packet"]),
         "missing": zod.string().min(1),
         "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
         "decisionId": zod.string().min(1).optional(),
@@ -2484,7 +2553,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "check": zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "timed_out", "cancelled", "stale", "action_required", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
           "checkRun": zod.number().int().min(1).optional(),
           "workflowRun": zod.number().int().min(1).optional(),

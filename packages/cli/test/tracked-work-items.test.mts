@@ -333,7 +333,9 @@ void test("tracked-work pr-read prints the fresh reading, unread reasons, missin
     checks: { kind: "read", value: { answer: "failed", checks: [{ name: "ci-result", app: null, answer: "failed", reason: "job failed" }] }, readAt: stamp },
     review: { kind: "read", value: { kind: "round", round: { number: 1, result: "SHIP", commit: head, at: stamp, worst: "none", touches: [], targetBranch: null } }, readAt: stamp },
     ticket: { kind: "not-read", reason: "Membership of board was not read" },
-    mayMerge: { answer: "waits", ruleVersion: 2, watchingOnly: true, factsAt: stamp, note: "Watching only.",
+    mayMerge: { answer: "waits", ruleVersion: 5, watchingOnly: true, factsAt: stamp, note: "Watching only.",
+      scope: { riskLevel: { state: "observed", value: "quick" }, panelTier: { state: "observed", value: "quick" }, roundsRun: { state: "observed", value: 1 },
+        reviewServiceVersion: { state: "unavailable" }, tools: [], excludedChecks: [], excludedPaths: [], assumptions: [], notProven: [] }, packets: [],
       reviewNeed: { required: "quick", status: "answered", reasons: ["very-low-score"], achieved: "full", creditedBasis: other },
       reasons: [{ kind: "required-check", missing: "ci-result failed", owner: "pull-request-agent" }], declaredWrong: [], declinedHolds: [] },
   };
@@ -345,7 +347,10 @@ void test("tracked-work pr-read prints the fresh reading, unread reasons, missin
   assert.match(text, /ci-result: failed \(job failed\)/u);
   assert.ok(text.includes(PULL_REQUEST_REVIEW_NO_TARGET_BRANCH), text);
   assert.match(text, /Ticket: not read \(Membership of board was not read\)/u);
-  assert.match(text, /Merge readiness: waits.*\n {2}Review required: quick \(answered\)\n {4}very-low-score\n {2}Review achieved: full\n {2}Review credited from: b{40}\n {2}ci-result failed \(pull request agent\)\nWatching only\./u);
+  assert.match(text, /Merge readiness: waits.*\n {2}Review required: quick \(answered\)\n {4}very-low-score\n {2}Review achieved: full\n {2}Review credited from: b{40}\n {2}ci-result failed \(pull request agent\)\nWatching only\.\n {2}Scope: risk=quick, panel=quick, rounds=1, notProven=0/u);
+  const inconclusivePlain = await pullRequestRead(context, [pullAnswered({ ...reading, mayMerge: { ...reading.mayMerge, answer: "inconclusive" },
+    checks: { kind: "read", readAt: stamp, value: { answer: "conflict", checks: [{ name: "ci-result", app: null, answer: "timed_out" }] } } })]);
+  assert.match(inconclusivePlain.out.join("\n"), /Required checks: merge conflict .*\n {2}ci-result: timed_out\n[\s\S]*Merge readiness: inconclusive /u);
   assert.equal(plain.out.at(-1), PULL_REQUEST_READ_NOTICE);
   const json = await pullRequestRead(context, [pullAnswered(reading)], ["--json"]);
   assert.deepEqual([json.code, JSON.parse(json.out[0]!)], [0, pullRequestReadPayload("acme/app", 42, reading)]);

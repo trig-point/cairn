@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { CoveringLift } from "@cairn/contract/lifted-stops";
+import { mayMerge } from "../src/may-merge.ts";
 import { readReadinessChecks, type ReadinessSource } from "../src/readiness-checks-reader.ts";
 import type { BranchChecks } from "../src/tracked-work-store.ts";
 
@@ -311,4 +313,40 @@ void test("Judged checks carry the newest checkRun and workflowRun IDs and omit 
   const queuedRerun = await judge({ contexts: [[OLD_PASS]], runs: [[workflowRun(1, "queued", 2)]] });
   assert.ok("checks" in queuedRerun);
   assert.deepEqual(queuedRerun.checks, [{ name: "ci-result", app: ACTIONS, answer: "running" }]);
+});
+
+void test("Required checks preserve timed_out, cancelled, stale, action_required, and proof gaps alongside conflicts", async () => {
+  for (const [conclusion, expected] of [
+    ["TIMED_OUT", "timed_out"], ["CANCELLED", "cancelled"], ["STALE", "stale"], ["ACTION_REQUIRED", "action_required"],
+  ] as const) {
+    assert.deepEqual(await named({ contexts: [[check("ci-result", conclusion, [1])]], runs: [[workflowRun(1)]] }), [expected, `ci-result: ${expected}`]);
+  }
+  const unreadRulesConflict = await judge({ contexts: [[OLD_PASS]], mergeable: "CONFLICTING" }, { failure: "http-403" });
+  assert.deepEqual(unreadRulesConflict, { answer: "conflict", listNotRead: "http-403" });
+  const unreadJobsConflict = await judge({ contexts: [[check("ci-result", "SUCCESS", [1, 2])]], runs: [[workflowRun(1, "completed", 2)]], refuse: "jobs", mergeable: "CONFLICTING" });
+  assert.equal(unreadJobsConflict.answer, "conflict");
+  assert.ok("checks" in unreadJobsConflict && unreadJobsConflict.checks?.[0]?.answer === "not-read");
+});
+
+void test("A head timed_out check is not masked by a lifted merge-commit failure", async () => {
+  const result = await judge({
+    contexts: [[check("ci-result", "TIMED_OUT", [1], ACTIONS, 201)]],
+    merge: [check("ci-result", "FAILURE", [2], ACTIONS, 202)],
+    runs: [[workflowRun(1)]],
+  });
+  assert.equal(result.answer, "timed_out");
+  const at = "2027-01-02T07:00:00.000Z";
+  const head = "a".repeat(40);
+  const lift: CoveringLift = { id: "old-merge-fail", by: "operator", reasons: [{
+    reason: { kind: "required-check", name: "ci-result", app: ACTIONS, checkRun: 202, workflowRun: 2, answer: "failed" },
+  }] };
+  const verdict = mayMerge({
+    headReadAt: at, required: { kind: "read", value: [{ name: "ci-result", app: ACTIONS }], readAt: at },
+    checks: { kind: "read", value: result, readAt: at }, lifts: [lift], prSize: { kind: "read", lines: 1, limit: 600 },
+    review: { kind: "read", readAt: at, value: { repository: "trig-point/cairn", number: 1, head, targetBranch: "main", mergeBase: "b".repeat(40),
+      headCount: { result: "passed", size: "full", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] },
+      repair: { result: "not-needed" }, basis: { reviewed: head }, round: null, findings: [], newerRuns: [], declinedHolds: [] } },
+  });
+  assert.equal(verdict.answer, "waits");
+  assert.equal(verdict.reasons[0]?.check?.answer, "timed_out");
 });

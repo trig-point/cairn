@@ -13,6 +13,10 @@ export const READINESS_CHECK_NAMES = [
 export const REQUIRED_CHECK_ANSWERS = [
   "failed",
   "not-read",
+  "timed_out",
+  "cancelled",
+  "stale",
+  "action_required",
   "running",
   "missing",
   "from-queue",
@@ -21,6 +25,12 @@ export const REQUIRED_CHECK_ANSWERS = [
   "passed",
 ] as const;
 export type RequiredCheckAnswer = (typeof REQUIRED_CHECK_ANSWERS)[number];
+
+/** True when a required check conclusion represents an epistemic proof deficit rather than pass/wait/fail. */
+export function isInconclusiveCheckAnswer(answer: RequiredCheckAnswer): boolean {
+  return answer === "not-read" || answer === "skipped" || answer === "neutral"
+    || answer === "timed_out" || answer === "cancelled" || answer === "stale" || answer === "action_required";
+}
 
 /** `checkRun` and `workflowRun` name the check run that gave the answer; of several with the same answer, the newest one, also for a rerun of an older workflow run. */
 export type JudgedCheck = Readonly<{
@@ -33,7 +43,7 @@ export type JudgedCheck = Readonly<{
 }>;
 
 export type ReadinessChecks =
-  | Readonly<{ answer: "conflict" }>
+  | Readonly<{ answer: "conflict"; checks?: readonly JudgedCheck[]; inQueue?: true; mergeCommitIncomplete?: true; listNotRead?: string }>
   | Readonly<{ answer: "nothing-required"; inQueue?: true; conflictUnknown?: true }>
   /** What the branch requires is unknown. A commit that was not read gives each required check "not-read" instead. */
   | Readonly<{ answer: "list-not-read"; reason: string }>
