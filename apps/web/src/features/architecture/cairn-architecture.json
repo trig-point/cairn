@@ -393,8 +393,8 @@
       "kind": "program",
       "name": "Fake model",
       "technology": "Node.js single-file bundle",
-      "description": "Loopback fake model that answers Claude and Codex without an account.",
-      "details": "Built into packages/connector/dist/stand-in-model.mjs with esbuild, this program listens on 127.0.0.1 and a free port with a per-run token and stops when its parent exits or closes its input. It answers Anthropic and Responses requests, ignores zero-tool side requests, and emits the run's pass word only after the newest question's index_status call returns engine: and docs: lines.",
+      "description": "Loopback fake model that answers Claude without an account.",
+      "details": "Built into packages/connector/dist/stand-in-model.mjs with esbuild, this program listens on 127.0.0.1 and a free port with a per-run token and stops when its parent exits or closes its input. It answers Anthropic requests, ignores zero-tool side requests, and emits the run's pass word only after the newest question's index_status call returns engine: and docs: lines.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract"

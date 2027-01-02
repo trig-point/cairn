@@ -514,14 +514,14 @@ void test("built fake model bundle rejects missing token, ignores env proxy, and
   const env = { ...process.env, NODE_USE_ENV_PROXY: "1", HTTP_PROXY: `http://127.0.0.1:${(proxy.address() as { port: number }).port}`, http_proxy: `http://127.0.0.1:${(proxy.address() as { port: number }).port}` };
   delete env.NO_PROXY; delete env.no_proxy;
   const bundle = new URL("../../connector/dist/stand-in-model.mjs", import.meta.url);
-  const child = childProcess.spawn(process.execPath, [fileURLToPath(bundle), "--kind", "codex", "--token", "tok"], { env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = childProcess.spawn(process.execPath, [fileURLToPath(bundle), "--kind", "claude", "--token", "tok"], { env, stdio: ["pipe", "pipe", "pipe"] });
   context.after(() => { if (child.exitCode === null) child.kill("SIGKILL"); });
   const ready = await new Promise<{ url: string }>((resolve, reject) => {
     let text = "";
     child.stdout.on("data", chunk => { text += String(chunk); if (text.includes("\n")) resolve(JSON.parse(text.split("\n")[0]!) as { url: string }); });
     child.once("exit", code => reject(new Error(`early exit ${String(code)}`)));
   });
-  const unauth = await fetch(`${ready.url}/v1/responses`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "stand-in", input: [], tools: [] }) });
+  const unauth = await fetch(`${ready.url}/v1/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "claude", messages: [], tools: [] }) });
   assert.equal(unauth.status, 401);
   assert.equal(proxyHits, 0);
   const exited = new Promise<number | null>(resolve => { child.once("exit", resolve); });

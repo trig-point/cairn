@@ -2,7 +2,7 @@ import { Agent, createServer, request as httpRequest, type IncomingMessage, type
 import { LLMock } from "@copilotkit/aimock";
 import { fakeModelTestAnswer } from "@cairn/contract";
 
-export type FakeModelKind = "claude" | "codex";
+export type FakeModelKind = "claude";
 type TimeoutClock = { setTimeout: (callback: () => void, ms: number) => unknown; clearTimeout: (handle: unknown) => void };
 export type FakeModelOptions = {
   port?: number; host?: string; token: string; passWord: string; kind: FakeModelKind; requestTimeoutMs?: number; clock?: TimeoutClock;
@@ -90,7 +90,7 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(text);
 }
 
-/** Loopback fake model backed by `@copilotkit/aimock@1.47.0` for Claude and Codex. */
+/** Loopback fake model backed by `@copilotkit/aimock@1.47.0` for Claude. */
 export async function startFakeModelServer(options: FakeModelOptions): Promise<FakeModelHandle> {
   if (options.token.trim().length === 0) throw new Error("Fake model token must not be empty");
   const timeoutMs = options.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -99,7 +99,7 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
   let sawToolCall = false;
   let passedTool = false;
 
-  const mock = new LLMock({ port: 0, host: "127.0.0.1", logLevel: "silent", responsesTools: "extended", auth: { apiKeys: [options.token] } });
+  const mock = new LLMock({ port: 0, host: "127.0.0.1", logLevel: "silent", auth: { apiKeys: [options.token] } });
   mock.on({}, request => {
     requestCount += 1;
     const answer = fakeModelTestAnswer(request.messages, request.tools ?? [], "cairn-corpus", "index_status", options.passWord);

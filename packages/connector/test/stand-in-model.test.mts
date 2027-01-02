@@ -17,11 +17,6 @@ async function post(url: string, path: string, body: unknown, headers: Record<st
   return { status: response.status, text: await response.text() };
 }
 
-const responsesCallBody = (call: Record<string, unknown>) => ({
-  model: "stand-in",
-  input: [{ role: "user", content: "go" }, { type: "function_call", call_id: "c1", ...call, arguments: "{}" }, { type: "function_call_output", call_id: "c1", output: STATUS }],
-  tools: [{ type: "namespace", name: "mcp__cairn_corpus", tools: [{ type: "function", name: "index_status" }] }],
-});
 const claudeCallBody = (name: string, content: string, tools: unknown[]) => ({
   model: "claude",
   messages: [
@@ -33,18 +28,18 @@ const claudeCallBody = (name: string, content: string, tools: unknown[]) => ({
 });
 
 void test("missing or wrong token gets 401 while health stays open and control paths 404", async context => {
-  const server = await startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "codex" });
+  const server = await startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "claude" });
   context.after(() => server.stop());
   assert.equal((await fetch(`${server.url}/health`)).status, 200);
   assert.equal((await fetch(`${server.url}/__aimock/health`, { headers: auth })).status, 404);
   assert.equal((await fetch(`${server.url}/v1/_requests`, { headers: auth })).status, 404);
-  const body = { model: "stand-in", input: [{ role: "user", content: "hi" }], tools: [] };
-  assert.equal((await post(server.url, "/v1/responses", body, { "content-type": "application/json" })).status, 401);
-  assert.equal((await post(server.url, "/v1/responses", body, { authorization: "Bearer wrong", "content-type": "application/json" })).status, 401);
+  const body = { model: "claude", messages: [{ role: "user", content: "hi" }], tools: [] };
+  assert.equal((await post(server.url, "/v1/messages", body, { "content-type": "application/json" })).status, 401);
+  assert.equal((await post(server.url, "/v1/messages", body, { authorization: "Bearer wrong", "content-type": "application/json" })).status, 401);
 });
 
-void test("Claude ToolSearch and Codex Responses call index_status and pass only on the newest question's status lines", async context => {
-  const server = await startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "codex" });
+void test("Claude ToolSearch and Messages call index_status and pass only on the newest question's status lines", async context => {
+  const server = await startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "claude" });
   context.after(() => server.stop());
 
   const side = await post(server.url, "/v1/messages", { model: "claude", messages: [{ role: "user", content: "title" }], tools: [] });
@@ -65,12 +60,8 @@ void test("Claude ToolSearch and Codex Responses call index_status and pass only
   const missingTool = await post(server.url, "/v1/messages", { model: "claude", messages: [{ role: "user", content: "go" }], tools: [{ name: "Bash" }] });
   assert.equal((JSON.parse(missingTool.text) as { content: { text: string }[] }).content[0]?.text, "The tool is not offered.");
 
-  const spoof = await post(server.url, "/v1/messages", claudeCallBody("Bash", STATUS, [{ name: "Bash" }, { name: "mcp__cairn-corpus__index_status" }]));
-  assert.equal((JSON.parse(spoof.text) as { content: { type: string }[] }).content[0]?.type, "tool_use");
-  assert.equal(server.toolPassed(), false);
-
-  for (const call of [{ namespace: "mcp__other", name: "index_status" }, { name: "index_status" }]) {
-    const spoofCall = await post(server.url, "/v1/responses", responsesCallBody(call));
+  for (const name of ["Bash", "mcp__other__index_status", "index_status"]) {
+    const spoofCall = await post(server.url, "/v1/messages", claudeCallBody(name, STATUS, [{ name }, { name: "mcp__cairn-corpus__index_status" }]));
     assert.doesNotMatch(spoofCall.text, new RegExp(PASS_WORD, "u"));
     assert.equal(server.toolPassed(), false);
   }
@@ -92,8 +83,8 @@ void test("Claude ToolSearch and Codex Responses call index_status and pass only
   assert.doesNotMatch(stale.text, new RegExp(PASS_WORD, "u"));
   assert.equal(server.toolPassed(), false);
 
-  const codexPass = await post(server.url, "/v1/responses", responsesCallBody({ namespace: "mcp__cairn_corpus", name: "index_status" }));
-  assert.match(codexPass.text, new RegExp(PASS_WORD, "u"));
+  const claudePass = await post(server.url, "/v1/messages", claudeCallBody("mcp__cairn-corpus__index_status", STATUS, [{ name: "mcp__cairn-corpus__index_status" }]));
+  assert.match(claudePass.text, new RegExp(PASS_WORD, "u"));
   assert.equal(server.toolPassed(), true);
   assert.equal(isCorpusCheckToolName("mcp__cairn_corpus.index_status"), true);
   assert.equal(isCorpusCheckToolName("mcp__other.index_status"), false);
@@ -116,7 +107,7 @@ void test("hanging upstream request aborts on a stepped clock and taken port rej
   context.after(async () => {
     for (const srv of [proxy, upstream]) { srv.closeAllConnections(); await once(srv.close(), "close"); }
   });
-  await assert.rejects(() => startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "codex", port: upPort }), /EADDRINUSE/u);
+  await assert.rejects(() => startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "claude", port: upPort }), /EADDRINUSE/u);
 
   const proxyPort = (proxy.address() as { port: number }).port;
   const uploadTimer = new Promise<void>(resolve => { onSet = resolve; });
@@ -144,12 +135,13 @@ void test("hanging upstream request aborts on a stepped clock and taken port rej
 void test("missing, unknown, or deferred kind, missing token, and equals flags fail without leaking values", () => {
   assert.throws(() => parseFakeModelArgs(["--token", TOKEN], {}), /--kind/u);
   assert.throws(() => parseFakeModelArgs(["--kind", "other", "--token", TOKEN], {}), /--kind/u);
-  assert.throws(() => parseFakeModelArgs(["--kind", "gemini", "--token", TOKEN], {}), /not included yet/u);
-  assert.throws(() => parseFakeModelArgs(["--kind", "muse", "--token", TOKEN], {}), /not included yet/u);
+  for (const deferred of ["codex", "gemini", "muse"]) {
+    assert.throws(() => parseFakeModelArgs(["--kind", deferred, "--token", TOKEN], {}), /not included yet/u);
+  }
   assert.throws(() => parseFakeModelArgs(["--kind", "claude"], {}), /--token/u);
   assert.throws(() => parseFakeModelArgs(["--token=topsecret", "--kind", "claude"], {}), error => error instanceof Error && error.message === "Invalid argument: --token");
   for (const args of [["--port", "--token", "SECRET_B1"], ["SECRET_B2"], ["--kind", "SECRET_B3", "--token", "tok"], ["--kind", "claude", "--token", "tok", "--port", "999999"]]) {
     assert.throws(() => parseFakeModelArgs(args, {}), error => error instanceof Error && !/SECRET_B|999999/u.test(error.message));
   }
-  assert.equal(parseFakeModelArgs(["--kind", "codex", "--token", TOKEN], {}).kind, "codex");
+  assert.equal(parseFakeModelArgs(["--kind", "claude", "--token", TOKEN], {}).kind, "claude");
 });

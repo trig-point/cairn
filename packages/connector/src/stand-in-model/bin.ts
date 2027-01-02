@@ -3,7 +3,7 @@ import { fstatSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { startFakeModelServer, type FakeModelKind } from "./server.ts";
 
-const VALID_KINDS = new Set<FakeModelKind>(["claude", "codex"]);
+const VALID_KINDS = new Set<FakeModelKind>(["claude"]);
 
 export function parseFakeModelArgs(
   argv: readonly string[],
@@ -20,11 +20,11 @@ export function parseFakeModelArgs(
     options.set(flag.slice(2), value);
   }
   const rawKind = options.get("kind");
-  if (rawKind === "gemini" || rawKind === "muse") {
-    throw new Error(`${rawKind} support is not included yet; --kind must be claude or codex`);
+  if (rawKind === "codex" || rawKind === "gemini" || rawKind === "muse") {
+    throw new Error(`${rawKind} support is not included yet; --kind must be claude`);
   }
   if (rawKind === undefined || !VALID_KINDS.has(rawKind as FakeModelKind)) {
-    throw new Error("--kind must be claude or codex");
+    throw new Error("--kind must be claude");
   }
   const token = options.get("token") ?? env.CAIRN_FAKE_MODEL_TOKEN;
   if (token === undefined || token.trim().length === 0) {
