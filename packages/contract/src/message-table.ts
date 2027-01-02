@@ -2533,6 +2533,27 @@ export const wireMessageTable = {
       roleMissing: { kind: "literal", value: true, optional: true },
     },
   },
+  "tracked-work.workflow.set": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.workflow.set" },
+      requestId: usageRequestIdField,
+      version: { kind: "literal", value: "1" },
+      itemId: nonEmptyStringField,
+      /** A `WorkflowOverride` as JSON, or null to clear; the store's schema parses it and names the first invalid field. */
+      value: { kind: "string", nullable: true },
+    },
+  },
+  "tracked-work.workflow.saved": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.workflow.saved" },
+      requestId: usageRequestIdField,
+      itemId: nonEmptyStringField,
+    },
+  },
   "tracked-work.lifted-stops.get": {
     direction: "client-to-server",
     unknownKeys: "strict",

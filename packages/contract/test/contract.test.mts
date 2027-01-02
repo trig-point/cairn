@@ -28,7 +28,8 @@ import {
   trackedWorkDirectorRequestSchema,
 } from "../src/index.ts";
 import { claudeSignInUrl, providerAccountsRequestSchema } from "../src/provider-accounts.ts";
-import { otherProvidersKey } from "../src/provider-keys.ts";
+import { GROK_MODELS, grokModelLimits, otherProvidersKey } from "../src/provider-keys.ts";
+import { isStartRefusalCause, paidConversationCause, paidModelCause } from "../src/fleet/uplink-wire.ts";
 import { googleSignInUrl } from "../src/provider-accounts.ts";
 import { LANE_TICKET_PATTERN } from "../src/fleet/lane-ticket.ts";
 
@@ -136,6 +137,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "tracked-work.register",
   "tracked-work.remove",
   "tracked-work.orchestrator.set",
+  "tracked-work.workflow.set",
   "tracked-work.director.request",
   "tracked-work.board-setting.request",
   "tracked-work.workflow-setting.request",
@@ -1201,6 +1203,8 @@ void test("every refused switch step has its fixed words", () => {
     signIn: "Sign-in unavailable",
     paidChanged: "Paid key changed",
     paidUnreadable: "Paid key unreadable",
+    grokChanged: "Grok account changed",
+    grokUnreadable: "Grok account unreadable",
     launchUnreadable: "Could not recognize Claude in this pane",
     github: "GitHub worktree unavailable",
     trust: "Claude workspace trust unconfirmed",
@@ -1250,4 +1254,20 @@ void test("urgent agent messages validate the fault reason and prompt receipt", 
     assert.deepEqual(parseServerMessage({ ...result, urgentPrompt }), { ...result, urgentPrompt });
   }
   assert.throws(() => parseServerMessage({ ...result, urgentPrompt: "other" }), ZodError);
+});
+
+void test("every Grok model in the contract table lists its exact limits and levels", () => {
+  assert.deepEqual(Object.keys(GROK_MODELS), ["grok-4.7", "grok-5-beta"]);
+  assert.deepEqual(GROK_MODELS, {
+    "grok-4.7": { contextWindow: 500_000, levels: ["low", "medium", "high", "xhigh"], defaultLevel: "high", autoCompactTokenLimit: 180_000 },
+    "grok-5-beta": { contextWindow: 576_000, levels: ["low", "medium", "high", "max"], defaultLevel: "medium", autoCompactTokenLimit: 240_000 },
+  });
+  assert.equal(grokModelLimits("paid-grok/grok-4.7"), GROK_MODELS["grok-4.7"]);
+  assert.equal(grokModelLimits("grok-5-beta"), GROK_MODELS["grok-5-beta"]);
+  assert.equal(grokModelLimits("gpt-5.5"), undefined);
+  assert.equal(grokModelLimits("toString"), undefined);
+  for (const cause of [paidConversationCause("grok"), paidModelCause("grok", "not-served"), paidModelCause("grok", "unreadable")]) {
+    assert.equal(isStartRefusalCause(cause), true, cause);
+    assert.doesNotMatch(cause, /paid key/iu);
+  }
 });
