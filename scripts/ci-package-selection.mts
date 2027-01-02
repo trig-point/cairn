@@ -262,34 +262,35 @@ function listPackageCodeFiles(root: string, directory: string): string[] {
   return files;
 }
 
-function resolveSamePackageSpecifier(importer: string, specifier: string, packageDirectory: string, knownFiles: ReadonlySet<string>): string | undefined {
+const JS_EXTENSION_MAP = new Map<string, readonly string[]>([
+  [".mjs", [".mts", ".mjs"]],
+  [".cjs", [".cts", ".cjs"]],
+  [".jsx", [".tsx", ".jsx"]],
+  [".js", [".ts", ".tsx", ".mts", ".js", ".jsx"]],
+]);
+
+function samePackageBase(importer: string, specifier: string, packageDirectory: string): string | undefined {
   const cleaned = specifier.split(/[?#]/u)[0] ?? specifier;
-  let joined: string;
   if (cleaned === "." || cleaned === ".." || cleaned.startsWith("./") || cleaned.startsWith("../")) {
-    joined = posix.normalize(posix.join(posix.dirname(importer), cleaned));
-  } else if (packageDirectory === "apps/web" && cleaned.startsWith("@/")) {
-    joined = posix.normalize(`apps/web/src/${cleaned.slice(2)}`);
-  } else {
-    return undefined;
+    return posix.normalize(posix.join(posix.dirname(importer), cleaned));
   }
-  if (joined !== packageDirectory && !joined.startsWith(`${packageDirectory}/`)) return undefined;
+  if (packageDirectory === "apps/web" && cleaned.startsWith("@/")) {
+    return posix.normalize(`apps/web/src/${cleaned.slice(2)}`);
+  }
+  return undefined;
+}
+
+function resolveSamePackageSpecifier(importer: string, specifier: string, packageDirectory: string, knownFiles: ReadonlySet<string>): string | undefined {
+  const joined = samePackageBase(importer, specifier, packageDirectory);
+  if (joined === undefined || (joined !== packageDirectory && !joined.startsWith(`${packageDirectory}/`))) return undefined;
   if (knownFiles.has(joined)) return joined;
   const jsExtension = /\.[cm]?jsx?$/u.exec(joined)?.[0];
   if (jsExtension !== undefined) {
     const stem = joined.slice(0, -jsExtension.length);
-    const mapped = jsExtension === ".mjs" ? [".mts", ".mjs"]
-      : jsExtension === ".cjs" ? [".cts", ".cjs"]
-      : jsExtension === ".jsx" ? [".tsx", ".jsx"]
-      : [".ts", ".tsx", ".mts", ".js", ".jsx"];
-    return mapped.map(extension => `${stem}${extension}`).find(candidate => knownFiles.has(candidate));
+    return JS_EXTENSION_MAP.get(jsExtension)?.map(extension => `${stem}${extension}`).find(candidate => knownFiles.has(candidate));
   }
-  for (const extension of EXTENSION_CANDIDATES) {
-    if (knownFiles.has(`${joined}${extension}`)) return `${joined}${extension}`;
-  }
-  for (const extension of EXTENSION_CANDIDATES) {
-    if (knownFiles.has(`${joined}/index${extension}`)) return `${joined}/index${extension}`;
-  }
-  return undefined;
+  return EXTENSION_CANDIDATES.map(extension => `${joined}${extension}`).find(candidate => knownFiles.has(candidate))
+    ?? EXTENSION_CANDIDATES.map(extension => `${joined}/index${extension}`).find(candidate => knownFiles.has(candidate));
 }
 
 export function touchedQuickFiles(paths: string[], entries: NightlyEntry[], packages: WorkspacePackage[], exists: (path: string) => boolean) {
@@ -298,53 +299,63 @@ export function touchedQuickFiles(paths: string[], entries: NightlyEntry[], pack
     && packages.some(({ directory }) => path.startsWith(`${directory}/`)) && !nightly.has(path) && exists(path));
 }
 
-export function selectQuickFiles(
-  paths: string[],
-  entries: NightlyEntry[],
-  packages: WorkspacePackage[],
-  exists: (path: string) => boolean,
-  imported?: { listFiles: (directory: string) => string[]; readText: (path: string) => string; scanValueImports: ValueImportScanner },
-): QuickFileSelection {
-  const touched = touchedQuickFiles(paths, entries, packages, exists);
-  if (imported === undefined) return { touched, added: [], scannedPackages: 0 };
+type ImportedSearchInput = { listFiles: (directory: string) => string[]; readText: (path: string) => string; scanValueImports: ValueImportScanner };
+
+function changedSourcesByPackage(paths: string[], packages: WorkspacePackage[]): Map<string, string[]> {
   const byLongestDirectory = [...packages].sort((left, right) => right.directory.length - left.directory.length);
   const changedByPackage = new Map<string, string[]>();
   for (const path of paths) {
     if (QUICK_TEST_FILE.test(path) || !CODE_FILE.test(path)) continue;
     const owner = byLongestDirectory.find(({ directory }) => path.startsWith(`${directory}/`));
     if (owner === undefined) continue;
-    const segments = path.slice(owner.directory.length + 1).split("/");
-    if (segments.some(segment => SKIPPED_PACKAGE_DIRECTORIES.has(segment))) continue;
+    if (path.slice(owner.directory.length + 1).split("/").some(segment => SKIPPED_PACKAGE_DIRECTORIES.has(segment))) continue;
     const changed = changedByPackage.get(owner.directory) ?? [];
     changed.push(path);
     changedByPackage.set(owner.directory, changed);
   }
+  return changedByPackage;
+}
+
+function reachedFilesInPackage(directory: string, changedSources: string[], imported: ImportedSearchInput): Set<string> {
+  const packageFiles = imported.listFiles(directory);
+  const knownFiles = new Set([...packageFiles, ...changedSources]);
+  const importersByTarget = new Map<string, string[]>();
+  for (const file of packageFiles) {
+    for (const specifier of imported.scanValueImports(file, imported.readText(file))) {
+      const target = resolveSamePackageSpecifier(file, specifier, directory, knownFiles);
+      if (target === undefined || target === file) continue;
+      const importers = importersByTarget.get(target) ?? [];
+      importers.push(file);
+      importersByTarget.set(target, importers);
+    }
+  }
+  const reached = new Set<string>(changedSources);
+  const queue = [...changedSources];
+  for (let index = 0; index < queue.length; index += 1) {
+    for (const importer of importersByTarget.get(queue[index]!) ?? []) {
+      if (reached.has(importer)) continue;
+      reached.add(importer);
+      queue.push(importer);
+    }
+  }
+  return reached;
+}
+
+export function selectQuickFiles(
+  paths: string[],
+  entries: NightlyEntry[],
+  packages: WorkspacePackage[],
+  exists: (path: string) => boolean,
+  imported?: ImportedSearchInput,
+): QuickFileSelection {
+  const touched = touchedQuickFiles(paths, entries, packages, exists);
+  if (imported === undefined) return { touched, added: [], scannedPackages: 0 };
+  const changedByPackage = changedSourcesByPackage(paths, packages);
   const nightly = new Set(entries.map(({ file }) => file));
   const touchedSet = new Set(touched);
   const added = new Set<string>();
   for (const [directory, changedSources] of changedByPackage) {
-    const packageFiles = imported.listFiles(directory);
-    const knownFiles = new Set([...packageFiles, ...changedSources]);
-    const importersByTarget = new Map<string, string[]>();
-    for (const file of packageFiles) {
-      for (const specifier of imported.scanValueImports(file, imported.readText(file))) {
-        const target = resolveSamePackageSpecifier(file, specifier, directory, knownFiles);
-        if (target === undefined || target === file) continue;
-        const importers = importersByTarget.get(target) ?? [];
-        importers.push(file);
-        importersByTarget.set(target, importers);
-      }
-    }
-    const reached = new Set<string>(changedSources);
-    const queue = [...changedSources];
-    for (let index = 0; index < queue.length; index += 1) {
-      for (const importer of importersByTarget.get(queue[index]!) ?? []) {
-        if (reached.has(importer)) continue;
-        reached.add(importer);
-        queue.push(importer);
-      }
-    }
-    for (const file of reached) {
+    for (const file of reachedFilesInPackage(directory, changedSources, imported)) {
       if (QUICK_TEST_FILE.test(file) && !touchedSet.has(file) && !nightly.has(file) && exists(file)) added.add(file);
     }
   }
