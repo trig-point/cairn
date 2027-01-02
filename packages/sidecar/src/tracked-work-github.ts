@@ -1,7 +1,7 @@
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { readKeel as parseKeel } from "@cairn/contract/keel";
-import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, REPOSITORY_WORKFLOW_PATH, repositoryWorkflowSchema, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
+import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, REPOSITORY_WORKFLOW_PATH, repositoryWorkflowSchema, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
 import { addContexts, CHECK_ROLLUP_FIELDS, headChecksOf, isQueueCheck, queueStateOf } from "./github-check-runs.ts";
 import { GitHubRest, type GitHubRestReply, type GitHubRestResource } from "./github-rest.ts";
@@ -185,6 +185,8 @@ export class GitHubMergeReader {
     }), terminal: (result) => result.outcome === "read" && result.snapshot.state === "merged" }, refs, signal, false);
   }
 
+  readonly #deferredWorkflowReads = new Set<string>();
+
   #readPrs<Role extends PrRole>(query: PrQuery<Role>, refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<PrReads<Role>> {
     const run = this.#tail.then(() => this.#run(query, refs, signal, knownWindowOnly));
     this.#tail = run.catch(() => undefined);
@@ -356,7 +358,9 @@ export class GitHubMergeReader {
     const sends: SendReport[] = [];
     const fail = (ref: ExternalRef, reason: string, sent = false): void => void reads.set(refKey(ref), { result: failed(reason, this.#now()), terminal: false, sent });
     const lookup = this.#lookup();
-    const queues = await this.#queueTargets(refs, fail, lookup, signal);
+    const deferred = this.#deferredWorkflowReads;
+    const ordered = query.role === "pr-status" ? refs.toSorted((left, right) => Number(deferred.has(refKey(right))) - Number(deferred.has(refKey(left)))) : refs;
+    const queues = await this.#queueTargets(ordered, fail, lookup, signal);
     const owners = new Map<string, OwnerState>();
     const sentToOwner = new Map<string, number>();
     let sent = 0;
@@ -430,6 +434,11 @@ export class GitHubMergeReader {
     for (const target of chunk) {
       const result = outcome.results.get(refKey(target.ref)) ?? failed("no-outcome", this.#now());
       this.#learnMove(target, result, access.generation);
+      if (query.role === "pr-status" && result.outcome === "read") {
+        const key = refKey(target.ref);
+        if ((result.snapshot as SourceSnapshot<"pr-status">).checksUnread === "workflow runs time-limit") this.#deferredWorkflowReads.add(key);
+        else this.#deferredWorkflowReads.delete(key);
+      }
       if (reads.has(refKey(target.ref)) && !supersedes(result)) continue;
       reads.set(refKey(target.ref), { result, terminal: query.terminal(result), sent: true });
     }
@@ -835,6 +844,7 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
   if (pull.state === "OPEN" && head === undefined) return failed("malformed-response", readAt);
   const rollup = head?.statusCheckRollup;
   const read = head?.oid === pull.headRefOid ? headChecksOf(rollup, errors.filter(rollupError)) : undefined;
+  const runsUnread = read !== undefined && "runsUnread" in read ? read.runsUnread : record(record(rollup)?.workflowRuns)?.failure;
   const queue = queueStepFromRollup(pull, rollup, read !== undefined && !errors.some(rollupError), !errors.some(queueError), unknownTitle);
   const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
@@ -842,7 +852,7 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
     checksActivity: read?.activity ?? "unknown", wakeResult: read?.wakeResult ?? "unknown",
     ...queue,
     ...typeof pull.baseRefName === "string" && pull.baseRefName.length > 0 ? { baseBranch: pull.baseRefName } : {},
-    ...read !== undefined && "runsUnread" in read ? { checksUnread: `workflow runs ${read.runsUnread}` } : {},
+    ...typeof runsUnread === "string" ? { checksUnread: `workflow runs ${runsUnread}` } : {},
     ...timeField("openedAt", pull.createdAt), ...timeField("mergedAt", pull.mergedAt) });
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : failed("malformed-response", readAt);
 }

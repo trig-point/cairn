@@ -172,14 +172,7 @@ const countsFailure = (checks: HeadChecks): boolean =>
 export const needsWorkflowRuns = (statusCheckRollup: unknown, observeActivity: boolean): boolean =>
   observeActivity || countsFailure(combinedChecks(statusCheckRollup));
 
-/** True while a newest run is still going and no count is: it can end without the counts changing. */
-export function mayChangeUnderTheSameCounts(statusCheckRollup: unknown): boolean {
-  const rollup = fields(statusCheckRollup);
-  const runs = workflowRunsOf(rollup?.workflowRuns);
-  if (typeof runs === "string") return false;
-  const ids = newestRunIds(runs);
-  return runs.some(({ id, verdict }) => ids.has(id) && verdict === "running");
-}
+export const workflowRunsWereRead = (answer: unknown): boolean => typeof workflowRunsOf(answer) !== "string";
 
 function verdictsIn(list: unknown): ReadonlySet<Verdict | undefined> {
   return new Set((Array.isArray(list) ? list : []).map(fields).filter((item) => item?.count !== 0).map((item) => verdictOf(item?.state)));
@@ -197,15 +190,17 @@ function refusedChecks(statusCheckRollup: unknown): HeadChecks {
   const statuses = verdictsIn(contexts?.statusContextCountsByState);
   if (statuses.has("failed")) return { state: "failed" };
   const counted = statuses.has("running") || verdictsIn(contexts?.checkRunCountsByState).has("running");
-  const runs = workflowRunsOf(rollup?.workflowRuns);
+  const fresh = workflowRunsOf(rollup?.workflowRuns);
+  const runs = typeof fresh === "string" ? workflowRunsOf(rollup?.lastWorkflowRuns) : fresh;
+  const unread = typeof fresh === "string" ? { runsUnread: fresh } : {};
   const stillFailed: HeadChecks = combined.state === "failed" ? combined : { state: "failed" };
-  if (typeof runs === "string") return { ...counted ? { state: "running" as const } : stillFailed, runsUnread: runs };
+  if (typeof runs === "string") return { ...counted ? { state: "running" as const } : stillFailed, ...unread };
   const ids = newestRunIds(runs);
   const newest = new Set(runs.filter(({ id }) => ids.has(id)).map(({ verdict }) => verdict));
   // A later attempt replaced an earlier one, whose conclusion this answer does not carry.
   const explained = runs.some(({ id, attempt, verdict }) => (ids.has(id) ? attempt > 1 : verdict === "failed"));
-  if (newest.has("failed") || !explained) return stillFailed;
-  return { state: counted || newest.has("running") ? "running" : "passed" };
+  if (newest.has("failed") || !explained) return { ...stillFailed, ...unread };
+  return { state: counted || newest.has("running") ? "running" : "passed", ...unread };
 }
 
 type WorkflowRun = Readonly<{ workflow: string; id: number; attempt: number; verdict: Verdict }>;
@@ -237,13 +232,20 @@ function relevantCheck(context: Fields): boolean {
 
 const unreadWake = { activity: "unknown", wakeResult: "unknown" } as const;
 type WakeChecks = Readonly<{ activity: Activity; wakeResult: WakeResult }>;
+function truncatedActivity(combined: HeadChecks): WakeChecks {
+  if (!("counts" in combined) || combined.counts?.running !== 0) return unreadWake;
+  return { activity: "idle", wakeResult: combined.counts.failed === 0 ? "passed" : "unknown" };
+}
+
 function refusedActivity(rollup: Fields | undefined, combined: HeadChecks): WakeChecks {
   const contexts = fields(rollup?.contexts);
   const nodes = contexts?.nodes;
   const total = contexts?.totalCount;
-  if (!Array.isArray(nodes) || total !== nodes.length || total > CHECK_CONTEXT_LIMIT) return unreadWake;
   const runs = workflowRunsOf(rollup?.workflowRuns);
   if (typeof runs === "string") return unreadWake;
+  if (Array.isArray(nodes) && typeof total === "number" && total > CHECK_CONTEXT_LIMIT
+    && !runs.some(({ verdict }) => verdict === "running")) return truncatedActivity(combined);
+  if (!Array.isArray(nodes) || total !== nodes.length) return unreadWake;
   const newest = newestRunIds(runs);
   const named = nodes.map(fields).filter(node => node !== undefined);
   const relevant = countedChecks(newestContexts(named));
@@ -281,7 +283,8 @@ export function headChecksOf(statusCheckRollup: unknown, errors: readonly Fields
   const nodes = contexts?.nodes;
   if (!Array.isArray(nodes) || typeof contexts?.totalCount !== "number") return { state: "unknown", ...unreadWake };
   // An unread run may replace a read one. GitHub's combined state counts more runs, never fewer, so only its success is certain.
-  if (contexts.totalCount !== nodes.length) return { state: rollup?.state === "SUCCESS" ? "passed" : "unknown", ...unreadWake };
+  if (contexts.totalCount !== nodes.length) return { state: rollup?.state === "SUCCESS" ? "passed" : "unknown",
+    ...(contexts.totalCount > CHECK_CONTEXT_LIMIT ? truncatedActivity(combinedChecks(rollup)) : unreadWake) };
   if (nodes.length === 0) return { state: "none", activity: "idle", wakeResult: "none" };
   const read = nodes.map(fields);
   if (!read.every((context) => context !== undefined)) return { state: "unknown", ...unreadWake };

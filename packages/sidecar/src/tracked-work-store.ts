@@ -276,6 +276,7 @@ export const MIGRATIONS = [
   `CREATE TABLE pr_check_episodes (
     address TEXT NOT NULL, head TEXT NOT NULL, baseline INTEGER NOT NULL CHECK (baseline IN (0, 1)),
     finished INTEGER NOT NULL CHECK (finished IN (0, 1)), read_at TEXT NOT NULL, tick INTEGER, idle_tick INTEGER, failure_tick INTEGER,
+    episode INTEGER NOT NULL, draft INTEGER NOT NULL,
     PRIMARY KEY (address, head)
   ) STRICT;
   CREATE INDEX pr_check_episodes_by_read ON pr_check_episodes (read_at);
@@ -283,11 +284,12 @@ export const MIGRATIONS = [
     address TEXT NOT NULL, head TEXT NOT NULL, episode INTEGER NOT NULL,
     result TEXT NOT NULL CHECK (result IN ('passed', 'none', 'failed', 'unknown')),
     created_at TEXT NOT NULL, waiting INTEGER NOT NULL CHECK (waiting IN (0, 1)),
-    PRIMARY KEY (address, head)
+    PRIMARY KEY (address, head, episode)
   ) STRICT;
   INSERT OR IGNORE INTO pr_check_episodes
     SELECT lower(json_extract(confirmed_snapshot, '$.repositoryRef.externalId') || substr(external_id, instr(external_id, '#'))),
-      json_extract(confirmed_snapshot, '$.headOid'), 1, 1, strftime('%Y-%m-%dT%H:%M:%fZ', confirmed_read_at), NULL, NULL, NULL
+      json_extract(confirmed_snapshot, '$.headOid'), 1, 1, strftime('%Y-%m-%dT%H:%M:%fZ', confirmed_read_at), NULL, NULL, NULL,
+      confirmed_sequence, json_extract(confirmed_snapshot, '$.draft')
     FROM observations WHERE role = 'pr-status' AND instr(external_id, '#') > 0
       AND json_extract(confirmed_snapshot, '$.state') = 'open'
       AND json_extract(confirmed_snapshot, '$.checks') IN ('passed', 'none', 'failed')
@@ -1034,38 +1036,45 @@ export class TrackedWorkStore {
       if (status !== null && "checksActivity" in status && status.checksActivity !== undefined) {
         return this.#advanceCheckEpisode(address, status, latest, ticket.sequence, new Date(readAt).toISOString(), tick);
       }
-      this.#observationStatement("UPDATE pr_check_episodes SET idle_tick = NULL, failure_tick = NULL WHERE address = ?").run(address);
+      this.#observationStatement("UPDATE pr_check_episodes SET idle_tick = NULL, failure_tick = NULL, read_at = ? WHERE address = ? AND head = ?")
+        .run(new Date(readAt).toISOString(), address, latest?.head ?? null);
     }
     return undefined;
   }
 
-  #advanceCheckEpisode(address: string, status: SourceSnapshot<"pr-status">, latest: Record<string, SQLOutputValue> | undefined, episode: number, readAt: string, tick: number): CheckEvent | undefined {
+  #advanceCheckEpisode(address: string, status: SourceSnapshot<"pr-status">, latest: Record<string, SQLOutputValue> | undefined, sequence: number, readAt: string, tick: number): CheckEvent | undefined {
     const head = status.headOid;
     if (typeof latest?.tick === "number" && tick <= latest.tick) return;
-    const same = latest?.head === head ? latest : undefined;
-    const prior = same ?? this.#observationStatement("SELECT baseline, finished FROM pr_check_episodes WHERE address = ? AND head = ?").get(address, head);
+    const prior = latest?.head === head ? latest : this.#observationStatement("SELECT * FROM pr_check_episodes WHERE address = ? AND head = ?").get(address, head);
     const waiting = status.checksActivity === "running";
     const idle = status.checksActivity === "idle";
+    const restarted = (prior?.finished === 1 && waiting) || (prior?.draft === 1 && !status.draft);
+    const same = !restarted && latest?.head === head ? latest : undefined;
+    const episode = restarted ? sequence : Number(prior?.episode ?? sequence);
     const result = status.wakeResult;
     const idleTick = idle && result !== undefined ? Number(same?.idle_tick ?? tick) : null;
     const failureTick = (idle || waiting) && result === "failed" ? Number(same?.failure_tick ?? tick) : null;
-    const failed = failureTick !== null && tick - failureTick >= PR_STATUS_INTERVAL_MS;
     const finished = idleTick !== null && tick - idleTick >= PR_STATUS_INTERVAL_MS;
-    const restarted = waiting && prior?.finished === 1;
-    const baseline = !waiting && prior?.baseline === 1;
-    this.#observationStatement("INSERT OR REPLACE INTO pr_check_episodes VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(address, head, Number(baseline), Number(finished || (!waiting && prior?.finished === 1)), readAt, tick, idleTick, failureTick);
+    const baseline = !restarted && prior?.baseline === 1;
+    this.#observationStatement("INSERT OR REPLACE INTO pr_check_episodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(address, head, Number(baseline), Number(finished || (!restarted && prior?.finished === 1)), readAt, tick, idleTick, failureTick, episode, Number(status.draft));
     if (restarted) return { kind: "restarted", address, head, episode };
     const overdue = waiting && failureTick !== null && tick - failureTick >= RUNNING_FAILURE_WAIT_MS;
-    if (baseline || result === undefined || (!finished && !(idle && failed) && !overdue)) return;
+    if (baseline || result === undefined || (!finished && !overdue)) return;
     const written = this.#observationStatement("INSERT OR IGNORE INTO pr_check_wakes VALUES (?, ?, ?, ?, ?, ?)")
       .run(address, head, episode, result, readAt, Number(waiting));
     return written.changes === 1 ? { kind: "wake", address, head, episode, result, waiting } : undefined;
   }
 
   public pruneCheckEpisodes(now: number): void {
-    this.#observationStatement("DELETE FROM pr_check_episodes WHERE read_at < ?")
-      .run(new Date(now - CHECK_EPISODE_KEEP_MS).toISOString());
+    const before = new Date(now - CHECK_EPISODE_KEEP_MS).toISOString();
+    const pruned = writeTransaction(this.#database, () => {
+      this.#observationStatement(`DELETE FROM pr_check_wakes WHERE (address, head) IN
+        (SELECT address, head FROM pr_check_episodes WHERE read_at < ?)
+        OR (created_at < ? AND (address, head) NOT IN (SELECT address, head FROM pr_check_episodes))`).run(before, before);
+      this.#observationStatement("DELETE FROM pr_check_episodes WHERE read_at < ?").run(before);
+    });
+    if (pruned?.kind === "busy") throw new Error("PR check expiry could not write to the store");
   }
 
   /** The reads this handle lost to a busy store since their last accepted commit; a copy, so a reader cannot change the record. */

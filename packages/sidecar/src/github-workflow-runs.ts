@@ -1,5 +1,5 @@
 /** When the next read of a commit's workflow runs may go out, and how long an answer counts. */
-import { isRefusedCheck, mayChangeUnderTheSameCounts, needsWorkflowRuns } from "./github-check-runs.ts";
+import { isRefusedCheck, needsWorkflowRuns, workflowRunsWereRead } from "./github-check-runs.ts";
 import type { GitHubRest } from "./github-rest.ts";
 import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 
@@ -26,10 +26,6 @@ export class WorkflowRunReads {
     this.#now = now;
   }
 
-  /**
-   * Where the key is refused each check and GitHub counts a failure, puts the commit's workflow runs, or why they were not
-   * read, on that rollup as `workflowRuns`.
-   */
   async addTo(owner: string, token: string, data: Fields, errors: readonly Fields[], time: RunsTime, signal: AbortSignal, observeActivity = false): Promise<void> {
     const paths = new Map(errors.filter(isRefusedCheck).map(({ path }) => [String((path as unknown[])[0]), path as unknown[]]));
     const commits = [...paths.values()].flatMap((path) => {
@@ -45,18 +41,22 @@ export class WorkflowRunReads {
       const counts = JSON.stringify(rollup.contexts, ["totalCount", "checkRunCountsByState", "statusContextCountsByState", "state", "count"]);
       const kept = this.#kept.get(head);
       if (kept?.counts === counts && this.#now().getTime() < kept.until
-        && (!observeActivity || kept.statusRead === time || fields(kept.answer)?.failure !== undefined)) {
+        && (!observeActivity || kept.statusRead === time)) {
         rollup.workflowRuns = kept.answer;
         continue;
       }
       const held = this.#rest.held(owner, "actions") ?? (time.leftMs <= 0 ? "time-limit" : undefined);
       if (held !== undefined || signal.aborted) {
+        if (held === "time-limit") this.#cutOff.add(head);
         rollup.workflowRuns = { failure: held ?? "aborted" };
+      } else {
+        rollup.workflowRuns = await this.#readWithin(time, head, signal, (limited) => this.#read(owner, token, repository, oid, limited));
+      }
+      if (!workflowRunsWereRead(rollup.workflowRuns)) {
+        if (kept !== undefined && this.#now().getTime() < kept.until) rollup.lastWorkflowRuns = kept.answer;
         continue;
       }
-      rollup.workflowRuns = await this.#readWithin(time, head, signal, (limited) => this.#read(owner, token, repository, oid, limited));
-      if (fields(rollup.workflowRuns)?.failure === "time-limit") continue;
-      if (signal.aborted || mayChangeUnderTheSameCounts(rollup)) continue;
+      if (signal.aborted) continue;
       if (this.#kept.size >= KEPT_COMMITS) this.#kept.clear();
       this.#kept.set(head, { counts, answer: rollup.workflowRuns, until: this.#now().getTime() + WORKFLOW_RUNS_KEPT_MS,
         ...observeActivity ? { statusRead: time } : {} });

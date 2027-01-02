@@ -423,9 +423,9 @@ void test("check activity distinguishes mixed results, excluded checks, and inco
   const running = { __typename: "CheckRun", name: "windows", status: "IN_PROGRESS" };
   const excluded = [{ ...running, name: "Harborwall readiness" },
     { ...running, name: "Mergify Merge Queue", checkSuite: { app: { databaseId: 10562 } } }];
-  const read = async (nodes: Fields[], totalCount = nodes.length) => {
+  const read = async (nodes: Fields[], totalCount = nodes.length, runCounts?: Fields[]) => {
     const { reader } = setup({ respond: call => Response.json(answer(call, body => {
-      const commit = { oid: head, statusCheckRollup: { state: "FAILURE", contexts: { totalCount, nodes } } };
+      const commit = { oid: head, statusCheckRollup: { state: "FAILURE", contexts: { totalCount, nodes, checkRunCountsByState: runCounts, statusContextCountsByState: [] } } };
       Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit }] } });
       return body;
     })) });
@@ -439,6 +439,7 @@ void test("check activity distinguishes mixed results, excluded checks, and inco
   const excludedFailure = { ...excluded[1], status: "COMPLETED", conclusion: "FAILURE" };
   assert.deepEqual(await read([excludedFailure]), ["failed", "idle", "none"]);
   assert.deepEqual(await read([failed], 2), ["unknown", "unknown", "unknown"]);
+  assert.deepEqual(await read(Array.from({ length: 100 }, () => failed), 101, [{ state: "FAILURE", count: 101 }]), ["unknown", "idle", "unknown"]);
 });
 
 // Test contract corrected because: CAI-7633 decides a refused failure from the workflow runs, not the combined state.
@@ -466,7 +467,7 @@ void test("a refusal of single checks has the board read that pull request's wor
 void test("a commit's workflow runs are refreshed on a status poll and a refusal is named", async () => {
   const head = "71a94eba48f82eff2d42b6eedfc32a96da139b9b";
   const runs = readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8");
-  let passed = 25;
+  const passed = 25;
   let status = 200;
   const { reader, calls } = setup({ respond: (call) => call.query === undefined ? new Response(runs, { status }) : Response.json(answer(call, (body) => {
     Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: {
@@ -484,10 +485,10 @@ void test("a commit's workflow runs are refreshed on a status poll and a refusal
   };
   const first = await read();
   const kept = await read();
-  passed = 26;
-  status = 403;
+  status = 503;
   const refused = await read();
-  assert.deepEqual([first, kept, refused], [["passed", "idle", undefined, 1], ["passed", "idle", undefined, 2], ["failed", "unknown", "workflow runs http-403", 3]]);
+  status = 200;
+  assert.deepEqual([first, kept, refused, await read()], [["passed", "idle", undefined, 1], ["passed", "idle", undefined, 2], ["passed", "unknown", "workflow runs http-503", 3], ["passed", "idle", undefined, 4]]);
 });
 
 void test("an answer with a run still going is read again while the counts show nothing running", async () => {
@@ -542,22 +543,23 @@ function refusedSetup(runs: (sent: number, call: Call) => Response | Promise<Res
 }
 
 void test("the run reads of one status read share one time limit, and what misses it is not read", async () => {
-  const slow = refusedSetup(() => {
+  const heads: number[] = [];
+  const slow = refusedSetup((_sent, call) => {
+    heads.push(Number(new URL(call.url).searchParams.get("head_sha")));
     slow.clock.now += REQUEST_TIMEOUT_MS / 2;
     return new Response(fixtureRuns);
   });
   const got = await slow.read(1, 2, 3, 4, 5);
   const [read, missed] = [["passed", undefined], ["failed", "workflow runs time-limit"]];
   assert.deepEqual([slow.sent.runs, got], [2, [read, read, missed, missed, missed]]);
+  await slow.read(1, 2, 3, 4, 5);
+  assert.deepEqual(heads, [1, 2, 3, 4]);
 });
 
-void test("a refused run read is not sent again on the next poll, and is after the kept time", async () => {
+void test("a refused run read is tried again on the next poll", async () => {
   const refused = refusedSetup(() => new Response("{}", { status: 404 }));
   const unread = [["failed", "workflow runs http-404"]];
-  assert.deepEqual([await refused.read(2710), await refused.read(2710), refused.sent.runs], [unread, unread, 1]);
-  refused.clock.now += WORKFLOW_RUNS_KEPT_MS;
-  await refused.read(2710);
-  assert.equal(refused.sent.runs, 2);
+  assert.deepEqual([await refused.read(2710), await refused.read(2710), refused.sent.runs], [unread, unread, 2]);
 });
 
 void test("successful workflow reads are fresh across status polls with identical counts", async () => {
@@ -616,7 +618,7 @@ void test("the run read cut off in one status read is asked first in the next", 
   // By now the first commit's answer has run out, so only the order puts the second one ahead of it.
   cut.clock.now += WORKFLOW_RUNS_KEPT_MS;
   await cut.read(1, 2, 3);
-  assert.deepEqual(heads.slice(0, 4), [1, 2, 2, 1]);
+  assert.deepEqual(heads.slice(0, 4), [1, 2, 2, 3]);
 });
 
 void test("status reads stop at their sub-cap while merge reads can still use the owner share", async () => {
