@@ -111,10 +111,10 @@ void test("the dropdown starts on New conversation and offers each past entry", 
 void test("a listed conversation says its paid key, or that the paid record cannot be read", () => {
   const entry = (sessionId: string, extra: object) => ({ sessionId, title: sessionId, lastActiveAt: "2026-10-07T11:55:00.000Z", ...extra });
   const view = pastConversationsView({ kind: "listed", listing: listed({ entries: [
-    entry("paid", { paidKey: "work" }), entry("broken", { paidRecord: "unreadable" }), entry("plain", {}),
+    entry("paid", { paidKey: "work" }), entry("grok", { paidKey: "grok" }), entry("broken", { paidRecord: "unreadable" }), entry("plain", {}),
   ] }) }, NOW, new Map([["paid", "lane"]]));
   assert.deepEqual(view.options.map((option) => option.label), [
-    "paid · Paid key: work · Open in lane", "broken · Paid record unreadable · 5 min ago", "plain · 5 min ago",
+    "paid · Paid key: work · Open in lane", "grok · Grok account · 5 min ago", "broken · Paid record unreadable · 5 min ago", "plain · 5 min ago",
   ]);
 });
 

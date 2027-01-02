@@ -1260,8 +1260,8 @@ void test("urgent agent messages validate the fault reason and prompt receipt", 
 void test("every Grok model in the contract table lists its exact limits and levels", () => {
   assert.deepEqual(Object.keys(GROK_MODELS), ["grok-4.7", "grok-5-beta"]);
   assert.deepEqual(GROK_MODELS, {
-    "grok-4.7": { contextWindow: 500_000, levels: ["low", "medium", "high", "xhigh"], defaultLevel: "high", autoCompactTokenLimit: 180_000 },
-    "grok-5-beta": { contextWindow: 576_000, levels: ["low", "medium", "high", "max"], defaultLevel: "medium", autoCompactTokenLimit: 240_000 },
+    "grok-4.7": { contextWindow: 500_000, levels: ["low", "medium", "high", "xhigh"], defaultLevel: "high", autoCompactTokenLimit: 180_000, answeredOnRealAccount: true },
+    "grok-5-beta": { contextWindow: 576_000, levels: ["low", "medium", "high", "max"], defaultLevel: "medium", autoCompactTokenLimit: 240_000, answeredOnRealAccount: false },
   });
   assert.equal(grokModelLimits("paid-grok/grok-4.7"), GROK_MODELS["grok-4.7"]);
   assert.equal(grokModelLimits("grok-5-beta"), GROK_MODELS["grok-5-beta"]);

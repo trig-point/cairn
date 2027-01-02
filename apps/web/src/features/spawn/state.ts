@@ -1,5 +1,7 @@
 import {
   RECENT_FOLDERS_LIMIT,
+  grokModelLimits,
+  isGrokAccount,
   recentFolderKey,
   UNLINKABLE_PARENT_REASON,
   advanceActionStage,
@@ -426,6 +428,21 @@ function draftForKind(currentDraft: SpawnDraft, nextKind: string): SpawnDraft {
   return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
 }
 
+function grokEffortFor(model: string, effort: string): string {
+  const limits = grokModelLimits(model);
+  return effort === "" || (limits !== undefined && (limits.levels as readonly string[]).includes(effort)) ? effort : "";
+}
+
+function draftForPaidKey(currentDraft: SpawnDraft, fieldValue: string | null): SpawnDraft {
+  const wasGrok = isGrokAccount(currentDraft.paidKey);
+  const nextGrok = isGrokAccount(fieldValue);
+  const base = fieldValue === null ? draftWithoutPaidKey(currentDraft) : { ...currentDraft, paidKey: fieldValue };
+  if (wasGrok === nextGrok) return base;
+  const keepsModel = nextGrok ? grokModelLimits(base.model) !== undefined : grokModelLimits(base.model) === undefined;
+  const model = keepsModel ? base.model : "";
+  return { ...base, model, effort: nextGrok ? grokEffortFor(model, base.effort) : base.effort };
+}
+
 export function updateSpawnDraft(
   currentDraft: SpawnDraft,
   fieldName: SpawnDraftField,
@@ -449,8 +466,12 @@ export function updateSpawnDraft(
       return draftForKind(currentDraft, fieldValue ?? "");
     case "ticket":
       return { ...currentDraft, ticket: fieldValue ?? "" };
-    case "model":
-      return { ...currentDraft, model: fieldValue ?? "" };
+    case "model": {
+      const model = fieldValue ?? "";
+      return isGrokAccount(currentDraft.paidKey)
+        ? { ...currentDraft, model, effort: grokEffortFor(model, currentDraft.effort) }
+        : { ...currentDraft, model };
+    }
     case "effort":
       return { ...currentDraft, effort: fieldValue ?? "" };
     case "workingDirectory":
@@ -461,7 +482,7 @@ export function updateSpawnDraft(
         : { ...draftWithoutPaidKey(currentDraft), resumeSessionId: fieldValue,
           ...(resumesAtSessionSettings(currentDraft.kind) ? { model: "", effort: "" } : {}) };
     case "paidKey":
-      return fieldValue === null ? draftWithoutPaidKey(currentDraft) : { ...currentDraft, paidKey: fieldValue };
+      return draftForPaidKey(currentDraft, fieldValue);
     case "parent": {
       const chosenParent = fieldValue === null ? null : parseSpawnParentOptionValue(fieldValue);
       return {

@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { PAID_KEY_PREFIX, PROVIDER_KEYS_REASON_TEXT, requestProviderKeys, type ProviderKeysResult, deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneTemplates, requestProviderAccounts, requestRecentLaneHistory, saveLaneTemplate, type ProviderAccountsResult, type SavedLaneTemplate } from "@cairn/contract";
+import { GROK_ACCOUNT_NAME, PAID_KEY_PREFIX, PROVIDER_KEYS_REASON_TEXT, requestProviderKeys, type ProviderKeysResult, deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneTemplates, requestProviderAccounts, requestRecentLaneHistory, saveLaneTemplate, type ProviderAccountsResult, type SavedLaneTemplate } from "@cairn/contract";
 
 import {
   useSpawnRecord,
@@ -76,6 +76,26 @@ const PAID_LISTS: Record<PaidKeyKind, Readonly<{ queryKey: readonly string[]; re
     read: (signal) => requestProviderKeys({ balancer: "codex", op: "list" }, signal) },
 };
 
+const GROK_MODELS_PATH = "/settings/grok-models";
+
+type GrokModelsRead =
+  | Readonly<{ status: "available"; models: readonly string[] }>
+  | Readonly<{ status: "unavailable"; reason: string }>;
+
+async function requestGrokModels(signal: AbortSignal): Promise<GrokModelsRead> {
+  const response = await fetch(GROK_MODELS_PATH, {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+    cache: "no-store", mode: "same-origin", redirect: "error", signal,
+  });
+  if (!response.ok) throw new Error(`Grok models request failed (${response.status})`);
+  const parsed: unknown = await response.json();
+  if (parsed !== null && typeof parsed === "object" && "status" in parsed && parsed.status === "available"
+    && "models" in parsed && Array.isArray(parsed.models) && parsed.models.every((item) => typeof item === "string")) {
+    return { status: "available", models: parsed.models };
+  }
+  return { status: "unavailable", reason: "read-failed" };
+}
+
 /**
  * The list that Settings reads for the chosen kind, which only a signed-in operator is given.
  * Exported for its test, which loads it through Vite, where Knip cannot see it.
@@ -92,8 +112,25 @@ export function usePaidKeys(auth: AuthContext | null) {
     retry: false,
     gcTime: 0,
   });
+  const grokAccount = useQuery({
+    queryKey: ["spawn", "grok-account"],
+    queryFn: ({ signal }) => requestProviderAccounts({ balancer: "gemini", op: "list", account: GROK_ACCOUNT_NAME }, signal),
+    enabled: kind === "codex" && operator,
+    retry: false,
+    gcTime: 0,
+  });
+  const grokReady = operator && kind === "codex" && grokAccount.data?.status === "grok" && grokAccount.data.accountState === "active";
+  const grokModelsRead = useQuery({
+    queryKey: ["spawn", "grok-models"],
+    queryFn: ({ signal }) => requestGrokModels(signal),
+    enabled: grokReady,
+    retry: false,
+    gcTime: 0,
+  });
+  const grokModels = grokReady && grokModelsRead.data?.status === "available" ? grokModelsRead.data.models : undefined;
+  const grokModelsUnread = grokReady && (grokModelsRead.isError || grokModelsRead.data?.status === "unavailable");
   const choices = paidKeyChoices(operator ? read.data : undefined, operator && read.isError, kind);
-  return { ...choices, paidKeysUnread: operator ? choices.paidKeysUnread : personNeeded(auth), paidKeysKind: kind, readPaidKeys: setKind };
+  return { ...choices, grokReady, grokModels, grokModelsUnread, paidKeysUnread: operator ? choices.paidKeysUnread : personNeeded(auth), paidKeysKind: kind, readPaidKeys: setKind };
 }
 
 /** A start with something to say stays on the form until the person opens the agent. */
@@ -129,7 +166,7 @@ export function SpawnPage(): React.JSX.Element {
     retry: false,
     gcTime: 0,
   });
-  const { paidKeys, switchedOn, paidKeysUnread, paidKeysKind, readPaidKeys } = usePaidKeys(auth);
+  const { paidKeys, switchedOn, grokReady, grokModels, grokModelsUnread, paidKeysUnread, paidKeysKind, readPaidKeys } = usePaidKeys(auth);
   const queryClient = useQueryClient();
   const saveTemplate = useMutation({
     mutationFn: (template: SavedLaneTemplate) => saveLaneTemplate({ accessToken, template }),
@@ -286,6 +323,9 @@ export function SpawnPage(): React.JSX.Element {
               paidKeys={paidKeys}
               paidKeysKind={paidKeysKind}
               paidKeysSwitchedOn={switchedOn}
+              grokReady={grokReady}
+              grokModels={grokModels}
+              grokModelsUnread={grokModelsUnread}
               paidKeysUnread={paidKeysUnread}
               onPaidKindChosen={readPaidKeys}
               onOpenAgent={onOpenAgent}

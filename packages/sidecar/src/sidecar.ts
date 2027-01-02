@@ -9,6 +9,7 @@ import { reviewModelSettingsRoute } from "./review-model-settings-routes.ts";
 import type { createReviewModelSettings } from "./review-model-settings.ts";
 import { laneModelSettingsRoute, type createLaneModelSettings } from "./lane-model-settings.ts";
 import { createProviderAccountsHandler, type ProviderAccountsDispatch } from "./provider-accounts.ts";
+import { createGrokModelsHandler, type GrokModelsDispatch } from "./paid-codex-model.ts";
 import { createProviderEndpointsHandler, type ProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { providerKeysRoute, type ProviderKeysDispatch } from "./provider-keys.ts";
 import { createLinearTeamKeysHandler } from "./linear-team-keys.ts";
@@ -158,6 +159,7 @@ export type StartSidecarOptions = Readonly<{
   reviewModelSettings?: ReturnType<typeof createReviewModelSettings> | undefined;
   laneModelSettings?: ReturnType<typeof createLaneModelSettings> | undefined;
   providerAccounts?: Readonly<{ dispatch: ProviderAccountsDispatch; onDiagnostic: (message: string) => void }> | undefined;
+  grokModels?: GrokModelsDispatch | undefined;
   providerEndpoints?: Readonly<{ dispatch: ProviderEndpointsDispatch; onDiagnostic: (message: string) => void }> | undefined;
   providerKeys?: Readonly<{ dispatch: ProviderKeysDispatch; onDiagnostic: (message: string) => void }> | undefined;
   readRecentLanes?: (() => RecentLaneHistory) | undefined;
@@ -227,6 +229,7 @@ export async function startSidecar(
     : laneModelSettingsRoute(options.laneModelSettings, validatedConfig);
   const providerAccounts = options.providerAccounts === undefined ? undefined
     : createProviderAccountsHandler(validatedConfig, options.providerAccounts.dispatch, accessVerifier, options.providerAccounts.onDiagnostic);
+  const grokModels = createGrokModelsHandler(validatedConfig, options.grokModels, accessVerifier);
   const providerEndpoints = options.providerEndpoints === undefined ? undefined
     : createProviderEndpointsHandler(validatedConfig, options.providerEndpoints.dispatch, accessVerifier, options.providerEndpoints.onDiagnostic);
   const providerKeys = providerKeysRoute(validatedConfig, options.providerKeys, accessVerifier);
@@ -308,7 +311,7 @@ export async function startSidecar(
     }
     if ([options.githubAccess, options.githubApps].some(routes => routes?.handleHttp(request, response, accessVerifier) === true)) return;
     if (options.linearConnections?.handleHttp(request, response, accessVerifier) === true) return;
-    if (providerAccounts?.(request, response) === true) return;
+    if (providerAccounts?.(request, response) === true || grokModels(request, response)) return;
     if (providerEndpoints?.(request, response) === true || providerKeys(request, response)) return;
     if (recentLanes?.(request, response) === true) return;
     if (teamKeys?.(request, response) === true) return;

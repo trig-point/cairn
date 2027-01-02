@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentSessionsListedMessage, AgentSpawnManagedMessage } from "@cairn/contract";
 import { chromium } from "playwright";
 import { offeredLaunchRoute } from "../src/features/spawn/launchRoute.ts";
+import { effortOptionsForKind, grokModelChoices, withModelEffort } from "../src/features/spawn/launchOptions.ts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import type { AuthContext } from "../src/app/auth.ts";
 import type { SpawnFormProps } from "../src/features/spawn/components/SpawnForm.tsx";
@@ -51,6 +52,7 @@ type FormHarness = Readonly<{
 type FieldProps = Readonly<{
   paidKeys: readonly string[];
   switchedOn?: readonly string[];
+  grokReady?: boolean;
   unread: string | null;
   value: string | undefined;
   locked: boolean;
@@ -59,15 +61,22 @@ type FieldProps = Readonly<{
   onChange: (name: string | null) => void;
 }>;
 let fieldModule!: { PaidKeyField: ComponentType<FieldProps> };
+let markModule!: { paidKeyText: (row: { paidKey?: string; paidRecord?: "unreadable" | "unmatched" }) => string | undefined };
 type KeyChoices = (read: unknown, failed: boolean, kind?: string) => Readonly<{ paidKeys: readonly string[] | undefined; switchedOn: readonly string[] | undefined; paidKeysUnread: string | null }>;
 let pageModule!: { paidKeyChoices: KeyChoices };
 
 before(async function loadSelect() {
-  [selectModule, fieldModule, pageModule] = await loadWebSsrModules([
+  [selectModule, fieldModule, markModule, pageModule] = await loadWebSsrModules([
     "/src/features/spawn/components/PastConversationsSelect.tsx",
     "/src/features/spawn/components/PaidKeyField.tsx",
+    "/src/shared/ui/PaidKeyMark.tsx",
     "/src/app/pages/SpawnPage.tsx",
-  ]) as [{ PastConversationsList: ComponentType<ListProps> }, { PaidKeyField: ComponentType<FieldProps> }, { paidKeyChoices: KeyChoices }];
+  ]) as [
+    { PastConversationsList: ComponentType<ListProps> },
+    { PaidKeyField: ComponentType<FieldProps> },
+    { paidKeyText: (row: { paidKey?: string; paidRecord?: "unreadable" | "unmatched" }) => string | undefined },
+    { paidKeyChoices: KeyChoices },
+  ];
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 function listed(): AgentSessionsListedMessage {
@@ -208,6 +217,16 @@ void test("the account field offers the subscriptions and each paid key, and loc
   assert.match(field({ switchedOn: ["work", "spare"] }), /<option value="" selected="">Subscriptions or work, spare<\/option>/u);
   assert.match(field({ unread: "read failed" }), />Paid keys unavailable: read failed<\/span>/u);
   assert.match(field({ locked: true, recordUnreadable: true }), />Paid record unreadable<\/option>/u);
+  const grokOffered = field({ grokReady: true });
+  assert.match(grokOffered, /<option value="grok">Grok account<\/option>/u);
+  assert.doesNotMatch(grokOffered, /Paid key: grok/iu);
+  assert.doesNotMatch(grokOffered, /Grok sends your conversation to xAI\./u);
+  const grokSelected = field({ grokReady: true, value: "grok" });
+  assert.match(grokSelected, /Grok sends your conversation to xAI\./u);
+  assert.doesNotMatch(grokSelected, /Paid key: grok/iu);
+  const grokLocked = field({ grokReady: false, value: "grok", locked: true, paidKeys: [] });
+  assert.match(grokLocked, /<option value="grok" selected="">Grok account<\/option>/u);
+  assert.doesNotMatch(grokLocked, /paid key/iu);
 });
 
 void test("the form resumes on the listed row's key, on the chosen one with no row, and waits while the list is read", async () => {
@@ -357,6 +376,10 @@ void test("a route offer on a paid key bills that key by name", () => {
   const offer = { nodeId: "mac", startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261", kind: "claude",
     route: { label: "Cairn gateway", revision: "a".repeat(64) } } as const;
   assert.equal(offeredLaunchRoute({ ...offer, paidKey: "work" }, undefined).billing.value, "Paid key: work");
+  const grokOffer = offeredLaunchRoute({ ...offer, kind: "codex", paidKey: "grok" }, undefined);
+  assert.deepEqual([grokOffer.billing.value, grokOffer.billing.detail], ["Grok account", "Grok sends your conversation to xAI."]);
+  assert.equal(markModule.paidKeyText({ paidKey: "grok" }), "Grok account");
+  assert.equal(markModule.paidKeyText({ paidKey: "work" }), "Paid key: work");
   assert.equal(offeredLaunchRoute(offer, undefined).billing.value, "Unknown");
 });
 
@@ -529,5 +552,118 @@ void test("a saved template clears its reconnecting error after recovery but kee
   } finally {
     await page.close();
     await browser.close();
+  }
+});
+
+void test("Grok account drafts keep only Grok models and their own effort levels", () => {
+  assert.deepEqual(grokModelChoices(["grok-4.7", "gpt-5.5"]), ["grok-4.7"]);
+  assert.deepEqual(grokModelChoices(["grok-5-beta", "grok-4.7"]), ["grok-4.7", "grok-5-beta"]);
+  assert.deepEqual(grokModelChoices(undefined), []);
+  assert.deepEqual(effortOptionsForKind("codex", "grok-4.7", undefined, false, "grok"), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(effortOptionsForKind("codex", "grok-5-beta", undefined, false, "grok"), ["low", "medium", "high", "max"]);
+  assert.deepEqual(effortOptionsForKind("codex", "gpt-5.5", undefined, false, "grok"), []);
+  const codexDraft: SpawnDraft = { ...draft, kind: "codex", model: "gpt-5.5", effort: "high" };
+  const onGrok = updateSpawnDraft(codexDraft, "paidKey", "grok");
+  assert.deepEqual([onGrok.model, onGrok.effort], ["", ""]);
+  const grok47 = updateSpawnDraft(updateSpawnDraft(onGrok, "model", "grok-4.7"), "effort", "xhigh");
+  assert.deepEqual(withModelEffort(grok47, undefined).effort, "xhigh");
+  const grok5 = updateSpawnDraft(grok47, "model", "grok-5-beta");
+  assert.deepEqual([grok5.model, grok5.effort], ["grok-5-beta", ""]);
+  const backToSub = updateSpawnDraft(grok5, "paidKey", null);
+  assert.deepEqual([backToSub.paidKey, backToSub.model], [undefined, ""]);
+});
+
+void test("the start form offers Grok account only while ready and marks untried models", async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const scenarios = [
+    {
+      label: "grok-4.7 only",
+      account: { status: "grok", handle: "h".repeat(43), accountState: "active" },
+      models: { status: "available", models: ["grok-4.7"] },
+      expectGrok: true,
+    },
+    {
+      label: "grok-4.7 and grok-5-beta",
+      account: { status: "grok", handle: "h".repeat(43), accountState: "active" },
+      models: { status: "available", models: ["grok-4.7", "grok-5-beta"] },
+      expectGrok: true,
+    },
+    {
+      label: "model list unreadable",
+      account: { status: "grok", handle: "h".repeat(43), accountState: "active" },
+      models: { status: "unavailable", reason: "read-failed" },
+      expectGrok: true,
+    },
+    {
+      label: "not ready",
+      account: { status: "grok", handle: "h".repeat(43), accountState: "grok-not-claimed" },
+      models: { status: "available", models: ["grok-4.7"] },
+      expectGrok: false,
+    },
+  ] as const;
+  for (const scenario of scenarios) {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.route("**/settings/provider-keys", (route) => route.fulfill({ json: { status: "paid", names: [] } }));
+    await page.route("**/settings/provider-accounts", (route) => route.fulfill({ json: scenario.account }));
+    await page.route("**/settings/grok-models", (route) => route.fulfill({ json: scenario.models }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/spawn-name-browser-harness.js`) as unknown as PageHarness;
+      const { args } = harness.Filled;
+      function Page() {
+        const keys = harness.usePaidKeys({ signInMode: "local", localSignIn: "fixture" }) as Record<string, unknown>;
+        return harness.createElement(harness.SpawnForm, {
+          ...args,
+          initialDraft: { ...args.initialDraft, kind: "codex", model: "", effort: "" },
+          paidKeys: keys.paidKeys,
+          paidKeysKind: keys.paidKeysKind,
+          paidKeysUnread: keys.paidKeysUnread,
+          grokReady: keys.grokReady,
+          grokModels: keys.grokModels,
+          grokModelsUnread: keys.grokModelsUnread,
+          onPaidKindChosen: keys.readPaidKeys,
+        });
+      }
+      harness.act(() => harness.createRoot(document.body.appendChild(document.createElement("div"))).render(
+        harness.createElement(harness.QueryClientProvider, {
+          client: new harness.QueryClient(),
+          children: harness.createElement(harness.DirectoryProvider, {
+            value: { store: new harness.DirectoryListingStore(), listDirectory: () => null },
+            children: harness.createElement(Page, {}),
+          }),
+        }),
+      ));
+    }, sharedWebTestServerUrl());
+    if (!scenario.expectGrok) {
+      await page.waitForLoadState("networkidle");
+      assert.deepEqual(await page.locator("#spawn-paid-key option").allTextContents(), ["Subscriptions"], scenario.label);
+      await page.close();
+      continue;
+    }
+    await page.locator('#spawn-paid-key option[value="grok"]').waitFor({ state: "attached" });
+    await page.locator("#spawn-paid-key").selectOption("grok");
+    await page.getByText("Grok sends your conversation to xAI.", { exact: true }).waitFor();
+    assert.doesNotMatch(await page.locator("form").textContent() ?? "", /paid key/iu, scenario.label);
+    if (scenario.models.status === "unavailable") {
+      await page.getByRole("status").filter({ hasText: "The Grok account's model list could not be read." }).waitFor();
+      await page.close();
+      continue;
+    }
+    const modelOptions = await page.locator("#spawn-model option").allTextContents();
+    if (scenario.models.models.length === 1) {
+      assert.deepEqual(modelOptions, ["Choose a model", "grok-4.7"], scenario.label);
+      await page.locator("#spawn-model").selectOption("grok-4.7");
+      assert.deepEqual(await page.locator("#spawn-effort option").allTextContents(), ["Default (high)", "low", "medium", "high", "xhigh"]);
+      assert.equal(await page.getByText("Not tried yet", { exact: true }).count(), 0);
+    } else {
+      assert.deepEqual(modelOptions, ["Choose a model", "grok-4.7", "grok-5-beta (Not tried yet)"], scenario.label);
+      await page.locator("#spawn-model").selectOption("grok-5-beta");
+      await page.getByText("Not tried yet", { exact: true }).waitFor();
+      assert.deepEqual(await page.locator("#spawn-effort option").allTextContents(), ["Default (medium)", "low", "medium", "high", "max"]);
+    }
+    await page.close();
   }
 });

@@ -161,6 +161,8 @@ import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
 import { gatewayMoveAgentsDisposition } from "./gateway-move-agents.ts";
 import { readEndedMoveSync, readGatewaysMovingSync, readGatewayWritesPaused, readRunningMoveSync } from "@cairn/contract/host-record";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
+import { GROK_ACCOUNT_NAME } from "@cairn/contract";
+import { createGrokModelsDispatch } from "./paid-codex-model.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { createProviderKeysDispatch } from "./provider-keys.ts";
@@ -2678,6 +2680,13 @@ async function composeStartedSidecar(
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
+  const grokModels = createGrokModelsDispatch({
+    relay: config.modelRelay,
+    listGrok: (live) => providerAccountsDispatch({ balancer: "gemini", op: "list", account: GROK_ACCOUNT_NAME }, live),
+    readPaidModel,
+    uplink: () => uplink,
+    onDiagnostic: diagnostics,
+  });
   const transportReports = createTransportReports(asks.openDatabase, diagnostics);
   const compactPresses = new CompactPresses({ feed: consumer, identities: senderIdentity, leases,
     holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
@@ -3004,6 +3013,7 @@ async function composeStartedSidecar(
         dispatch: providerAccountsDispatch,
         onDiagnostic: diagnostics,
       },
+      grokModels,
       providerEndpoints: {
         dispatch: providerEndpoints,
         onDiagnostic: diagnostics,

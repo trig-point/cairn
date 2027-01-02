@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ORCHESTRATOR_NOT_SET, oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
+import { GROK_MODELS, ORCHESTRATOR_NOT_SET, grokModelLimits, isGrokAccount, oneShotRefusal, type GrokModelId, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
@@ -37,7 +37,7 @@ import {
   type SpawnRecord,
 } from "../state.js";
 import { bypassAvailability, spawnSubmitStep, type BypassAvailability } from "../bypass.ts";
-import { availableAgentKinds, effortOptionsForKind, followsModelCatalog, knownModelsForKind, reachableFeeds, usesGeminiModelEffort, withModelEffort } from "../launchOptions.ts";
+import { availableAgentKinds, effortOptionsForKind, followsModelCatalog, grokModelChoices, knownModelsForKind, reachableFeeds, usesGeminiModelEffort, withModelEffort } from "../launchOptions.ts";
 import { launchRouteView, offeredLaunchRoute, type LaunchRouteView, type RouteLine } from "../launchRoute.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.tsx";
@@ -87,6 +87,12 @@ export interface SpawnFormProps {
   readonly paidKeysKind?: PaidKeyKind | undefined;
   /** The paid keys in the rotation, which a start on the subscriptions can be billed to. */
   readonly paidKeysSwitchedOn?: readonly string[] | undefined;
+  /** True only while the Grok account is active on the gateway. */
+  readonly grokReady?: boolean | undefined;
+  /** The Grok model IDs the balancer currently lists for the Grok account. */
+  readonly grokModels?: readonly string[] | undefined;
+  /** True when reading the Grok account's model list failed. */
+  readonly grokModelsUnread?: boolean | undefined;
   /** Called with a chosen kind that has paid keys, so that its list is read. */
   readonly onPaidKindChosen?: ((kind: PaidKeyKind) => void) | undefined;
   /** Opens the started agent, where the page stayed to show why it has no copy. */
@@ -302,41 +308,99 @@ function OneShotField({ checked, refusal, isPending, error, onChange }: Readonly
   );
 }
 
-export function ModelAndEffortFields({ kind, draft, machineFeed, effortFeeds, disabled, onChange }: Readonly<{
+function GrokModelSelect({ model, models, unread, disabled, onChange }: Readonly<{
+  model: string; models: readonly string[] | undefined; unread: boolean; disabled: boolean; onChange: (value: string) => void;
+}>): React.JSX.Element {
+  const choices = grokModelChoices(models);
+  const selected = choices.includes(model as GrokModelId) ? model : "";
+  const untried = selected !== "" && !GROK_MODELS[selected as GrokModelId].answeredOnRealAccount;
+  const placeholder = unread ? "Model list unavailable"
+    : models === undefined ? "Loading models..." : choices.length === 0 ? "No Grok models listed" : "Choose a model";
+  return (
+    <>
+      <select
+        data-walk="spawn-model"
+        id="spawn-model"
+        className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+        value={selected}
+        onChange={(changeEvent) => onChange(changeEvent.currentTarget.value)}
+        disabled={disabled || choices.length === 0}
+      >
+        <option value="">{placeholder}</option>
+        {choices.map((modelId) => (
+          <option key={modelId} value={modelId}>
+            {GROK_MODELS[modelId].answeredOnRealAccount ? modelId : `${modelId} (Not tried yet)`}
+          </option>
+        ))}
+      </select>
+      {unread ? (
+        <span className="text-step--1 text-caution" role="status">The Grok account&apos;s model list could not be read.</span>
+      ) : untried ? (
+        <span className="text-step--1 text-ink-3" role="status">Not tried yet</span>
+      ) : null}
+    </>
+  );
+}
+
+function effortPlaceholderText({ grok, grokDefault, usesModelEffort, effortLeftToAgent, emptyOptions, unsetLabel }: Readonly<{
+  grok: boolean; grokDefault: string | undefined; usesModelEffort: boolean; effortLeftToAgent: boolean; emptyOptions: boolean; unsetLabel: string;
+}>): string {
+  if (grok) return grokDefault === undefined ? "choose a model first" : `Default (${grokDefault})`;
+  if (usesModelEffort) return "set by model";
+  if (effortLeftToAgent) return "Agent decides";
+  return emptyOptions ? "choose a type first" : unsetLabel;
+}
+
+export function ModelAndEffortFields({ kind, draft, machineFeed, effortFeeds, paidKey, grokModels, grokModelsUnread = false, disabled, onChange }: Readonly<{
   kind: string;
   draft: Pick<SpawnDraft, "model" | "effort" | "resumeSessionId">;
   machineFeed: MachineFeed | undefined;
   /** Given on Automatic, where more than one machine may take the start. */
   effortFeeds?: readonly MachineFeed[];
+  paidKey?: string | undefined;
+  grokModels?: readonly string[] | undefined;
+  grokModelsUnread?: boolean | undefined;
   disabled: boolean;
   onChange: (fieldName: "model" | "effort", value: string) => void;
 }>): React.JSX.Element {
   const model = draft.model.trim();
+  const grok = kind === "codex" && isGrokAccount(paidKey);
   const feeds = effortFeeds ?? machineFeed;
-  const effortOptions = effortOptionsForKind(kind, model, feeds, draft.resumeSessionId !== undefined);
-  const usesModelEffort = usesGeminiModelEffort(kind, model);
+  const effortOptions = effortOptionsForKind(kind, model, feeds, draft.resumeSessionId !== undefined, paidKey);
   const resuming = draft.resumeSessionId !== undefined && resumesAtSessionSettings(kind);
   const unsetLabel = resuming ? "Use session setting" : "the harness default";
-  const effortLeftToAgent = followsModelCatalog(kind, model, feeds, draft.resumeSessionId !== undefined);
+  const effortPlaceholder = effortPlaceholderText({
+    grok, grokDefault: grok ? grokModelLimits(model)?.defaultLevel : undefined,
+    usesModelEffort: usesGeminiModelEffort(kind, model),
+    effortLeftToAgent: !grok && followsModelCatalog(kind, model, feeds, draft.resumeSessionId !== undefined),
+    emptyOptions: effortOptions.length === 0, unsetLabel,
+  });
   return (
     <>
       <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-model">
-        model (optional)
-        <input
-          data-walk="spawn-model"
-          id="spawn-model"
-          list="spawn-model-options"
-          placeholder={unsetLabel}
-          className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
-          value={draft.model}
-          onChange={(changeEvent) => onChange("model", changeEvent.currentTarget.value)}
-          disabled={disabled}
-        />
-        <datalist id="spawn-model-options">
-          {knownModelsForKind(kind, kind === "gemini" ? feeds : machineFeed).map((modelName) => (
-            <option key={modelName} value={modelName} />
-          ))}
-        </datalist>
+        {grok ? "model" : "model (optional)"}
+        {grok ? (
+          <GrokModelSelect model={model} models={grokModels} unread={grokModelsUnread} disabled={disabled}
+            onChange={(value) => onChange("model", value)} />
+        ) : (
+          <>
+            <input
+              data-walk="spawn-model"
+              id="spawn-model"
+              list="spawn-model-options"
+              placeholder={unsetLabel}
+              className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+              value={draft.model}
+              onChange={(changeEvent) => onChange("model", changeEvent.currentTarget.value)}
+              disabled={disabled}
+            />
+            <datalist id="spawn-model-options">
+              {knownModelsForKind(kind, kind === "gemini" ? feeds : machineFeed).map((modelName) => (
+                <option key={modelName} value={modelName} />
+              ))}
+            </datalist>
+          </>
+        )}
       </label>
 
       <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-effort">
@@ -349,7 +413,7 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, effortFeeds, di
           onChange={(changeEvent) => onChange("effort", changeEvent.currentTarget.value)}
           disabled={disabled || effortOptions.length === 0}
         >
-          <option value="">{usesModelEffort ? "set by model" : effortLeftToAgent ? "Agent decides" : effortOptions.length === 0 ? "choose a type first" : unsetLabel}</option>
+          <option value="">{effortPlaceholder}</option>
           {effortOptions.map((effortLevel) => (
             <option key={effortLevel} value={effortLevel}>{effortLevel}</option>
           ))}
@@ -604,12 +668,27 @@ function TicketField({ value = "", localError, record, onChange }: Readonly<{
   );
 }
 
+function grokSubmitRefusal(draft: SpawnDraft, grokModels: readonly string[] | undefined): string | null {
+  if (draft.kind !== "codex" || !isGrokAccount(draft.paidKey) || draft.resumeSessionId !== undefined) return null;
+  if (draft.model === "") return "Choose a model for the Grok account.";
+  const limits = grokModelLimits(draft.model);
+  if (limits === undefined) return "The Grok account does not support that model.";
+  if (grokModels !== undefined && !grokModelChoices(grokModels).includes(draft.model as GrokModelId)) {
+    return "The Grok account does not serve that model.";
+  }
+  if (draft.effort !== "" && !(limits.levels as readonly string[]).includes(draft.effort)) {
+    return "That Grok model does not accept that reasoning effort.";
+  }
+  return null;
+}
+
 function prepareSpawnDraft(
   draft: SpawnDraft,
   snapshot: FleetSnapshot,
   machine: SpawnMachineOption | undefined,
   kindAvailable: boolean,
   bypass: BypassAvailability,
+  grokModels?: readonly string[],
 ): SpawnDraft | string {
   const normalized = normalizedSpawnDraft(draft);
   if (normalized.name === "" || normalized.kind === "" || normalized.workingDirectory === "") {
@@ -620,6 +699,7 @@ function prepareSpawnDraft(
   if (!kindAvailable) return "Choose an installed agent type.";
   if (normalized.ticket !== undefined && !isLaneTicketKey(normalized.ticket)) return TICKET_REFUSAL;
   const refusal = bypassSubmitRefusal(normalized, bypass) ?? oneShotSubmitRefusal(normalized)
+    ?? grokSubmitRefusal(normalized, grokModels)
     ?? launchRouteView(normalized.kind, machine?.feed, normalized.resumeSessionId)?.refusal ?? null;
   if (refusal !== null) return refusal;
   // An orchestrator's start sends no parent, so the one kept for a lane is not looked up.
@@ -799,16 +879,16 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
 }
 
 /** Shown for the kinds that have paid keys. A held start and a listed resume have their key already; only a listed row can say its record is unreadable. */
-function AccountField({ kind, held, saved, listKind, paidKeys, switchedOn, unread, value, disabled, onChange }: Readonly<{
+function AccountField({ kind, held, saved, listKind, paidKeys, switchedOn, grokReady, unread, value, disabled, onChange }: Readonly<{
   kind: string;
   held: boolean;
   saved: Readonly<{ paidRecord?: unknown }> | undefined;
   listKind: PaidKeyKind | undefined;
-}> & Pick<Parameters<typeof PaidKeyField>[0], "paidKeys" | "switchedOn" | "unread" | "value" | "disabled" | "onChange">): React.JSX.Element | null {
+}> & Pick<Parameters<typeof PaidKeyField>[0], "paidKeys" | "switchedOn" | "grokReady" | "unread" | "value" | "disabled" | "onChange">): React.JSX.Element | null {
   if (!isPaidKeyKind(kind)) return null;
   // Another kind's list is one not read yet: the page changes its query a drawing after the kind changes.
   return (
-    <PaidKeyField {...listKind === kind ? { paidKeys, switchedOn, unread } : { paidKeys: [], unread: null }} value={value} disabled={disabled} onChange={onChange}
+    <PaidKeyField {...listKind === kind ? { paidKeys, switchedOn, grokReady, unread } : { paidKeys: [], grokReady: false, unread: null }} value={value} disabled={disabled} onChange={onChange}
       locked={held || saved !== undefined} recordUnreadable={!held && saved?.paidRecord !== undefined} />
   );
 }
@@ -840,6 +920,9 @@ export function SpawnForm({
   paidKeysUnread = null,
   paidKeysKind,
   paidKeysSwitchedOn,
+  grokReady = false,
+  grokModels,
+  grokModelsUnread = false,
   onPaidKindChosen,
   onOpenAgent,
 }: SpawnFormProps): React.JSX.Element {
@@ -980,7 +1063,8 @@ export function SpawnForm({
     submitEvent.preventDefault();
     if (formLocked || readingSavedChoice) return;
     const checked = withModelEffort(sends, reachableFeeds(sends.machine, machineOptions, sends.kind));
-    const prepared = prepareSpawnDraft(checked, snapshot, selectedMachineOption, kindAvailable, bypass);
+    const prepared = prepareSpawnDraft(checked, snapshot, selectedMachineOption, kindAvailable, bypass,
+      paidKeysKind === selectedAgentKind ? grokModels : undefined);
     if (typeof prepared === "string") {
       setLocalError(prepared);
       return;
@@ -1081,7 +1165,9 @@ export function SpawnForm({
 
         {pendingRecord?.status === "confirm" ? null : <LaunchRouteNotice view={routeView} />}
 
-        <ModelAndEffortFields kind={selectedAgentKind} draft={draft} machineFeed={selectedMachineOption?.feed} effortFeeds={reachableFeeds(draft.machine, machineOptions, draft.kind)} disabled={isPending} onChange={updateDraft} />
+        <ModelAndEffortFields kind={selectedAgentKind} draft={draft} machineFeed={selectedMachineOption?.feed} effortFeeds={reachableFeeds(draft.machine, machineOptions, draft.kind)}
+          paidKey={sends.paidKey} grokModels={paidKeysKind === selectedAgentKind ? grokModels : undefined}
+          grokModelsUnread={paidKeysKind === selectedAgentKind && grokModelsUnread} disabled={isPending} onChange={updateDraft} />
 
         <WorkingDirectoryPicker
           key={draft.machine}
@@ -1109,7 +1195,8 @@ export function SpawnForm({
           disabled={isPending}
           onClear={() => updateDraft("resume", null)}
         />
-        <AccountField kind={held?.kind ?? selectedAgentKind} held={held !== undefined} value={sends.paidKey} paidKeys={paidKeys} unread={paidKeysUnread} switchedOn={paidKeysSwitchedOn} listKind={paidKeysKind}
+        <AccountField kind={held?.kind ?? selectedAgentKind} held={held !== undefined} value={sends.paidKey} paidKeys={paidKeys} unread={paidKeysUnread} switchedOn={paidKeysSwitchedOn}
+          grokReady={grokReady} listKind={paidKeysKind}
           saved={draft.resumeSessionId === undefined ? undefined : savedSession} disabled={isPending || readingSavedChoice} onChange={(name) => updateDraft("paidKey", name)} />
 
         <RoleField

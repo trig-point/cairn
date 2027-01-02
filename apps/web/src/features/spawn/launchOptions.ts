@@ -3,9 +3,13 @@ import {
   BUILT_IN_LAUNCH_MODELS,
   GEMINI_HELIUM_EFFORTS,
   GEMINI_HELIUM_MODEL,
+  GROK_MODELS,
   SUPPORTED_AGENT_KINDS,
   agentKindAcceptsEffort,
+  grokModelLimits,
+  isGrokAccount,
   type AgentEffortLevel,
+  type GrokModelId,
   type SupportedAgentKind,
 } from "@cairn/contract";
 import type { MachineFeed } from "../../shared/fleet/model.ts";
@@ -37,13 +41,21 @@ function modelCatalogs(kind: string, model: string, feeds: EffortFeeds, resuming
   return feedList(feeds).filter((feed) => feed.launchModels?.codex !== undefined && feed.codexModelEfforts !== undefined);
 }
 
+/** The Grok models that stand both in Cairn's table and in the balancer's list. */
+export function grokModelChoices(listed: readonly string[] | undefined): readonly GrokModelId[] {
+  if (listed === undefined) return [];
+  return (Object.keys(GROK_MODELS) as GrokModelId[]).filter((model) => listed.includes(model));
+}
+
 /** The one rule for which levels are offered, sent and saved. */
 export function effortOptionsForKind(
   kind: string,
   model = "",
   feeds?: EffortFeeds,
   resuming = false,
+  paidKey?: string,
 ): readonly AgentEffortLevel[] {
+  if (kind === "codex" && isGrokAccount(paidKey)) return grokModelLimits(model)?.levels ?? [];
   if (usesGeminiModelEffort(kind, model)) return [];
   if (kind === "gemini" && model === GEMINI_HELIUM_MODEL) return GEMINI_HELIUM_EFFORTS;
   const agentKind = supportedKind(kind);
@@ -83,11 +95,11 @@ export function usesGeminiModelEffort(
 }
 
 /** The draft as it is sent and saved: a level its model doesn't take is left to the agent. */
-export function withModelEffort<Draft extends Readonly<{ kind: string; model: string; effort: string; resumeSessionId?: string }>>(
+export function withModelEffort<Draft extends Readonly<{ kind: string; model: string; effort: string; resumeSessionId?: string; paidKey?: string }>>(
   draft: Draft,
   feeds: EffortFeeds,
 ): Draft {
-  const offered: readonly string[] = effortOptionsForKind(draft.kind, draft.model.trim(), feeds, draft.resumeSessionId !== undefined);
+  const offered: readonly string[] = effortOptionsForKind(draft.kind, draft.model.trim(), feeds, draft.resumeSessionId !== undefined, draft.paidKey);
   return draft.effort === "" || offered.includes(draft.effort) ? draft : { ...draft, effort: "" };
 }
 
