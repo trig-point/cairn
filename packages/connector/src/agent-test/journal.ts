@@ -3,7 +3,7 @@ import { dirname, posix, resolve, win32 } from "node:path";
 import { Deadline, HerdrDaemonGenerationError, isInsideRoot } from "@cairn/herdr-client";
 import { recoverWorkspaceJournal, recordOf, stringOf, type EnvironmentProbeDaemon } from "../environment-probe.ts";
 
-export const AGENT_TEST_LABEL_PREFIX = "cairn-agent-test-";
+const AGENT_TEST_LABEL_PREFIX = "cairn-agent-test-";
 const MAX_CLOSE_FAILURES = 3;
 
 export type AgentTestJournalRecord = Readonly<{
@@ -15,26 +15,20 @@ export type AgentTestJournalRecord = Readonly<{
   closeFailures: number;
 }>;
 
-export type AgentTestRecordedIds = Readonly<{
-  workspaceIds: ReadonlySet<string>;
-  paneIds: ReadonlySet<string>;
-  terminalIds: ReadonlySet<string>;
-}>;
-
 export function agentTestLabel(runId: string): string {
   return `${AGENT_TEST_LABEL_PREFIX}${runId}`;
 }
 
-export function agentTestJournalPath(stateRoot: string): string {
+function agentTestJournalPath(stateRoot: string): string {
   return resolve(stateRoot, "agent-tests", "journal.json");
 }
 
-export function agentTestRunsRoot(stateRoot: string): string {
+function agentTestRunsRoot(stateRoot: string): string {
   return resolve(stateRoot, "agent-tests", "runs");
 }
 
 /** True only when candidate is strictly inside runsRoot and not runsRoot itself. */
-export function isInsideAgentTestRunsRoot(runsRoot: string, candidate: string, platform: NodeJS.Platform = process.platform): boolean {
+function isInsideAgentTestRunsRoot(runsRoot: string, candidate: string, platform: NodeJS.Platform = process.platform): boolean {
   const pathImpl = platform === "win32" ? win32 : posix;
   if (runsRoot.trim() === "" || candidate.trim() === "" || !pathImpl.isAbsolute(runsRoot) || !pathImpl.isAbsolute(candidate)) return false;
   const root = pathImpl.resolve(runsRoot).replace(/[\\/]+$/u, "");
@@ -91,21 +85,9 @@ function readAgentTestJournalState(journalPath: string, onDiagnostic?: (message:
   }
 }
 
-export function readAgentTestJournal(journalPath: string, onDiagnostic?: (message: string, error?: unknown) => void): AgentTestJournalRecord[] {
+function readAgentTestJournal(journalPath: string, onDiagnostic?: (message: string, error?: unknown) => void): AgentTestJournalRecord[] {
   const state = readAgentTestJournalState(journalPath, onDiagnostic);
   return state.kind === "ok" ? state.records : [];
-}
-
-export function readAgentTestRecordedIds(journalPath: string, onDiagnostic?: (message: string, error?: unknown) => void): AgentTestRecordedIds {
-  const workspaceIds = new Set<string>();
-  const paneIds = new Set<string>();
-  const terminalIds = new Set<string>();
-  for (const record of readAgentTestJournal(journalPath, onDiagnostic)) {
-    if (record.workspaceId !== undefined) workspaceIds.add(record.workspaceId);
-    if (record.paneId !== undefined) paneIds.add(record.paneId);
-    if (record.terminalId !== undefined) terminalIds.add(record.terminalId);
-  }
-  return { workspaceIds, paneIds, terminalIds };
 }
 
 /** Durable journal for agent-test terminals and run folders, sharing EnvironmentProbe's recovery. */
