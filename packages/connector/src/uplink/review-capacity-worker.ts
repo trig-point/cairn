@@ -19,12 +19,21 @@ function sameReviewCapacityRoster(document: ReviewModelSettings): boolean {
   return workloads(document, "full") === workloads(defaults, "full") && workloads(document, "fast") === workloads(defaults, "fast");
 }
 
+let settingsReadReported = false;
+
 async function capacityMatchesSettings(): Promise<boolean> {
   try {
     const answer = await readSavedReviewModelSettings(process.env);
+    settingsReadReported = false;
     if (answer.status === "not-set") return true;
     return answer.status === "saved-copy" && (answer.copy.status === "not-set" || sameReviewCapacityRoster(answer.copy.document));
-  } catch { return false; }
+  } catch (error) {
+    if (!settingsReadReported && !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      settingsReadReported = true;
+      process.emitWarning(`Review capacity settings could not be read (${error instanceof Error ? error.name : "unknown error"})`);
+    }
+    return false;
+  }
 }
 
 export async function authorizedReviewCapacity(service: ReviewAdmissionService): Promise<ReviewCapacitySnapshot> {
