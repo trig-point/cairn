@@ -3240,7 +3240,7 @@ export function agentCliRefusalLine(code: string | undefined, nodeId: string): s
     case "muse-cli-missing": return "Muse is not installed on this machine";
     case "gemini-cli-missing": return "Antigravity CLI (agy) is not installed on this machine";
     case "agent-presence-unavailable": return "Agent CLI presence is unavailable";
-    case "claude-home-folder": return "Claude and Gemini lanes can't start in the home folder or above it. Choose a folder inside it.";
+    case "claude-home-folder": return "Choose a folder inside your home folder";
     default: return "Codex path not set on this machine";
   }
 }

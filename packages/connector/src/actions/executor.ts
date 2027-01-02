@@ -6471,7 +6471,7 @@ export class ActionExecutor {
   private async checkGeminiSwitchTrust(workingDirectory: string, permissionMode: SavedSwitch["permissionMode"]): Promise<void> {
     const trust = await this.switchCheck("geminiTrust", async () => await this.seedTrust?.({ kind: "gemini", workingDirectory,
       readTrusted: true, ...(permissionMode === "bypass" ? { permissionMode } : {}) }));
-    if (trust !== "seeded" && trust !== "already-trusted" && trust !== "not-applicable") throw switchRefusal("geminiTrust");
+    if (trust !== "seeded" && trust !== "already-trusted") throw switchRefusal("geminiTrust");
   }
 
   private async checkGeminiProgram(entry: PendingAction, route: Extract<LaunchRouteOutcome, { accepted: true }>): Promise<void> {
@@ -8525,8 +8525,7 @@ export class ActionExecutor {
       const flags = [...routeFlags, ...request.payload.args, ...harnessFlags];
       const run = this.carryGeminiTrust(request, withCheckRule(request.payload, flags, resume), trustSeeded);
       trustSeeded = run.trustSeeded;
-      if ((local?.duringUpgrade === true || local?.unasked === true) && trustSeeded !== "seeded" && trustSeeded !== "already-trusted"
-        && (request.payload.kind === "muse" || trustSeeded !== "not-applicable")) {
+      if ((local?.duringUpgrade === true || local?.unasked === true) && trustSeeded !== "seeded" && trustSeeded !== "already-trusted") {
         this.noteAsks(request.requestId);
         throw new ActionRefusalError("not-authorized", "Resume workspace trust could not be confirmed.");
       }

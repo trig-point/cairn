@@ -44,9 +44,9 @@ export async function checkRunTrust(options: RunTrustOptions): Promise<TrustSeed
   } catch {
     return spawnRoot === undefined ? "outside-spawn-root" : "failed";
   }
-  // Only an exact home-folder entry saved by agy itself passes; parents and Muse never do.
+  // Only an exact entry saved by agy itself passes for home or above; Muse never does.
   if (isHomeOrAbove(canonicalCwd, canonicalHome)) {
-    return await homeFolderTrust(options, canonicalCwd, canonicalHome);
+    return await homeFolderTrust(options, canonicalCwd);
   }
   if (options.kind === "muse" && options.museTrustFile !== undefined) {
     try {
@@ -74,9 +74,8 @@ export async function checkRunTrust(options: RunTrustOptions): Promise<TrustSeed
 async function homeFolderTrust(
   options: RunTrustOptions,
   canonicalCwd: string,
-  canonicalHome: string,
 ): Promise<TrustSeedOutcome> {
-  if (options.kind !== "gemini" || !isSameDirectory(canonicalCwd, canonicalHome)) return "not-applicable";
+  if (options.kind !== "gemini") return "not-applicable";
   return await geminiHasSavedTrust(options.homeDirectory, [resolve(options.workingDirectory), canonicalCwd])
     ? "already-trusted"
     : "not-applicable";
