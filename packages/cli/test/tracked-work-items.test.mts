@@ -348,8 +348,9 @@ void test("tracked-work pr-read prints the fresh reading, unread reasons, missin
   assert.ok(text.includes(PULL_REQUEST_REVIEW_NO_TARGET_BRANCH), text);
   assert.match(text, /Ticket: not read \(Membership of board was not read\)/u);
   assert.match(text, /Merge readiness: waits.*\n {2}Review required: quick \(answered\)\n {4}very-low-score\n {2}Review achieved: full\n {2}Review credited from: b{40}\n {2}ci-result failed \(pull request agent\)\nWatching only\.\n {2}Scope: risk=quick, panel=quick, rounds=1, notProven=0/u);
-  const inconclusivePlain = await pullRequestRead(context, [pullAnswered({ ...reading, mayMerge: { ...reading.mayMerge, answer: "inconclusive" } })]);
-  assert.match(inconclusivePlain.out.join("\n"), /Merge readiness: inconclusive /u);
+  const inconclusivePlain = await pullRequestRead(context, [pullAnswered({ ...reading, mayMerge: { ...reading.mayMerge, answer: "inconclusive" },
+    checks: { kind: "read", readAt: stamp, value: { answer: "conflict", checks: [{ name: "ci-result", app: null, answer: "timed_out" }] } } })]);
+  assert.match(inconclusivePlain.out.join("\n"), /Required checks: merge conflict .*\n {2}ci-result: timed_out\n[\s\S]*Merge readiness: inconclusive /u);
   assert.equal(plain.out.at(-1), PULL_REQUEST_READ_NOTICE);
   const json = await pullRequestRead(context, [pullAnswered(reading)], ["--json"]);
   assert.deepEqual([json.code, JSON.parse(json.out[0]!)], [0, pullRequestReadPayload("acme/app", 42, reading)]);

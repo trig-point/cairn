@@ -14,6 +14,7 @@ import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { WaitingPullRequests } from "../src/lifted-stops-route.ts";
 import { mergeSwitchTarget } from "../src/pull-request-merge-check.ts";
 import { readinessWait } from "../src/may-merge.ts";
+import { recordPullVerification } from "../src/readiness-packet-producers.ts";
 import { ReadinessOpenPullsStore } from "../src/readiness-open-pulls-store.ts";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
@@ -909,6 +910,12 @@ void test("Pinned host packets survive restart and distinguish incomplete eviden
   const carried = store.readForSubject(subject, [reused.verification.packets[0]!.packetDigest])[0];
   assert.ok(carried?.accepted);
   assert.deepEqual(carried.payload.hostFacts, { ...original, reviewed });
+  const conflictFail = recordPullVerification(store, {
+    subject, observedAt: clock, review: value, need: { status: "answered", required: "quick", reasons: [] },
+    size: { kind: "read", lines: 1, limit: 600 }, excludedChecks: [], decisions: undefined,
+    checks: { answer: "conflict", checks: [{ name: "ci", app: 1, answer: "failed" }, { name: "lint", app: 1, answer: "skipped" }] },
+  }, assert.ifError);
+  assert.equal(conflictFail.kind === "recorded" && conflictFail.packets.find(({ stepKind }) => stepKind === "test_step")?.outcome, "fail");
 });
 
 void test("Pull request size uses changed lines and the verified base configuration", async (context) => {

@@ -1,5 +1,5 @@
 /** Judges each required check of one commit by name. No reads: the facts come in. */
-import { READINESS_CHECK_NAMES, REQUIRED_CHECK_ANSWERS, type JudgedCheck, type ReadinessChecks, type RequiredCheckAnswer } from "@cairn/contract";
+import { isInconclusiveCheckAnswer, READINESS_CHECK_NAMES, REQUIRED_CHECK_ANSWERS, type JudgedCheck, type ReadinessChecks, type RequiredCheckAnswer } from "@cairn/contract";
 import { newestRunIds, type CheckConclusion, type CommitCheckRun, type CommitStatus, type WorkflowRunRef } from "./github-check-runs.ts";
 export type { CommitCheckRun, CommitStatus, WorkflowRunRef } from "./github-check-runs.ts";
 import type { BranchChecks, RequiredCheck } from "./tracked-work-store.ts";
@@ -95,7 +95,9 @@ function judgeCheck(check: RequiredCheck, commit: CommitFacts, listed: Extract<C
   }
   const found = [...head, ...merge];
   if (!commit.mergeCommit.complete) found.push({ name, app, answer: "not-read", reason: "merge-commit-incomplete" });
-  return found.find((check) => check.answer === worst(found))!;
+  const inconclusive = found.filter((entry) => isInconclusiveCheckAnswer(entry.answer) && entry.reason !== "merge-commit-incomplete");
+  const pool = inconclusive.length > 0 ? inconclusive : found;
+  return pool.find((entry) => entry.answer === worst(pool))!;
 }
 
 /** Leaves out what the ledger's own app wrote under the ledger's names. */
@@ -124,7 +126,10 @@ const absentAnswerOf = (going: boolean, queue: boolean): RequiredCheckAnswer =>
  */
 export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts | UnreadCommit, ownApp: number | null, observe?: ObserveCheckRuns): ReadinessChecks {
   const conflict = !("failure" in commit) && commit.conflict === "conflict";
-  if ("failure" in required) return conflict ? { answer: "conflict", listNotRead: required.failure } : { answer: "list-not-read", reason: required.failure };
+  if ("failure" in required) {
+    return conflict ? { answer: "conflict", listNotRead: required.failure, ...queueMark(commit.inQueue), ...mergeIncompleteMark(commit.mergeCommit.complete) }
+      : { answer: "list-not-read", reason: required.failure };
+  }
   const own = (name: string): boolean => ownApp !== null && (READINESS_CHECK_NAMES as readonly string[]).includes(name);
   const wanted = required.checks.filter(({ name, app }) => !(own(name) && app === ownApp));
   // An unread commit may have left the branch the list was read for, so an empty list says nothing about it.

@@ -59,13 +59,13 @@ function checksForPacket(checks: ReadinessChecks | undefined, runs: CheckRuns | 
 }
 
 function checkOutcome(checks: ReadinessChecks | undefined, facts: ReturnType<typeof checksForPacket>): VerificationPayload["outcome"] {
+  if (checks && "checks" in checks && checks.checks !== undefined && checks.checks.some(check => check.answer === "failed" &&
+    (check.checkRun === undefined || facts.some(fact => fact.name === check.name && fact.runs.some(({ id, conclusion }) =>
+      id === check.checkRun && (conclusion === "FAILURE" || conclusion === "STARTUP_FAILURE")))))) return "fail";
   if (checks?.answer === "conflict") {
     return checks.listNotRead !== undefined || checks.mergeCommitIncomplete === true
       || checks.checks?.some(check => isInconclusiveCheckAnswer(check.answer)) ? "inconclusive" : "fail";
   }
-  if (checks && "checks" in checks && checks.checks.some(check => check.answer === "failed" &&
-    (check.checkRun === undefined || facts.some(fact => fact.name === check.name && fact.runs.some(({ id, conclusion }) =>
-      id === check.checkRun && (conclusion === "FAILURE" || conclusion === "STARTUP_FAILURE")))))) return "fail";
   if (checks !== undefined && "conflictUnknown" in checks && checks.conflictUnknown === true) return "inconclusive";
   return checks?.answer === "passed" || checks?.answer === "nothing-required" ? "pass" : "inconclusive";
 }

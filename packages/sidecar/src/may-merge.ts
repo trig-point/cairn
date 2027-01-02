@@ -55,6 +55,7 @@ function checkReason(check: JudgedCheck): Reason {
   const detail = reason === "mergeable-unknown" ? mergeableUnknown
     : `${name} ${checkMessage[answer]}${reason === undefined ? "" : ` (${pullRequestReasonText(reason)})`}`;
   const owner = answer === "failed" || answer === "missing" || answer === "skipped" || answer === "neutral"
+    || answer === "timed_out" || answer === "cancelled" || answer === "stale" || answer === "action_required"
     ? "pull-request-agent" : "github-ci";
   return { kind: "required-check", missing: detail, owner, check: { ...check } };
 }
@@ -71,7 +72,7 @@ function checkReasons({ required, checks, ownCheckAppId }: Input): Reason[] {
   if (checks.kind === "not-read") return [...reasons, unread(checks.reason)];
   const value = checks.value;
   if (value.answer === "list-not-read") return [...reasons, unread(value.reason)];
-  if (value.answer === "conflict" && value.listNotRead !== undefined) return [...reasons, unread(value.listNotRead)];
+  if (value.answer === "conflict" && value.listNotRead !== undefined) reasons.push(unread(value.listNotRead));
   if ("conflictUnknown" in value && value.conflictUnknown === true) {
     reasons.push({ kind: "mergeable-unknown", missing: mergeableUnknown, owner: "github-ci" });
   }
@@ -220,8 +221,9 @@ function buildScope(input: Input, stored: MergeReview | undefined, need: ReviewN
   const noReview = need.required === "none";
   const riskLevel = scopeOr(stored?.risk?.state === "answered" ? stored.risk.level : undefined, false);
   const panelTier = scopeOr(noReview || need.status !== "answered" ? undefined : need.required, noReview);
-  const rounds = proof !== undefined ? proof.runs.length : stored?.headCount.result === "not-recorded" ? 0 : undefined;
-  const roundsRun = scopeOr(rounds, noReview && proof === undefined);
+  const rounds = stored?.round != null ? stored.round.number
+    : stored?.headCount.result === "not-recorded" && stored.basis === null ? 0 : undefined;
+  const roundsRun = scopeOr(rounds, noReview && stored?.round == null);
   const reviewServiceVersion = scopeOr(serviceVersion?.slice(0, 128), noReview && serviceVersion === undefined);
   const excludedChecks = bounded(input.required.kind === "read"
     ? input.required.value.filter((check) => ownCheck(check, input.ownCheckAppId)).map((check) => check.name).sort() : [], 64, 256);

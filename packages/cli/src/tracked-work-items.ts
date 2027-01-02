@@ -405,20 +405,24 @@ function pullChangedText({ firstCommit, lastCommit, firstBranch, lastBranch }: E
 const checkAnswerText = (answer: string): string => (answer === "from-queue" ? "comes from the merge queue" : answer);
 
 function pullCheckLines({ required, checks }: Extract<PullRequestReadAnswer, { kind: "reading" }>): string[] {
-  if (required.kind === "not-read") return [`Required checks: not read (${printable(required.reason)})`];
+  const checkLines = (items: readonly { name: string; app: number | null; answer: string; reason?: string | undefined }[]) =>
+    items.map((check) => `  ${printable(check.name)}: ${checkAnswerText(check.answer)}${check.app === null ? "" : ` (app ${check.app})`}${check.reason === undefined ? "" : ` (${printable(check.reason)})`}`);
+  if (required.kind === "not-read") {
+    const conflict = checks.kind === "read" && checks.value.answer === "conflict" ? " (merge conflict)" : "";
+    return [`Required checks: not read (${printable(required.reason)})${conflict}`];
+  }
   if (checks.kind === "not-read") return [`Required checks: not read (${printable(checks.reason)}; list read ${formatEastern(required.readAt)})`];
   const times = `list read ${formatEastern(required.readAt)}, checked ${formatEastern(checks.readAt)}`;
-  if (checks.value.answer === "conflict") return [`Required checks: merge conflict (${times})`];
   const queueText = checks.value.inQueue === true ? ", in the merge queue" : "";
+  if (checks.value.answer === "conflict") {
+    const unreadText = checks.value.listNotRead === undefined ? "" : `, list not read (${printable(checks.value.listNotRead)})`;
+    return [`Required checks: merge conflict${queueText}${unreadText} (${times})`, ...checkLines(checks.value.checks ?? [])];
+  }
   if (checks.value.answer === "nothing-required") {
     const mergeableText = checks.value.conflictUnknown === true ? ", mergeability unknown" : "";
     return [`Required checks: none required${queueText}${mergeableText} (${times})`];
   }
-  return [
-    `Required checks: ${checkAnswerText(checks.value.answer)}${queueText} (${times})`,
-    ...checks.value.checks.map((check) =>
-      `  ${printable(check.name)}: ${checkAnswerText(check.answer)}${check.app === null ? "" : ` (app ${check.app})`}${check.reason === undefined ? "" : ` (${printable(check.reason)})`}`),
-  ];
+  return [`Required checks: ${checkAnswerText(checks.value.answer)}${queueText} (${times})`, ...checkLines(checks.value.checks)];
 }
 
 function pullReviewLine(review: Extract<PullRequestReadAnswer, { kind: "reading" }>["review"]): string {
