@@ -72,19 +72,22 @@ void test("waiting Gemini reads existing trust for the exact folder even inside 
   const settings = join(sandbox.home, ".gemini", "antigravity-cli", "settings.json");
   await mkdir(folder);
   await mkdir(dirname(settings), { recursive: true });
-  const check = () => checkRunTrust({ kind: "gemini", workingDirectory: folder, spawnRoot: sandbox.spawnRoot,
+  const check = (workingDirectory = folder) => checkRunTrust({ kind: "gemini", workingDirectory, spawnRoot: sandbox.spawnRoot,
     homeDirectory: sandbox.home, readTrusted: true, checkOnly: true });
   assert.equal(await check(), "outside-spawn-root");
+  assert.equal(await check(sandbox.home), "outside-spawn-root");
   await writeFile(settings, JSON.stringify({ trustedWorkspaces: [sandbox.spawnRoot] }));
   assert.equal(await check(), "outside-spawn-root");
-  const contents = JSON.stringify({ trustedWorkspaces: [folder] });
+  const contents = JSON.stringify({ trustedWorkspaces: [folder, sandbox.home] });
   await writeFile(settings, contents);
   assert.equal(await check(), "already-trusted");
+  assert.equal(await check(sandbox.home), "already-trusted");
   assert.equal(await readFile(settings, "utf8"), contents);
   await writeFile(settings, "{}");
   assert.equal(await check(), "outside-spawn-root");
   await writeFile(settings, "{");
   await assert.rejects(check(), SyntaxError);
+  await assert.rejects(check(sandbox.home), SyntaxError);
 });
 
 void test("muse trust refuses exact spawnRoot, outside paths, missing spawnRoot, and home ancestors", async (context) => {
@@ -186,14 +189,37 @@ void test("gemini trust is per run inside spawnRoot, and outside it only agy's o
   assert.equal(await readFile(configuration, "utf8"), "{ not json");
 });
 
-void test("gemini trust never reads a saved list for the home folder or its parents without a spawn root", async (context) => {
+void test("gemini trust honors an exact saved entry for home or above and refuses unlisted ones", async (context) => {
   const sandbox = await makeSandbox(context);
   const configuration = join(sandbox.home, ".gemini", "antigravity-cli", "settings.json");
+  assert.equal(await checkRunTrust({
+    kind: "gemini", workingDirectory: sandbox.home, spawnRoot: sandbox.spawnRoot, homeDirectory: sandbox.home,
+  }), "not-applicable");
+  assert.equal(await checkRunTrust({
+    kind: "gemini", workingDirectory: sandbox.root, spawnRoot: sandbox.spawnRoot, homeDirectory: sandbox.home,
+  }), "not-applicable");
   await mkdir(dirname(configuration), { recursive: true });
+  await writeFile(configuration, JSON.stringify({ trustedWorkspaces: [sandbox.root] }), "utf8");
+  assert.equal(await checkRunTrust({
+    kind: "gemini", workingDirectory: sandbox.root, spawnRoot: sandbox.spawnRoot, homeDirectory: sandbox.home,
+  }), "already-trusted");
+  assert.equal(await checkRunTrust({
+    kind: "gemini", workingDirectory: sandbox.root, spawnRoot: undefined, homeDirectory: sandbox.home, readTrusted: true,
+  }), "already-trusted");
+  assert.equal(await checkRunTrust({
+    kind: "gemini", workingDirectory: sandbox.home, spawnRoot: sandbox.spawnRoot, homeDirectory: sandbox.home,
+  }), "not-applicable");
   await writeFile(configuration, JSON.stringify({ trustedWorkspaces: [sandbox.home, sandbox.root] }), "utf8");
-  for (const workingDirectory of [sandbox.home, sandbox.root]) {
-    assert.equal(await checkRunTrust({
-      kind: "gemini", workingDirectory, spawnRoot: undefined, homeDirectory: sandbox.home, readTrusted: true,
-    }), "not-applicable");
-  }
+  assert.equal(await checkRunTrust({
+    kind: "gemini", workingDirectory: sandbox.home, spawnRoot: sandbox.spawnRoot, homeDirectory: sandbox.home,
+  }), "already-trusted");
+  assert.equal(await checkRunTrust({
+    kind: "gemini", workingDirectory: sandbox.home, spawnRoot: undefined, homeDirectory: sandbox.home, readTrusted: true,
+  }), "already-trusted");
+  assert.equal(await checkRunTrust({
+    kind: "muse", workingDirectory: sandbox.home, spawnRoot: sandbox.spawnRoot, homeDirectory: sandbox.home,
+  }), "not-applicable");
+  assert.equal(await checkRunTrust({
+    kind: "muse", workingDirectory: sandbox.root, spawnRoot: sandbox.spawnRoot, homeDirectory: sandbox.home,
+  }), "not-applicable");
 });
