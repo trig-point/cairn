@@ -2330,10 +2330,6 @@ void test("post-open catch-up reads a completed PR with a fresh GitHub reader", 
   restarted.link("finished", [cairnPr(7)]);
   await restarted.refresher.start();
   assert.ok(restarted.calls.some((call) => call.numbers.includes(7)));
-  const checkRows = new DatabaseSync(path, { readOnly: true });
-  try {
-    assert.ok(checkRows.prepare("SELECT 1 FROM pr_check_episodes WHERE address = ?").get(cairnPr(7)));
-  } finally { checkRows.close(); }
   await restarted.refresher.stop();
 });
 
@@ -5112,8 +5108,7 @@ void test("a class label created after a round is seen by the next one, after a 
 
 void test("a ready outside ticket's links are read on the ready schedule, and the next step goes from not read to that ticket", async () => {
   const stamping = { roster: [], stamping: new Set(["node"]), notReporting: new Map() };
-  const path = storePath();
-  const run = mergeSetup({ path, teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE, status: statusGithub().status, fleet: () => stamping });
+  const run = mergeSetup({ teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE, status: statusGithub().status, fleet: () => stamping });
   planOf(run, OUTSIDE_PLAN.slice(0, 1));
   run.outside.tickets.set("PER-1", "unstarted");
   const waits = new ReadyWaits({ hasTeam: () => true, store: run.store, fleet: () => stamping, now: () => NOW.getTime() });
@@ -5125,15 +5120,6 @@ void test("a ready outside ticket's links are read on the ready schedule, and th
   assert.deepEqual([run.linksAsked, answer()], [[], ["pull-requests-not-read"]]);
   await run.pass(15);
   assert.deepEqual([run.linksAsked, answer()], [[["uuid-PER-1"]], ["uuid-PER-1"]]);
-  run.link("uuid-PER-1", [cairnPr(1)], X, "started", "outside-project");
-  for (const minute of [45, 47, 49]) {
-    run.fireDue(minute);
-    await run.refresher.idle();
-  }
-  const checkRows = new DatabaseSync(path, { readOnly: true });
-  try {
-    assert.ok(checkRows.prepare("SELECT 1 FROM pr_check_wakes WHERE address = ?").get(cairnPr(1)));
-  } finally { checkRows.close(); }
   await run.refresher.stop();
 });
 

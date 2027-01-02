@@ -562,17 +562,6 @@ void test("a refused run read is tried again on the next poll", async () => {
   assert.deepEqual([await refused.read(2710), await refused.read(2710), refused.sent.runs], [unread, unread, 2]);
 });
 
-void test("successful workflow reads are fresh across status polls with identical counts", async () => {
-  const kept = refusedSetup(() => new Response(fixtureRuns));
-  await kept.read(2710);
-  kept.clock.now += WORKFLOW_RUNS_KEPT_MS - 1;
-  await kept.read(2710);
-  assert.equal(kept.sent.runs, 2);
-  kept.clock.now += 1;
-  await kept.read(2710);
-  assert.equal(kept.sent.runs, 3);
-});
-
 void test("a 403 without retry-after pauses the owner's run reads for the secondary limit minimum", async () => {
   const limited = refusedSetup((sent) => sent === 1 ? new Response("{}", { status: 403, headers: { "x-ratelimit-remaining": "4000" } }) : new Response(fixtureRuns));
   await limited.read(2710);

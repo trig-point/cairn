@@ -36,19 +36,11 @@ export class WorkflowRunReads {
       if (typeof repository !== "string" || typeof commit?.oid !== "string" || rollup === undefined || !needsWorkflowRuns(rollup, observeActivity)) return [];
       return [{ repository, oid: commit.oid, rollup, head: `${repository}@${commit.oid}` }];
     });
-    commits.sort((one, other) => Number(this.#cutOff.has(other.head)) - Number(this.#cutOff.has(one.head)));
-    for (const { repository, oid, rollup, head } of commits) {
+    for (const { repository, oid, rollup, head } of commits.sort((one, other) => Number(this.#cutOff.has(other.head)) - Number(this.#cutOff.has(one.head)))) {
       const counts = JSON.stringify(rollup.contexts, ["totalCount", "checkRunCountsByState", "statusContextCountsByState", "state", "count"]);
       if (this.#reuse(rollup, head, counts, observeActivity ? time : undefined)) continue;
-      const held = this.#rest.held(owner, "actions") ?? (time.leftMs <= 0 ? "time-limit" : undefined);
-      if (held !== undefined || signal.aborted) {
-        if (held === "time-limit") this.#cutOff.add(head);
-        rollup.workflowRuns = { failure: held ?? "aborted" };
-      } else {
-        rollup.workflowRuns = await this.#readWithin(time, head, signal, (limited) => this.#read(owner, token, repository, oid, limited));
-      }
-      if (!workflowRunsWereRead(rollup.workflowRuns)) continue;
-      if (signal.aborted) continue;
+      rollup.workflowRuns = await this.#readWithin(time, head, signal, (limited) => this.#read(owner, token, repository, oid, limited), this.#rest.held(owner, "actions"));
+      if (signal.aborted || !workflowRunsWereRead(rollup.workflowRuns)) continue;
       if (this.#kept.size >= KEPT_COMMITS) this.#kept.clear();
       this.#kept.set(head, { counts, answer: rollup.workflowRuns, until: this.#now().getTime() + WORKFLOW_RUNS_KEPT_MS,
         ...observeActivity ? { statusRead: time } : {} });
@@ -65,7 +57,12 @@ export class WorkflowRunReads {
   }
 
   /** A read our own limit cut off counts as not made. One that had the whole limit is not put first, or it would starve the rest. */
-  async #readWithin(time: RunsTime, head: string, signal: AbortSignal, read: (limited: AbortSignal) => Promise<unknown>): Promise<unknown> {
+  async #readWithin(time: RunsTime, head: string, signal: AbortSignal, read: (limited: AbortSignal) => Promise<unknown>, held: string | undefined): Promise<unknown> {
+    if (signal.aborted || held !== undefined) return { failure: held ?? "aborted" };
+    if (time.leftMs <= 0) {
+      this.#cutOff.add(head);
+      return { failure: "time-limit" };
+    }
     const startedAt = this.#now().getTime();
     const givenMs = time.leftMs;
     const limit = new AbortController();

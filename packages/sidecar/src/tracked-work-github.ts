@@ -186,7 +186,6 @@ export class GitHubMergeReader {
   }
 
   readonly #deferredWorkflowReads = new Set<string>();
-
   #readPrs<Role extends PrRole>(query: PrQuery<Role>, refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<PrReads<Role>> {
     const run = this.#tail.then(() => this.#run(query, refs, signal, knownWindowOnly));
     this.#tail = run.catch(() => undefined);
