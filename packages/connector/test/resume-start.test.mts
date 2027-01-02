@@ -3687,10 +3687,12 @@ void test("a paid Codex agent starts and resumes on its key, listed before its p
   assert.deepEqual(listedAtPane, ["work"]);
   for (const flag of PAID_FLAGS) assert.match(start.launched(), flag);
   // Other paid keys keep their exact launch flags without Grok limits or feature overrides.
-  assert.deepEqual(start.daemon.starts[0]?.args, [
+  const startedArgs = start.daemon.starts[0]?.args;
+  assert.ok(Array.isArray(startedArgs));
+  assert.deepEqual(startedArgs, [
     "resume", THREAD,
     "-c", "model_providers.cairn-gateway-paid.name='openai'",
-    "-c", start.daemon.starts[0]!.args[5],
+    "-c", startedArgs[5],
     "-c", "model_providers.cairn-gateway-paid.wire_api='responses'",
     "-c", "model_providers.cairn-gateway-paid.supports_websockets=false",
     "-c", "model_provider='cairn-gateway-paid'",
