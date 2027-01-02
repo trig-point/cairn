@@ -137,11 +137,18 @@ void test("the real connection readings hold their look through a drop and press
       const effortUp = page.locator('[aria-label="Raise effort"]');
       const textarea = page.locator("[data-composer-slot] textarea").first();
       assert.equal(await effortUp.count(), 1);
+      assert.equal(await page.locator('select[aria-label="Model"]').count(), 0);
+      assert.equal(await page.locator("button", { hasText: "New conversation" }).count(), 0);
+      const lineBefore = await page.locator("[data-terminal-state-line]").evaluateAll((elements) => elements.map((element) => element.textContent));
+      const alertsBefore = await page.locator("[role=alert]").count();
       const sentBeforeDrop = await sent();
       await page.evaluate(() => window.storyWire!.drop());
       assert.equal(await effortUp.count(), 1);
       assert.equal(await textarea.isDisabled(), false);
       assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 1);
+      assert.equal(await page.locator("button", { hasText: "New conversation" }).count(), 0);
+      assert.deepEqual(await page.locator("[data-terminal-state-line]").evaluateAll((elements) => elements.map((element) => element.textContent)), lineBefore);
+      assert.equal(await page.locator("[role=alert]").count(), alertsBefore);
       await effortUp.click();
       await page.getByText("Effort change not sent").waitFor();
       await textarea.fill("hold this");
@@ -167,7 +174,7 @@ void test("opening an idle agent page during a drop from home keeps its controls
       await navigateTo(page, "/agents/session-claude-cairn-orch");
       await page.locator('[aria-label="Raise effort"]').waitFor({ timeout: 10_000 });
       assert.equal(await page.locator("[data-composer-slot] textarea").first().isDisabled(), false);
-      assert.equal(await page.locator("button", { hasText: "New conversation" }).count(), 1);
+      assert.equal(await page.locator("button", { hasText: "New conversation" }).count(), 0);
     } finally {
       await closeDashboardPage(page);
     }

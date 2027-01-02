@@ -22,7 +22,8 @@ export function useFleetSnapshot(): UseQueryResult<FleetSnapshot, Error> {
     if (snapshot.transport.state === "live" && sendTransport !== null) recordConnectionReadings({
       takeover: sendTransport.takeoverAvailable?.() === true, effortKeys: sendTransport.effortKeysAvailable?.() === true,
       attachments: sendTransport.attachmentsNegotiated?.() === true, compact: sendTransport.compact?.available() === true,
-      commands: Object.fromEntries(snapshot.feeds.map((feed) => [feed.machine, sendTransport.sessionCommandsAvailable?.(feed.machine) === true])) });
+      commands: Object.fromEntries(snapshot.feeds.map((feed) => [feed.machine, sendTransport.sessionCommandsAvailable?.(feed.machine) === true])),
+      host: snapshot.feeds.find((feed) => feed.isHost === true)?.machine });
     inputUnknownDismissalStore.prune(snapshot);
     queryClient.setQueryData(fleetQueryKeys.snapshot, snapshot);
   }, [queryClient, sendTransport, source]);

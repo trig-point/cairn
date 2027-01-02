@@ -361,13 +361,13 @@ export async function openDashboardPage(
       }, leaseStore, undefined, undefined, undefined, send.store, undefined, undefined, undefined, send.keyboardStore);
       receive = (message) => bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify(message) }));
       bridge.callbacks.onOpen(new Event("open"), () => true, () => undefined);
-      receive({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator", protocolVersion: protocolFloor, protocolVersions: { min: protocolFloor, max: protocolFloor }, capabilities: [] });
+      receive({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator", protocolVersion: protocolFloor, protocolVersions: { min: protocolFloor, max: protocolFloor }, capabilities: ["agent.session-command", "agent.compact"] });
       if (!bridge.takeoverAvailable()) throw new Error("fixture did not negotiate takeover support");
       keyboardSocket.source = keyboardSource;
       keyboardSocket.drop = () => bridge.callbacks.onClose({} as CloseEvent);
       keyboardSocket.reconnect = () => {
         bridge.callbacks.onOpen(new Event("open"), () => true, () => undefined);
-        receive?.({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator", protocolVersion: protocolMax, protocolVersions: { min: protocolFloor, max: protocolMax }, capabilities: [] });
+        receive?.({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator", protocolVersion: protocolMax, protocolVersions: { min: protocolFloor, max: protocolMax }, capabilities: ["agent.session-command", "agent.compact"] });
       };
       return { ...send, sendKeys: bridge.sendKeys, sendPrompt: bridge.sendPrompt, sendInput: bridge.sendInput, sendTerminalReply: bridge.sendTerminalReply, sendAnswer: bridge.sendAnswer, sendSessionCommand: bridge.sendSessionCommand, sessionCommandsAvailable: bridge.sessionCommandsAvailable, clearInputLine: bridge.clearInputLine, cancelWaiting: bridge.cancelWaiting, compact: bridge.compact, attachmentsNegotiated: bridge.attachmentsNegotiated, takeoverAvailable: bridge.takeoverAvailable, effortKeysAvailable: bridge.effortKeysAvailable };
     })() : undefined;
