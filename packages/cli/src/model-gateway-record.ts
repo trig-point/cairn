@@ -106,11 +106,11 @@ export type ModelGatewayInstallRecord = Readonly<{
   removingGemini?: true;
 }>;
 
-/** A choice with Gemini ends an earlier removal order; callers clear it with the first save of that choice. */
 export function geminiUpdateRefusal(gateway: ModelGatewayInstallRecord | undefined, changesGemini = true): string | undefined {
   return changesGemini && gatewayUpdateBlocks(gateway, "gemini") ? gatewayMoveOpen("gemini").message : undefined;
 }
 
+/** A choice with Gemini ends an earlier removal order; callers clear it with the first save of that choice. */
 export function cancelGeminiRemoval(record: { modelGateway?: ModelGatewayInstallRecord }): boolean {
   if (record.modelGateway?.removingGemini === undefined) return false;
   const gateway = { ...record.modelGateway };
