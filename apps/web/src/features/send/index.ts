@@ -20,5 +20,5 @@ export {
 export type { DraftAttachment } from "./attachments.ts";
 export { DraftImageList, hasDraftImages } from "./draftImages.ts";
 export type { DraftImageSnapshot } from "./draftImages.ts";
-export { CANCEL_NOTICES, CancelWaitingContext, canceledEdits, fileOfPicture } from "./cancelWaiting.ts";
+export { CANCEL_NOTICES, CancelWaitingContext, fileOfPicture } from "./cancelWaiting.ts";
 export type { CancelReply, CanceledSend } from "./cancelWaiting.ts";

@@ -24,7 +24,7 @@ interface ChatProps {
 }
 
 /** Prompts with images, keyed by the number of the message they replace. */
-type SentImagePrompts = Readonly<Record<number, { readonly text: string; readonly images: readonly SentImage[]; readonly canceled?: true; readonly sends?: string[]; readonly clip?: { readonly clipped: true; readonly shownBytes: number; readonly totalBytes: number } }>>;
+type SentImagePrompts = Readonly<Record<number, { readonly text: string; readonly images: readonly SentImage[]; readonly canceled?: true; readonly sends?: string[] }>>;
 
 interface ChatHarness {
   /** The direction and cursor of every read sent, oldest first. */
@@ -99,7 +99,7 @@ async function mountChat(prompts: SentImagePrompts = {}, pageSize = 50): Promise
       ...prompts[index], images: [...prompts[index].images], kind: "you" as const,
       // A send belongs to the one session it was typed into.
       ...(prompts[index].sends && { sends: prompts[index].sends.map((id) => `${id} in ${props.sessionId}`) }), sender: { kind: "operator" as const },
-      itemId: `message-${String(index)}`, revision: 1, recordedAt: null, clip: prompts[index].clip ?? { clipped: false as const }, abandoned: false,
+      itemId: `message-${String(index)}`, revision: 1, recordedAt: null, clip: { clipped: false as const }, abandoned: false,
     } : ({
       ...(index % 5 < 2 ? { kind: "tool" as const, toolName: "Bash", inputSummary: "ls" } : { kind: "agent" as const }),
       itemId: `message-${String(index)}`, revision: 1, recordedAt: null,
@@ -666,7 +666,7 @@ void test("a refused terminal drop stays in Terminal when a canceled message's i
     });
     await page.getByRole("tab", { name: "Chat" }).click();
     await page.getByRole("button", { name: "Cancel two waiting" }).click();
-    await page.locator('[data-fixture-edit="two"]').click();
+    await page.locator('[data-canceled-edit="two"]').click();
     await page.locator("[data-image-read-started]").waitFor({ state: "attached" });
     await page.getByRole("tab", { name: "Terminal" }).click();
     assert.equal(await preview.count(), 0);
@@ -861,48 +861,6 @@ void test("Cancel is offered only when every waiting message has the page's own 
     assert.deepEqual(await buttons.allInnerTexts(), ["Cancel all", "Cancel all"]);
     await buttons.first().click();
     assert.deepEqual(await page.evaluate(() => window.chatHarness.canceled), ["first+second"]);
-  } finally {
-    await page.close();
-  }
-});
-
-void test("a canceled message shows Edit only while editable, by keyboard and after switching back", async () => {
-  const page = await mountChat({
-    396: { text: "Clipped editable.", images: [], canceled: true, sends: ["clipped"], clip: { clipped: true, shownBytes: 17, totalBytes: 200 } },
-    397: { text: "First editable.", images: [], canceled: true, sends: ["one"] },
-    398: { text: "Second editable.", images: [], canceled: true, sends: ["two"] },
-    399: { text: "Reloaded canceled.", images: [], canceled: true, sends: ["reloaded"] },
-  });
-  try {
-    await page.evaluate(async (origin) => {
-      const { canceledEdits } = await import(`${origin}/src/features/send/cancelWaiting.ts`) as typeof import("../src/features/send/cancelWaiting.ts");
-      const edited: string[] = [];
-      (window as unknown as { edited: string[] }).edited = edited;
-      canceledEdits.offer("clipped in session-a", () => edited.push("clipped"));
-      canceledEdits.offer("one in session-a", () => edited.push("one"));
-      canceledEdits.offer("two in session-a", () => edited.push("two"));
-    }, sharedWebTestServerUrl());
-    await chat.answer(page);
-    const editButtons = page.getByRole("button", { name: "Edit canceled message" });
-    await editButtons.first().waitFor();
-    assert.equal(await editButtons.count(), 2);
-    assert.equal(await page.locator("[data-chat-item=message-396] [data-chat-canceled-edit]").count(), 0);
-    assert.equal(await page.locator("[data-chat-item=message-399] [data-chat-canceled-edit]").count(), 0);
-    await chat.change(page, { active: false });
-    await chat.change(page, { active: true });
-    assert.equal(await editButtons.count(), 2);
-    const firstEdit = page.locator("[data-chat-item=message-397] [data-chat-canceled-edit]");
-    await firstEdit.focus();
-    await page.keyboard.press("Enter");
-    assert.equal(await firstEdit.count(), 0);
-    assert.equal(await editButtons.count(), 1);
-    assert.deepEqual(await page.evaluate(() => (window as unknown as { edited: string[] }).edited), ["one"]);
-    // Pressing Edit again for the same send does nothing.
-    await page.evaluate(async (origin) => {
-      const { canceledEdits } = await import(`${origin}/src/features/send/cancelWaiting.ts`) as typeof import("../src/features/send/cancelWaiting.ts");
-      canceledEdits.edit("one in session-a");
-    }, sharedWebTestServerUrl());
-    assert.deepEqual(await page.evaluate(() => (window as unknown as { edited: string[] }).edited), ["one"]);
   } finally {
     await page.close();
   }

@@ -3,8 +3,52 @@ import type { InputLineRows } from "@cairn/contract";
 
 import { Button } from "../../../shared/ui/button.tsx";
 import type { ClearLineReply } from "../../send/index.ts";
+import type { CanceledDraft } from "../composerDrafts.ts";
 
 type InputLineUpdate = (current: InputLineRows | undefined) => InputLineRows | undefined;
+
+/** Canceled messages waiting above the message box until edited, discarded, or the agent leaves. */
+export function CanceledDraftsNotice({ canceled, onEdit, onDiscard, className = "" }: {
+  canceled: readonly CanceledDraft[];
+  onEdit: (sendId: string) => void;
+  onDiscard: (sendId: string) => void;
+  className?: string;
+}): React.JSX.Element | null {
+  if (canceled.length === 0) return null;
+  return (
+    <ul aria-label="Canceled messages" className={`m-0 flex min-w-0 list-none flex-col gap-1 p-0 text-step--1 ${className}`} data-canceled-drafts="">
+      {canceled.map((entry) => {
+        const firstLine = entry.text.split(/\r?\n/u, 1)[0] ?? "";
+        return (
+          <li className="flex min-w-0 items-center gap-2 border border-border bg-bg px-2 py-1" data-canceled-draft={entry.sendId} key={entry.sendId}>
+            <span className="shrink-0 text-caution">Canceled</span>
+            <span className="min-w-0 flex-1 truncate text-ink">{firstLine}</span>
+            <Button
+              aria-label="Edit canceled message"
+              className="shrink-0 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
+              data-canceled-edit={entry.sendId}
+              onClick={() => onEdit(entry.sendId)}
+              type="button"
+              variant="outline"
+            >
+              Edit
+            </Button>
+            <Button
+              aria-label="Discard canceled message"
+              className="shrink-0 px-2 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
+              data-canceled-discard={entry.sendId}
+              onClick={() => onDiscard(entry.sendId)}
+              type="button"
+              variant="ghost"
+            >
+              ×
+            </Button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 /**
  * The text that held a message back, as the agent's input line shows it, and the operator's button that

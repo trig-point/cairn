@@ -5,7 +5,7 @@ import { ComposerDraftReleaser } from "../composerDrafts.ts";
 import type { AgentRow, DepartedAgent, FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.ts";
 import { FleetSourceProvider, type FleetSource } from "../../../shared/fleet/source.ts";
 import type { LeaseState } from "../../lease/index.ts";
-import { CancelWaitingContext, SendStateStore, canceledEdits, type CancelReply, type CanceledSend } from "../../send/index.ts";
+import { CancelWaitingContext, SendStateStore, type CancelReply, type CanceledSend } from "../../send/index.ts";
 import { Toaster } from "../../../shared/ui/index.ts";
 
 /**
@@ -181,21 +181,13 @@ const PICTURE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
 /** Stands in for the chat's Cancel buttons, which reach the message box the same way. */
 function FixtureChat({ sent }: Readonly<{ sent: () => readonly CanceledSend[] }>): React.JSX.Element {
   const cancel = useContext(CancelWaitingContext);
-  const editableIds = useSyncExternalStore(canceledEdits.subscribe, () => canceledEdits.ids(), () => []);
   return (
     <div>
-      <span>Fixture chat</span>
+      Fixture chat
       <button onClick={() => cancel?.current?.(sent())} type="button">Cancel A&apos;s sends</button>
       <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }])} type="button">Cancel one waiting</button>
       <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }, { sendId: "two", text: "second waiting", images: [PICTURE] }])} type="button">Cancel two waiting</button>
       <button onClick={() => cancel?.current?.([{ sendId: "five", text: "five pictures", images: Array.from({ length: 5 }, () => PICTURE) }, { sendId: "six", text: "no picture" }])} type="button">Cancel five pictures</button>
-      <button onClick={() => {
-        const first = sent()[0];
-        if (first !== undefined) cancel?.current?.([{ sendId: first.sendId, text: first.text }]);
-      }} type="button">Cancel A without pictures</button>
-      {editableIds.map((sendId) => (
-        <button data-fixture-edit={sendId} key={sendId} onClick={() => canceledEdits.edit(sendId)} type="button">Edit {sendId}</button>
-      ))}
     </div>
   );
 }

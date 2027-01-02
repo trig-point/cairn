@@ -99,8 +99,8 @@ import { restartSubjectOf, useAgentRestart } from "../../restart/index.ts";
 import { agentIsIdle, type CommandActions, type CompactControl } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
-import { InputLineNotice } from "./InputLineNotice.tsx";
-import { cancelSends } from "../canceledSends.ts";
+import { CanceledDraftsNotice, InputLineNotice } from "./InputLineNotice.tsx";
+import { cancelSends, discardCanceled, editCanceled } from "../canceledSends.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
@@ -1179,8 +1179,10 @@ function PromptInput({
   });
   const cancelRef = useContext(CancelWaitingContext);
   const { setInputLine } = images;
+  const [canceled, setCanceled] = useState(draft.canceled);
   useLayoutEffect(() => {
-    draft.box = { write: setPrompt, notice: setSubmissionNotice, inputLine: setInputLine };
+    draft.box = { write: setPrompt, notice: setSubmissionNotice, inputLine: setInputLine, canceled: setCanceled };
+    setCanceled(draft.canceled);
     return () => { draft.box = undefined; };
   }, [draft, setInputLine]);
   useEffect(() => {
@@ -1333,6 +1335,12 @@ function PromptInput({
         onChange={setInputLine}
         terminal={boxHidden}
         region={terminalRegion}
+      />
+      <CanceledDraftsNotice
+        className="order-first basis-full"
+        canceled={canceled}
+        onEdit={(sendId) => void editCanceled(draft, sendId)}
+        onDiscard={(sendId) => discardCanceled(draft, sendId)}
       />
       <AttachImageButton
         visible={attachmentsAvailable}

@@ -833,8 +833,8 @@ void test("Cancel leaves the box as it is until Edit puts each message back, pic
     await box.input.fill("typed since");
     await page.getByRole("tab", { name: "Chat" }).click();
     await box.press("Cancel two waiting");
-    const editOne = page.locator('[data-fixture-edit="one"]');
-    const editTwo = page.locator('[data-fixture-edit="two"]');
+    const editOne = page.locator('[data-canceled-edit="one"]');
+    const editTwo = page.locator('[data-canceled-edit="two"]');
     await editOne.waitFor();
     await editTwo.waitFor();
     assert.equal(await box.input.inputValue(), "typed since");
@@ -847,29 +847,58 @@ void test("Cancel leaves the box as it is until Edit puts each message back, pic
     await editOne.click();
     await box.holds("typed since\n\nsecond waiting\n\nfirst waiting");
     assert.equal(await editOne.count(), 0);
+    assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
   });
 });
 
-void test("one canceled message stays out of an empty box and returns once on Edit", async () => {
+void test("one canceled message stays out of an empty box, returns once on Edit, and works by keyboard", async () => {
   await withComposer(async (page, box) => {
     await box.send("only one");
     await page.getByRole("tab", { name: "Chat" }).click();
     await box.press("Cancel A's sends");
     await box.press("Answer the Cancel");
-    const edit = page.locator("[data-fixture-edit]").first();
+    const edit = page.getByRole("button", { name: "Edit canceled message" });
     await edit.waitFor();
     assert.equal(await box.input.inputValue(), "");
-    const sendId = await edit.getAttribute("data-fixture-edit");
-    await edit.click();
+    await edit.focus();
+    await page.keyboard.press("Enter");
     await box.holds("only one");
-    assert.equal(await page.locator(`[data-fixture-edit="${sendId}"]`).count(), 0);
-    await page.evaluate(async ({ origin, id }) => {
-      const { canceledEdits } = await import(`${origin}/src/features/send/cancelWaiting.ts`) as typeof import("../src/features/send/cancelWaiting.ts");
-      canceledEdits.edit(id!);
-      canceledEdits.offer(id!, () => undefined);
-    }, { origin: sharedWebTestServerUrl(), id: sendId });
-    assert.equal(await box.input.inputValue(), "only one");
-    assert.equal(await page.locator(`[data-fixture-edit="${sendId}"]`).count(), 0);
+    assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
+  });
+});
+
+void test("a canceled message over 32 KiB keeps its whole text above the box until Edit restores it", async () => {
+  await withComposer(async (page, box) => {
+    const longText = `first line\n${"x".repeat(40_000)}`;
+    await box.send(longText);
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel A's sends");
+    await box.press("Answer the Cancel");
+    const row = page.locator("[data-canceled-draft]").first();
+    await row.waitFor();
+    assert.match(await row.innerText(), /Canceled[\s\S]*first line/u);
+    assert.equal(await box.input.inputValue(), "");
+    await row.getByRole("button", { name: "Edit canceled message" }).click();
+    assert.equal((await box.input.inputValue()).length, longText.length);
+    assert.equal(await box.input.inputValue(), longText);
+    assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
+  });
+});
+
+void test("discarding a canceled message removes it without filling the box or returning later", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("drop me");
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel A's sends");
+    await box.press("Lose the Cancel answer");
+    await box.press("The record shows A's sends taken back");
+    const discard = page.getByRole("button", { name: "Discard canceled message" });
+    await discard.waitFor();
+    await discard.click();
+    assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
+    assert.equal(await box.input.inputValue(), "");
+    await box.press("The record shows A's sends taken back");
+    assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
   });
 });
 
@@ -880,7 +909,7 @@ void test("a refused Cancel says why and leaves the box as it is", async () => {
     await box.press("Cancel one waiting");
     await page.getByText("Other messages are waiting too").waitFor();
     assert.equal(await box.input.inputValue(), "typed since");
-    assert.equal(await page.locator("[data-fixture-edit]").count(), 0);
+    assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
   });
 });
 
@@ -892,16 +921,16 @@ void test("a Cancel whose answer is lost offers Edit once, when the record shows
     await box.press("Lose the Cancel answer");
     await page.getByText("Cancel unconfirmed").waitFor();
     assert.equal(await box.input.inputValue(), "");
-    assert.equal(await page.locator("[data-fixture-edit]").count(), 0);
+    assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
     await box.press("The record shows A's sends taken back");
-    const edit = page.locator("[data-fixture-edit]").first();
+    const edit = page.getByRole("button", { name: "Edit canceled message" });
     await edit.waitFor();
     assert.equal(await box.input.inputValue(), "");
     await edit.click();
     await box.holds("lost answer");
     await box.press("The record shows A's sends taken back");
     assert.equal(await box.input.inputValue(), "lost answer");
-    assert.equal(await page.locator("[data-fixture-edit]").count(), 0);
+    assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
   });
 });
 
@@ -914,13 +943,26 @@ void test("a Cancel answered after another agent is opened keeps Edit for the fi
     await box.holds("");
     await box.press("Answer the Cancel");
     assert.equal(await box.input.inputValue(), "");
+    assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
     await box.press("Open draft-agent-a");
     await box.holds("");
-    await page.getByRole("tab", { name: "Chat" }).click();
-    const edit = page.locator("[data-fixture-edit]").first();
+    const edit = page.getByRole("button", { name: "Edit canceled message" });
     await edit.waitFor();
     await edit.click();
     await box.holds("for A only");
+  });
+});
+
+void test("canceled messages are released when their agent exits", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("gone soon");
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel A's sends");
+    await box.press("Answer the Cancel");
+    await page.locator("[data-canceled-draft]").waitFor();
+    await box.press("A exits and a new agent starts in its pane");
+    await page.locator("[data-canceled-drafts]").waitFor({ state: "detached" });
+    assert.equal(await box.input.inputValue(), "");
   });
 });
 
@@ -943,22 +985,26 @@ for (const [title, answer, notice] of [
   });
 }
 
-void test("pictures over the box's limit are counted in the notice when Edit restores them", async () => {
+void test("Edit keeps a canceled message and its pictures until the box has room", async () => {
   await withComposer(async (page, box) => {
+    for (let index = 0; index < 4; index += 1) {
+      await (await openPicker(page)).setFiles(PHOTO);
+    }
+    await page.waitForFunction(() => document.querySelectorAll("[data-prompt-attachments] img").length === 4);
     await page.getByRole("tab", { name: "Chat" }).click();
-    await box.press("Cancel five pictures");
-    const editFive = page.locator('[data-fixture-edit="five"]');
-    const editSix = page.locator('[data-fixture-edit="six"]');
-    await editFive.waitFor();
-    await editSix.waitFor();
+    await box.press("Cancel two waiting");
+    const editTwo = page.locator('[data-canceled-edit="two"]');
+    await editTwo.waitFor();
+    await editTwo.click();
+    await page.getByText("Remove a picture first").waitFor();
     assert.equal(await box.input.inputValue(), "");
-    assert.equal(await page.getByRole("img", { name: /canceled-/ }).count(), 0);
-    await editFive.click();
-    await box.holds("five pictures");
-    await page.getByText("1 picture not restored").waitFor();
-    assert.equal(await page.getByRole("img", { name: /canceled-/ }).count(), 4);
-    await editSix.click();
-    await box.holds("five pictures\n\nno picture");
+    assert.equal(await editTwo.count(), 1);
+    assert.equal(await page.locator("[data-prompt-attachments] img").count(), 4);
+    await page.getByRole("button", { name: "Remove photo.png" }).first().click();
+    await editTwo.click();
+    await box.holds("second waiting");
+    await page.getByRole("img", { name: "canceled-1.png" }).waitFor({ state: "attached" });
+    assert.equal(await editTwo.count(), 0);
   });
 });
 
@@ -974,7 +1020,7 @@ void test("a second press while a Cancel is out asks the machine nothing", async
     await cancelSent(page, box);
     await box.press("Cancel A's sends");
     await box.press("Answer the Cancel");
-    await page.locator("[data-fixture-edit]").first().waitFor();
+    await page.locator("[data-canceled-draft]").waitFor();
     assert.equal(await box.input.inputValue(), "");
     assert.equal(await page.locator("[data-story-cancel-requests]").textContent(), "1");
   });
@@ -988,7 +1034,7 @@ void test("a Cancel that was definitely not sent offers no Edit later", async ()
     assert.equal(await page.getByText("Not sent", { exact: true }).count(), 0);
     await box.press("The record shows A's sends taken back");
     assert.equal(await box.input.inputValue(), "");
-    assert.equal(await page.locator("[data-fixture-edit]").count(), 0);
+    assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
   });
 });
 
@@ -1013,20 +1059,6 @@ void test("a lost reply to a Cancel says the line was not read and drops the one
     await box.press("Lose the Cancel answer");
     await page.getByText("Cancel unconfirmed. Input line not read", { exact: true }).first().waitFor();
     assert.equal(await page.locator("[data-input-line]").count(), 0);
-  });
-});
-
-void test("a canceled send missing its pictures offers no Edit", async () => {
-  await withComposer(async (page, box) => {
-    await (await openPicker(page)).setFiles(PHOTO);
-    await page.getByRole("img", { name: "photo.png" }).waitFor();
-    await box.send("with picture");
-    await page.getByRole("tab", { name: "Chat" }).click();
-    await box.press("Cancel A without pictures");
-    await box.press("Answer the Cancel");
-    await page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(() => resolve()); }); }));
-    assert.equal(await box.input.inputValue(), "");
-    assert.equal(await page.locator("[data-fixture-edit]").count(), 0);
   });
 });
 

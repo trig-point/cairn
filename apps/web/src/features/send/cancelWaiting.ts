@@ -7,53 +7,8 @@ export type CancelReply = Readonly<{ cancel: CancelOutcome; inputLine: InputLine
 /** A message to put back in the box: the page's own copy, never what the terminal shows. */
 export type CanceledSend = Readonly<{ sendId: string; text: string; images?: readonly string[] }>;
 
-/** Set by the message box, which canceled messages come from; null where the page cannot cancel. */
+/** Set by the message box, which the text goes back into; null where the page cannot cancel. */
 export const CancelWaitingContext = createContext<MutableRefObject<((sends: readonly CanceledSend[]) => void) | undefined> | null>(null);
-
-/** Canceled messages that can still be put back by Edit; each returns at most once. */
-class CanceledEdits {
-  readonly #waiting = new Map<string, () => void>();
-  readonly #returned = new Set<string>();
-  readonly #listeners = new Set<() => void>();
-  #ids: readonly string[] = [];
-
-  public subscribe = (listener: () => void): (() => void) => {
-    this.#listeners.add(listener);
-    return () => {
-      this.#listeners.delete(listener);
-    };
-  };
-
-  public has(sendId: string): boolean {
-    return this.#waiting.has(sendId);
-  }
-
-  public ids(): readonly string[] {
-    return this.#ids;
-  }
-
-  public offer(sendId: string, onEdit: () => void): void {
-    if (this.#returned.has(sendId) || this.#waiting.has(sendId)) return;
-    this.#waiting.set(sendId, onEdit);
-    this.#notify();
-  }
-
-  public edit(sendId: string): void {
-    const onEdit = this.#waiting.get(sendId);
-    if (onEdit === undefined || this.#returned.has(sendId)) return;
-    this.#waiting.delete(sendId);
-    this.#returned.add(sendId);
-    this.#notify();
-    onEdit();
-  }
-
-  #notify(): void {
-    this.#ids = [...this.#waiting.keys()];
-    for (const listener of this.#listeners) listener();
-  }
-}
-
-export const canceledEdits = new CanceledEdits();
 
 export const CANCEL_NOTICES: Readonly<Record<Exclude<CancelOutcome, "canceled">, string>> = {
   "already-received": "Already received",

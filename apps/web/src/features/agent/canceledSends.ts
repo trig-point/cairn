@@ -1,12 +1,15 @@
 /**
- * Keeps canceled messages editable until the person presses Edit. It writes into the draft Cancel
- * was pressed on, so the text reaches that agent even when another one is open by then.
+ * Keeps canceled messages on the draft Cancel was pressed on until the person presses Edit or
+ * discards them, so each message reaches that agent even when another one is open by then.
  */
-import { CANCEL_NOTICES, canceledEdits, fileOfPicture, type CancelReply, type CanceledSend, type SendStateStore } from "../send/index.ts";
-import type { ComposerDraft } from "./composerDrafts.ts";
+import { MAX_PROMPT_ATTACHMENTS, promptAttachmentProblemText } from "@cairn/contract";
+import { CANCEL_NOTICES, fileOfPicture, type CancelReply, type CanceledSend, type SendStateStore } from "../send/index.ts";
+import type { CanceledDraft, ComposerDraft } from "./composerDrafts.ts";
 
 /** Sends a Cancel is out for; a second press waits for its answer. */
 const asked = new Set<string>();
+/** Sends whose Edit is currently adding pictures, so a second press does nothing. */
+const editing = new Set<string>();
 
 /** Said in the box if one shows the draft, and otherwise kept with the draft until one does. */
 function say(draft: ComposerDraft, notice: string): void {
@@ -14,46 +17,74 @@ function say(draft: ComposerDraft, notice: string): void {
   else draft.box.notice(notice);
 }
 
-function putIntoBox(draft: ComposerDraft, send: CanceledSend, route: string): void {
-  draft.route ??= route;
+function addCanceled(draft: ComposerDraft, sends: readonly CanceledSend[], route: string): void {
+  const fresh: CanceledDraft[] = sends
+    .filter((send) => !draft.canceledReturned.has(send.sendId) && !draft.canceled.some((entry) => entry.sendId === send.sendId))
+    .map((send) => ({ sendId: send.sendId, text: send.text, route, images: send.images ?? [] }));
+  if (fresh.length === 0) return;
+  draft.canceled = [...draft.canceled, ...fresh];
+  draft.box?.canceled(draft.canceled);
+}
+
+function finishEdit(draft: ComposerDraft, entry: CanceledDraft): void {
+  draft.route ??= entry.route;
   // Appended: what the operator has typed since stays.
-  const append = (current: string): string => [current, send.text].filter((part) => part !== "").join("\n\n");
+  const append = (current: string): string => [current, entry.text].filter((part) => part !== "").join("\n\n");
   if (draft.box === undefined) draft.text = append(draft.text);
   else draft.box.write(append);
-  const pictures = send.images ?? [];
-  if (pictures.length > 0) void restorePictures(draft, pictures);
+  draft.canceledReturned.add(entry.sendId);
+  draft.canceled = draft.canceled.filter((other) => other.sendId !== entry.sendId);
+  draft.box?.canceled(draft.canceled);
 }
 
-/** Without every picture the send carried, Edit would restore only part of it. */
-function hasFullCopy(send: CanceledSend, store: Pick<SendStateStore, "get"> | undefined): boolean {
-  const expectedPictures = store?.get(send.sendId)?.attachmentCount ?? 0;
-  return (send.images?.length ?? 0) >= expectedPictures;
-}
-
-function offerEditable(
-  draft: ComposerDraft,
-  sends: readonly CanceledSend[],
-  route: string,
-  store: Pick<SendStateStore, "get"> | undefined,
-): void {
-  for (const send of sends) {
-    if (!hasFullCopy(send, store)) continue;
-    canceledEdits.offer(send.sendId, () => putIntoBox(draft, send, route));
+/** Puts text and pictures into the box and only then removes the entry; leaves both alone if pictures do not fit. */
+export async function editCanceled(draft: ComposerDraft, sendId: string): Promise<void> {
+  const entry = draft.canceled.find((candidate) => candidate.sendId === sendId);
+  if (entry === undefined || draft.canceledReturned.has(sendId) || editing.has(sendId)) return;
+  if (entry.images.length === 0) {
+    finishEdit(draft, entry);
+    return;
+  }
+  if (draft.images.snapshot.drafts.length + entry.images.length > MAX_PROMPT_ATTACHMENTS) {
+    say(draft, "Remove a picture first");
+    return;
+  }
+  editing.add(sendId);
+  const addedIds: string[] = [];
+  try {
+    for (let index = 0; index < entry.images.length; index += 1) {
+      const before = new Set(draft.images.snapshot.drafts.map((item) => item.id));
+      const refusal = await draft.images.add([fileOfPicture(entry.images[index]!, index)]);
+      for (const item of draft.images.snapshot.drafts) {
+        if (!before.has(item.id)) addedIds.push(item.id);
+      }
+      if (refusal !== null) {
+        for (const id of addedIds) draft.images.remove(id);
+        say(draft, refusal === promptAttachmentProblemText("count") ? "Remove a picture first" : refusal);
+        return;
+      }
+    }
+    if (draft.canceledReturned.has(sendId) || !draft.canceled.includes(entry)) {
+      for (const id of addedIds) draft.images.remove(id);
+      return;
+    }
+    finishEdit(draft, entry);
+  } finally {
+    editing.delete(sendId);
   }
 }
 
-/** One at a time, so a picture over the box's limit is counted and the ones after it still get their turn. */
-async function restorePictures(draft: ComposerDraft, pictures: readonly string[]): Promise<void> {
-  const refusals = await Promise.all(pictures.map((picture, index) => draft.images.add([fileOfPicture(picture, index)])));
-  const lost = refusals.filter((refusal) => refusal !== null).length;
-  if (lost === 0) return;
-  say(draft, `${String(lost)} ${lost === 1 ? "picture" : "pictures"} not restored`);
+export function discardCanceled(draft: ComposerDraft, sendId: string): void {
+  if (!draft.canceled.some((entry) => entry.sendId === sendId)) return;
+  draft.canceledReturned.add(sendId);
+  draft.canceled = draft.canceled.filter((entry) => entry.sendId !== sendId);
+  draft.box?.canceled(draft.canceled);
 }
 
 /** Without an answer, the transcript still says what was taken back. */
-function offerWhenRecorded(draft: ComposerDraft, sends: readonly CanceledSend[], route: string, store: Pick<SendStateStore, "get" | "subscribe">): void {
+function addWhenRecorded(draft: ComposerDraft, sends: readonly CanceledSend[], route: string, store: Pick<SendStateStore, "get" | "subscribe">): void {
   const look = (): boolean => {
-    offerEditable(draft, sends.filter((send) => store.get(send.sendId)?.status === "canceled"), route, store);
+    addCanceled(draft, sends.filter((send) => store.get(send.sendId)?.status === "canceled"), route);
     return sends.every((send) => ["canceled", "seen", "failed", undefined].includes(store.get(send.sendId)?.status));
   };
   if (look()) return;
@@ -98,11 +129,11 @@ export function cancelSends({ draft, sends, route, store, request }: Readonly<{
       if (!unconfirmed) say(draft, "Not canceled");
       // A lost reply says nothing about the line, so what was shown of it no longer holds.
       else takeAnswer(draft, { cancel: "unknown", inputLine: { unread: true } });
-      if (unconfirmed && store !== undefined) offerWhenRecorded(draft, sends, route, store);
+      if (unconfirmed && store !== undefined) addWhenRecorded(draft, sends, route, store);
       return;
     }
-    if (reply.cancel === "canceled") offerEditable(draft, sends, route, store);
+    if (reply.cancel === "canceled") addCanceled(draft, sends, route);
     takeAnswer(draft, reply);
-    if (reply.cancel === "unknown" && store !== undefined) offerWhenRecorded(draft, sends, route, store);
+    if (reply.cancel === "unknown" && store !== undefined) addWhenRecorded(draft, sends, route, store);
   });
 }
