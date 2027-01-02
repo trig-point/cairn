@@ -2,13 +2,11 @@
  * The director's tools, kept outside registerCorpusTools because they never touch the corpus. All but the
  * review report ask the host, which checks the caller; that read goes to this machine's connector.
  */
-import {execFile} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {normalizeTicketKey} from "@cairn/contract/tracked-work";
 import {DIRECTED_CREWS_READ_TIMEOUT_MS, filterDirectedProjects, trackedWorkReadyAllSchema, unfilteredDirectorRefusalSchema} from "@cairn/contract/tracked-work-page";
 import {isAbsolute} from "node:path";
-import {fileURLToPath} from "node:url";
-import {promisify} from "node:util";
+import {DetachedRepairError, runDetachedRepair} from "./detached-repair.ts";
 import {modelSettingsAnswer, readLaneModelSettings} from "./lane-model-settings.ts";
 import {CAIRN_TOOLS, laneModelSettingsWriteSchema, reviewModelSettingsToolInput, type LaneModelSettingsAnswer} from "@cairn/contract";
 import {readReviewModelSettings} from "@cairn/connector";
@@ -1000,16 +998,10 @@ function storeWords(reply: LocalReviewHistoryResult) {
 	return {...line(body), ...(isError === true && {isError: true as const})};
 }
 
-const runFile = promisify(execFile);
-/** Runs this release's own command. A non-zero exit code still counts as an answer if it printed one. */
+/** Runs this release's own review-repair command outside the MCP server process lifetime. */
 async function runCairn(args: readonly string[], environment: NodeJS.ProcessEnv): Promise<string> {
-	const cli = fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url));
-	try { return (await runFile(process.execPath, [cli, ...args], {env: environment, windowsHide: true})).stdout; }
-	catch (error) {
-		const {stdout} = error as {stdout?: unknown};
-		if (typeof stdout === "string" && stdout.trim() !== "") return stdout;
-		throw error;
-	}
+	const requestId = args.filter(argument => argument.startsWith("--request-id=")).at(-1)?.slice("--request-id=".length) ?? "";
+	return runDetachedRepair({requestId, args, environment});
 }
 
 async function checkRepair({environment, runCairn: run = runCairn}: DirectorToolOptions, input: RepairToolInput) {
@@ -1020,6 +1012,10 @@ async function checkRepair({environment, runCairn: run = runCairn}: DirectorTool
 		...each("--author", input.authors), ...each("--moved", input.moved), `--request-id=${input.requestId}`];
 	try { return line((await run(args, environment)).trim()); }
 	catch (error) {
+		if (error instanceof DetachedRepairError) {
+			console.error("[cairn-mcp] review-repair failed:", error.message);
+			return {...line(`[${error.code}] ${error.message}`), isError: true as const};
+		}
 		console.error("[cairn-mcp] review-repair gave no answer:", error instanceof Error ? error.message : String(error));
 		return {...line("[no-answer] The check gave no answer. Repeat it with the same requestId."), isError: true as const};
 	}
