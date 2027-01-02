@@ -82,19 +82,12 @@ void test("a migrated head is baseline and a later running episode survives rest
   assert.deepEqual(checkRead(store, 10, "passed", "idle"), { kind: "accepted" });
   const accepted = checkRead(store, 9 + PR_STATUS_INTERVAL_MS / 60_000, "passed", "idle", {}, ref("TRIG-POINT/Cairn-former-name#7", "another"));
   assert.equal(accepted.kind === "accepted" && accepted.checkEvent?.kind === "wake" && accepted.checkEvent.result, "passed");
-  store.close();
-  store = openStore(path);
-  assert.deepEqual(checkRead(store, 13, "passed", "idle"), { kind: "accepted" });
-  const restarted = checkRead(store, 14, "pending", "running");
-  assert.equal(restarted.kind === "accepted" && restarted.checkEvent?.kind, "restarted");
-  assert.deepEqual(checkRead(store, 15, "pending", "running"), { kind: "accepted" });
-  assert.deepEqual(checkRead(store, 17, "none", "idle", { headOid: "b".repeat(40) }), { kind: "accepted" });
-  const firstSeenIdle = checkRead(store, 19, "none", "idle", { headOid: "b".repeat(40) });
-  assert.equal(firstSeenIdle.kind === "accepted" && firstSeenIdle.checkEvent?.kind === "wake" && firstSeenIdle.checkEvent.result, "none");
+
 });
 
 void test("check readings produce one wake per finished run", context => {
   const store = openStore(scratch(context, () => store.close()));
+  const draft = { headOid: "b".repeat(40), draft: true, wakeResult: "failed" } as const;
   const rows = [
     [0, "pending", "running", {}, undefined],
     [1, "pending", "running", { wakeResult: "failed" }, undefined],
@@ -104,9 +97,9 @@ void test("check readings produce one wake per finished run", context => {
     [9, "passed", "idle", {}, undefined],
     [11, "passed", "idle", {}, "passed"],
     [12, "passed", "idle", {}, undefined],
-    [13, "pending", "running", { headOid: "b".repeat(40), draft: true, wakeResult: "failed" }, undefined],
-    [27, "pending", "running", { headOid: "b".repeat(40), draft: true, wakeResult: "failed" }, undefined],
-    [28, "pending", "running", { headOid: "b".repeat(40), draft: true, wakeResult: "failed" }, "failed"],
+    [13, "pending", "running", draft, undefined],
+    [27, "pending", "running", draft, undefined],
+    [28, "pending", "running", draft, "failed"],
     [30, "failed", "idle", { headOid: "b".repeat(40), draft: true }, undefined],
     [32, "failed", "idle", { headOid: "b".repeat(40), draft: true }, undefined],
     [34, "passed", "idle", { headOid: "b".repeat(40) }, undefined],

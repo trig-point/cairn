@@ -39,12 +39,7 @@ export class WorkflowRunReads {
     commits.sort((one, other) => Number(this.#cutOff.has(other.head)) - Number(this.#cutOff.has(one.head)));
     for (const { repository, oid, rollup, head } of commits) {
       const counts = JSON.stringify(rollup.contexts, ["totalCount", "checkRunCountsByState", "statusContextCountsByState", "state", "count"]);
-      const kept = this.#kept.get(head);
-      if (kept?.counts === counts && this.#now().getTime() < kept.until
-        && (!observeActivity || kept.statusRead === time)) {
-        rollup.workflowRuns = kept.answer;
-        continue;
-      }
+      if (this.#reuse(rollup, head, counts, observeActivity ? time : undefined)) continue;
       const held = this.#rest.held(owner, "actions") ?? (time.leftMs <= 0 ? "time-limit" : undefined);
       if (held !== undefined || signal.aborted) {
         if (held === "time-limit") this.#cutOff.add(head);
@@ -52,13 +47,21 @@ export class WorkflowRunReads {
       } else {
         rollup.workflowRuns = await this.#readWithin(time, head, signal, (limited) => this.#read(owner, token, repository, oid, limited));
       }
-      if (kept !== undefined && this.#now().getTime() < kept.until) rollup.lastWorkflowRuns = kept.answer;
       if (!workflowRunsWereRead(rollup.workflowRuns)) continue;
       if (signal.aborted) continue;
       if (this.#kept.size >= KEPT_COMMITS) this.#kept.clear();
       this.#kept.set(head, { counts, answer: rollup.workflowRuns, until: this.#now().getTime() + WORKFLOW_RUNS_KEPT_MS,
         ...observeActivity ? { statusRead: time } : {} });
     }
+  }
+
+  #reuse(rollup: Fields, head: string, counts: string, time: RunsTime | undefined): boolean {
+    const kept = this.#kept.get(head);
+    if (kept === undefined || this.#now().getTime() >= kept.until) return false;
+    rollup.lastWorkflowRuns = kept.answer;
+    if (kept.counts !== counts || (time !== undefined && kept.statusRead !== time)) return false;
+    rollup.workflowRuns = kept.answer;
+    return true;
   }
 
   /** A read our own limit cut off counts as not made. One that had the whole limit is not put first, or it would starve the rest. */
