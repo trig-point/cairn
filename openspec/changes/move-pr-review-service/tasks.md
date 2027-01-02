@@ -131,7 +131,8 @@ Task 7.10 raises the ceiling only after 7.1's idle check ends stalled seats. Tas
 - [x] 11.6 The risk rules count a picture in the documentation as text (CAI-7714, #1354 merged, 8345dc0c4)
 - [x] 11.7 The board reads "no review needed" for a text-only change and goes on to the checks (CAI-7797)
 - [x] 11.8 agent-config: the review launcher passes `--panel auto` on to Cairn, and shows "no panel" as its own result (CAI-7795)
-- [ ] 11.9 SPIKE (no PR): does a small neural net predict which pull requests need a full review better than today's risk score (CAI-7666)
+- [x] 11.9 SPIKE (no PR): does a small neural net predict which pull requests need a full review better than today's risk score (CAI-7666)
+- [ ] 11.10 Property tests and mutation tests of the changed lines run when a change calls for them (CAI-7976)
 
 ## 12. One rule decides whether a review passed
 
@@ -289,7 +290,7 @@ Task 18.2 follows the share command (4.1) and the Windows sync (18.1), and waits
 - [x] 19.15 The Claude review judge can run on the gateway's shared accounts, not only on the machine's own login (CAI-6901, #734 merged, 416765013)
 - [x] 19.16 The review judge's setting also names the Claude organization, and the judge refuses another one (CAI-6909, #737 merged, ef901dc8c)
 - [x] 19.17 The review judge and the Claude review seats work on a Team account, where Claude Code always loads its own guard plugin (CAI-6910, #736 merged, e229d84b)
-- [ ] 19.18 The Codex judge is picked when its accounts report only their weekly usage (CAI-7699, #1328 merged, d5a52900c)
+- [x] 19.18 The Codex judge is picked when its accounts report only their weekly usage (CAI-7699, #1328 merged, d5a52900c)
   - Open: one round judged by the Codex judge on the installed release.
 - [x] 19.19 The judge starts on a loaded machine: one Git call for all cited files, and the start may use the round's spare time (CAI-7718, #1348 merged, c64427ed1)
 
@@ -310,6 +311,8 @@ Tasks 19.2 to 19.8 move the review judge from Gemini to the Claude and Codex sub
 - [x] 21.4 The Windows test that hands a gateway seat its key passes on a slow runner, where the boot check can run out of time (CAI-6960)
 - [x] 21.5 The test for a review stopped by its time budget fails in seconds with the reviewer's reason, instead of hanging until the 150-second file limit (CAI-7048, #939 merged, a1d200e9)
 - [x] 21.6 The review command's tests end well under their time limit on the macOS job (CAI-7726)
+- [x] 21.7 A review stops failing when a port is listed twice, and its message says what it found (CAI-7565, #1824 merged, bc756aa893)
+  - Closed for one reproduced defect, a duplicate socket row. What caused the five earlier CI failures is unverified. If it comes back on a build with #1824, the failing run, its exact reason and the version go on the ticket.
 
 ## 22. The plan matches its tickets
 
@@ -319,11 +322,43 @@ Tasks 19.2 to 19.8 move the review judge from Gemini to the Claude and Codex sub
 
 ## 23. Models for reviews, approach checks and crucibles are chosen in Settings
 
-- [ ] 23.1 Models for reviews, approach checks and crucibles, 1a of 3: contract, seat identity, companyOf, defaults, host-state list and wire protocol (CAI-7919)
-- [ ] 23.4 Models for reviews, approach checks and crucibles, 1b of 3: sidecar store, offered-model checks, HTTP routes, socket handler and connector (CAI-8092)
-- [ ] 23.5 Models for reviews, approach checks and crucibles, 1c of 3: MCP read/write tools and architecture model (CAI-8093)
-- [ ] 23.2 Models for reviews, approach checks and crucibles, 2 of 3: they are chosen on the Models page in Settings, beside the lines for new lanes (CAI-7920)
-- [ ] 23.3 Models for reviews, approach checks and crucibles, 3 of 3: the review service and both checks use what is set in Settings (CAI-7921)
+- [x] 23.1 Models for reviews, approach checks and crucibles, 1a of 3: contract, seat identity, companyOf, defaults, host-state list and wire protocol (CAI-7919, #1708 merged, f8bdfa3556)
+- [x] 23.4 Models for reviews, approach checks and crucibles, 1b of 3: sidecar store, offered-model checks, HTTP routes, socket handler and connector (CAI-8092, #1713 merged, 3dc357722b)
+- [x] 23.5 Models for reviews, approach checks and crucibles, 1c of 3: MCP read/write tools and architecture model (CAI-8093, #1715 merged, a2d671adaa)
+- [x] 23.2 Models for reviews, approach checks and crucibles, 2 of 3: they are chosen on the Models page in Settings, beside the lines for new lanes (CAI-7920, #1720 merged, c4140800f7)
+- [x] 23.6 Models for reviews, approach checks and crucibles, 3a of 3: stored reviews and the count accept reviewers that were added in Settings (CAI-8117, #1747 merged, 49a4354e18)
+- [x] 23.7 Models for reviews, approach checks and crucibles, 3b of 3: every machine can read the setting, also while the host is away (CAI-8118, #1738 merged, 2989034dfc)
+- [x] 23.8 A stored reviewer ID keeps its meaning when the settings change (CAI-8153, #1762 merged, b26d9a41cd)
+- [x] 23.9 Reviewers are chosen from a list that is passed in (CAI-8271, #1830 merged, d0bbb4ef01)
+- [x] 23.10 A review launch works from one resolved list of reviewers (CAI-8226, #1800 merged, 29a7231f0c)
+- [x] 23.11 A review reports the list of reviewers it really used, and the host counts by it (CAI-8295, #1846 merged, 905fe8a664)
+- [x] 23.12 A retried review gives back the stored one, compared by what the caller asked for (CAI-8313, #1856 merged, 792a22730d)
+- [ ] 23.3 Models for reviews, approach checks and crucibles, 3 of 3: a review uses what is set in Settings (CAI-7921)
+- [ ] 23.13 An approach check in Cairn takes its reviewers from the setting (CAI-8119)
+- [ ] 23.14 agent-config's approach check, crucible and drydock take their reviewers from the setting (CAI-8120)
+
+## 24. Grok 5 reviews, and its silence changes no result
+
+- [x] 24.1 Grok 5 counts as itself in reviews and design checks, never as an older Grok, and its silence changes no result (CAI-8210, #1798 merged, e8a8e50b57)
+- [x] 24.2 A pull request's tickets and their closed state are read once per board pass, and review records can carry the authors' companies (CAI-8273, #1833 merged, 99a4a42071)
+- [x] 24.3 A pull request's authors are recorded by the company of their model, also after a model change, and the review reads them (CAI-8211, #1809 merged, 55b32b8a91)
+- [ ] 24.4 OPS (no PR): show that CPAMC really serves Grok 5, at which effort, and with complete long answers (CAI-8212)
+- [ ] 24.5 Grok 5 is a reviewer in reviews, approach checks and crucibles, through CPAMC (CAI-8176)
+- [ ] 24.6 Settings offers Grok 5 and says whether the account can use it (CAI-8213)
+- [ ] 24.7 agent-config: the crucible asks Grok 5 at high, through Cairn's own seat (CAI-8214)
+- [ ] 24.8 OPS (no PR): switch Grok 5 on, one panel at a time after a real trial, and report its usage after two days (CAI-8215)
+
+## 25. A change runs once for real before its first review
+
+- [ ] 25.1 Cairn stores the proof of a real run for a pull request and finds it again (CAI-8356)
+- [ ] 25.2 The host checks a named GitHub run and answers whether a pull request has run for real (CAI-8357)
+- [ ] 25.3 Cairn runs a command for a pull request and keeps the result as proof that it works (CAI-8358)
+- [ ] 25.4 The way-back test on the Windows test machine can run an open pull request and names the commit it tested (CAI-8359)
+- [ ] 25.5 The review service refuses a pull request's first review until the change has run once for real, and reads that proof itself (CAI-8326)
+
+## 26. The host answers while it works on the board
+
+- [x] 26.1 The host keeps answering while the board's pass runs, instead of being busy for about 10 seconds in every 70 (CAI-8260, #1825 merged, 989b749ab2)
 
 Canceled and removed: CAI-5438 (stale), CAI-5176 (filed again as CAI-5713, task 7.9), CAI-5752 (the Cairn judge has no nit route, so its count would always be 0), CAI-5771 (Cairn already stores a seat's timeout as a field) and CAI-7512 (now part of CAI-7472 in the readiness ledger's plan).
 
@@ -419,6 +454,7 @@ Each section is named by what is there when it is finished, and each row stands 
     {"task": "11.7", "ticket": "CAI-7797", "noPr": null, "dependsOn": ["11.5"], "complexity": "standard", "gate": "none"},
     {"task": "11.8", "ticket": "CAI-7795", "noPr": null, "dependsOn": ["11.5"], "complexity": "standard", "gate": "none"},
     {"task": "11.9", "ticket": "CAI-7666", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "11.10", "ticket": "CAI-7976", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6030 is Done.", "complexity": "judgment", "gate": "none"},
     {"task": "12.1", "ticket": "CAI-6593", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none"},
     {"task": "12.2", "ticket": "CAI-6634", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none"},
     {"task": "12.3", "ticket": "CAI-6635", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none"},
@@ -529,6 +565,7 @@ Each section is named by what is there when it is finished, and each row stands 
     {"task": "21.4", "ticket": "CAI-6960", "noPr": null, "dependsOn": [], "waitsFor": "A second failure of this test in CI.", "complexity": "standard", "gate": "none"},
     {"task": "21.5", "ticket": "CAI-7048", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "21.6", "ticket": "CAI-7726", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "21.7", "ticket": "CAI-7565", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "22.1", "ticket": "CAI-6171", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "22.2", "ticket": "CAI-6239", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "22.3", "ticket": "CAI-6246", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
@@ -536,7 +573,30 @@ Each section is named by what is there when it is finished, and each row stands 
     {"task": "23.4", "ticket": "CAI-8092", "noPr": null, "dependsOn": ["23.1"], "complexity": "standard", "gate": "none"},
     {"task": "23.5", "ticket": "CAI-8093", "noPr": null, "dependsOn": ["23.4"], "complexity": "standard", "gate": "none"},
     {"task": "23.2", "ticket": "CAI-7920", "noPr": null, "dependsOn": ["23.5"], "complexity": "standard", "gate": "none"},
-    {"task": "23.3", "ticket": "CAI-7921", "noPr": null, "dependsOn": ["23.5"], "complexity": "judgment", "gate": "none"}
+    {"task": "23.6", "ticket": "CAI-8117", "noPr": null, "dependsOn": ["23.5"], "complexity": "standard", "gate": "none"},
+    {"task": "23.7", "ticket": "CAI-8118", "noPr": null, "dependsOn": ["23.5"], "complexity": "standard", "gate": "none"},
+    {"task": "23.8", "ticket": "CAI-8153", "noPr": null, "dependsOn": ["23.6"], "complexity": "judgment", "gate": "none"},
+    {"task": "23.9", "ticket": "CAI-8271", "noPr": null, "dependsOn": ["23.8"], "complexity": "judgment", "gate": "none"},
+    {"task": "23.10", "ticket": "CAI-8226", "noPr": null, "dependsOn": ["23.9"], "complexity": "judgment", "gate": "none"},
+    {"task": "23.11", "ticket": "CAI-8295", "noPr": null, "dependsOn": ["23.10"], "complexity": "judgment", "gate": "none"},
+    {"task": "23.12", "ticket": "CAI-8313", "noPr": null, "dependsOn": ["23.11"], "complexity": "judgment", "gate": "none"},
+    {"task": "23.3", "ticket": "CAI-7921", "noPr": null, "dependsOn": ["23.7", "23.12"], "complexity": "judgment", "gate": "none"},
+    {"task": "23.13", "ticket": "CAI-8119", "noPr": null, "dependsOn": ["23.3"], "complexity": "standard", "gate": "none"},
+    {"task": "23.14", "ticket": "CAI-8120", "noPr": null, "dependsOn": ["23.13"], "complexity": "standard", "gate": "none"},
+    {"task": "24.1", "ticket": "CAI-8210", "noPr": null, "dependsOn": ["23.8"], "complexity": "judgment", "gate": "none"},
+    {"task": "24.2", "ticket": "CAI-8273", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "24.3", "ticket": "CAI-8211", "noPr": null, "dependsOn": ["24.2"], "complexity": "judgment", "gate": "none"},
+    {"task": "24.4", "ticket": "CAI-8212", "noPr": "OPS", "dependsOn": ["23.3"], "waitsFor": "xAI lists Grok 5 for the signed-in account.", "complexity": "judgment", "gate": "none"},
+    {"task": "24.5", "ticket": "CAI-8176", "noPr": null, "dependsOn": ["23.3", "24.1", "24.3", "24.4"], "complexity": "judgment", "gate": "none"},
+    {"task": "24.6", "ticket": "CAI-8213", "noPr": null, "dependsOn": ["24.5"], "complexity": "standard", "gate": "none"},
+    {"task": "24.7", "ticket": "CAI-8214", "noPr": null, "dependsOn": ["24.5"], "complexity": "standard", "gate": "none"},
+    {"task": "24.8", "ticket": "CAI-8215", "noPr": "OPS", "dependsOn": ["24.6", "24.7"], "complexity": "judgment", "gate": "none"},
+    {"task": "25.1", "ticket": "CAI-8356", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "25.2", "ticket": "CAI-8357", "noPr": null, "dependsOn": ["25.1"], "complexity": "judgment", "gate": "none"},
+    {"task": "25.3", "ticket": "CAI-8358", "noPr": null, "dependsOn": ["25.1"], "complexity": "judgment", "gate": "none"},
+    {"task": "25.4", "ticket": "CAI-8359", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "25.5", "ticket": "CAI-8326", "noPr": null, "dependsOn": ["25.2", "25.3", "25.4"], "complexity": "judgment", "gate": "none"},
+    {"task": "26.1", "ticket": "CAI-8260", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```

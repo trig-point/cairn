@@ -154,29 +154,39 @@ function profileRefusalNotice(reason: string | undefined): string | undefined {
     case "profile-malformed": return "Agent profile identity is invalid.";
     case "profile-unsupported": return "This machine cannot verify the agent profile.";
     case "profile-unverified": return "Agent profile could not be verified.";
+    case "profile-busy": return "Cairn is busy. Try again.";
     default: return undefined;
   }
 }
 
+function reusableNotice(reason: string | undefined): string | undefined {
+  if (startFailureReason(reason) === "profile-busy") return withClosingSentence(profileRefusalNotice("profile-busy")!);
+  switch (reason) {
+    case "Previous start released":
+    case "Machine load too high":
+    case "Machine at lane capacity":
+    case "Lane capacity unavailable":
+    case "Lane reservation storage unavailable":
+      return reason;
+    default: return undefined;
+  }
+}
+
+function unknownStartNotice(record: SpawnRecord): string {
+  const action = "Couldn't confirm the start. Check the fleet list before trying again.";
+  const reason = startFailureReason(record.unknownReason);
+  const notice = profileRefusalNotice(reason) ?? reason;
+  const detail = notice && `${notice}${/[.!?]$/u.test(notice) ? "" : "."}`;
+  const named = record.givenName === undefined ? undefined : `Start unconfirmed: ${record.givenName}.`;
+  return [spawnDeliveredNotice(record), detail, named, action].filter(Boolean).join(" ");
+}
+
 /** The error code names a log line; the operator cannot act on it. */
 export function spawnErrorNotice(record: SpawnRecord): string {
-  if (record.status === "unknown") {
-    const action = "Couldn't confirm the start. Check the fleet list before trying again.";
-    const reason = startFailureReason(record.unknownReason);
-    const notice = profileRefusalNotice(reason) ?? reason;
-    const detail = notice && `${notice}${/[.!?]$/u.test(notice) ? "" : "."}`;
-    const named = record.givenName === undefined ? undefined : `Start unconfirmed: ${record.givenName}.`;
-    return [spawnDeliveredNotice(record), detail, named, action].filter(Boolean).join(" ");
-  }
+  if (record.status === "unknown") return unknownStartNotice(record);
   if (record.status === "reusable") {
-    switch (record.errorMessage) {
-      case "Previous start released":
-      case "Machine load too high":
-      case "Machine at lane capacity":
-      case "Lane capacity unavailable":
-      case "Lane reservation storage unavailable":
-        return record.errorMessage;
-    }
+    const notice = reusableNotice(record.errorMessage);
+    if (notice !== undefined) return notice;
   }
   if (record.departedReason !== undefined) {
     return `spawn failed: ${record.departedReason}. The agent was created and is gone.`;
@@ -194,7 +204,7 @@ export function spawnErrorNotice(record: SpawnRecord): string {
   }
   if (record.errorFieldPath === "profile") {
     const notice = profileRefusalNotice(record.errorMessage);
-    if (notice !== undefined) return notice;
+    if (notice !== undefined) return record.errorMessage === "profile-busy" ? withClosingSentence(notice) : notice;
   }
   if (record.errorCode === "validation-failed") {
     return withClosingSentence(record.errorMessage ?? "the sidecar rejected a field");

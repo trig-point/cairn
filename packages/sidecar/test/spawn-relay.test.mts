@@ -17,7 +17,7 @@ import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { spawnHarness, steppedTimers, withheldFenceOnStart } from "./fleet-spawn-harness.mts";
 import { SpawnRelay } from "../src/spawn-relay.ts";
 import { fleetMachines } from "../src/spawn-relay-fleet.ts";
-import type { ReadSpawnProfile } from "../src/connector-uplink/agent-profile.ts";
+import { createSpawnProfileReader, type ReadSpawnProfile } from "../src/connector-uplink/agent-profile.ts";
 import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSpawnRelayReply, type ConnectorAgentSpawnFrame } from "@cairn/contract/fleet";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
@@ -107,6 +107,14 @@ void test("only a Windows lane is told where its helper files go, when the brief
 });
 
 const approvedProfile = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
+
+void test("a busy profile read refuses a command before a start", async () => {
+  const { options, calls } = harness();
+  const relay = new SpawnRelay({ ...options, readSpawnProfile: () => Promise.resolve("busy") });
+  assert.deepEqual(await relay.relay("source", { ...frame, profile: { identity: approvedProfile } }, new AbortController().signal),
+    { relay: 1, outcome: "refused", code: "profile-busy", message: "(not dispatched)" });
+  assert.deepEqual(calls, []);
+});
 
 const director = (order: string[] = []): NonNullable<Options["director"]> => ({
   check: (_nodeId, paneId) => paneId === "director-pane" ? { ref: { kind: "cairn", node: "source", value: "maple" }, name: "maple" } : { refused: "not the director" },
@@ -299,11 +307,35 @@ void test("managed relay refuses a stale malformed or unavailable approval befor
   }
   assert.deepEqual(await unavailable.relay("source", { ...frame, profile: { identity } }, source),
     { relay: 1, outcome: "refused", code: "profile-unverified", message: "(not dispatched)" });
-  const stalled = new SpawnRelay({ ...options, readSpawnProfile: () => new Promise(() => undefined), timeoutSignal: () => expiry.signal });
+  const diagnostics: string[] = [];
+  const read = createSpawnProfileReader({ approved: () => new Promise(() => undefined) }, () => undefined);
+  const stalled = new SpawnRelay({ ...options, readSpawnProfile: read, timeoutSignal: () => expiry.signal, onDiagnostic: error => diagnostics.push(error.message) });
   const reply = stalled.relay("source", { ...frame, profile: { identity } }, source);
   expiry.abort();
-  assert.deepEqual(await reply, { relay: 1, outcome: "refused", code: "profile-unverified", message: "(not dispatched)" });
+  assert.deepEqual(await reply, { relay: 1, outcome: "refused", code: "profile-busy", message: "(not dispatched)" });
+  assert.deepEqual(diagnostics, ["Start on target refused: profile read busy"]);
+  const cancelledDiagnostics: string[] = [];
+  const cancelledRead = createSpawnProfileReader({ approved: () => new Promise(() => undefined) }, () => undefined);
+  const cancelledRelay = new SpawnRelay({ ...options, readSpawnProfile: cancelledRead, onDiagnostic: error => cancelledDiagnostics.push(error.message) });
+  const cancelled = new AbortController();
+  const cancelledReply = cancelledRelay.relay("source", { ...frame, profile: { identity } }, cancelled.signal);
+  cancelled.abort();
+  await cancelledReply;
+  assert.deepEqual(cancelledDiagnostics, []);
   assert.deepEqual(calls, []);
+});
+
+void test("an expired relay limit refuses a profile read as busy", async () => {
+  const { options, calls } = harness();
+  const diagnostics: string[] = [];
+  let reads = 0;
+  const relay = new SpawnRelay({ ...options, timeoutSignal: () => AbortSignal.abort(),
+    readSpawnProfile: () => { reads += 1; return Promise.resolve(approvedProfile); }, onDiagnostic: error => diagnostics.push(error.message) });
+  assert.deepEqual(await relay.relay("source", { ...frame, profile: { identity: approvedProfile } }, new AbortController().signal),
+    { relay: 1, outcome: "refused", code: "profile-busy", message: "(not dispatched)" });
+  assert.equal(reads, 0);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(diagnostics, ["Start on target refused: profile read busy"]);
 });
 
 for (const kind of ["claude", "codex"] as const) {
