@@ -11,9 +11,8 @@ import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
-type ModelReducer = typeof reduceModel;
-type ModelMemory = Parameters<ModelReducer>[0];
-type ModelEvent = Parameters<ModelReducer>[1];
+type ModelMemory = Parameters<typeof reduceModel>[0];
+type ModelEvent = Parameters<typeof reduceModel>[1];
 let ModelControl: typeof import("../src/features/agent/components/AgentModelControl.tsx").AgentModelControl;
 before(async () => {
   const [loaded] = await loadWebSsrModules(["/src/features/agent/components/AgentModelControl.tsx"]);
@@ -23,14 +22,11 @@ before(async () => {
 const initialModel = (): ModelMemory => ({ lastId: 0, pending: { kind: "none" }, sending: { kind: "idle" },
   notice: null, reported: "sonnet", source: "live", agentKind: "claude" });
 const applyModel = (state: ModelMemory, ...events: ModelEvent[]): ModelMemory => events.reduce(reduceModel, state);
-const picked = (id: number, model: string, source: "live" | "unconfirmed" = "live"): ModelEvent =>
-  ({ kind: "picked", id, model, previous: "sonnet", source });
+const picked = (id: number, model: string, source: "live" | "unconfirmed" = "live"): ModelEvent => ({ kind: "picked", id, model, previous: "sonnet", source });
 const delivered = (id: number): ModelEvent => ({ kind: "answer", id, reply: { outcome: "delivered" }, working: false });
-const reading = (id: number, model: string, source: "live" | "unconfirmed"): ModelEvent =>
-  ({ kind: "reading", id, model, source, agentKind: "claude" });
+const reading = (id: number, model: string, source: "live" | "unconfirmed"): ModelEvent => ({ kind: "reading", id, model, source, agentKind: "claude" });
 const working = (id: number, background = false): ModelEvent => ({ kind: "work", id, background, feed: "live" });
-const resting = (id: number, model: string, source: "live" | "unconfirmed"): ModelEvent =>
-  ({ kind: "idle", id, model, source, agentKind: "claude", feed: "live" });
+const resting = (id: number, model: string, source: "live" | "unconfirmed"): ModelEvent => ({ kind: "idle", id, model, source, agentKind: "claude", feed: "live" });
 void test("A live reading before delivery confirms the delivered pick", () => {
   const state = applyModel(initialModel(), picked(1, "opus"), reading(1, "claude-opus-5-6", "live"), delivered(1));
   assert.equal(state.pending.kind, "none");
@@ -235,7 +231,6 @@ void test("Header controls explain why they are off and keep their existing avai
     assert.equal(await controls[0]!.getAttribute("aria-description"), "Feature unavailable");
   });
 });
-
 void test("A message box draft leaves the header controls on", async () => {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -255,7 +250,6 @@ void test("A message box draft leaves the header controls on", async () => {
     await browser.close();
   }
 });
-
 void test("Fixed size explains its dimensions at the switch", async () => {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -275,8 +269,7 @@ void test("Fixed size explains its dimensions at the switch", async () => {
     await browser.close();
   }
 });
-
-void test("Fixed size words toggle the switch and a separate touch target opens help", async () => {
+void test("Fixed size words open help on a phone and the checkbox remains separate", async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
@@ -288,19 +281,24 @@ void test("Fixed size words toggle the switch and a separate touch target opens 
       const harness = await import(`${origin}/test/agent-compact-notice-harness.mts`) as typeof import("./agent-compact-notice-harness.mts");
       return harness.mountFixedSize();
     }, sharedWebTestServerUrl());
-    await page.getByText("Fixed size", { exact: true }).last().tap();
+    const checkbox = page.getByRole("checkbox", { name: "Fixed size" });
+    await page.locator("label").filter({ has: checkbox }).tap();
     assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), [false]);
+    await page.evaluate(() => { document.documentElement.dataset.agentSurfaceLayout = "phone"; });
     const help = page.getByRole("button", { name: "About fixed size" });
+    assert.equal((await help.innerText()).trim(), "Fixed size");
     const bounds = await help.boundingBox();
     assert.ok(bounds !== null && bounds.width >= 44 && bounds.height >= 44);
+    assert.ok((await checkbox.boundingBox())!.x + (await checkbox.boundingBox())!.width <= bounds.x);
     await help.tap();
     await page.getByText("Keeps this terminal 120x40 on every device", { exact: true }).waitFor();
     assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), [false]);
+    await page.keyboard.press("Escape"); await checkbox.tap();
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), [false, false]);
   } finally {
     await browser.close();
   }
 });
-
 void test("Model shows the reported value through a switch and a refusal", async () => {
   await withCommands(async ({ page, story }) => {
     const model = page.getByRole("combobox", { name: "Model" });
@@ -334,7 +332,6 @@ void test("Model shows the reported value through a switch and a refusal", async
     assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
   });
 });
-
 void test("A reopened page marks the reported model as changing when its feed is unconfirmed", async () => {
   await withCommands(async ({ page, story }) => {
     const model = page.getByRole("combobox", { name: "Model" });
