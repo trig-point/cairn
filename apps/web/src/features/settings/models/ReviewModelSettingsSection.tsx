@@ -155,7 +155,7 @@ export function ReviewModelSettingsSection({ accessToken, feeds }: Readonly<{
           {REVIEW_PROVIDERS.map((provider) => (
             <datalist key={provider} id={`review-model-options-${provider}`}>{reviewModelChoices(provider, displayed, feeds).map((name) => <option key={name} value={name} />)}</datalist>))}
           <div role="tablist" aria-label="Review rosters" className="flex flex-wrap gap-1 border-b border-border">
-            {[...REVIEW_LISTS.map(({ key, label }) => ({ key: key as ReviewListKey | "conventions", label })), { key: "conventions" as const, label: "Conventions" }].map(({ key, label }) => (
+            {[...REVIEW_LISTS.map(({ key, label }) => ({ key, label })), { key: "conventions" as const, label: "Conventions" }].map(({ key, label }) => (
               <button key={key} type="button" role="tab" id={`review-tab-${key}`} aria-selected={key === activeList} aria-controls={`review-panel-${key}`}
                 className={`min-h-11 pointer-coarse:min-h-[44px] shrink-0 cursor-pointer border-0 border-b-2 bg-transparent px-3 text-step-0 ${key === activeList ? "border-accent font-semibold text-accent" : "border-transparent text-ink-2"}`}
                 onClick={() => setActiveList(key)}>{label}</button>
