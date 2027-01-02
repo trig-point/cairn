@@ -503,6 +503,9 @@ const waitingPart = (state: SessionState): Readonly<{ waiting?: readonly (string
     ? {}
     : { waiting: state.index.queue.snapshot().waiting.map(({ sendId }) => sendId) };
 
+const isLaterStart = (held: SessionState, since: number | undefined): boolean =>
+  since !== undefined && (held.queueSince === undefined || since > held.queueSince);
+
 function permissionState(state: SessionState): SessionState {
   if (state.permissionOnly) return state;
   const index = new ClaudeSessionIndex(0, true);
@@ -749,7 +752,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
   ): Promise<SessionState | undefined> {
     this.evictIdle();
     const held = this.sessions.get(sessionId);
-    if (held?.complete === true && (since === undefined || held.queueSince === since)) {
+    if (held?.complete === true && !isLaterStart(held, since)) {
       return held;
     }
     return await this.ensureFullIndex(sessionId, signal, since);
@@ -762,10 +765,10 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     fallback?: SessionState,
   ): Promise<SessionState | undefined> {
     const held = this.sessions.get(sessionId) ?? fallback;
-    // Only another known start builds anew: entries already counted for another process cannot be told apart.
-    const state = held === undefined || !held.complete || (since !== undefined && held.queueSince !== since)
+    // Only a later known start builds anew: an earlier or unknown start follows the kept state.
+    const state = held === undefined || !held.complete || isLaterStart(held, since)
       ? await this.buildFull(sessionId, mask, since)
-      : await this.follow(sessionId, held, mask, () => this.buildFull(sessionId, mask, since));
+      : await this.follow(sessionId, held, mask, () => this.buildFull(sessionId, mask, held.queueSince));
     this.rememberState(sessionId, state, since);
     return state;
   }
@@ -790,7 +793,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
         await this.withSessionLock(sessionId, async () => {
           const current = this.sessions.get(sessionId);
           // Never let a build with no start or an earlier start replace a kept complete state with a later start.
-          if (current?.complete === true && current.queueSince !== undefined && (since === undefined || since < current.queueSince)) {
+          if (current?.complete === true && !isLaterStart(current, since)) {
             fresh = await this.follow(sessionId, current, this.options.openMask(),
               () => this.buildFull(sessionId, this.options.openMask(), current.queueSince));
             this.rememberState(sessionId, fresh, fresh?.queueSince);
