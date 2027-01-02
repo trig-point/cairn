@@ -90,6 +90,7 @@ import { createOperatorAskTransport, type OperatorAskClient } from "./operator-a
 import { createTerminalTransport } from "./terminals.ts";
 import { createMachineUpdateTransport } from "./machine-updates.ts";
 import type { TerminalClient } from "../../shared/fleet/terminals.ts";
+import type { DisplayHold } from "../../shared/fleet/displayHold.ts";
 import type { MachineUpdateClient } from "../../shared/fleet/machine-updates.ts";
 import {
   createSidecarSocketProtocols,
@@ -284,6 +285,7 @@ export function transportStateForSocketStatus(
 }
 
 interface RailGroupsSocketClient {
+  readonly display: Pick<DisplayHold<unknown>, "update" | "clear">;
   connect(send: (payload: string) => boolean): void;
   disconnect(): void;
   receive(message: ServerMessage): boolean;

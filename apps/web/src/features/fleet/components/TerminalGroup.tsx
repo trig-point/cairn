@@ -78,7 +78,7 @@ function TerminalList({ client, view, feeds, held, connected }: Readonly<{
   const [confirming, setConfirming] = useState<string | null>(null);
   const [problems, setProblems] = useState<Readonly<Record<string, string>>>({});
   const [disconnectedId, setDisconnectedId] = useState<string | null>(null);
-  useEffect(() => { if (connected) setDisconnectedId(null); }, [connected]);
+  useEffect(() => { if (connected) setDisconnectedId(null); }, [connected, held]);
   const [cancelled, setCancelled] = useState<string | null>(null);
   const close = async (id: string, stopUpdate?: true): Promise<void> => {
     setConfirming(null);

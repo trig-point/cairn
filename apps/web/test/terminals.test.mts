@@ -971,7 +971,11 @@ void test("terminal links and buttons stay in place during a short browser drop"
     assert.equal(await group.getByRole("alert").count(), 1);
     assert.equal(await group.getByRole("alert").textContent(), "Not connected");
     await page.clock.runFor(1_000);
+    await page.evaluate(() => window.terminalGrace.connect());
+    await close.click();
+    assert.equal(await group.getByText("Not ready").count(), 1);
     await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    assert.equal(await group.getByText("Not ready").count(), 0);
     assert.equal(await group.getByText("Not connected").count(), 0);
     await page.evaluate(() => window.terminalGrace.reconnect([]));
     assert.equal(await group.count(), 0);
