@@ -19,6 +19,8 @@ export type { ChatClock, ChatSessionState };
 export const TRANSCRIPT_READ_FLOOR_MS = 500;
 /** A read with no answer by then is treated as lost, so a dropped reply never stalls the chat. */
 export const TRANSCRIPT_READ_DEADLINE_MS = 10_000;
+/** An active first read still waiting after this gets one extra request; the first answer wins. */
+export const FIRST_READ_RETRY_DELAY_MS = 2_000;
 const TRANSCRIPT_PAGE_LIMIT = 50;
 /** Older pages read automatically to fill a gap before the chat stops and offers a button. */
 const BRIDGE_PAGE_LIMIT = 4;
@@ -153,6 +155,9 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
   let retryNotBefore: number | null = null;
   let cancelWake: (() => void) | null = null;
   let cancelDeadline: (() => void) | null = null;
+  let cancelHedge: (() => void) | null = null;
+  /** Arms the first-read hedge timer when a background opening read becomes active. */
+  let armHedge: (() => void) | null = null;
   /** Ends the read in flight with no outcome, when the chat is hidden or disposed. */
   let stopInFlight: (() => void) | null = null;
   let wakeAt: number | null = null;
@@ -362,18 +367,29 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     const sentHeadCursor = headCursor;
     const sentTailCursor = tailCursor;
     let settled = false;
-    const onSettle = (outcome: TranscriptReadOutcome): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
+    let hedgeSent = false;
+    const attempts = new Set<string>();
+    const cancelTimers = (): void => {
       cancelDeadline?.();
       cancelDeadline = null;
+      cancelHedge?.();
+      cancelHedge = null;
+      armHedge = null;
+    };
+    const abandonOther = (keepRequestId: string | null): void => {
+      for (const attemptId of attempts) {
+        if (attemptId !== keepRequestId) options.abandonRead(attemptId);
+      }
+      attempts.clear();
+    };
+    const finish = (outcome: TranscriptReadOutcome, winningId: string | null): void => {
+      if (settled) return;
+      settled = true;
+      cancelTimers();
+      abandonOther(winningId);
       stopInFlight = null;
       inFlight = null;
-      if (disposed) {
-        return;
-      }
+      if (disposed) return;
       // A refused poll was not a poll: it is still due, and only the floor holds it back.
       if (purpose === "poll" && outcome.kind === "refused" && outcome.code === "too-soon") {
         lastPollSentAt = previousPollSentAt;
@@ -382,35 +398,60 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       publishFilling();
       pump();
     };
-    const requestId = options.readTranscript(request, onSettle);
-    if (requestId === null) {
-      onSettle({ kind: "not-sent", reason: "the read could not be sent" });
-      return;
-    }
-    if (settled) {
-      return;
-    }
-    // Every way a read ends without a reply goes through here, so the transport never holds it.
-    const end = (): void => {
-      cancelDeadline?.();
-      cancelDeadline = null;
-      options.abandonRead(requestId);
+    const sendAttempt = (isHedge: boolean): boolean => {
+      let attemptId: string | null = null;
+      let attemptSettled = false;
+      const onAttemptSettle = (outcome: TranscriptReadOutcome): void => {
+        if (settled || attemptSettled) return;
+        attemptSettled = true;
+        if (attemptId !== null) attempts.delete(attemptId);
+        // A too-soon refusal or unsent hedge must not end another pending attempt for this page.
+        const ignorable = (outcome.kind === "refused" && outcome.code === "too-soon")
+          || (isHedge && outcome.kind === "not-sent");
+        if (ignorable && attempts.size > 0) return;
+        finish(outcome, attemptId);
+      };
+      attemptId = options.readTranscript(request, onAttemptSettle);
+      if (attemptId === null) {
+        if (!isHedge) finish({ kind: "not-sent", reason: "the read could not be sent" }, null);
+        return false;
+      }
+      if (!attemptSettled && !settled) {
+        attempts.add(attemptId);
+        return true;
+      }
+      return false;
     };
+    if (!sendAttempt(false)) return;
+    // Every way a read ends without a reply goes through here, so the transport never holds it.
     cancelDeadline = clock.schedule(() => {
-      end();
-      onSettle({ kind: "no-answer", reason: "the machine did not answer in time" });
+      finish({ kind: "no-answer", reason: "the machine did not answer in time" }, null);
     }, TRANSCRIPT_READ_DEADLINE_MS);
+    if (purpose === "newest") {
+      const scheduleHedge = (): void => {
+        if (settled || hedgeSent || cancelHedge !== null || !active) return;
+        const delayMs = Math.max(0, (lastSentAt ?? now) + FIRST_READ_RETRY_DELAY_MS - clock.now());
+        cancelHedge = clock.schedule(() => {
+          cancelHedge = null;
+          if (settled || hedgeSent || disposed || !active) return;
+          hedgeSent = true;
+          armHedge = null;
+          const previousSentAt = lastSentAt;
+          lastSentAt = clock.now();
+          if (!sendAttempt(true) && !settled) lastSentAt = previousSentAt;
+        }, delayMs);
+      };
+      armHedge = scheduleHedge;
+      scheduleHedge();
+    }
     stopInFlight = () => {
       settled = true;
+      cancelTimers();
+      abandonOther(null);
       stopInFlight = null;
       inFlight = null;
-      end();
-      if (purpose === "poll") {
-        lastPollSentAt = previousPollSentAt;
-      }
-      if (byOperator) {
-        publish({ loadingOlder: false });
-      }
+      if (purpose === "poll") lastPollSentAt = previousPollSentAt;
+      if (byOperator) publish({ loadingOlder: false });
     };
   }
 
@@ -585,6 +626,9 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       }
       lastPollSentAt = null;
       retryNotBefore = null;
+      if (inFlight === "newest") {
+        armHedge?.();
+      }
       pump();
     },
     setBackgroundIntervalMs: (nextIntervalMs) => {
@@ -593,6 +637,9 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       }
       backgroundIntervalMs = nextIntervalMs;
       clearWake();
+      if (backgroundIntervalMs === null && !active && inFlight !== "older") {
+        stopInFlight?.();
+      }
       pump();
     },
     setIntervalMs: (nextIntervalMs) => {

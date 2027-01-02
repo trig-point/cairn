@@ -4,6 +4,7 @@ import { parseServerMessage } from "@cairn/contract";
 
 import {
   createChatSessionController,
+  FIRST_READ_RETRY_DELAY_MS,
   TRANSCRIPT_READ_DEADLINE_MS,
   TRANSCRIPT_READ_FLOOR_MS,
   type ChatSessionController,
@@ -418,4 +419,73 @@ void test("a chat read again from nothing forgets what was waiting", () => {
   harness.clock.advance(60_000);
   harness.sent.at(-1)?.settle({ kind: "refused", code: "transcript-refused", transcriptRefusal: "cursor-stale", message: "the session file changed" });
   assert.equal(harness.controller.getState().waiting, undefined);
+});
+
+void test("a lost first read is asked again after two seconds, the second answer wins, and a late first answer changes nothing", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  assert.equal(harness.sent.length, 1);
+  harness.clock.advance(FIRST_READ_RETRY_DELAY_MS - 1);
+  assert.equal(harness.sent.length, 1);
+  harness.clock.advance(1);
+  assert.equal(harness.sent.length, 2);
+  harness.clock.advance(TRANSCRIPT_READ_DEADLINE_MS - FIRST_READ_RETRY_DELAY_MS - 1);
+  assert.equal(harness.sent.length, 2, "at most one extra request is sent for the same page");
+  harness.sent[1]?.settle(page([message(sid(2))], "after-2"));
+  assert.equal(harness.controller.getState().status, "ready");
+  assert.deepEqual(itemIds(harness.controller), [sid(2)]);
+  harness.sent[0]?.settle(page([message(sid(9))], "after-9"));
+  assert.deepEqual(itemIds(harness.controller), [sid(2)], "a late first answer changes nothing");
+});
+
+void test("a slow first read sends at most one extra request, the first answer wins, and a late second answer changes nothing", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  harness.clock.advance(FIRST_READ_RETRY_DELAY_MS);
+  assert.equal(harness.sent.length, 2);
+  harness.sent[0]?.settle(page([message(sid(1))], "after-1"));
+  assert.equal(harness.controller.getState().status, "ready");
+  assert.deepEqual(itemIds(harness.controller), [sid(1)]);
+  harness.sent[1]?.settle(page([message(sid(9))], "after-9"));
+  assert.deepEqual(itemIds(harness.controller), [sid(1)], "a late second answer changes nothing");
+});
+
+void test("a too-soon refusal of the second first-read request does not end the first", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  harness.clock.advance(FIRST_READ_RETRY_DELAY_MS);
+  harness.sent[1]?.settle(TOO_SOON);
+  assert.equal(harness.controller.getState().status, "loading");
+  assert.equal(harness.controller.getState().connectionNote, null);
+  harness.sent[0]?.settle(page([message(sid(3))], "after-3"));
+  assert.equal(harness.controller.getState().status, "ready");
+  assert.deepEqual(itemIds(harness.controller), [sid(3)]);
+});
+
+void test("stopping a background opening read abandons it and opening an in-flight background read arms the hedge", () => {
+  const abandoned: string[] = [];
+  const clock = new SteppedClock();
+  const sent: SentRead[] = [];
+  const controller = createChatSessionController({
+    nodeId: "orbit",
+    sessionId: "session-a",
+    vendor: "claude",
+    clock,
+    intervalMs: 1_000,
+    readTranscript: (request, onSettle) => {
+      sent.push({ request, atMs: clock.now(), settle: onSettle });
+      return `read-${String(sent.length)}`;
+    },
+    abandonRead: (requestId) => { abandoned.push(requestId); },
+  });
+  controller.setBackgroundIntervalMs(30_000);
+  assert.equal(sent.length, 1);
+  controller.setBackgroundIntervalMs(null);
+  assert.deepEqual(abandoned, ["read-1"], "pausing an unviewed background read cancels it");
+  controller.setBackgroundIntervalMs(30_000);
+  clock.advance(FIRST_READ_RETRY_DELAY_MS + 500);
+  assert.equal(sent.length, 2, "inactive background read sends no hedge");
+  controller.setActive(true);
+  clock.advance(0);
+  assert.equal(sent.length, 3, "opening an in-flight background read arms the hedge");
 });
