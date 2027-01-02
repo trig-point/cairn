@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react"
 import {
   CircleCheckIcon,
   InfoIcon,
@@ -7,10 +8,18 @@ import {
 } from "lucide-react"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 
+import { readResolvedTheme, subscribeToResolvedTheme } from "../resolvedTheme.ts"
+
 const Toaster = ({ ...props }: ToasterProps) => {
+  const resolvedTheme = useSyncExternalStore(
+    subscribeToResolvedTheme,
+    readResolvedTheme,
+    () => "light" as const,
+  )
+
   return (
     <Sonner
-      theme="system"
+      theme={resolvedTheme}
       className="toaster group"
       icons={{
         success: <CircleCheckIcon className="size-4" />,
