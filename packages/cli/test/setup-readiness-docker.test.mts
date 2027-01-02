@@ -14,12 +14,13 @@ let fixture: { owns?: "native" | "wsl"; native: string; wsl: string; fail?: stri
 const answer = (exitCode: number, stdout = ""): ReadinessResult => ({ exitCode, stdout, stderr: "" });
 function dockerAnswer(status: string, args: readonly string[], environment: NodeJS.ProcessEnv): ReadinessResult {
   if (args[0] === "context") {
+    if (status === "remote-refused") return answer(0, contexts.get("remote"));
     if (status === "empty-endpoint" || status === "invalid-endpoint") return answer(0, status === "empty-endpoint" ? "" : "invalid endpoint");
     const selected = args[2] === "--format" ? undefined : args[2];
     return answer(0, selected ? contexts.get(selected) : environment.DOCKER_HOST || contexts.get(environment.DOCKER_CONTEXT || "local"));
   }
   if (args[0] === "info" && status === "socket-refused") {
-    return { ...answer(1), stderr: "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock" };
+    return { ...answer(1), stderr: "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock" };
   }
   if (args[0] === "info" && status === "stopped") {
     return { ...answer(1), stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" };
@@ -34,10 +35,12 @@ mock.module("../src/setup-tool-process.ts", { namedExports: {
     const status = wsl ? fixture.wsl : fixture.native;
     const environment = wsl && fixture.wslLocal ? { ...context.environment, DOCKER_HOST: undefined, DOCKER_CONTEXT: "local" } : context.environment;
     fixture.calls.push(`${wsl ? "wsl" : "native"}:${args[0]}`);
+    if (status === "recovering" && args[0] === "container" && fixture.calls.filter(call => call === "wsl:container").length === 1) return Promise.resolve(answer(1));
     if (!wsl && fixture.fail === args[0]) return Promise.reject(new Error("fixture capture failed"));
     if (status === "missing" || status === "no-distro") return Promise.resolve(answer(wsl ? 1 : 127));
-    if (status === "no-docker") return Promise.resolve(answer(127));
-    if (args[0] === "container") return Promise.resolve(answer(status === "stopped" ? 1 : 0, fixture.owns === (wsl ? "wsl" : "native") ? containerId : ""));
+    if (status === "no-docker") return Promise.resolve({ ...answer(1), stderr: "<3>WSL (53569 - Relay) ERROR: CreateProcessCommon:818: execvpe(docker) failed: No such file or directory" });
+    if (status === "no-distribution") return Promise.resolve({ ...answer(1), stderr: "Windows Subsystem for Linux has no installed distributions." });
+    if (args[0] === "container") return Promise.resolve(answer(["stopped", "socket-refused", "remote-refused"].includes(status) ? 1 : 0, fixture.calls.at(-1) === `${fixture.owns}:container` ? containerId : ""));
     return Promise.resolve(dockerAnswer(status, args, environment));
   },
 } });
@@ -115,9 +118,28 @@ void test("setup selects the Docker holding the recorded gateways and checks tha
   delete fixture.owns;
   fixture.wsl = "running";
   assert.equal((await runtime.docker()).backend, "native");
-  fixture.wsl = "stopped";
-  assert.deepEqual(await runtime.docker(), { state: "unknown", reason: "Start Docker in WSL, then rerun setup" });
-  assert.equal((await checkSetupReadiness("wsl-holder", context, runtime)).state, "unknown");
+  await testContext.test("an unavailable WSL listing retains the engine readiness diagnosis", async () => {
+    for (const [wsl, reason] of [
+      ["socket-refused", "Docker in WSL: Join the docker group. https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway"],
+      ["remote-refused", "Select a local Docker engine"],
+    ] as const) {
+      fixture.wsl = wsl;
+      assert.deepEqual(await runtime.docker(), { state: "conflicting", reason });
+    }
+  });
+  await testContext.test("WSL launcher errors prove Docker is missing", async () => {
+    for (const wsl of ["no-docker", "no-distribution"]) {
+      fixture = { native: "running", wsl, calls: [] };
+      assert.equal((await runtime.docker()).backend, "native");
+      fixture.native = "missing";
+      assert.deepEqual(await runtime.docker(), { state: "absent", reason: "Start Docker with a running server" });
+    }
+  });
+  fixture = { native: "running", wsl: "recovering", owns: "wsl", calls: [] };
+  assert.equal((await runtime.docker()).backend, "wsl");
+  fixture = { native: "running", wsl: "stopped", calls: [] };
+  assert.deepEqual(await runtime.docker(), { state: "absent", reason: "Start Docker with a running server" });
+  assert.equal((await checkSetupReadiness("wsl-holder", context, runtime)).state, "conflicting");
   fixture.wsl = "no-docker";
   assert.equal((await runtime.docker()).backend, "native");
   const timedOut = createSetupReadinessRuntime({ ...context, environment }, undefined, undefined, {
@@ -134,14 +156,14 @@ void test("setup selects the Docker holding the recorded gateways and checks tha
     } },
   });
   fixture.calls.length = 0;
-  assert.equal((await timedOut.docker()).state, "unknown");
+  assert.match((await timedOut.docker()).reason, /WSL Docker.*timed out/u);
   await testContext.test("missing native Docker permits WSL after an empty listing", async () => {
     fixture = { native: "missing", wsl: "running", calls: [] };
     assert.equal((await runtime.docker()).backend, "wsl");
   });
-  await testContext.test("stopped native Docker blocks fallback after an empty WSL listing", async () => {
+  await testContext.test("stopped native Docker pauses setup after an empty WSL listing", async () => {
     fixture = { native: "stopped", wsl: "running", calls: [] };
-    assert.deepEqual(await runtime.docker(), { state: "unknown", reason: "Start Docker, then rerun setup" });
+    assert.deepEqual(await runtime.docker(), { state: "absent", reason: "Start Docker with a running server" });
   });
   fixture.native = fixture.wsl = "running";
   fixture.owns = "wsl";
@@ -159,10 +181,10 @@ void test("setup selects the Docker holding the recorded gateways and checks tha
   delete fixture.owns;
   fixture.fail = "container";
   fixture.native = fixture.wsl = "stopped";
-  assert.equal((await runtime.docker()).state, "unknown");
+  assert.equal((await runtime.docker()).state, "absent");
   await rm(record);
   await mkdir(record);
-  assert.equal((await runtime.docker()).state, "unknown");
+  assert.match((await runtime.docker()).reason, /Cannot read the gateway install record/u);
 });
 
 async function assertWslDockerReadiness(wsl: "socket-refused" | "stopped", state: "conflicting" | "absent", reason: string) {

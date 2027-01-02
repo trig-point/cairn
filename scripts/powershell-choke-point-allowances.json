@@ -3855,8 +3855,8 @@
       "reason": "checkPrerequisites in checkSetupPrerequisites; createSetupCliResolver in checkPrerequisites; createSetupCommandRunner in checkSetupPrerequisites (2); createSetupCommandRunner in run; preflightLegacyCorpus in checkSetupPrerequisites; run in checkPrerequisites; run in runAgent; runResolvedAgentCli in runAgent; runToolPowerShell in checkPrerequisites (3)"
     },
     "packages/cli/src/setup-readiness-runtime.ts": {
-      "count": 20,
-      "reason": "capture in inspect (2); capture in openSsh; captureLoggedToolProcess in captureReadinessProgram; captureReadinessProgram in capture; captureReadinessProgram in createSetupReadinessRuntime; captureReadinessProgram in docker; captureReadinessProgram in unavailableDocker; createSetupCommandRunner in createWslHolderManager; createSetupCommandRunner in windowsHolder; createWindowsTaskServiceManager in createSetupReadinessRuntime; createWindowsTaskServiceManager in createWslHolderManager (2); createWindowsTaskServiceManager in windowsHolder; createWslHolderManager in windowsHolder; createWslHolderRuntime in windowsHolder; inspect in docker (3); legacyWindowsTaskDefinitions in holder"
+      "count": 23,
+      "reason": "capture in openSsh; captureLoggedToolProcess in captureReadinessProgram; captureReadinessProgram in capture; captureReadinessProgram in createSetupReadinessRuntime; captureReadinessProgram in inspect (2); captureReadinessProgram in search; createSetupCommandRunner in createWslHolderManager; createSetupCommandRunner in windowsHolder; createWindowsTaskServiceManager in createSetupReadinessRuntime; createWindowsTaskServiceManager in createWslHolderManager (2); createWindowsTaskServiceManager in windowsHolder; createWslHolderManager in windowsHolder; createWslHolderRuntime in windowsHolder; findRecordedDocker in docker; inspect in docker (2); inspect in inspectRecorded; inspectRecorded in findRecordedDocker (3); legacyWindowsTaskDefinitions in holder"
     },
     "packages/cli/src/setup-readiness.ts": {
       "count": 6,
