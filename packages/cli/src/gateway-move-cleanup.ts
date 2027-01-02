@@ -1,4 +1,5 @@
 import type { ModelBalancerId } from "@cairn/contract/config";
+import { GatewayMoveStateMismatch } from "./gateway-move-state.ts";
 import { PackProblem } from "./gateway-move-stream.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
@@ -17,6 +18,7 @@ export class GatewayDockerUnreachable extends Error { readonly code = "GATEWAY_D
 export function failedStep(what: string, error: unknown, signal: AbortSignal | undefined): GatewayMoveRefusal {
   if (signal?.aborted) return refusal("stopped", `${what} was stopped.${error instanceof PackProblem ? ` ${error.message}` : ""}`);
   if (error instanceof GatewayDockerUnreachable) return refusal("docker-unreachable", error.message);
+  if (error instanceof GatewayMoveStateMismatch) return refusal("saved-move", error.message);
   if (error instanceof GatewayCheckBusy) return refusal("check-busy", error.message);
   return refusal("docker-failed", `${what} failed: ${error instanceof Error ? error.message : String(error)}`);
 }

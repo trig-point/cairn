@@ -424,7 +424,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [ ] 10.17 A gateway move hands "started" to an old machine that was away, and saves whether its old copy was removed or is still owed (CAI-8158)
 
-- [ ] 10.18 A gateway move changes and restores the role files under the install lock, and a break after the restore still restarts the services (CAI-8159)
+- [x] 10.18 A gateway move changes and restores the role files under the install lock, and a break after the restore still restarts the services (CAI-8159)
 
 - [ ] 10.19 The gateway move's host repeats a restart step or its cancel until the other machine answers done or failed (CAI-8160)
 
@@ -436,13 +436,13 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [ ] 10.23 On Windows, Cairn finds the Docker that holds the model gateways (CAI-8090)
 - [ ] 10.24 The host of a gateway move runs pack and unpack as one pair, and repeats, cancels and resumes both (CAI-8253)
-- [ ] 10.25 A gateway move accepts a hand-built Codex image once its trial has passed, and packs and unpacks exactly that image (CAI-8256)
+- [x] 10.25 A gateway move accepts a hand-built Codex image once its trial has passed, and packs and unpacks exactly that image (CAI-8256)
 
-- [ ] 10.26 A gateway move that was given up can be cleaned up, and no new one opens before that (CAI-8196)
+- [x] 10.26 A gateway move that was given up can be cleaned up, and no new one opens before that (CAI-8196)
 
 - [x] 10.27 A gateway move keeps the containers' own arguments out of the command log (CAI-8208)
 
-- [ ] 10.28 No new gateway move opens while a machine still has a saved role plan (CAI-8267)
+- [x] 10.28 No new gateway move opens while a machine still has a saved role plan (CAI-8267)
 - [ ] 10.29 The connector uses the Docker that holds the gateways, and reports another one instead of missing gateways (CAI-8292)
 - [ ] 10.30 A gateway move keeps each machine's own Docker engine apart (CAI-8293)
 - [ ] 10.31 When another Docker answers than the one that holds the gateways, the CLI stops and says so, and the person can confirm the new one (CAI-6633)

@@ -39,13 +39,15 @@ type StopResult = Readonly<{ held: readonly HeldGateway[]; problems: readonly st
  * After the first call, a throw or a `problems` entry leaves that list to release. Pass the newest one as `saved` when this runs again.
  */
 export async function stopGatewaysForMove(run: StopRun, save: (held: readonly HeldGateway[]) => Promise<void>,
-  saved?: readonly HeldGateway[]): Promise<StopResult> {
+  saved?: readonly HeldGateway[], verify?: (codex: HeldGateway | undefined) => Promise<void>): Promise<StopResult> {
   refuseOpenUpdate(run);
   const found = saved === undefined ? await findToHold(run) : await readHeld(run, saved);
+  await verify?.(found.find(({ entry }) => entry.server?.kind === "codex")?.entry);
   const foreign = await readForeign(run, found, true);
   if (foreign !== undefined) throw new MoveProblem(`${foreign.name} uses the gateway volume ${foreign.volume}. Remove it first.`);
   await refuseTakenNames(run, found);
   const held = found.map(({ entry }) => entry);
+  if (run.signals.count > 0) return { held: saved ?? [], problems: ["Interrupted."] };
   await save(held);
   await installWait(run, "blocking the gateways", run.clock, async () => {
     for (const { entry, state } of found) {
