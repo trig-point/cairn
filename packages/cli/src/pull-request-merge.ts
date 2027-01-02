@@ -7,7 +7,7 @@ import { loadConfig } from "@cairn/contract/config";
 import { mergeDecisionLines } from "@cairn/contract/lifted-stops";
 import { laneGitHubCli } from "@cairn/connector";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { loadLanePlaneEndpoint, openPlaneConnection, sendAndWait } from "@cairn/host-service/plane-client";
+import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, sendAndWait } from "@cairn/host-service/plane-client";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -69,7 +69,7 @@ type Request = ReturnType<typeof parsePullRequestMerge>;
 async function readLedger(context: Context, { repository, number, headSha }: Request): Promise<MergeCheckAnswer> {
   const signal = AbortSignal.timeout(PULL_REQUEST_MERGE_CHECK_DEADLINE_MS);
   const endpoint = await loadLanePlaneEndpoint(context.environment, signal, PULL_REQUEST_MERGE_MAX_REPLY_BYTES);
-  const plane = await openPlaneConnection(endpoint, signal);
+  const plane = await openPlaneConnectionWithRetry(endpoint, signal);
   try {
     const reply = await sendAndWait(plane, { type: "tracked-work.pull-request.merge-check", requestId: randomUUID(), repository, number, headSha }, signal);
     if (reply.type !== "tracked-work.pull-request.merge-check.result") throw new Error(LEDGER_UNREAD);

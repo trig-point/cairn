@@ -7,7 +7,7 @@ import {
   designDecisionRequestSchema, designDecisionResultLines, designDecisionTickets, readDesignDecisionDraft, readDesignDecisionPivot,
   type DesignDecisionPivotFields, type DesignDecisionRequestMessage,
 } from "@cairn/contract";
-import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, PANE_CHECK_MILLISECONDS, sendAndWait, type PaneCheck } from "@cairn/host-service/plane-client";
+import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, sendAndWait, type PaneCheck } from "@cairn/host-service/plane-client";
 import { step } from "./command-step.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 
@@ -104,7 +104,7 @@ async function ask({ operation, json }: Awaited<ReturnType<typeof operationOf>>,
     : "The host did not confirm; the same command is safe to run again";
   const signal = AbortSignal.timeout(HOST_MILLISECONDS + PANE_CHECK_MILLISECONDS);
   const endpoint = await loadLanePlaneEndpoint(io.environment, signal, MAX_REPLY_BYTES);
-  const connection = await openPlaneConnection(endpoint, signal);
+  const connection = await openPlaneConnectionWithRetry(endpoint, signal);
   try {
     // Last before the send, because the pane can change hands while the connection opens.
     const refused = paneId === undefined ? undefined : await (io.checkPane ?? createPaneCheck(io.environment))(paneId);

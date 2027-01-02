@@ -10,7 +10,9 @@ import test, { type TestContext } from "node:test";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock } from "@cairn/contract/connect-retry";
 import { MOVE_PIPE_MESSAGE_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_FRAME_BYTES, preOpenImageItem } from "@cairn/contract/host-move";
 import { WebSocketServer, type WebSocket } from "ws";
-import { MovePipeCut, MovePipeRefused, openMovePipe, type DialMovePipe, type MovePipeEnd } from "../src/move-pipe-client.ts";
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { MovePipeCut, MovePipeRefused, movePipeConnectError, openMovePipe, type DialMovePipe, type MovePipeEnd } from "../src/move-pipe-client.ts";
 import { makeMoveReceiver, moveSealInfo, openMoveSender } from "../src/move-seal.ts";
 import { createMoveReceiver, sendMoveItems, type MoveItemProgress, type MoveTransferOptions } from "../src/move-transfer.ts";
 import { tryTakeRunLock } from "../src/run-lock.ts";
@@ -583,6 +585,33 @@ void test("a TLS error during the pipe upgrade fails without a retryable cut", c
   const endpoint = { ...network.endpoint, url: network.endpoint.url.replace("ws:", "wss:") };
   await assert.rejects(openMovePipe(endpoint, context.signal), (error: unknown) =>
     error instanceof Error && !(error instanceof MovePipeCut) && /Could not connect to the move pipe/u.test(error.message));
+});
+
+void test("move-pipe classifies transient DNS, timeout and route errnos as retryable cuts and keeps TLS cert, pin and auth failures fatal", ceiling, async context => {
+  const coded = (code: string) => Object.assign(new Error(code), { code });
+  for (const code of ["ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH"]) {
+    const error = movePipeConnectError(coded(code), false);
+    assert.ok(error instanceof MovePipeCut, `${code}: ${String(error)}`);
+    assert.match(error.message, new RegExp(`\\(${code}\\)`, "u"));
+  }
+  for (const code of ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "DEPTH_ZERO_SELF_SIGNED_CERT", "CERT_HAS_EXPIRED", "ERR_TLS_CERT_ALTNAME_INVALID", "ERR_TLS_PIN_MISMATCH"]) {
+    const error = movePipeConnectError(coded(code), false);
+    assert.ok(!(error instanceof MovePipeCut), `${code} must not be retryable`);
+  }
+  let status = 503;
+  const server = createHttpServer();
+  server.on("upgrade", (_request, socket) => {
+    socket.end(`HTTP/1.1 ${String(status)} Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+  });
+  await new Promise<void>(done => { server.listen(0, "127.0.0.1", done); });
+  context.after(() => { server.close(); });
+  const port = (server.address() as AddressInfo).port;
+  const endpoint = { url: `ws://127.0.0.1:${String(port)}`, origin: "", protocols: [], headers: {}, credentialFiles: [], maxPayload: MOVE_PIPE_MESSAGE_BYTES };
+  await assert.rejects(openMovePipe(endpoint, context.signal), error => error instanceof MovePipeCut);
+  status = 403;
+  await assert.rejects(openMovePipe(endpoint, context.signal), error => error instanceof MovePipeRefused && !(error instanceof MovePipeCut));
+  status = 401;
+  await assert.rejects(openMovePipe(endpoint, context.signal), error => error instanceof Error && !(error instanceof MovePipeCut));
 });
 
 void test("a WebSocket send on a cut pipe keeps the write failure", ceiling, async context => {

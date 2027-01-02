@@ -19,12 +19,12 @@ const words = entry.words;
 const receipt = ["--ask", entry.receipt.id];
 const add = ["add", "--words-file", "-", "--said", "2027-01-15T13:30:00-05:00", "--covers", "Covers it", "--proof", "Proves it"];
 
-async function member(context: TestContext, result: DesignDecisionResultMessage["result"], failure?: ServerMessage) {
+async function member(context: TestContext, result: DesignDecisionResultMessage["result"], failure?: ServerMessage, transientConnectFailures = 0) {
   const home = await mkdtemp(join(tmpdir(), "decision-command-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const environment: NodeJS.ProcessEnv = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), HERDR_PANE_ID: "pane-lane" };
   const requests: DesignDecisionRequestMessage[] = [];
-  const plane = await startFakePlane({ statuses: [], path: "/lane", decisionReplies: message => {
+  const plane = await startFakePlane({ statuses: [], path: "/lane", transientConnectFailures, decisionReplies: message => {
     requests.push(message);
     if (failure !== undefined) return [{ ...failure, requestId: message.requestId }];
     const { requestId } = message;
@@ -100,4 +100,12 @@ void test("a lost answer says to run the same add again, and for a different ent
   assert.equal((await run([...add, ...receipt])).warned, "cairn decision: The host did not confirm; the same command is safe to run again");
   assert.equal((await run([...add, ...receipt, "--different"])).warned,
     "cairn decision: The host did not confirm; wait ten seconds, then read cairn decision list before you add it again");
+});
+
+void test("decision list retries on a transient plane upgrade failure and succeeds", { timeout }, async context => {
+  const { run, requests } = await member(context, { kind: "list", decisions: [entry], total: 1 }, undefined, 1);
+  const listed = await run(["list", "--json"]);
+  assert.equal(listed.code, 0, listed.warned);
+  assert.deepEqual(JSON.parse(listed.printed), { decisions: [entry], total: 1, nextOffset: null });
+  assert.equal(requests.length, 1);
 });

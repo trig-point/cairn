@@ -44,7 +44,7 @@ async function writeLaneStartConfig(root: string, environment: NodeJS.ProcessEnv
 }
 
 /** A member config, fake plane and spawn relay listener; `hooks` holds what each case swaps between runs. */
-export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions, "startManagement"> = {}) {
+export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions, "startManagement" | "transientConnectFailures"> = {}) {
   const root = await realpath(await privateTempDirectory(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "c2834-")));
   const cleanups: (() => Promise<unknown>)[] = [() => rm(root, { recursive: true, force: true })];
   const close = async () => {

@@ -5,7 +5,7 @@ import { constants as osConstants } from "node:os";
 import WebSocket from "ws";
 import { isLoopbackBind, MAX_USAGE_REPLY_BYTES, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, serverMessageSchema, USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS, USAGE_TOTAL_DEADLINE_MS, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import { loadConfig, resolveConfigFilePath } from "@cairn/contract/config";
-import { connectCauseRetryable, describeConnectCause, retryConnect, systemRetryClock, type ConnectCause, type RetryClock } from "@cairn/contract/connect-retry";
+import { connectCauseRetryable, describeConnectCause, PLANE_DIAL_ATTEMPT_TIMEOUT_MS, retryConnect, systemRetryClock, type ConnectCause, type RetryClock } from "@cairn/contract/connect-retry";
 import { decodeUsageSnapshot, isGeminiLimitsReading, LANE_UPLINK_PATH, machineSubprotocols, parseMachineCredential, PROVIDER_USAGE_VERSION, type UsageSnapshot } from "@cairn/contract/fleet";
 
 import type { PlaneConnection } from "./plane-snapshot.ts";
@@ -23,13 +23,18 @@ export type PlaneEndpoint = Readonly<{
   /** The machine whose credential this is. */
   nodeId?: string;
 }>;
+export { PLANE_DIAL_ATTEMPT_TIMEOUT_MS };
+export type PlaneDialOptions = Readonly<{ attemptTimeoutMs?: number | undefined }>;
 export type OpenPlaneConnection = (endpoint: PlaneEndpoint, signal: AbortSignal) => Promise<PlaneConnection>;
 type Waiter = { offer(message: ServerMessage): boolean; fail(error: Error): void };
 
 /** A plane connection that ended, with the errno, upgrade status or close code when there was one. */
 export class PlaneConnectionError extends Error {
   readonly connectCause: ConnectCause | undefined;
-  constructor(message: string, connectCause: ConnectCause | undefined) { super(message); this.connectCause = connectCause; }
+  constructor(message: string, connectCause: ConnectCause | undefined, options?: ErrorOptions) {
+    super(message, options);
+    this.connectCause = connectCause;
+  }
 }
 
 /** Classifies a failed plane connection as refused or unreachable, shared by CLI and MCP callers. */
@@ -39,13 +44,22 @@ export function planeConnectFailure(error: unknown): "refused" | "host-unreachab
   return denied || (error instanceof Error && error.message.startsWith("plane refused the hello")) ? "refused" : "host-unreachable";
 }
 
-function connectFailure(diagnostic: string, cause: ConnectCause | undefined): PlaneConnectionError {
-  return new PlaneConnectionError(cause === undefined ? diagnostic : `${diagnostic} (${describeConnectCause(cause)})`, cause);
+function connectFailure(diagnostic: string, cause: ConnectCause | undefined, options?: ErrorOptions): PlaneConnectionError {
+  return new PlaneConnectionError(cause === undefined ? diagnostic : `${diagnostic} (${describeConnectCause(cause)})`, cause, options);
 }
 
-function errnoCause(error: unknown): ConnectCause | undefined {
+export function errnoCause(error: unknown): ConnectCause | undefined {
   const code = error instanceof Error && "code" in error ? error.code : undefined;
-  return typeof code === "string" && Object.hasOwn(osConstants.errno, code) ? { errno: code } : undefined;
+  if (typeof code === "string" && (Object.hasOwn(osConstants.errno, code) || connectCauseRetryable({ errno: code }))) {
+    return { errno: code };
+  }
+  if (error instanceof AggregateError && error.errors.length > 0) {
+    const causes = error.errors.map(errnoCause);
+    if (causes.every((cause): cause is Readonly<{ errno: string }> => cause !== undefined && "errno" in cause)) {
+      return causes.find(cause => !connectCauseRetryable(cause)) ?? causes[0];
+    }
+  }
+  return undefined;
 }
 
 export async function loadLanePlaneEndpoint(environment: NodeJS.ProcessEnv, signal: AbortSignal, maxPayload: number, target = LANE_UPLINK_PATH): Promise<PlaneEndpoint> {
@@ -66,7 +80,7 @@ export async function loadLanePlaneEndpoint(environment: NodeJS.ProcessEnv, sign
     credentialFiles: [uplink.credentialPath], maxPayload };
 }
 
-export const openPlaneConnection: OpenPlaneConnection = async (endpoint, signal) => {
+export async function openPlaneConnection(endpoint: PlaneEndpoint, signal: AbortSignal, options: PlaneDialOptions = {}): Promise<PlaneConnection> {
   signal.throwIfAborted();
   if (["http", "https", "net", "tls"].some(scope => debuglog(scope).enabled)) {
     throw new Error("Disable network debug logging for plane connections");
@@ -144,17 +158,29 @@ export const openPlaneConnection: OpenPlaneConnection = async (endpoint, signal)
       else socket.close();
     },
   };
+  const attemptAbort = new AbortController();
+  const timerAbort = new AbortController();
+  let attemptTimedOut = false;
+  const attemptMs = Math.max(1, options.attemptTimeoutMs ?? PLANE_DIAL_ATTEMPT_TIMEOUT_MS);
+  // Real wall timer so stepped retry clocks do not expire a live dial early.
+  void systemRetryClock.wait(attemptMs, timerAbort.signal).then(() => {
+    if (!timerAbort.signal.aborted) {
+      attemptTimedOut = true;
+      attemptAbort.abort(connectFailure(diagnostic, { errno: "ETIMEDOUT" }));
+    }
+  });
+  const attemptSignal = AbortSignal.any([signal, attemptAbort.signal]);
   try {
     await new Promise<void>((resolve, reject) => {
       const dispose = (): void => {
-        signal.removeEventListener("abort", onAbort);
+        attemptSignal.removeEventListener("abort", onAbort);
         socket.off("open", onOpen); socket.off("error", onError); socket.off("close", onError);
       };
-      const onAbort = (): void => { dispose(); reject(asError(signal.reason)); };
+      const onAbort = (): void => { dispose(); reject(asError(attemptSignal.reason)); };
       const onOpen = (): void => { dispose(); resolve(); };
       const onError = (): void => { dispose(); reject(closed ?? new Error(diagnostic)); };
-      if (signal.aborted) { onAbort(); return; }
-      signal.addEventListener("abort", onAbort, { once: true });
+      if (attemptSignal.aborted) { onAbort(); return; }
+      attemptSignal.addEventListener("abort", onAbort, { once: true });
       socket.once("open", onOpen); socket.once("error", onError); socket.once("close", onError);
     });
     connection.send({ type: "hello", requestId: "lane-start-hello",
@@ -163,10 +189,16 @@ export const openPlaneConnection: OpenPlaneConnection = async (endpoint, signal)
       if (message.type === "hello.ack") return true;
       if (message.type === "error" && message.requestId === "lane-start-hello") throw new Error(`plane refused the hello: ${message.code}: ${message.message}`);
       return undefined;
-    }, signal);
+    }, attemptSignal);
     return connection;
-  } catch (error) { socket.terminate(); throw error; }
-};
+  } catch (error) {
+    socket.terminate();
+    if (attemptTimedOut && !signal.aborted) throw connectFailure(diagnostic, { errno: "ETIMEDOUT" }, { cause: error });
+    throw error;
+  } finally {
+    timerAbort.abort();
+  }
+}
 
 /** Sends a request and resolves with the first later message that carries its requestId. */
 export function sendAndWait(plane: PlaneConnection, request: ClientMessage & { requestId: string }, signal: AbortSignal,
@@ -182,6 +214,7 @@ export type PlaneRetryOptions = Readonly<{
   open?: OpenPlaneConnection;
   /** Receives one progress line per retry once the wait passes two seconds. */
   report?: (line: string) => void;
+  attemptTimeoutMs?: number;
 }>;
 
 /** The progress line for one connect retry, once the wait has passed two seconds. */
@@ -195,7 +228,10 @@ export function planeWaitLine(cause: string, elapsedMilliseconds: number): strin
  */
 export async function openPlaneConnectionWithRetry(endpoint: PlaneEndpoint, signal: AbortSignal,
   options: PlaneRetryOptions = {}): Promise<PlaneConnection> {
-  const open = options.open ?? openPlaneConnection;
+  const { attemptTimeoutMs } = options;
+  const open = options.open ?? (attemptTimeoutMs === undefined
+    ? openPlaneConnection
+    : (target: PlaneEndpoint, openSignal: AbortSignal) => openPlaneConnection(target, openSignal, { attemptTimeoutMs }));
   const clock = options.clock ?? systemRetryClock;
   const started = clock.now();
   let retried = false;
@@ -347,7 +383,7 @@ export async function readPlaneUsage(
 ): Promise<UsageSnapshot> {
   const connectSignal = AbortSignal.any([signal, options.timeoutSignal?.(USAGE_REQUEST_DEADLINE_MS) ?? AbortSignal.timeout(USAGE_REQUEST_DEADLINE_MS)]);
   const endpoint = await loadLanePlaneEndpoint(environment, connectSignal, MAX_USAGE_REPLY_BYTES);
-  const plane = await openPlaneConnection(endpoint, connectSignal);
+  const plane = await openPlaneConnectionWithRetry(endpoint, connectSignal, options.clock === undefined ? {} : { clock: options.clock });
   try {
     const waitSignal = options.limits === true
       ? AbortSignal.any([signal, options.timeoutSignal?.(USAGE_LIMITS_WAIT_MS) ?? AbortSignal.timeout(USAGE_LIMITS_WAIT_MS)])

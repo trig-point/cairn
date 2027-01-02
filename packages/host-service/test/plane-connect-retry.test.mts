@@ -7,7 +7,7 @@ import type { AgentGoneMessage, AgentKillReportMessage, AgentStateMessage, Clien
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { readFleetRoster, type UsageSnapshot } from "@cairn/contract/fleet";
 import { WebSocketServer } from "ws";
-import { closeLaneAndReport, findLane, laneKill, readLaneSnapshot, openPlaneConnection, openPlaneConnectionWithRetry, PlaneConnectionError, readPlaneUsageOnConnection, USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS, type PlaneConnection, type PlaneEndpoint } from "../src/plane-client.ts";
+import { closeLaneAndReport, errnoCause, findLane, laneKill, readLaneSnapshot, openPlaneConnection, openPlaneConnectionWithRetry, PLANE_DIAL_ATTEMPT_TIMEOUT_MS, PlaneConnectionError, readPlaneUsageOnConnection, USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS, type PlaneConnection, type PlaneEndpoint } from "../src/plane-client.ts";
 
 import { HOST_SERVICE_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
@@ -89,6 +89,122 @@ void test("a refusal that is not a restart is not retried", async () => {
     assert.equal(failure, error);
   }
   assert.deepEqual([opens, clock.now()], [2, 0]);
+});
+
+void test("transient DNS, timeout and unreachable errnos map to retryable causes and retry while TLS cert, pin and auth errors fail immediately", async () => {
+  const coded = (code: string) => Object.assign(new Error(code), { code });
+  for (const code of ["ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH"]) {
+    const cause = errnoCause(coded(code));
+    assert.deepEqual(cause, { errno: code }, code);
+    const clock = steppedClock();
+    let opens = 0;
+    const opened = await openPlaneConnectionWithRetry(endpoint, new AbortController().signal, {
+      clock,
+      open: () => ++opens === 1 ? Promise.reject(new PlaneConnectionError(`failed (${code})`, cause)) : Promise.resolve(connection),
+    });
+    assert.deepEqual([opened, opens, clock.now()], [connection, 2, 250], code);
+  }
+  assert.deepEqual(errnoCause(new AggregateError([coded("ENETUNREACH"), coded("ETIMEDOUT")])), { errno: "ENETUNREACH" });
+  assert.equal(errnoCause(new AggregateError([coded("ENETUNREACH"), coded("DEPTH_ZERO_SELF_SIGNED_CERT")])), undefined);
+
+  for (const code of ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "DEPTH_ZERO_SELF_SIGNED_CERT", "CERT_HAS_EXPIRED", "ERR_TLS_CERT_ALTNAME_INVALID", "ERR_TLS_PIN_MISMATCH"]) {
+    assert.equal(errnoCause(coded(code)), undefined, code);
+  }
+  for (const fatal of [
+    new PlaneConnectionError("tls cert failed", undefined),
+    new PlaneConnectionError("plane connection failed (HTTP 401)", { status: 401 }),
+    new PlaneConnectionError("plane connection failed (HTTP 403)", { status: 403 }),
+    new Error("plane refused the hello: unauthorized: denied"),
+  ]) {
+    const clock = steppedClock();
+    let opens = 0;
+    const failure = await openPlaneConnectionWithRetry(endpoint, new AbortController().signal, {
+      clock, open: () => { opens += 1; return Promise.reject(fatal); },
+    }).then(() => undefined, (error: unknown) => error);
+    assert.equal(failure, fatal);
+    assert.deepEqual([opens, clock.now()], [1, 0]);
+  }
+});
+
+void test("a stalled WebSocket upgrade times out per attempt with retryable ETIMEDOUT and succeeds on retry",
+  { timeout: HOST_SERVICE_TEST_HANG_CEILING_MS }, async context => {
+  assert.equal(PLANE_DIAL_ATTEMPT_TIMEOUT_MS, 4_000);
+  const server = createHttpServer();
+  const wss = new WebSocketServer({ noServer: true, handleProtocols: () => "cairn-auth-v1" });
+  const stalled = new Set<{ destroy(): unknown }>();
+  let upgrades = 0;
+  server.on("upgrade", (request, socket, head) => {
+    upgrades += 1;
+    if (upgrades === 1) {
+      stalled.add(socket);
+      socket.once("close", () => { stalled.delete(socket); });
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, ws => {
+      ws.on("message", () => {
+        ws.send(JSON.stringify({
+          type: "hello.ack", requestId: "lane-start-hello",
+          protocolVersion: PROTOCOL_VERSION_MAX,
+          protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+          capabilities: [], ownerId: "fixture",
+        }));
+      });
+    });
+  });
+  context.after(() => {
+    for (const socket of stalled) socket.destroy();
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+  });
+  const addr = endpointAt(await listening(context, server));
+
+  const timedOut = await openPlaneConnection(addr, AbortSignal.timeout(400), { attemptTimeoutMs: 60 })
+    .then(() => undefined, (error: unknown) => error);
+  assert.ok(timedOut instanceof PlaneConnectionError, String(timedOut));
+  assert.deepEqual(timedOut.connectCause, { errno: "ETIMEDOUT" });
+
+  upgrades = 0;
+  const plane = await openPlaneConnectionWithRetry(addr, AbortSignal.timeout(2_000), { clock: steppedClock(), attemptTimeoutMs: 60 });
+  try {
+    assert.equal(upgrades, 2);
+    assert.ok(plane.history().some(message => message.type === "hello.ack"));
+  } finally { plane.close("terminate"); }
+});
+
+void test("a stalled hello.ack times out per attempt with retryable ETIMEDOUT and succeeds on retry",
+  { timeout: HOST_SERVICE_TEST_HANG_CEILING_MS }, async context => {
+  const wss = new WebSocketServer({ host: "127.0.0.1", port: 0, handleProtocols: () => "cairn-auth-v1" });
+  await new Promise<void>(done => wss.once("listening", done));
+  context.after(() => {
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+  });
+  let connections = 0;
+  wss.on("connection", ws => {
+    const attempt = ++connections;
+    ws.on("message", () => {
+      if (attempt === 1) return;
+      ws.send(JSON.stringify({
+        type: "hello.ack", requestId: "lane-start-hello",
+        protocolVersion: PROTOCOL_VERSION_MAX,
+        protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+        capabilities: [], ownerId: "fixture",
+      }));
+    });
+  });
+  const addr = endpointAt((wss.address() as AddressInfo).port);
+
+  const timedOut = await openPlaneConnection(addr, AbortSignal.timeout(400), { attemptTimeoutMs: 60 })
+    .then(() => undefined, (error: unknown) => error);
+  assert.ok(timedOut instanceof PlaneConnectionError, String(timedOut));
+  assert.deepEqual(timedOut.connectCause, { errno: "ETIMEDOUT" });
+
+  connections = 0;
+  const plane = await openPlaneConnectionWithRetry(addr, AbortSignal.timeout(2_000), { clock: steppedClock(), attemptTimeoutMs: 60 });
+  try {
+    assert.equal(connections, 2);
+    assert.ok(plane.history().some(message => message.type === "hello.ack"));
+  } finally { plane.close("terminate"); }
 });
 
 const baseSnapshot = (limitsReading?: true): UsageSnapshot => ({

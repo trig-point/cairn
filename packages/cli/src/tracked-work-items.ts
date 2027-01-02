@@ -58,7 +58,7 @@ function fetchSummary(context: ItemsContext, project: string | null): Promise<Tr
 
 async function fetchBoard<Answer>(context: ItemsContext, request: ClientMessage & { requestId: string }, maxReplyBytes: number, decode: (reply: ServerMessage) => PageCodecResult<Answer> | undefined): Promise<Answer> {
   const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
-  const plane = await openPlaneConnection(await loadEndpoint(context.environment, signal, maxReplyBytes), signal);
+  const plane = await openPlaneConnectionWithRetry(await loadEndpoint(context.environment, signal, maxReplyBytes), signal);
   try {
     const ack = plane.history().find(message => message.type === "hello.ack");
     if (ack?.type !== "hello.ack" || !ack.capabilities.includes(TRACKED_WORK_SLICES_CAPABILITY)) throw new Error("Host does not support tracked work reads");
@@ -184,7 +184,7 @@ async function directedCrews(context: ItemsContext): Promise<{kind: "unknown" | 
   try {
     if (await (context.checkPane ?? createPaneCheck(context.environment))(caller.paneId) !== undefined) return {kind: "unknown"};
     const signal = AbortSignal.timeout(DIRECTED_CREWS_READ_TIMEOUT_MS);
-    const plane = await openPlaneConnection(await loadEndpoint(context.environment, signal, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES), signal);
+    const plane = await openPlaneConnectionWithRetry(await loadEndpoint(context.environment, signal, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES), signal);
     try {
       const reply = await sendAndWait(plane, {type: "tracked-work.director.request", requestId: randomUUID(), paneId: caller.paneId, operation: {action: "directed-crews"}}, signal);
       if (reply.type === "tracked-work.director.result" && reply.result.kind === "directed-crews") return {kind: "director", crews: reply.result.crews};

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { normalizeRepositoryKey, type PullRequestAgentFindMessage, type PullRequestAgentRequestMessage, type PullRequestAgentResultMessage } from "@cairn/contract";
-import { CALLER_PANE_REFUSALS, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, PANE_CHECK_MILLISECONDS, sendAndWait, type PaneCheck } from "./plane-client.ts";
+import { CALLER_PANE_REFUSALS, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, sendAndWait, type PaneCheck } from "./plane-client.ts";
 
 const run = promisify(execFile);
 const MAX_REPLY_BYTES = 1024 * 1024;
@@ -29,7 +29,7 @@ Promise<PullRequestAgentResultMessage["result"]> {
 }
 
 async function connect(environment: NodeJS.ProcessEnv, signal: AbortSignal) {
-  return openPlaneConnection(await loadLanePlaneEndpoint(environment, signal, MAX_REPLY_BYTES), signal);
+  return openPlaneConnectionWithRetry(await loadLanePlaneEndpoint(environment, signal, MAX_REPLY_BYTES), signal);
 }
 
 async function resultOf(connection: Awaited<ReturnType<typeof connect>>,

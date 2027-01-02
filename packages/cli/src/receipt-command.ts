@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { receiptCheckRequestSchema, receiptCheckWords, receiptSourceLines, RECEIPT_EXIT_CODES } from "@cairn/contract";
-import { loadLanePlaneEndpoint, openPlaneConnection, sendAndWait } from "@cairn/host-service/plane-client";
+import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, sendAndWait } from "@cairn/host-service/plane-client";
 import { step } from "./command-step.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 
@@ -66,7 +66,7 @@ async function questionOf(args: readonly string[], io: Io): Promise<Question> {
 async function answerTo({ json, ...question }: Question, io: Io): Promise<number> {
   const request = receiptCheckRequestSchema.parse({ type: "receipt-check.request", requestId: randomUUID(), ...question });
   const signal = AbortSignal.timeout(HOST_MILLISECONDS);
-  const connection = await openPlaneConnection(await loadLanePlaneEndpoint(io.environment, signal, MAX_REPLY_BYTES), signal);
+  const connection = await openPlaneConnectionWithRetry(await loadLanePlaneEndpoint(io.environment, signal, MAX_REPLY_BYTES), signal);
   try {
     const reply = await sendAndWait(connection, request, signal);
     if (reply.type === "error") {
