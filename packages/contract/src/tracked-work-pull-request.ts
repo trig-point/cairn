@@ -142,7 +142,7 @@ export async function askPullRequestRead(
 }
 
 /** The host's answer. Every other reply, an older host's included, is `not-read`. */
-function pullRequestAnswerOf(reply: ServerMessage): PullRequestReadAnswer {
+export function pullRequestAnswerOf(reply: ServerMessage): PullRequestReadAnswer {
   if (reply.type === "tracked-work.pull-request.result") {
     const { answer, openPullRequests } = reply;
     return normalizePullRequestAnswer(openPullRequests === undefined ? answer : { ...answer, openPullRequests });

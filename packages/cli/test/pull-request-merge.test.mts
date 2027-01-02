@@ -4,7 +4,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_WEB_ORIGIN, MAY_MERGE_RULE_VERSION, type MergeCheckAnswer } from "@cairn/contract";
+import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_WEB_ORIGIN, MAY_MERGE_RULE_VERSION, type ErrorMessage, type MergeCheckAnswer } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { LANE_UPLINK_PATH, machineSubprotocols } from "@cairn/contract/fleet";
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
@@ -46,13 +46,16 @@ async function fixture(context: TestContext, hosted = false) {
   const secret = randomBytes(32).toString("base64url");
   const nodeId = hosted ? "standalone" : REMOTE_NODE;
   let answer: MergeCheckAnswer = verdict;
+  let hostErrorCode: ErrorMessage["code"] | undefined;
   const calls: string[] = [];
   const plane = await startFakePlane({ statuses: [], path: LANE_UPLINK_PATH, protocols: machineSubprotocols(secret),
     trackedWorkReplies: message => {
       if (message.type !== "tracked-work.pull-request.merge-check") return assert.fail(message.type);
       assert.deepEqual({ repository: message.repository, number: message.number, headSha: message.headSha }, { repository: "acme/app", number: 42, headSha: head });
       calls.push("ledger");
-      return [{ type: "tracked-work.pull-request.merge-check.result", requestId: message.requestId, answer }];
+      return hostErrorCode === undefined
+        ? [{ type: "tracked-work.pull-request.merge-check.result", requestId: message.requestId, answer }]
+        : [{ type: "error", code: hostErrorCode, message: "Too many reads", requestId: message.requestId }];
     },
   });
   let closed = false;
@@ -71,8 +74,9 @@ async function fixture(context: TestContext, hosted = false) {
   return {
     close,
     async run(this: void, next: MergeCheckAnswer, options: { get?: typeof get; put?: typeof merged | Error; age?: number;
-      readAge?: number; debug?: string; args?: string[]; plain?: boolean; method?: string } = {}) {
+      readAge?: number; debug?: string; args?: string[]; plain?: boolean; method?: string; hostErrorCode?: ErrorMessage["code"] } = {}) {
       answer = next;
+      hostErrorCode = options.hostErrorCode;
       calls.length = 0;
       const out: string[] = [], err: string[] = [];
       const code = await runPullRequestCommand(options.args ?? ["merge", "Acme/App", "42", head, ...(options.plain ? [] : ["--json"]),
@@ -152,19 +156,36 @@ void test("merge refuses a placeholder host verdict with Stops off", bounds, asy
 
 void test("merge refuses invalid or missing ledger evidence before calling gh", bounds, async context => {
   const { run, close } = await fixture(context);
-  for (const answer of [{ kind: "not-read", reason: "Unavailable" }, { kind: "repository-not-connected" },
-    { ...verdict, headSha: sha }, { ...verdict, stops: "not-read" }, { ...verdict, baseTip: undefined },
-    { ...verdict, titleBodyDigest: undefined }] satisfies MergeCheckAnswer[]) {
+  const ownLine = "Ledger can't be read, merges wait";
+  for (const [answer, expected] of [
+    [{ kind: "not-read", reason: "Unavailable" }, `${ownLine}\nUnavailable`],
+    [{ kind: "repository-not-connected" }, `${ownLine}\nRepository is not connected`],
+    [{ ...verdict, headSha: sha }, ownLine],
+    [{ ...verdict, stops: "not-read" }, ownLine],
+    [{ ...verdict, baseTip: undefined }, ownLine],
+    [{ ...verdict, titleBodyDigest: undefined }, ownLine],
+  ] satisfies readonly (readonly [MergeCheckAnswer, string])[]) {
     const result = await run(answer);
     assert.equal(result.code, 1);
-    assert.equal(result.result?.message, "Ledger can't be read, merges wait");
+    assert.equal(result.result?.message, expected);
     assert.deepEqual(result.calls, ["ledger"]);
   }
   await close();
   const down = await run(verdict);
   assert.equal(down.code, 1);
-  assert.equal(down.result?.message, "Ledger can't be read, merges wait");
+  assert.match(String(down.result?.message), /^Ledger can't be read, merges wait\n./su);
   assert.deepEqual(down.calls, []);
+});
+
+void test("merge prints the host reason after its own line in text with control characters escaped", bounds, async context => {
+  const { run } = await fixture(context);
+  const result = await run({ kind: "not-read", reason: "Host said \u001b[31m loudly\nsecond line" }, { plain: true });
+  assert.equal(result.code, 1);
+  assert.deepEqual(result.calls, ["ledger"]);
+  assert.equal(result.err[0], "Ledger can't be read, merges wait");
+  assert.match(result.err[1] ?? "", /Host said \\u001b\[31m loudly/u);
+  assert.equal(result.err[2], "second line");
+  assert.ok(!result.err.join("\n").includes("\u001b"));
 });
 
 void test("merge refuses a changed or expired pull request before PUT", bounds, async context => {
@@ -220,4 +241,22 @@ void test("merge rejects invalid operands and options before any connection", bo
   assert.equal(json.code, 64);
   assert.equal(json.result?.outcome, "refused");
   assert.match(String(json.result?.message), /^Usage:/u);
+});
+
+void test("merge prints the host words when the host answers with an error", bounds, async context => {
+  const { run } = await fixture(context);
+  const ownLine = "Ledger can't be read, merges wait";
+  const busy = await run(verdict, { hostErrorCode: "too-soon" });
+  assert.deepEqual([busy.code, busy.calls, busy.result?.message], [1, ["ledger"], `${ownLine}\nHost is busy`]);
+  const limited = await run(verdict, { hostErrorCode: "forbidden-origin" });
+  assert.deepEqual([limited.code, limited.result?.message], [1, `${ownLine}\nHost answered forbidden-origin`]);
+});
+
+void test("merge says plain words when the connection to the host breaks", bounds, async context => {
+  const { run, close } = await fixture(context);
+  await close();
+  const broken = await run(verdict);
+  assert.equal(broken.code, 1);
+  assert.equal(broken.result?.message, "Ledger can't be read, merges wait\nCannot reach the host");
+  assert.deepEqual(broken.calls, []);
 });
