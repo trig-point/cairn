@@ -39,6 +39,7 @@ void test("Claude readers distinguish highlighted hints from drafts", () => {
     ["typed with completion", "Send\u001b[2m a message\u001b[0m", true],
     ["cursor on completion", "Send \u001b[7;2ma\u001b[0;2m message\u001b[0m", true],
     ["queued hint", "\u001b[2mPress up to edit queued messages\u001b[0m", false],
+    ["typed queued text", "Press up to edit queued messages", true],
   ] as const;
   for (const [name, content, occupied] of cases) {
     const screen = [rule, `❯\u00a0${content}\r`, rule].join("\n");
@@ -47,7 +48,7 @@ void test("Claude readers distinguish highlighted hints from drafts", () => {
 });
 
 type Settlement =
-  | Readonly<{ outcome: "ok"; submission?: "held"; onDispatch?: (() => void) | undefined }>
+  | Readonly<{ outcome: "ok"; submission?: "held"; attachmentPaths?: readonly string[]; onDispatch?: (() => void) | undefined }>
   | Readonly<{ outcome: "refused"; code: string }>
   | Readonly<{ outcome: "unknown" }>;
 
@@ -60,7 +61,10 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
         payloads.push(payload);
         if (settlement.outcome === "ok") settlement.onDispatch?.();
         const settled = settlement.outcome === "ok"
-          ? { requestId: "uplink-1", action, outcome: "ok" as const, cause: "reply", result: { accepted: true, submission: settlement.submission, transcriptMark: 41 } }
+          ? { requestId: "uplink-1", action, outcome: "ok" as const, cause: "reply", result: {
+              accepted: true, submission: settlement.submission, transcriptMark: 41,
+              ...(settlement.attachmentPaths === undefined ? {} : { attachmentPaths: settlement.attachmentPaths }),
+            } }
           : settlement.outcome === "refused"
             ? { requestId: "uplink-1", action, outcome: "refused" as const, cause: "reply", reason: { code: settlement.code } }
             : { requestId: "uplink-1", action, outcome: "unknown" as const, cause: "reply-timeout" };
@@ -71,6 +75,7 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
       },
     },
     capabilitiesFor: () => capabilities,
+    promptAttachmentsFor: () => true,
     strictInputLineFor: () => strict,
     sessionCommandsFor: () => true,
     callDeadlineMs: 2_000,
@@ -87,7 +92,8 @@ type Pane = { screen: string; kind: SupportedAgentKind | undefined; status: stri
  * Reports simulate an already-working agent whose feed state stays fixed, so only a receipt can settle them.
  */
 function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["state"], screen = "", onRead?: () => void,
-  report?: { leases: LeaseRegistry; questionOpen: boolean }, onFollowUpWritten?: () => void, pane?: Pane, promptSender?: PromptSenderRecorder): SessionInputHandler {
+  report?: { leases: LeaseRegistry; questionOpen: boolean }, onFollowUpWritten?: () => void, pane?: Pane, promptSender?: PromptSenderRecorder,
+  sentImages?: { save: () => Promise<never[]>; settle: (id: string) => void; discard: (id: string) => void }): SessionInputHandler {
   const leases = report?.leases ?? new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
   if (report === undefined) {
     assert.equal(leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, "claim-1").type, "lease.granted");
@@ -96,6 +102,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
   return new SessionInputHandler({
     leases,
     promptSender,
+    ...(sentImages === undefined ? {} : { sentImages }),
     ...(onFollowUpWritten === undefined ? {} : { onFollowUpWritten }),
     locator: { locate: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, ...(pane === undefined ? {} : { occurrenceId: "occurrence-a" }) }) },
     occurrenceLocator: { locateOccurrence: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, agentId: "agent-a", sessionId: SESSION_ID,
@@ -1004,4 +1011,38 @@ void test("a first brief still reaches an agent without a session whose line is 
     OWNER_ID, undefined, undefined, undefined, "automation", undefined, undefined, undefined, { kickoff: true });
   await drainMicrotasks();
   assert.deepEqual(payloads, [{ paneId: PANE_ID, text: "First brief" }]);
+});
+
+void test("a Gemini or Codex pane quoting menu words above its box is not refused by readOccurrenceBaseline", hang, async () => {
+  const quoted = "  • Menu words: Esc to cancel / Enter to select / Do you want to proceed?.\n\n";
+  const agyScreen = `${quoted}${"─".repeat(60)}\n>\n${"─".repeat(60)}\n? for shortcuts   Gemini 4 · high`;
+  const unruledCodex = readPromptFixture("codex-0.162.1-resumed-idle-ansi.txt").replace("Worked for 2m 25s", `${quoted.trim()}\n\n  Worked for 2m 25s`);
+  const approval = readPromptFixture("agy-1.5.27-approval-plain.txt");
+  for (const [kind, screen, refused] of [["gemini", agyScreen, false], ["codex", `${quoted}${CODEX_EMPTY}`, false], ["codex", unruledCodex, false], ["gemini", approval, true]] as const) {
+    const { remote, payloads } = remotePort({ outcome: "ok" });
+    const pane: Pane = { ...restingPane(kind, screen), recent: stripVTControlCharacters(screen) };
+    const reply = await handlerOver(remote, "waiting", "", undefined, undefined, undefined, pane)
+      .handleClientMessage(promptMessage("occurrence-a"), OWNER_ID, undefined, undefined, undefined, "automation");
+    assert.deepEqual([reply.type === "error" ? reply.code : "ok", payloads.length], [refused ? "operator-session-required" : "ok", refused ? 0 : 1], kind);
+  }
+});
+
+const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+void test("a held image delivery keeps the delivery claim and saved images", hang, async () => {
+  const events: string[] = [];
+  const promptSender: PromptSenderRecorder = {
+    mintDeliveryId: () => "0123456789abcdef",
+    recordDelivery: () => "recorded",
+    recordImages: () => true,
+    deleteDelivery: (id) => { events.push(`delete:${id}`); },
+  };
+  const sentImages = {
+    save: () => { events.push("save"); return Promise.resolve([]); },
+    settle: (id: string) => { events.push(`settle:${id}`); },
+    discard: (id: string) => { events.push(`discard:${id}`); },
+  };
+  const reply = await handlerOver(remotePort({ outcome: "ok", submission: "held", attachmentPaths: ["/tmp/img.png"] }).remote,
+    undefined, "", undefined, undefined, undefined, undefined, promptSender, sentImages).handleClientMessage(
+    { ...promptMessage(), delivery: "queue", attachments: [{ mediaType: "image/png", data: TINY_PNG }] }, OWNER_ID, undefined, undefined, undefined, "operator");
+  assert.deepEqual([reply.type === "error" ? reply.code : reply.type, events], ["delivery-unconfirmed", ["save", "settle:0123456789abcdef"]]);
 });

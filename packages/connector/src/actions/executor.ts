@@ -245,11 +245,11 @@ import {
   readComposer,
   codexComposerRows,
   readDeliveryScreen,
+  type DeliveryScreenReading,
   readMuseScreen,
   readClaudeStopScreen,
   modelSwitchRefusal, type ModelSwitchRefusal, readGeminiSwitchScreen, readIdleEmptyComposer,
   readAgentInputLine,
-  readStrictInputLine,
   readInputLine,
   type InputLineReading,
   type PromptLineState,
@@ -4414,7 +4414,7 @@ export class ActionExecutor {
     if (guarded && entry.guardedGemini === true) return (await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline)).screen;
     let agy = false;
     let screen: string | undefined;
-    let line: InputLineReading = { state: "unclear" };
+    let reading: DeliveryScreenReading = { state: "unclear" };
     let outcome: string = "failed";
     let lineKind: PromptDeliveryAgentKind | undefined;
     try {
@@ -4426,27 +4426,38 @@ export class ActionExecutor {
       for (;;) {
         screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
         entry.composerReads += 1;
-        line = readAgentInputLine(lineKind, screen);
-        if (line.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
+        reading = readDeliveryScreen(lineKind, screen);
+        if (reading.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
         await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
       }
-      outcome = line.state;
+      outcome = reading.state === "draft" ? "text" : reading.state;
     } catch (error: unknown) {
       if (agy) throw error;
       this.onDiagnostic("Could not read the input line before typing", safeErrorName(error));
     }
     this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
-    if (line.state !== "text") return screen;
+    this.refuseOccupiedInputLine(entry, lineKind, reading);
+    return screen;
+  }
+
+  private refuseOccupiedInputLine(entry: PendingAction, lineKind: PromptDeliveryAgentKind | undefined, reading: DeliveryScreenReading): void {
+    if (reading.state === "blocked") {
+      // Typed text beside a slash dropdown still offers Clear line ahead of the menu refusal.
+      if (reading.draftRows !== undefined) { entry.composerReading = "draft"; throw new InputLineRefusalError(reading.draftRows, true); }
+      entry.composerReading = "menu";
+      throw new ActionRefusalError("prompt-menu-open", "a menu or question is open");
+    }
+    if (reading.state !== "draft" || !reading.rows.some((row) => row.trim() !== "")) return;
     entry.composerReading = "draft";
-    throw new InputLineRefusalError(line.rows, lineKind !== "codex");
+    throw new InputLineRefusalError(reading.rows, lineKind !== "codex");
   }
 
   private async readStrictInputLineBeforeTyping(entry: PendingAction, paneId: string, deadline: Deadline): Promise<string> {
     const agent = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }, deadline));
     const kind = supportedAgentKindFor(typeof agent?.agent === "string" ? agent.agent : undefined);
     const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
-    const line = readStrictInputLine(kind, screen);
-    if (line.state === "text") throw new InputLineRefusalError(line.rows, false);
+    const line = readDeliveryScreen(kind, screen);
+    if (line.state === "draft") throw new InputLineRefusalError(line.rows, false);
     if (line.state !== "empty" || agent?.agent_status === "blocked" || deadline.expired()) {
       throw new ActionRefusalError("prompt-composer-unconfirmed", "no empty input line was recognised");
     }
@@ -12205,7 +12216,9 @@ function deliveryDraftHold(delivery: PromptDeliveryTarget, screen: string, text:
   imagePrompt: ClaudeImagePrompt | undefined, allowCodexPartialPaste: boolean): DeliveryDraftHold | undefined {
   const { kind, pathImage } = delivery;
   if (kind !== "gemini") {
-    if (readDeliveryScreen(kind, screen).state === "blocked") return { kind: "abort", reason: "screen-blocked" };
+    const reading = readDeliveryScreen(kind, screen);
+    if (reading.state === "blocked") return { kind: "abort", reason: "screen-blocked" };
+    if (reading.state === "empty") return { kind: "wait", reason: "screen-empty" };
     return promptStandsInLine(kind, screen, text, imagePrompt, { pathImage: pathImage === true, allowCodexPartialPaste }) === "held"
       ? undefined : { kind: "wait", reason: "screen-unclear" };
   }

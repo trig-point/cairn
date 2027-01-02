@@ -53,7 +53,7 @@ import {
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
-import { readAgentInputLine, readComposer, readStrictInputLine } from "@cairn/connector";
+import { readAgentInputLine, readDeliveryScreen } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
 import type { DeliveryClaim, DeliveryRecord, SentImageRow, SentImageStore } from "../sent-images.ts";
 import { NO_COMPOSER_TEXT, PANE_UNREAD_TEXT, PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
@@ -1206,7 +1206,7 @@ export class SessionInputHandler {
     if (working && !whileWorking && !strict) return undefined;
     try {
       const screen = await this.#readScreen(nodeId, session.paneId);
-      if (strict) return readStrictInputLine(kind, screen).state === "empty" ? undefined : "Input line is occupied or unreadable";
+      if (strict) return readDeliveryScreen(kind, screen).state === "empty" ? undefined : "Input line is occupied or unreadable";
       return this.#occupiedLineReason(screen, kind, working, atRest);
     } catch (failure: unknown) {
       return `${PANE_UNREAD_TEXT}: ${describeFailure(failure)}`;
@@ -2740,8 +2740,8 @@ export class SessionInputHandler {
     let read = false;
     try {
       let menuOpen = false;
-      const claudePane = this.#occupantOf(nodeId, occurrenceId)?.agentKind === "claude";
-      const count = await this.#readBaseline(nodeId, paneId, prompt, true, (screen) => { read = true; menuOpen = readComposer(screen, claudePane) === "menu"; }, timeoutMs);
+      const kind = supportedAgentKindFor(this.#occupantOf(nodeId, occurrenceId)?.agentKind);
+      const count = await this.#readBaseline(nodeId, paneId, prompt, true, (screen) => { read = true; menuOpen = readDeliveryScreen(kind ?? "claude", screen).state === "blocked"; }, timeoutMs);
       const menu = { ...(menuOpen ? { menuOpen: true as const } : {}), ...(read ? { read: true as const } : {}) };
       return count === undefined ? { count, note: `could not establish a prompt text baseline in pane ${paneId}`, ...menu } : { count, ...menu };
     } catch (failure: unknown) {

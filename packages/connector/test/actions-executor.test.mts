@@ -38,6 +38,7 @@ import { GIT_RELAY_PATH } from "../src/github-git-relay.ts";
 import type {
   ConnectorActionReplyFrame,
   ConnectorActionRequestFrame,
+  PromptSubmission,
 } from "@cairn/contract/fleet";
 import {
   ActionExecutor,
@@ -9727,7 +9728,7 @@ void test("Gemini refuses scrolled delivery when the initial session is missing"
 });
 
 function scriptGeminiDeliveryScreens(client: FakeDaemonClient, mode: typeof deliveryFailures[number]["mode"] | "success",
-  outcome: "held" | "confirmed", screens: Readonly<{ empty: string; scrolled: string; scrolledUp: string }>, errorSentinel: string): void {
+  outcome: PromptSubmission, screens: Readonly<{ empty: string; scrolled: string; scrolledUp: string }>, errorSentinel: string): void {
   const enqueue = (screen: string) => client.enqueue("pane.read", { result: { read: { text: screen } } });
   enqueue(screens.empty);
   switch (mode) {
@@ -9827,3 +9828,50 @@ for (const scenario of [
     for (const sentinel of [promptSentinel, screenSentinel, errorSentinel]) assert.ok(!detail.includes(sentinel));
   });
 }
+
+void test("a marked idle operator send refuses a seen Claude menu without refusing prose, dim suggestions, or unclear screens", async () => {
+  const rule = "─".repeat(60);
+  const runIdle = async (kind: "claude" | "codex", screen: string, lateMs?: number) => {
+    const clock = new FakeClock();
+    const client = lineClient({ title: kind, screens: [screen], ...(lateMs === undefined ? {} : { lateMs }) }, kind, clock);
+    const world = actionWorld(client, lateMs === undefined ? undefined : { clock });
+    world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello", inputLineCheck: true }, `idle-${kind}`), world.link);
+    await flushActionWork(400);
+    return [replies(world.link)[0]?.outcome === "refused" ? refusalReason(world.link) : replies(world.link)[0]?.outcome,
+      client.calls.filter((call) => call.method === "agent.prompt" && call.written).length] as const;
+  };
+  const workingMcp = [rule, "  MCP servers", "  ❯ ✔ demo   4 tools", "  ↑/↓ to navigate · enter to view · esc to close", "", rule, "❯\u00a0", rule, "  project │ Ctx: 7%"].join("\n");
+  const configMenu = [rule, "  Settings  Config", "  ❯ Auto-compact   on", ...Array.from({ length: 24 }, (_, row) => `    Option ${String(row + 1)}   on`), "  ↓ to navigate · ↑ to switch tabs · esc to go back"].join("\n");
+  for (const [label, screen] of [["working /mcp", workingMcp], ["/config", configMenu], ["permission", ansiFixture("bash-permission-prompt")]] as const) {
+    assert.deepEqual(await runIdle("claude", screen), [{ code: "prompt-menu-open" }, 0], label);
+  }
+  assert.deepEqual(await runIdle("claude", ansiFixture("input-line-busy-slash-ansi")), [{ code: "prompt-draft-present", inputLine: { rows: ["/mo"] } }, 0]);
+  const codexProse = readFileSync(new URL("../../sidecar/test/fixtures/prompt/codex-0.162.1-resumed-idle-ansi.txt", import.meta.url), "utf8")
+    .replace("Worked for 2m 25s", "Menu words: Esc to cancel · Enter to select · Do you want to proceed?\n\n  Worked for 2m 25s");
+  const dimTwoRow = [rule, "❯\u00a0\x1b[2mAsk about the build and then\x1b[0m", "  \x1b[2mabout the tests\x1b[0m", rule].join("\n");
+  for (const [label, kind, screen, lateMs] of [["codex prose", "codex", codexProse, undefined], ["dim two-row", "claude", dimTwoRow, undefined], ["unclear", "claude", UNCLEAR_SCREEN, 800]] as const) {
+    assert.deepEqual(await runIdle(kind, screen, lateMs), ["ok", 1], label);
+  }
+});
+
+void test("a delivery prompt stays held when every reading after an accepted paste is empty even if text appears later", async () => {
+  const rule = "─".repeat(60);
+  const emptyBox = [rule, "❯\u00a0", rule].join("\n");
+  const claudeWorking = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const client = new FakeDaemonClient();
+  for (let count = 0; count < 4; count += 1) client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: emptyBox } } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  for (let count = 0; count < 25; count += 1) client.enqueue("pane.read", { result: { read: { text: emptyBox } } });
+  client.enqueue("pane.read", { result: { read: { text: [rule, "❯\u00a0lost text", rule].join("\n") } } });
+  const clock = new FakeClock();
+  const world = actionWorld(client, { clock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "lost text", delivery: "queue" }, "claude-empty", 5_000), world.link);
+  while (replies(world.link).length === 0) await new Promise(setImmediate);
+  assert.deepEqual([(successfulResult(world.link) as { submission?: string }).submission, client.calls.filter((call) => call.method === "pane.send_keys" && call.written).length], ["held", 0]);
+});
