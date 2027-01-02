@@ -285,6 +285,7 @@ import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
 import { harnessSuccessors, type HarnessSuccessor } from "./harness-successors.ts";
+import { previousConversationDisposition } from "./previous-conversation.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import {
@@ -2303,7 +2304,7 @@ async function composeStartedSidecar(
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
     successor: successors.successor,
     savedCairnRefs: () => senderIdentity.listRoles().map(row => row.ref),
-    savedRole: (refs: readonly AgentRoleRef[]) => senderIdentity.roleForRefs(refs),
+    savedRole: (refs: readonly AgentRoleRef[], designation?: DirectorDesignation | null) => senderIdentity.roleForRefs(refs, designation),
     // Built at each call: the terminal protection is composed further down.
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
   const wake = { current: undefined as ReturnType<typeof directorInboxWake> | undefined };
@@ -2616,21 +2617,22 @@ async function composeStartedSidecar(
   const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, verificationPackets,
     pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, recipients: crewNotice, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    board: boardReaders,
+    board: boardReaders, checkWakeAgents: () => boardAgents.current?.reader({ readOnly: true }),
     directorSweep: {
       director: () => readDesignatedDirector()?.ref ?? null,
       crews: () => asks.readDirectedCrews(),
-      orchestrator: (agent) => {
-        const recipient = orchestratorWakeRecipients(messageRouting, senderIdentity).find((candidate) => {
-          const target = candidate.target();
-          return target?.nodeId === agent.nodeId && target.occurrenceId === agent.message.occurrenceId;
-        });
-        if (recipient === undefined) return undefined;
-        const status = consumer.locateOccurrence(agent.nodeId, agent.message.occurrenceId)?.agentStatus;
-        if (status === undefined) return undefined;
-        if (!orchestratorIdle(agent.message, status)) return { kind: "active" };
-        const unread = inbox.hostInbox.openEntriesForWake(recipient).filter(({ entry }) => entry.readAt == null).map(({ key }) => key);
-        return { kind: "idle", unread };
+      orchestrators: roster => {
+        const recipients = orchestratorWakeRecipients(messageRouting, senderIdentity, roster)
+          .map(recipient => ({ recipient, target: recipient.target(roster) }));
+        return agent => {
+          const match = recipients.find(({ target }) => target?.nodeId === agent.nodeId && target.occurrenceId === agent.message.occurrenceId);
+          if (match === undefined) return undefined;
+          const status = consumer.locateOccurrence(agent.nodeId, agent.message.occurrenceId)?.agentStatus;
+          if (status === undefined) return undefined;
+          if (!orchestratorIdle(agent.message, status)) return { kind: "active" };
+          const unread = inbox.hostInbox.openEntriesForWake(match.recipient).filter(({ entry }) => entry.readAt == null).map(({ key }) => key);
+          return { kind: "idle", unread };
+        };
       },
       write: (director, id, text) => {
         const node = config.daemon.nodeId;
@@ -2703,6 +2705,14 @@ async function composeStartedSidecar(
     dispositions: {
       ...controller.createDispositionTable(inbox, inbox.agentInbox),
       "fleet-agents-request": fleetAgentsDisposition({ ...messageFleet, identities: senderIdentity, inbox: inbox.hostInbox, diagnostics }),
+      "agent.previous-conversation.request": previousConversationDisposition({
+        feed: consumer, identities: senderIdentity, directPredecessor: successors.directPredecessor, reader: transcripts.reader, diagnostics,
+        isHiddenNow: (nodeId, sessionId, agentId) => {
+          const rows = terminalRecord.rows(nodeId);
+          return rows === undefined ? undefined : (agentId.length > 0 && rows.some(row => row.terminalId === agentId))
+            || consumer.getRoster().some(entry => entry.nodeId === nodeId && (entry.message.sessionId === sessionId || (agentId.length > 0 && entry.message.agentId === agentId)) && paneProtection.hidesPane(nodeId, entry.message.paneId, entry.message.agentId));
+        },
+      }),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),
@@ -3119,11 +3129,11 @@ async function composeStartedSidecar(
     predecessors: successors.predecessors,
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
-      recipients: () => orchestratorWakeRecipients(messageRouting, senderIdentity),
+      recipients: (roster, designation) => orchestratorWakeRecipients(messageRouting, senderIdentity, roster, designation),
       onChange: listener => inbox.onHostInboxChange(listener),
       requireIdleComposerFor: nodeId => uplink?.requireIdleComposerFor(nodeId) === true,
     } }),
-    director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
+    director: (roster, designation = readDesignatedDirector()) => directorNoticeTarget(consumer, designation, roster),
     authority: machineAuthority, leases, input: inputHandler,
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),

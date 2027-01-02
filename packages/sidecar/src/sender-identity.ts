@@ -319,9 +319,10 @@ export class SenderIdentityStore {
     this.#store().prepare("INSERT INTO start_roles (node_id, cairn_agent_id, role) VALUES (?, ?, ?)").run(nodeId, cairnAgentId, role);
   }
 
-  public roleForRefs(refs: readonly AgentRoleRef[]): AgentRole | undefined {
+  public roleForRefs(refs: readonly AgentRoleRef[], designation?: DirectorDesignation | null): AgentRole | undefined {
     if (refs.length === 0) return undefined;
-    const stored = this.effectiveStoredRole(refs);
+    if (this.isDesignatedDirector(refs, designation)) return "director";
+    const stored = this.#explicitRole(refs);
     if (stored !== undefined) return stored;
     for (const ref of refs) {
       if (ref.kind !== "cairn") continue;
@@ -379,8 +380,7 @@ export class SenderIdentityStore {
     return undefined;
   }
 
-  public isDesignatedDirector(refs: readonly AgentRoleRef[]): boolean {
-    const designated = this.#readDesignatedDirector?.();
+  public isDesignatedDirector(refs: readonly AgentRoleRef[], designated = this.#readDesignatedDirector?.()): boolean {
     if (designated === null || designated === undefined) return false;
     const designatedKey = refKeyOf(designated.ref);
     return refs.some(ref => refKeyOf(ref) === designatedKey);

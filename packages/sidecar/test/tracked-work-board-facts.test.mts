@@ -45,7 +45,7 @@ void test("the director sweep combines findings and remembers them across checks
   assert.equal(run.store.saveDirectorSweep("old-director", { findings: [{ key: "old", seenAt: START, toldAt: null }], pending: null }).kind, "saved");
   const options: ConstructorParameters<typeof DirectorSweep>[0] = { store: run.store, waits, now: () => run.now, policy: () => ({ derive: { refreshIntervalMs: { project: 60 * MINUTE, membership: 60 * MINUTE }, reviewStates: new Map() }, staleAfterMs: null }),
     hasTeam: () => true, board: { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => questionsAvailable ? [] : undefined },
-    director: () => directorPresent ? director : null, crews: () => crews, orchestrator: () => idle ? { kind: "idle", unread } : { kind: "active" },
+    director: () => directorPresent ? director : null, crews: () => crews, orchestrators: () => () => idle ? { kind: "idle", unread } : { kind: "active" },
     diagnostics: (message) => diagnostics.push(message), write: (_director, _id, text) => { if (refuse) return "busy"; sent.push(text); return "stored"; } };
   let sweep = new DirectorSweep(options);
   const check = async (working: boolean, disconnected = false) => {
@@ -186,7 +186,7 @@ void test("the director sweep keeps readings and recipients current", async (con
     const sweep = new DirectorSweep({ store: run.store, waits, now: () => run.now,
       policy: (connection) => connection === "linear" ? { derive: { refreshIntervalMs: { project: 60 * MINUTE, membership: 60 * MINUTE }, reviewStates: new Map() }, staleAfterMs: null } : undefined,
       hasTeam: () => true, board: { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => [] },
-      director: () => recipient, crews: () => ["lead"], orchestrator: () => ({ kind: "idle", unread: ["message"] }),
+      director: () => recipient, crews: () => ["lead"], orchestrators: () => () => ({ kind: "idle", unread: ["message"] }),
       diagnostics: (message) => diagnostics.push(message), write: (target, _id, text) => { sent.push({ recipient: target as typeof director, text }); return "stored"; } });
     run.now += 6 * MINUTE;
     run.poll();
@@ -270,7 +270,7 @@ void test("new findings come before repeats in the director summary", async (con
     policy: () => ({ derive: { refreshIntervalMs: { project: 60 * MINUTE, membership: 60 * MINUTE }, reviewStates: new Map() }, staleAfterMs: null }),
     hasTeam: () => true, board: { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => [] },
     director: () => ({ kind: "cairn", node: "box", value: "director" }), crews: () => crews,
-    orchestrator: () => ({ kind: "idle", unread: ["message"] }), diagnostics: (message) => assert.fail(String(message)),
+    orchestrators: () => () => ({ kind: "idle", unread: ["message"] }), diagnostics: (message) => assert.fail(String(message)),
     write: (_director, _id, text) => { sent.push(text); return "stored"; } });
   run.now += 6 * MINUTE;
   await sweep.run(new AbortController().signal);
@@ -305,7 +305,7 @@ void test("the director sweep judges closed pull requests and lanes without tick
       policy: () => ({ derive: { refreshIntervalMs: { project: 60 * MINUTE, membership: 60 * MINUTE }, reviewStates: new Map() }, staleAfterMs: null }),
       hasTeam: () => true, board: { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => [] },
       director: () => ({ kind: "cairn", node: "box", value: "director" }), crews: () => ["lead"],
-      orchestrator: () => ({ kind: "active" }), diagnostics: (message) => assert.fail(String(message)),
+      orchestrators: () => () => ({ kind: "active" }), diagnostics: (message) => assert.fail(String(message)),
       write: (_director, _id, text) => { sent.push(text); return "stored"; } });
     run.now += (checkCase.pullState === "merged" ? 66 : 6) * MINUTE;
     run.see(fleetOf(checkCase.lane === "none" ? [leader] : [leader, unknown]));
@@ -343,10 +343,15 @@ void test("the director sweep writes an entry to the real inbox", async (context
   const lock = run.openRows();
   const diagnostics: unknown[] = [];
   let lockAfterWrite = true;
+  let rosterReads = 0;
   const waits = new ReadyWaits({ store: run.store, fleet: () => run.fleet!, hasTeam: () => true, now: () => run.now });
   const sweep = new DirectorSweep({ store: run.store, waits, now: () => run.now, policy: () => ({ derive: { refreshIntervalMs: { project: 60 * MINUTE, membership: 60 * MINUTE }, reviewStates: new Map() }, staleAfterMs: null }),
     hasTeam: () => true, board: { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => [] },
-    director: () => director, crews: () => crews, orchestrator: () => ({ kind: "idle", unread: [run.now >= START + 2 * 60 * MINUTE ? "new-mail" : "message"] }),
+    director: () => director, crews: () => crews, orchestrators: roster => {
+      assert.equal(roster, run.fleet!.roster);
+      rosterReads += 1;
+      return () => ({ kind: "idle", unread: [run.now >= START + 2 * 60 * MINUTE ? "new-mail" : "message"] });
+    },
     diagnostics: (message) => diagnostics.push(message), write: (recipient, id, text) => {
       const result = postHostNotice(inbox, { kind: "director", ref: recipient }, { kind: "cairn", node: "box", value: NOTICE_SENDER }, id, text);
       if (lockAfterWrite) { lock.exec("BEGIN IMMEDIATE"); lockAfterWrite = false; }
@@ -358,6 +363,7 @@ void test("the director sweep writes an entry to the real inbox", async (context
   run.links("TEST-2");
   waits.evaluate(run.store.listItems()[0]!, null);
   await sweep.run(new AbortController().signal);
+  assert.equal(rosterReads, 1);
   lock.exec("ROLLBACK");
   assert.ok(diagnostics.some((message) => String(message).includes("state store is busy")));
   const entries = inbox.openEntries(director);
@@ -449,7 +455,7 @@ void test("an unrecognized orchestrator screen cannot cause an idle notice", asy
         policy: () => ({ derive: { refreshIntervalMs: { project: 60 * MINUTE, membership: 60 * MINUTE }, reviewStates: new Map() }, staleAfterMs: null }),
         hasTeam: () => true, board: { fleet: readBoard, sessions: run.sessions, starts: run.pool, questions: () => [] },
         director: () => ({ kind: "cairn", node: "box", value: "director" }), crews: () => ["lead"],
-        orchestrator: (entry) => orchestratorIdle(entry.message, "idle") ? { kind: "idle", unread: ["message"] } : { kind: "active" },
+        orchestrators: () => (entry) => orchestratorIdle(entry.message, "idle") ? { kind: "idle", unread: ["message"] } : { kind: "active" },
         diagnostics: (message) => assert.fail(String(message)), write: (_director, _id, text) => { sent.push(text); return "stored"; } });
       run.now += 6 * MINUTE;
       run.poll();

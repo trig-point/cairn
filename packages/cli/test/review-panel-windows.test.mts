@@ -10,6 +10,7 @@ import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { text } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
+import { defaultReviewModelSettings } from "@cairn/contract";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import { createCredentialDirectory, credentialEndpoint, pausedSeatIds, provisionReviewAdmission, receiptWatch, resolveWindowsReviewGit, ReviewAdmission,
@@ -18,7 +19,7 @@ import { AtomicOpenError, startWindowsJobTool } from "@cairn/host-service/window
 import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
 import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand, reviewSeatUnavailable, missingCredentialHandoff, type ReviewExecution } from "../src/review-panel/command.ts";
-import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { parseReviewCallerOptions, parseReviewPanelOptions, selectReviewPanel } from "../src/review-panel/options.ts";
 import { openSeatLogins, readSeatLogin } from "@cairn/connector/review-seat-login";
 import { roundStopReason, seatReceipt, sharedStep, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { preparationGateFor } from "../src/review-panel/windows-gate.ts";
@@ -169,7 +170,8 @@ void test("Windows opens admission for a CLI panel", windows, async context => {
   mkdirSync(repo);
   const args = ["--repo", repo, "--prompt-file", prompt, "--request-id", "fixture-round", "--codex-command", codex];
   assert.equal(await runReviewPanelCommand([...args, "--include", "codex-gpt-6.2-sol"], line => output.push(line),
-    { openAdmission, artifactRoot: scratch, admissionDirectory: join(scratch, "admission") }), 2);
+    { openAdmission, artifactRoot: scratch, admissionDirectory: join(scratch, "admission"),
+      readSettings: () => Promise.resolve({ status: "no-cairn", revision: "unset", readAt: new Date().toISOString() }) }), 2);
   assert.equal(openAdmission.mock.callCount(), 1);
   assert.deepEqual(messages, ["cairn review-panel: Admission fixture reached\n"]);
   assert.deepEqual(output, []);
@@ -533,4 +535,30 @@ void test("a Windows approach round ends Claude and Codex with the reason the sh
     assert.match(answer, /^SEAT_STATUS: UNAVAILABLE The pool route is unusable: /mu);
     assert.match(answer, /^BILLING_PATH: none$/mu);
   }
+});
+
+void test("Windows saved defaults only count gateway reviewers with a handoff", () => {
+  const document = defaultReviewModelSettings();
+  const roster = resolveReviewRoster(document.full, document.conventions);
+  const caller = parseReviewCallerOptions(["--request-id", "windows-saved", "--timeout-ms", "7200000"]);
+  assert.ok(caller !== "help");
+  const omitted: string[] = [];
+  const without = { platform: "win32" as const, gatewayHandoff: false, onGatewaySkipped: (id: string) => omitted.push(id) };
+  const configured = selectReviewPanel(caller, roster, without);
+  const ids = (panel: ReturnType<typeof selectReviewPanel>) => panel.seats.map(seat => seat.id).sort();
+  const withoutOwnerIds = ["codex-gpt-6.2-sol", "conventions", "neon-agy", "sonnet"];
+  assert.deepEqual(ids(selectReviewPanel(caller, undefined, without)), withoutOwnerIds);
+  assert.deepEqual(ids(configured), withoutOwnerIds);
+  assert.equal(configured.seats.filter(seat => seat.voteWeight !== 0).length, 4);
+  assert.ok(omitted.includes("glm-gw"));
+  assert.throws(() => selectReviewPanel({ ...caller, timeoutMs: 7_200_001 }, roster, without), /between 1 and 7200000/u);
+  const withOwner = { platform: "win32" as const, gatewayHandoff: true };
+  assert.throws(() => selectReviewPanel(caller, roster, withOwner), /between 1 and 1200000/u);
+  const owned = selectReviewPanel({ ...caller, timeoutMs: 1_200_000 }, roster, withOwner);
+  const withOwnerIds = ["codex-gpt-6.2-sol", "conventions", "deepseek-v4.1-flash-1214-gw", "glm-gw", "kimi-k3.1-pro-gw", "neon-agy", "qwen3.8-gw", "sonnet"];
+  assert.deepEqual(ids(selectReviewPanel({ ...caller, timeoutMs: 1_200_000 }, undefined, withOwner)), withOwnerIds);
+  assert.deepEqual(ids(owned), withOwnerIds);
+  assert.equal(owned.seats.filter(seat => seat.voteWeight !== 0).length, 8);
+  const included = selectReviewPanel({ ...caller, timeoutMs: 1_200_000, includeIds: ["glm-gw"] }, roster, without);
+  assert.deepEqual(included.seats.map(seat => seat.id), ["glm-gw"]);
 });

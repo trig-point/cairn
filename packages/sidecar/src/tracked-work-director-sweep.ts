@@ -28,7 +28,7 @@ type Orchestrator = Readonly<{ kind: "idle"; unread: readonly string[] }> | Read
 export type DirectorSweepReaders = Readonly<{
   director: () => AgentRoleRef | null;
   crews: () => readonly string[];
-  orchestrator: (agent: FleetReading["roster"][number]) => Orchestrator | undefined;
+  orchestrators: (roster: FleetReading["roster"]) => (agent: FleetReading["roster"][number]) => Orchestrator | undefined;
   write: (director: AgentRoleRef, id: string, text: string) => string;
 }>;
 type Options = DirectorSweepReaders & Readonly<{
@@ -226,11 +226,13 @@ export class DirectorSweep {
   }
 
   #crews({ crews, fleet, state }: ProjectContext): void {
+    let readOrchestrator: ReturnType<DirectorSweepReaders["orchestrators"]> | undefined;
     for (const crew of crews) {
       const scope = key("crew", crew);
       const found = findOrchestrator(crew, fleet);
       if (found.state !== "running" || !fleet.stamping.has(found.agent.nodeId)) continue;
-      const orchestrator = this.#options.orchestrator(found.agent);
+      readOrchestrator ??= this.#options.orchestrators(fleet.roster);
+      const orchestrator = readOrchestrator(found.agent);
       if (orchestrator === undefined) continue;
       if (orchestrator.kind === "idle" && (orchestrator.unread.length > 0 || (state.readyByCrew.get(crew)?.length ?? 0) > 0)) state.present.add(key(scope, "idle"));
       if (orchestrator.kind === "active") continue;
