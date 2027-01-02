@@ -4,7 +4,7 @@
  */
 import {
   changedBetween, clipOf, countDrop, describeDrops, evictIdleSessions, firstIndexAtOrAfter, itemIdFor, itemRoom,
-  makeCursorCodec, outputSliceOf, pageAfter, pageBefore, RecordChain, rereadIndexedRecord, SentIdCounts, SessionLocks, touchLruSession,
+  makeCursorCodec, outputSliceOf, pageAfter, pageBefore, parseTimeBound, RecordChain, rereadIndexedRecord, SentIdCounts, SessionLocks, touchLruSession,
   type ClippedText, type Position,
 } from "./indexed-paging.ts";
 import { JsonlFileReaderError, type JsonlRawRecord, type ReadJsonlAfterResult, type ReadJsonlBackwardsResult } from "./jsonl-file-reader.ts";
@@ -113,7 +113,7 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
   }
 
   protected abstract createIndex(): TIndex;
-  protected abstract parse(record: JsonlRawRecord, mask: TextMask): TRecord;
+  protected abstract parse(record: JsonlRawRecord, mask: TextMask, boundMs?: number): TRecord;
   protected abstract readBackwards(sessionId: string, cursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined, limit: number): Promise<ReadJsonlBackwardsResult>;
   protected abstract readAfter(sessionId: string, cursor: FollowCursor): Promise<ReadJsonlAfterResult>;
   /** The whole masked text of one item's result, found through the line that was indexed for it. */
@@ -121,11 +121,15 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
 
   public async read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {
     const cursor = this.codec.decode(request.cursor);
+    const boundMs = parseTimeBound(request.recordedAtOrBefore);
     return await this.locks.run(request.sessionId, async () => {
       evictIdleSessions(this.sessions, this.now(), this.shared.idleMilliseconds ?? DEFAULT_IDLE_MS);
-      const state = await this.refresh(request.sessionId, this.shared.openMask());
+      const state = boundMs === undefined
+        ? await this.refresh(request.sessionId, this.shared.openMask())
+        : await this.build(request.sessionId, this.shared.openMask(), boundMs);
       request.signal.throwIfAborted();
       if (state === undefined) {
+        if (request.requireExisting) throw new TranscriptReadRefusal("not-found", `no ${this.label} session file was found`);
         if (cursor?.kind === "position") throw new TranscriptReadRefusal("cursor-stale", `the ${this.label} session file is gone`);
         return { entries: [], cursor: this.codec.emptyCursor, reachedEnd: true };
       }
@@ -194,16 +198,16 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
     return state;
   }
 
-  private async build(sessionId: string, mask: TextMask): Promise<JsonlSessionState<TIndex> | undefined> {
+  private async build(sessionId: string, mask: TextMask, boundMs?: number): Promise<JsonlSessionState<TIndex> | undefined> {
     for (let attempt = 1; ; attempt += 1) {
-      try { return await this.buildOnce(sessionId, mask); } catch (error: unknown) {
+      try { return await this.buildOnce(sessionId, mask, boundMs); } catch (error: unknown) {
         if (error instanceof JsonlFileReaderError && error.code === "cursor-stale" && attempt < BUILD_ATTEMPTS) continue;
         throw refusalFor(error);
       }
     }
   }
 
-  private async buildOnce(sessionId: string, mask: TextMask): Promise<JsonlSessionState<TIndex> | undefined> {
+  private async buildOnce(sessionId: string, mask: TextMask, boundMs?: number): Promise<JsonlSessionState<TIndex> | undefined> {
     const parsed: TRecord[] = [];
     let followCursor: FollowCursor | undefined;
     let heldBytes = 0;
@@ -218,7 +222,7 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
       }
       if (followCursor === undefined) heldBytes = page.heldBytes;
       followCursor ??= page.followCursor;
-      parsed.push(...page.records.map((record) => this.parse(record, mask)));
+      parsed.push(...page.records.map((record) => this.parse(record, mask, boundMs)));
       if (page.reachedStart) break;
       beforeCursor = page.beforeCursor;
     }

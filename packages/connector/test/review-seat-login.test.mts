@@ -34,6 +34,14 @@ void test("a Gemini model on the generic gateway has neither a route nor a setup
     [{ seatId: row.seat.id, state: "not-set-up" }]);
 });
 
+void test("an unroutable reviewer stays not set up even when the config is unreadable", () => {
+  const roster = resolveReviewRoster(
+    [{ provider: "gateway", model: "fixture-unknown-model", effort: "high", on: true }], defaultReviewModelSettings().conventions);
+  const seat = roster[0]?.seat;
+  assert.ok(seat?.unavailableReason);
+  assert.deepEqual(reviewersSetUp([seat], { unreadable: "Unreadable config" }), [{ seatId: seat.id, state: "not-set-up" }]);
+});
+
 function createSteppedRetryClock() {
   let instant = 0, nextId = 0, silentReady = 0, wake = Promise.withResolvers<void>();
   const ping = (): void => { wake.resolve(); wake = Promise.withResolvers<void>(); };

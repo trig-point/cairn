@@ -56,6 +56,8 @@ void test("The shared text-only seat passes the task and uses the Windows prepar
   assert.equal(settled, true);
 });
 
+const unsetReviewSettings = () => Promise.resolve({ status: "no-cairn" as const, revision: "unset" as const, readAt: new Date().toISOString() });
+
 void test("Claude seats take the login the config picks, and the pool listener closes however the round ends", posix, async context => {
   const { scratch, prompt, directory, repo, bin, key, config, configure, state } = await poolFixture(context);
   const panelArgs = (id: string, seats: string) => ["--prompt-file", prompt, "--request-id", id, "--repo", repo,
@@ -64,7 +66,7 @@ void test("Claude seats take the login the config picks, and the pool listener c
     const output: string[] = [];
     rmSync(join(bin, "launches"), { force: true });
     await runReviewPanelCommand(panelArgs(id, seats), line => output.push(line),
-    { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), ...(signal && { signal }) });
+    { readSettings: unsetReviewSettings, openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), ...(signal && { signal }) });
     const envelope = JSON.parse(output[0]!) as PanelEnvelope;
     const launches = existsSync(join(bin, "launches")) ? readFileSync(join(bin, "launches"), "utf8") : "";
     return { envelope, launches, seats: envelope.seats.map(({ outcome }) =>
@@ -204,7 +206,7 @@ socket.once("data", () => { socket.destroy(); });
     const output: string[] = [];
     const refusals: string[] = [];
     const exitCode = await runReviewPanelCommand(panelArgs(id, seats), line => output.push(line),
-      { admissionDirectory: directory, openAdmission: () => assert.fail("Unavailable reviewers entered admission"),
+      { readSettings: unsetReviewSettings, admissionDirectory: directory, openAdmission: () => assert.fail("Unavailable reviewers entered admission"),
         onRefusal: line => refusals.push(line) });
     assert.deepEqual([exitCode, output], [2, []], id);
     assert.equal(refusals.length, 1, id);
@@ -338,7 +340,7 @@ async function runSteppedPoolPanel(context: Parameters<typeof poolFixture>[0], i
   const promise = runReviewPanelCommand(
     ["--prompt-file", fixture.prompt, "--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture", "--include", include],
     (line) => output.push(line),
-    { openAdmission: () => ReviewAdmission.open(fixture.directory, fixtureHost()),
+    { readSettings: unsetReviewSettings, openAdmission: () => ReviewAdmission.open(fixture.directory, fixtureHost()),
       sendPanelRun: (operation) => { sent.push(operation); return Promise.resolve({ kind: "stored" as const }); },
       isRunStored: () => Promise.resolve(true), readCompanies: () => Promise.resolve({ state: "several" }), gatewayRetry: { clock: stepped.clock } },
   ).finally(() => { finished = true; stepped.wake(); });
