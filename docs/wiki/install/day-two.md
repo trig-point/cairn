@@ -82,6 +82,7 @@ You can also update a macOS or Windows member from the page. Find its line at th
 list, or open **Settings** and choose it under **Fleet settings**. Click **Update**: the line reads
 **Updating**, and **Open terminal** shows the installer. It uses the member's saved setup answers. If it
 asks a question, answer it there. When the member reports the new build, the line says **Updated**.
+If an agent program is missing, its name appears beside **Updated**. Click **Dismiss** to hide the notice.
 
 To stop an update, close its terminal in the terminal list, then click **Stop update**. Do the same if
 you stopped the installer with Ctrl-C.

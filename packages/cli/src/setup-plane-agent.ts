@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { setTimeout as pause } from "node:timers/promises";
-import { SETUP_CHECK_CORPUS_TOOL, setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
+import { CHECK_AGENT_MODELS, SETUP_CHECK_CORPUS_TOOL, setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
 
 import { limitResetTime } from "@cairn/critic-harness";
 import { AGENT_CLI_START_REFUSAL_CODES, FEED_LOST_BEFORE_KILL_WRITE, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey, startupClassifiers } from "@cairn/sidecar";
@@ -662,7 +662,7 @@ function deadlineReason(kind: SetupFinalAgent, stage: Stage, briefAnswered: bool
   const reason = stage === "brief" ? briefAnswered ? "answered but didn't become ready for the next question" : "started but didn't answer"
     : stage === "start" ? "did not start in time" : stage === "prompt" ? "did not accept the question in time"
     : stage === "reply" ? "did not answer the question in time" : "did not close in time";
-  return `${label} ${reason}`;
+  return `${label} ${reason}${stage === "brief" && !briefAnswered ? ` (${CHECK_AGENT_MODELS[kind].model})` : ""}`;
 }
 
 function agentDeadlineFailure(error: unknown, expired: boolean, parentAborted: boolean, kind: SetupFinalAgent, stage: Stage,

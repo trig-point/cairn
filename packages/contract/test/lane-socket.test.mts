@@ -10,6 +10,7 @@ void test("a lane may send orchestration messages, parent and ticket changes, pr
     "agent.kill",
     "agent.message.request",
     "agent.parent.set",
+    "agent.previous-conversation.request",
     "agent.restarts.request",
     "agent.spawn",
     "agent.spawn.managed",

@@ -31,6 +31,7 @@ void test("each machine's update line is the one its status and latest run stand
     ["waiting", member, ended, "Updating"],
     ["waiting on a refused machine", { ...member, unavailable: "version-mismatch" }, ended, "Update available"],
     ["done", {}, run({ state: "exited", exitCode: 0, reportedBuild: BUILD }), "Updated"],
+    ["missing program", {}, run({ state: "exited", exitCode: 0, reportedBuild: BUILD, check: { state: "passed", reason: "Claude is missing" } }), "Updated. Claude is missing"],
     ["failed", member, run({ state: "exited", exitCode: 7 }), "Update failed (code 7)"],
     ["failed with a reason", member, run({ state: "not-started", note: "Folder is invalid" }), "Update did not start, Copy the command and run it on that machine"],
     ["failed, since updated by hand", {}, run({ state: "exited", exitCode: 7 }), undefined],

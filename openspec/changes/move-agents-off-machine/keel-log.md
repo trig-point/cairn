@@ -29,3 +29,6 @@
 - 2026-12-28 | 7.10 | dependency | split | The proof needs the host's part and the notice, which are 7.12 and 7.13 now
 - 2026-12-28 | 7.8, 7.9, 7.10, 7.11 | dependency | split | They need the one notice, which is 7.13 now.
 - 2026-12-28 | 11.1 | added | bug | A test agent that the operator had closed was missing from the list; the host keeps no record of such a start.
+- 2027-01-01 | 6.2, 6.4, 6.5, 6.6, 6.7 | added | operator | A day of reports set the 5-second threshold. Two reviews found the same cause, so 6.5 split from 6.2. Tasks 6.4, 6.6 and 6.7 cover page jumps reported on Jan 1.
+- 2027-01-01 | 7.14, 7.15, 7.16, 7.17 | added | split | Split from 7.11 after the Jan 1, 2027 approach check. All four model families approved in cai-7679-approach-r2-20270101.
+- 2027-01-01 | 7.11 | dependency | split | The cover ticket waits for all four tasks.

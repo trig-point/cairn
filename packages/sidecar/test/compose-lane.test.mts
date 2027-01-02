@@ -3064,7 +3064,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
       member.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId, action: request.action, outcome: "ok", result: results[request.action] } as ConnectorActionReplyFrame));
     });
     member.send(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, os: "win32",
-      build: release, corpusTools: { claude: "registered", codex: "missing" }, harness: harness(release, generation), capabilities: ["directory.resolve"], terminals: true, terminalRun: true, terminalClose: true, ...reports }));
+      build: release, corpusTools: { claude: "registered", codex: "missing" }, agentCliPresence: { claude: "present", codex: "present" }, harness: harness(release, generation), capabilities: ["directory.resolve"], terminals: true, terminalRun: true, terminalClose: true, ...reports }));
     member.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
     return member;
   };
@@ -3084,11 +3084,13 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
     "the command of a machine behind that runs commands, which the page needs to offer Update");
   old.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [] } }));
   await waitFor(() => status()?.rosterComplete === true, "the old connection's agent list");
+  assert.deepEqual(status()?.agentCliPresence, { claude: "present", codex: "present" });
   const { updateCommand } = status()!;
   assert.deepEqual([status()?.build, status()?.corpusTools], [oldBuild, { claude: "registered", codex: "missing" }]);
   // Setup registers the tools while the machine stays connected; an unreadable file leaves its kind out.
   for (const corpusTools of [{ codex: "missing" }, { claude: "missing", codex: "registered" }] as const) {
-    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "tools", sentAtMilliseconds: 1, corpusTools, harness: harness(oldBuild, 8) }));
+    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "tools", sentAtMilliseconds: 1, corpusTools,
+      agentCliPresence: { claude: "present", codex: "present" }, harness: harness(oldBuild, 8) }));
     await waitFor(() => isDeepStrictEqual(status()?.corpusTools, corpusTools), "the pages to hear the machine's new tool report");
   }
   const click = async (runId: string, endedRunId?: string) => {
@@ -3096,7 +3098,8 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
     await waitFor(() => run()?.id === runId && run()?.state === "running", "the update's command running");
   };
   const heartbeat = (release: string, generation: number) =>
-    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "2", sentAtMilliseconds: 2, harness: harness(release, generation) }));
+    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "2", sentAtMilliseconds: 2,
+      agentCliPresence: { claude: "present", codex: "present" }, harness: harness(release, generation) }));
   const failedRun = randomUUID();
   await click(failedRun);
   await waitFor(() => status()?.updateBlocked === "updating", "the machine reads as updating");
@@ -3140,6 +3143,14 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   operator.socket.send(JSON.stringify({ type: "machine.update.check", requestId: "list-received", nodeId: OTHER_NODE_ID, runId: run()!.id }));
   await waitFor(() => operator.messages.some(message => message.type === "machine.update.result" && message.requestId === "list-received"), "the old page's reply");
   assert.equal(machineUpdateOutcome(run()!), "updated");
+  await context.test("CAI-8300: the composed host publishes a missing program after an update", async () => {
+    updated.send(serializeFrame({ type: "connector.heartbeat", nonce: "missing-codex", sentAtMilliseconds: 4,
+      agentCliPresence: { claude: "present", codex: "missing" } }));
+    await waitFor(() => status()?.agentCliPresence?.codex === "missing", "the missing Codex report");
+    operator.socket.send(JSON.stringify({ type: "machine.update.output", requestId: "presence-barrier", nodeId: OTHER_NODE_ID }));
+    await waitFor(() => operator.messages.some(message => "requestId" in message && message.requestId === "presence-barrier"), "the presence barrier");
+    assert.equal(run()?.check?.reason, "Codex is missing");
+  });
   // The composed host has to pass the word to stop an update on to the run.
   updated.terminate();
   const behind = await dial(oldBuild, 8);

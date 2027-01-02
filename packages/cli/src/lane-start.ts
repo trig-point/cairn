@@ -13,7 +13,7 @@ import { LOCAL_RESUME_BUDGET_MS, loadSpawnRelayKey, parseLocalResume, requestLoc
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { SetupCheckFailure } from "./setup-check-fault.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { agentKindAcceptsEffort, isGroupLeader, ONE_SHOT_NEEDS_PARENT, oneShotRefusal, orchestratorStartRefusal, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { agentKindAcceptsEffort, CHECK_AGENT_MODELS, checkAgentModelAvailability, isGroupLeader, ONE_SHOT_NEEDS_PARENT, oneShotRefusal, orchestratorStartRefusal, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { CALLER_PANE_REFUSALS, OFFLINE_CODES, callerPane, createPaneCheck, planeWaitLine, type PaneCheck, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
@@ -76,9 +76,12 @@ export async function startSetupPlaneAgent(plane: PlaneConnection,
     throw new Error(`unknown machine ${input.machine}; the plane knows ${known.length === 0 ? "no machines" : known.join(", ")}`);
   }
   if (status.status !== "feed-available") throw new Error(`machine ${input.machine} is offline (${status.unavailable ?? status.reason ?? "feed unavailable"})`);
+  const availability = checkAgentModelAvailability(input.kind, status.launchModels);
+  if (availability === "unavailable") throw new SetupCheckFailure("outside", "check-model-unavailable",
+    `${CHECK_AGENT_MODELS[input.kind].model} is not available on ${input.machine}. Restart Cairn on ${input.machine}.`);
   const spawnId = `lane-start-spawn-${input.name}`;
   plane.send({ type: "agent.spawn", requestId: spawnId, nodeId: input.machine, name: input.name,
-    kind: input.kind, workingDirectory: input.workingDirectory, parentAgentId: null, setupCheck: true });
+    kind: input.kind, workingDirectory: input.workingDirectory, parentAgentId: null, setupCheck: true, ...CHECK_AGENT_MODELS[input.kind] });
   const spawned = await plane.waitFor(message => {
     if (!("requestId" in message) || message.requestId !== spawnId || message.type === "agent.spawn.delivered") return undefined;
     if (message.type === "agent.spawned") return message;

@@ -147,8 +147,33 @@ void test("a finished update hides once dismissed or past its five-minute window
   // Dismissing an older run must not clobber a newer run recorded for the same machine.
   useSeenUpdates.setState({ seen: { [NODE]: { runId: SECOND } } });
   useSeenUpdates.getState().dismiss(NODE, FIRST, 1_000);
-  assert.deepEqual(useSeenUpdates.getState().seen[NODE], { runId: SECOND });
+  assert.equal(useSeenUpdates.getState().seen[NODE]?.runId, SECOND);
+  assert.notEqual(useSeenUpdates.getState().seen[NODE]?.dismissed, true);
   useSeenUpdates.setState({ seen: {} });
+});
+
+void test("CAI-8300: a missing program can be dismissed for its update", () => {
+  const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
+  assert.equal(isUpdateShown(run, { runId: FIRST, completedAt: 1_000 }, 1_000 + UPDATED_NOTICE_TTL_MS), true);
+  assert.equal(isUpdateShown(run, { runId: FIRST, completedAt: 1_000, dismissed: true }, 1_000), false);
+});
+
+void test("CAI-8300: dismissing a notice with another run saved hides only the clicked run", () => {
+  const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
+  useSeenUpdates.setState({ seen: { [NODE]: { runId: SECOND } } });
+  useSeenUpdates.getState().dismiss(NODE, FIRST, 1_000);
+  const seen = useSeenUpdates.getState().seen[NODE];
+  assert.equal(isUpdateShown(run, seen, 1_000), false);
+  const restored = JSON.parse(JSON.stringify(seen)) as typeof seen;
+  assert.equal(isUpdateShown(run, restored, 1_000), false);
+  assert.equal(isUpdateShown({ ...run, id: SECOND }, seen, 1_000), true);
+  useSeenUpdates.setState({ seen: {} });
+});
+
+void test("CAI-8300: a hidden missing notice does not keep an offered or held row", () => {
+  const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
+  const machines = [behind, { ...behind, updateBlocked: "moving" as const }];
+  assert.deepEqual(machines.map(machine => isUpdateShown(run, undefined, 1_000, machine)), [false, false]);
 });
 
 const report: HarnessReport = {
@@ -311,6 +336,21 @@ async function homeLines(width: number): Promise<number> {
 
 void test("the home page shows each update's line on a desktop and on a phone", async () => {
   assert.deepEqual([await homeLines(1280), await homeLines(390)], [1, 1]);
+});
+
+void test("a held update stays visible but cannot run until its machine reports", async () => {
+  const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { route: "/", asks: 0, snapshot: fleet(), wire: "fleet" });
+  try {
+    await listed(page, ran("ended"));
+    const button = page.getByRole("list", { name: "Machine updates" }).getByRole("button", { name: "Update", exact: true });
+    await button.waitFor(); assert.equal(await button.isEnabled(), true);
+    await page.evaluate(() => window.storyFleet!.disconnect());
+    assert.equal(await button.isVisible(), true); assert.equal(await button.isDisabled(), true);
+    await page.evaluate(() => window.storyFleet!.reconnect());
+    assert.equal(await button.isDisabled(), true);
+    await page.evaluate(({ nodeId, command, build }) => window.storyFleet!.receive({ type: "agent.feed.status", nodeId, status: "feed-available", actionCapabilities: ["terminal.run"], updateCommand: command, updateBuild: build }), { nodeId: NODE, command: COMMAND, build: WANTED });
+    assert.equal(await button.isEnabled(), true);
+  } finally { await closeDashboardPage(page); }
 });
 
 void test("a machine that is not behind keeps its line while it updates, and a list that cannot be read says so there", () =>

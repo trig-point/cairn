@@ -285,6 +285,7 @@ import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
 import { harnessSuccessors, type HarnessSuccessor } from "./harness-successors.ts";
+import { previousConversationDisposition } from "./previous-conversation.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import {
@@ -1749,6 +1750,7 @@ async function composeStartedSidecar(
     actionCapabilitiesFor: (nodeId: string) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
     corpusApprovalEpochFor,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
+    geminiRouteModelsFor: (nodeId: string) => uplink?.geminiRouteModelsFor(nodeId),
     codexModelEffortsFor: (nodeId: string) => uplink?.codexModelEffortsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId: string) => uplink?.guardedStopFor(nodeId) === true,
@@ -2198,6 +2200,7 @@ async function composeStartedSidecar(
   const trackedTeams: { lacks?: (teamKey: string) => Promise<boolean> } = {};
   const lacksTeam = (teamKey: string): Promise<boolean> => trackedTeams.lacks?.(teamKey) ?? Promise.resolve(false);
   const spawnRelay = new SpawnRelay({ updateHeldOn: () => updateHeld() ? hostNodeId : undefined, lacksTeam, director: directorStarts(directorRoleOptions), spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+    launchModelsFor: nodeId => uplink?.launchModelsFor(nodeId),
     parentAllowed: (nodeId, paneId, use = "a named parent") => terminals.current?.paneOpenToOthers(nodeId, paneId, use) === true,
     senders: senderIdentity,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
@@ -2448,10 +2451,12 @@ async function composeStartedSidecar(
       return SUPPORTED_AGENT_KINDS.filter(kind => presence?.[kind] === "present");
     },
     machineStatus: nodeId => {
+      const presence = uplink?.agentCliPresenceFor(nodeId);
       const build = reportedBuilds.get(nodeId);
       return { status: uplink?.hasControlLeg(nodeId) === true ? "feed-available" : "feed-unavailable",
         rosterComplete: consumer.listedAgents(nodeId) !== undefined,
-        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }) };
+        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }),
+        ...(presence === undefined ? {} : { agentCliPresence: presence }) };
     } });
   const stopUpdateRoster = consumer.onRosterComplete(nodeId => updates.statusChanged(nodeId));
   const stopUpdateStatus = consumer.subscribe(({ nodeId, message }) => {
@@ -2687,6 +2692,14 @@ async function composeStartedSidecar(
     dispositions: {
       ...controller.createDispositionTable(inbox, inbox.agentInbox),
       "fleet-agents-request": fleetAgentsDisposition({ ...messageFleet, identities: senderIdentity, inbox: inbox.hostInbox, diagnostics }),
+      "agent.previous-conversation.request": previousConversationDisposition({
+        feed: consumer, identities: senderIdentity, directPredecessor: successors.directPredecessor, reader: transcripts.reader, diagnostics,
+        isHiddenNow: (nodeId, sessionId, agentId) => {
+          const rows = terminalRecord.rows(nodeId);
+          return rows === undefined ? undefined : (agentId.length > 0 && rows.some(row => row.terminalId === agentId))
+            || consumer.getRoster().some(entry => entry.nodeId === nodeId && (entry.message.sessionId === sessionId || (agentId.length > 0 && entry.message.agentId === agentId)) && paneProtection.hidesPane(nodeId, entry.message.paneId, entry.message.agentId));
+        },
+      }),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),

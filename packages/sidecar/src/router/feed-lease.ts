@@ -43,7 +43,7 @@ import type {
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
-import { isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName, isDirectStartKind, } from "@cairn/contract";
+import { CHECK_AGENT_MODELS, isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName, isDirectStartKind, } from "@cairn/contract";
 import {
   leaseRejectedSchema,
   LEASE_RENEW_CAPABILITY,
@@ -198,8 +198,8 @@ function isSetupSpawn(message: AgentSpawnMessage): boolean {
     && isSetupCheckAgentName(message.name)
     && message.workingDirectory === SETUP_PROBE_DIRECTORY
     && message.parentAgentId === null && message.parentNodeId === undefined
-    && message.resumeSessionId === undefined && message.model === undefined
-    && message.effort === undefined && message.permissionMode === undefined && message.paidKey === undefined;
+    && message.resumeSessionId === undefined && message.model === CHECK_AGENT_MODELS[message.kind].model
+    && message.effort === CHECK_AGENT_MODELS[message.kind].effort && message.permissionMode === undefined && message.paidKey === undefined;
 }
 
 type PaneAttachment = {
@@ -438,6 +438,7 @@ export class FeedLeaseRouterController {
       "operator.ruling.request": { kind: "unsupported" },
       "director.inbox.request": directorInbox,
       "agent.inbox.request": agentInbox,
+      "agent.previous-conversation.request": { kind: "unsupported" },
       "workflow-change.request": { kind: "unsupported" },
       "pull-request-agent.find": { kind: "unsupported" },
       "design-decision.request": { kind: "unsupported" },
@@ -471,6 +472,7 @@ export class FeedLeaseRouterController {
       "tracked-work.register": { kind: "unsupported" },
       "tracked-work.remove": { kind: "unsupported" },
       "tracked-work.orchestrator.set": { kind: "unsupported" },
+      "tracked-work.workflow.set": { kind: "unsupported" },
       "tracked-work.director.request": { kind: "unsupported" },
       "tracked-work.board-setting.request": { kind: "unsupported" },
       "tracked-work.workflow-setting.request": { kind: "unsupported" },
@@ -1582,7 +1584,7 @@ export class FeedLeaseRouterController {
       ...(profileException === undefined ? {} : { profileException }),
       ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
       ...(!setup && !isAutomationConnection(context) && isLiveOperator(context) ? { operator: true as const } : {}),
-      ...(read === undefined ? { profile: null } : { readApprovedProfile: () => read(this.connectionSignal(context)) }),
+      ...(read === undefined ? { profile: null } : { readApprovedProfile: (signal?: AbortSignal) => read(signal === undefined ? this.connectionSignal(context) : AbortSignal.any([signal, this.connectionSignal(context)])) }),
       isCurrent: () => setup
         ? this.isLiveConnection(context) && context.setupHostCurrent?.() === true
         : this.isLiveConnection(context) && this.hasMutationCredential(context),

@@ -78,6 +78,12 @@ export type AgentCliPresence = Readonly<{
  */
 export type LaunchModels = Readonly<Partial<Record<SupportedAgentKind, readonly string[]>>>;
 
+/** The Gemini models served by each route; a route whose list could not be read is absent, never empty. */
+export type GeminiRouteModels = Readonly<{
+  gateway?: readonly string[];
+  "own-login"?: readonly string[];
+}>;
+
 /**
  * The offline fallback for a machine that has not reported, and the full Claude names a connector
  * reports beside the aliases. Offered, not enforced: the spawn model field stays free text.
@@ -88,6 +94,19 @@ export const BUILT_IN_LAUNCH_MODELS = {
   muse: ["muse-ember-1.1", "muse-wonder-full-1.0", "muse-spark-1.3"],
   gemini: [],
 } as const satisfies Record<SupportedAgentKind, readonly string[]>;
+
+export const CHECK_AGENT_MODELS = {
+  claude: { model: "claude-haiku-5-5", effort: "low" },
+  codex: { model: "gpt-6-luna", effort: "low" },
+  gemini: { model: "gemini-3.8-flash", effort: "low" },
+} as const satisfies Record<SetupAgentKind, Readonly<{ model: string; effort: string }>>;
+
+export function checkAgentModelAvailability(kind: SetupAgentKind, models: Readonly<Partial<Record<SupportedAgentKind, readonly string[] | undefined>>> | undefined): "available" | "unavailable" | "unknown" {
+  const offered = models?.[kind];
+  if (offered === undefined) return "unknown";
+  const { model, effort } = CHECK_AGENT_MODELS[kind];
+  return offered.includes(model) || (kind === "gemini" && offered.includes(`${model}-${effort}`)) ? "available" : "unavailable";
+}
 
 /** The aliases `claude --help` documents for `--model`; each resolves to that family's latest. */
 export const CLAUDE_MODEL_ALIASES = ["opus", "fable", "sonnet", "haiku"] as const;

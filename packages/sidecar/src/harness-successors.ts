@@ -1,5 +1,5 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { fleetParentRefFromWire, fleetParentRefKey, supportedAgentKindFor, type AgentParentLink, type AgentRole, type FleetParentRefWire } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, supportedAgentKindFor, type AgentParentLink, type AgentRole, type FleetParentRefWire, type SupportedAgentKind } from "@cairn/contract";
 
 type StableRef = AgentParentLink["ref"];
 
@@ -22,6 +22,7 @@ type Predecessor = Identity & Readonly<{
 type SwitchRecord = Readonly<{
   predecessor: Predecessor;
   children: readonly StableRef[];
+  handedOverAt?: string;
 }>;
 
 export const HARNESS_SWITCH_SCHEMA = `CREATE TABLE IF NOT EXISTS harness_switches (
@@ -50,6 +51,14 @@ function sessionOf(identity: Identity): string {
   return session[1];
 }
 
+export type DirectPredecessorResult = Readonly<{ kind: "none" } | { kind: "unreadable" }
+  | { kind: "found"; nodeId: string; vendor: SupportedAgentKind; sessionId: string; agentId: string; operatorOnly: boolean; handedOverAt: string }>;
+const UTC_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
+const validUtcIso = (value: unknown): value is string => typeof value === "string" && UTC_ISO.test(value)
+  && Number.isFinite(Date.parse(value)) && new Date(Date.parse(value)).toISOString().slice(0, 19) === value.slice(0, 19);
+const matchesSuccessor = (successor: Identity, keys: readonly string[]): boolean => keys.includes(refKey(successor.ref))
+  || ((successor.ref.kind === "session" || !keys.some(key => key.includes("::cairn:"))) && keys.includes(refKey(successor.sessionRef)));
+
 const empty: readonly SavedLink[] = [];
 const cache = new WeakMap<DatabaseSync, { version: StatementSync; read: StatementSync; stamp?: string; snapshot?: string; rows: readonly SavedLink[] }>();
 const unread = new WeakSet<DatabaseSync>();
@@ -72,12 +81,12 @@ function chain(rows: readonly SavedLink[], start: SavedLink): SavedLink[] | unde
 function load(records: ReturnType<StatementSync["all"]>, report: (error: Error) => void): SavedLink[] {
   const rows = records.flatMap(row => {
     try {
-      const { predecessor, children } = JSON.parse(String(row.record)) as SwitchRecord;
+      const { predecessor, children, handedOverAt } = JSON.parse(String(row.record)) as SwitchRecord;
       const successor = row.successor_link === null ? null : JSON.parse(String(row.successor_link)) as Identity;
       sessionOf(predecessor);
       if (!Array.isArray(children) || !children.every(validRef)) throw new Error("Invalid switch children");
       if (successor !== null) sessionOf(successor);
-      return [{ id: String(row.id), predecessor, children, successor }];
+      return [{ id: String(row.id), predecessor, children, ...(handedOverAt === undefined ? {} : { handedOverAt }), successor }];
     } catch (cause) { report(new Error(`Skipped harness switch ${String(row.id)}`, { cause })); return []; }
   });
   return rows.filter(row => {
@@ -89,12 +98,12 @@ function load(records: ReturnType<StatementSync["all"]>, report: (error: Error) 
 
 export function harnessSuccessors(database: () => DatabaseSync | undefined, report: (error: Error) => void = console.error) {
   let openFailed = false;
-  const links = (): readonly SavedLink[] => {
+  const readLinks = (): readonly SavedLink[] | undefined => {
     let db: DatabaseSync | undefined;
     try {
       db = database();
       openFailed = false;
-      if (db === undefined) return empty;
+      if (db === undefined) return undefined;
       let saved = cache.get(db);
       if (saved === undefined) {
         saved = { version: db.prepare("SELECT data_version || ':' || schema_version || ':' || total_changes() AS stamp FROM pragma_data_version, pragma_schema_version"),
@@ -112,9 +121,10 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
       if (db === undefined ? !openFailed : !unread.has(db)) report(new Error("Could not read harness switches", { cause }));
       if (db === undefined) openFailed = true;
       else unread.add(db);
-      return empty;
+      return undefined;
     }
   };
+  const links = (): readonly SavedLink[] => readLinks() ?? empty;
 
   function matches(rows: readonly SavedLink[], ref: LookupRef, child?: StableRef): SavedLink[] {
     if (ref.kind === "legacy-session") return rows.filter(({ predecessor }) => predecessor.ref.node === ref.node && sessionOf(predecessor) === ref.value);
@@ -148,6 +158,18 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     },
     predecessors: (reference: StableRef) => predecessors([refKey(reference)]).flat(),
     inboxPredecessors: (keys: readonly string[]) => predecessors(keys).map(refs => refs.map(refKey)),
+    directPredecessor: (references: readonly StableRef[]): DirectPredecessorResult => {
+      const rows = readLinks();
+      if (rows === undefined) return { kind: "unreadable" };
+      const matched = rows.filter(row => row.successor !== null && matchesSuccessor(row.successor, references.map(refKey)));
+      if (matched.length === 0) return { kind: "none" };
+      const found = matched[0]!;
+      if (matched.length > 1 || typeof found.predecessor.operatorOnly !== "boolean" || !validUtcIso(found.handedOverAt)) return { kind: "unreadable" };
+      const [kind, sessionId] = JSON.parse(found.predecessor.sessionRef.value) as [string, string];
+      const vendor = supportedAgentKindFor(kind);
+      if (vendor === undefined) return { kind: "unreadable" };
+      return { kind: "found", nodeId: found.predecessor.sessionRef.node, vendor, sessionId, agentId: typeof found.predecessor.agentId === "string" ? found.predecessor.agentId : "", operatorOnly: found.predecessor.operatorOnly, handedOverAt: found.handedOverAt };
+    },
   };
 }
 

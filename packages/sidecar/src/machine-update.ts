@@ -36,8 +36,8 @@ export type MachineUpdateOptions = AskRunOptions & Readonly<{
   hostBuild: string | undefined;
   /** The agent kinds a machine has now, read at the click. */
   installedKinds: (nodeId: string) => readonly string[];
-  /** Current connector, roster and build. */
-  machineStatus: (nodeId: string) => Pick<AgentFeedStatusMessage, "status" | "rosterComplete" | "build">;
+  /** Current connector, roster, build and program inventory. */
+  machineStatus: (nodeId: string) => Pick<AgentFeedStatusMessage, "status" | "rosterComplete" | "build" | "agentCliPresence">;
 }>;
 
 type Click = Readonly<{ nodeId: string; runId: string; build: string; endedRunId?: string | undefined }>;
@@ -88,10 +88,18 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     if (status.status !== "feed-available" || status.rosterComplete !== true || status.build !== run.wantedBuild) return undefined;
     return { state: "passed" };
   };
+  const missingReason = (run: UpdateRun): string | undefined => {
+    const presence = options.machineStatus(run.nodeId).agentCliPresence;
+    const missing = run.expectKinds?.filter(kind => presence?.[kind as keyof NonNullable<typeof presence>] === "missing") ?? [];
+    return missing.length === 0 ? undefined : `${missing.map(kind => kind[0]!.toUpperCase() + kind.slice(1)).join(", ")} ${missing.length === 1 ? "is" : "are"} missing`;
+  };
   const view = (run: UpdateRun): MachineUpdateRun => {
     const result: MachineUpdateRun = { ...runView(run), nodeId: run.nodeId, wantedBuild: run.wantedBuild,
       ...(run.reportedBuild === undefined ? {} : { reportedBuild: run.reportedBuild }) };
-    if (run.check?.state === "passed") return { ...result, reportedBuild: run.wantedBuild, check: { state: "passed" } };
+    if (run.check?.state === "passed") {
+      const reason = missingReason(run);
+      return { ...result, reportedBuild: run.wantedBuild, check: { state: "passed", ...(reason === undefined ? {} : { reason }) } };
+    }
     if (!runEnded(run)) return result;
     if (run.expectKinds === undefined && run.check === undefined && run.reportedBuild === run.wantedBuild) {
       return { ...result, check: { state: "passed" } };

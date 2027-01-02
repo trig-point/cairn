@@ -703,7 +703,7 @@ void test("gateway steps require a current authenticated grant and outlive their
     const later = { ...request, attempt: 2 };
     assert.equal((await ask("old", { ...dispatch, request: later })).status, "ready");
     assert.equal((await ask("old", dispatch)).status, "failed");
-    assert.deepEqual(await ask("old", { action: "poll", request: later }), { status: "failed", reason: "Gateway transfer failed. Retry the step or go back." });
+    assert.deepEqual(await ask("old", { action: "poll", request: later }), { status: "failed", reason: "Gateway transfer failed. Start a new move after going back." });
     const stuck = { ...request, attempt: 3 };
     assert.equal((await ask("old", { ...dispatch, request: stuck })).status, "ready");
     deadline.abort();
