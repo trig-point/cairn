@@ -39,7 +39,7 @@ export interface ChatTranscriptListing {
   readonly panes: readonly { nodeId: string; paneId: string }[];
   /** Every session the live machines list, orchestrators included. */
   readonly sessions: readonly ChatTranscriptKey[];
-  /** The sessions the rail shows as orchestrators. */
+  /** Every real director or orchestrator by role, plus roleless agents that head a group (never lanes or parent stubs). */
   readonly orchestrators: readonly ChatTranscriptKey[];
 }
 
@@ -53,7 +53,7 @@ function transcriptKeyOf(agent: ListedAgent, feeds: readonly MachineFeed[]): Cha
   return { nodeId: agent.machine, vendor: availability.vendor, sessionId: availability.sessionId };
 }
 
-/** The listing for `ChatTranscriptCache.sync`, given the agents the rail labels orchestrators. */
+/** The listing for `ChatTranscriptCache.sync`, given the agents prefetched: directors and orchestrators by role, plus roleless group heads. */
 export function chatTranscriptListing(
   agents: readonly ListedAgent[],
   feeds: readonly MachineFeed[],

@@ -395,7 +395,8 @@ void test("the rail's card head says what a stopped feed last saw, as a word and
   assert.match(narrow!, /class="fleet-rail__hidden-text">stale: the feed stopped, last seen: question</u);
 });
 
-void test("chat prefetch follows agent role, ignoring hierarchy, lanes, non-role heads, and missing-parent stubs", () => {
+// Test contract corrected because: an agent without a stored role that heads a group (for example after a restart lost its name) must stay prefetched as on main; role: "lane" stays excluded even with children.
+void test("chat prefetch follows agent role, keeps roleless group heads, and omits lanes and missing-parent stubs", () => {
   const rows = [
     createRow("director", "director", { role: "director" }),
     createRow("nested-orch", "nested-orch", { role: "orchestrator", ...under("director") }),
@@ -412,6 +413,6 @@ void test("chat prefetch follows agent role, ignoring hierarchy, lanes, non-role
   ];
   assert.deepEqual(
     prefetchedOrchestrators(rows).map((row) => row.id),
-    ["director", "nested-orch", "orch-under-orch", "missing-parent-orch", "solo-orch"],
+    ["director", "nested-orch", "orch-under-orch", "missing-parent-orch", "solo-orch", "legacy-head"],
   );
 });

@@ -13,9 +13,16 @@ export function groupAgents(rows: AgentRow[], nestDirectors = false): AgentGroup
   return groupFleetAgents(rows, parentStub, { nestDirectors });
 }
 
-/** Agents whose chats are loaded ahead: every real director or orchestrator, regardless of grouping. */
+/**
+ * Agents whose chats are loaded ahead: every real director or orchestrator by role, plus any
+ * real agent without a stored role that heads a group. Lanes and parent stubs stay out.
+ */
 export function prefetchedOrchestrators(rows: readonly AgentRow[]): AgentRow[] {
-  return rows.filter((row) => row.isParentStub !== true && isGroupLeader(row.role));
+  const rolelessHeads = new Set(groupAgents([...rows]).flatMap((group) =>
+    group.orchestrator === null || group.orchestrator.isParentStub === true || group.orchestrator.role !== undefined
+      ? []
+      : [group.orchestrator]));
+  return rows.filter((row) => row.isParentStub !== true && (row.role === undefined ? rolelessHeads.has(row) : isGroupLeader(row.role)));
 }
 
 /** Whether the agent is drawn as the head of its own card, as the rail nests the roster. */
