@@ -22,7 +22,7 @@ interface ToolConfig<InputArgs> {
 	readonly annotations?: ToolAnnotations;
 }
 
-export type RegistrarToolCallback<InputArgs extends AnySchema | undefined = undefined> = InputArgs extends AnySchema
+type RegistrarToolCallback<InputArgs extends AnySchema | undefined = undefined> = InputArgs extends AnySchema
 	? (args: SchemaOutput<InputArgs>, extra: ToolExtra, caller: CallerContext) => ReturnType<ToolCallback<InputArgs>>
 	: (extra: ToolExtra, caller: CallerContext) => ReturnType<ToolCallback<undefined>>;
 export interface ToolRegistrarOptions { readonly resolveCaller?: (extra?: Readonly<{signal?: AbortSignal}>) => CallerContext | Promise<CallerContext>; }

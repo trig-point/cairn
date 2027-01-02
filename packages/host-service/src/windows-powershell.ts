@@ -197,10 +197,13 @@ function reportTransport(report: ((timing: ScriptTransportTiming) => void) | und
 }
 
 type ScriptTimingObserver = (operation: string, milliseconds: number) => void;
-const windowsScriptScope = new AsyncLocalStorage<{ signal: AbortSignal; observe?: ScriptTimingObserver }>();
+const windowsScriptScope = new AsyncLocalStorage<{ signal: AbortSignal; observe?: ScriptTimingObserver; targetPid?: number }>();
 
-export function withWindowsScriptSignal<Result>(signal: AbortSignal, work: () => Promise<Result>, observe = windowsScriptScope.getStore()?.observe): Promise<Result> {
-  return windowsScriptScope.run({ signal, ...(observe === undefined ? {} : { observe }) }, work);
+export function withWindowsScriptSignal<Result>(signal: AbortSignal, work: () => Promise<Result>, observe = windowsScriptScope.getStore()?.observe, targetPid = windowsScriptScope.getStore()?.targetPid): Promise<Result> {
+  if (targetPid !== undefined && (!Number.isInteger(targetPid) || targetPid <= 0 || targetPid > 0xffffffff)) {
+    throw new RangeError("targetPid must be a positive 32-bit integer");
+  }
+  return windowsScriptScope.run({ signal, ...(observe === undefined ? {} : { observe }), ...(targetPid === undefined ? {} : { targetPid }) }, work);
 }
 
 export function currentWindowsScriptSignal(): AbortSignal | undefined { return windowsScriptScope.getStore()?.signal; }
@@ -300,12 +303,14 @@ export function runToolProcess(executable: string, argumentList: readonly string
   let program: string;
   try { program = executable === POWERSHELL ? systemPowerShell() : executable; }
   catch (error) { return Promise.reject(error instanceof Error ? error : new Error(String(error))); }
+  const scopedTargetPid = windowsScriptScope.getStore()?.targetPid;
+  const effectiveEnvironment = scopedTargetPid === undefined ? environment : { ...(environment ?? process.env), CAIRN_PANE_TARGET_PID: String(scopedTargetPid) };
   // A service policy starts the program it is handed, so it must get the System32 path, not the bare name.
   const policy = serviceCommandPolicy();
-  if (policy !== undefined) return policy.capture(program, argumentList, environment);
+  if (policy !== undefined) return policy.capture(program, argumentList, effectiveEnvironment);
   return new Promise((settle) => {
     const signal = currentWindowsScriptSignal();
-    const options = { encoding: "utf8", maxBuffer: 16 << 20, timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, env: environment,
+    const options = { encoding: "utf8", maxBuffer: 16 << 20, timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, env: effectiveEnvironment,
       signal, windowsHide: true } as const;
     let result: ToolRun;
     const child = execFile(program, [...argumentList], options, (error, stdout, stderr) => {

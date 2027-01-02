@@ -43,11 +43,10 @@ const PARENTS_SCRIPT = `try {
 }
 `;
 
-function consoleParentsScript(selfPid: number): string {
-  // The using line is spaced so the config guard does not read the namespace as a hostname.
-  // Reads console membership before Win32_Process so both come from the same fresh snapshot.
-  // Attaching resets control handlers, so Ctrl+C is ignored after attach and FreeConsole always runs in finally.
-  return `try {
+// The using line is spaced so the config guard does not read the namespace as a hostname.
+// Reads console membership before Win32_Process so both come from the same fresh snapshot.
+// Attaching resets control handlers, so Ctrl+C is ignored after attach and FreeConsole always runs in finally.
+const CONSOLE_PARENTS_SCRIPT = `try {
   $consolePids = @()
   $consoleError = ''
   try {
@@ -102,11 +101,16 @@ public static class CairnConsoleProcesses {
 '@
     $errCode = 0
     $errStep = ''
-    $list = [CairnConsoleProcesses]::Read([uint32]${String(selfPid)}, [ref]$errCode, [ref]$errStep)
-    if ($errStep -ne '') {
-      $consoleError = "$errStep ($errCode)"
+    $targetPid = [uint32]0
+    if (-not [uint32]::TryParse($env:CAIRN_PANE_TARGET_PID, [ref]$targetPid) -or $targetPid -eq 0) {
+      $consoleError = 'invalid-target-pid'
     } else {
-      $consolePids = @($list | ForEach-Object { [long]$_ })
+      $list = [CairnConsoleProcesses]::Read($targetPid, [ref]$errCode, [ref]$errStep)
+      if ($errStep -ne '') {
+        $consoleError = "$errStep ($errCode)"
+      } else {
+        $consolePids = @($list | ForEach-Object { [long]$_ })
+      }
     }
   } catch {
     $consoleError = $_.Exception.Message
@@ -119,7 +123,6 @@ public static class CairnConsoleProcesses {
   exit 1
 }
 `;
-}
 
 function windowsParentWalk(rows: readonly WindowsProcess[], self: number): Readonly<{ pids: ReadonlySet<number>; cut?: unknown; exitedParent: boolean }> {
   const byPid = new Map(rows.map(row => [row.pid, row]));
@@ -243,7 +246,7 @@ async function readProcessStartTime(pid: number, signal: AbortSignal): Promise<R
 
 async function readWindowsParents(targetPid: number, includeConsole = false): Promise<Parents> {
   // Standalone, so no PowerShell helper stays running as long as the server does.
-  const script = includeConsole ? consoleParentsScript(targetPid) : PARENTS_SCRIPT;
+  const script = includeConsole ? CONSOLE_PARENTS_SCRIPT : PARENTS_SCRIPT;
   const outcome = await runScript(undefined, "read-parents", script, undefined, [], undefined, true);
   if ("failure" in outcome) throw new Error(outcome.failure.message);
   return parseWindowsParents(outcome.answer, targetPid, includeConsole);
@@ -253,7 +256,7 @@ async function readParents(signal: AbortSignal, includeConsole = false, targetPi
   if (!Number.isInteger(targetPid) || targetPid <= 0 || targetPid > 0xffffffff) return { pids: new Set(), cut: new Error("invalid target PID") };
   const pids = new Set([targetPid]);
   try {
-    if (process.platform === "win32") return await windowsReadQueue(signal, () => withWindowsScriptSignal(signal, () => readWindowsParents(targetPid, includeConsole)));
+    if (process.platform === "win32") return await windowsReadQueue(signal, () => withWindowsScriptSignal(signal, () => readWindowsParents(targetPid, includeConsole), undefined, includeConsole ? targetPid : undefined));
     const firstParent = targetPid === process.pid ? process.ppid : await posixParent(targetPid, signal);
     for (let pid = firstParent; pid > 1 && !pids.has(pid); pid = await posixParent(pid, signal)) pids.add(pid);
     return { pids };

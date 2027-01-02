@@ -37,7 +37,7 @@ export function callerPaneFromContext(caller: Pick<CallerContext, "paneId" | "en
 	const paneId = caller.paneId?.trim() || caller.environment.HERDR_PANE_ID?.trim();
 	return paneId ? {paneId} : {refusal: "no-pane-id"};
 }
-export const authoritativeAgentRole = (agent: Readonly<{name: string; role?: AgentRole}>): AgentRole =>
+const authoritativeAgentRole = (agent: Readonly<{name: string; role?: AgentRole}>): AgentRole =>
 	agent.role ?? (/(?:^|[-_])director$/u.test(agent.name.toLowerCase()) ? "director" : roleForAgentName(agent.name));
 export const lookupPaneRoleFromRoster = (roster: FleetRoster, nodeId: string, paneId: string): AgentRole | undefined => {
 	const agent = roster.agents.find(candidate => candidate.nodeId === nodeId && candidate.paneId === paneId);
