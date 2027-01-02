@@ -60,7 +60,9 @@ async function fixture(context: TestContext, enableOrchestrator = false, options
   const successors = harnessSuccessors(asks.openDatabase);
   asks.openDatabase()!.prepare("INSERT INTO director_designation VALUES (1, ?)")
     .run(JSON.stringify({ ref: options.initialDirector ?? director, label: null, updatedAt: new Date(start).toISOString() }));
-  const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: asks.readDirectorDesignation });
+  const counts = { roster: 0, orchestratorDirector: 0, savedRole: 0 };
+  const readDirector = () => { counts.orchestratorDirector += 1; return asks.readDirectorDesignation(); };
+  const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: readDirector });
   for (const ref of options.orchestratorRefs ?? [poster, successor]) identities.setRole(ref, "orchestrator");
 
   let clock = start;
@@ -87,7 +89,6 @@ async function fixture(context: TestContext, enableOrchestrator = false, options
   const registry = new LeaseRegistry({ ttlMs: timeout });
   let claims = 0;
   let wakeReads = 0;
-  const counts = { roster: 0, orchestratorDirector: 0, savedRole: 0 };
   const port = { send: written, screen: "", connected: true, question: false, failLook: false, onScreenRead: undefined as (() => void) | undefined };
   const orchestrator = { capable: true, supported: true, fault: false, discoveryFault: false, hidden: false, cairnRef: false,
     realDiscovery: false, changed: () => {}, checks: [] as unknown[] };
@@ -148,9 +149,9 @@ async function fixture(context: TestContext, enableOrchestrator = false, options
     };
     const discover = (roster?: ReturnType<FeedConsumer["getRoster"]>) => orchestratorWakeRecipients({
       feed: countedFeed,
-      director: () => { counts.orchestratorDirector += 1; return asks.readDirectorDesignation(); },
+      director: readDirector,
       machines: () => [node],
-      savedRole: ref => { counts.savedRole += 1; return identities.roleForRef(ref); },
+      savedRole: ref => { counts.savedRole += 1; return identities.roleForRef(ref, { explicitOnly: true }); },
       hidden: () => false, inbox,
       diagnostics: error => { failures.push(error); }, successor: successors.successor,
     }, identities, roster);
@@ -884,7 +885,7 @@ void test("one wake look builds the roster once across 50 agents and wakes a new
   await settle();
   assert.equal(fake.counts.roster, 1, "one wake look builds the roster once across all recipients");
   assert.equal(fake.counts.orchestratorDirector, 1, "one wake look reads the director designation once during orchestrator discovery");
-  assert.equal(fake.counts.savedRole, 89, "one wake look reads saved roles once per agent ref, not once per recipient");
+  assert.equal(fake.counts.savedRole, 90, "one wake look reads saved roles once per agent ref, not once per recipient");
   fake.designate(secondDirector);
   await fake.post("Pick");
   await fake.advance(GATHER_MS);
