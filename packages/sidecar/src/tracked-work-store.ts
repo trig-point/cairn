@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue, type SQLOutputValue, type StatementSync } from "node:sqlite";
 import { configureDurability, syncDirectory } from "@cairn/connector";
 import { parsePullRequestRef, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import {
@@ -295,6 +295,17 @@ export const MIGRATIONS = [
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 const RUNNING_FAILURE_WAIT_MS = 15 * 60_000;
+function checkWakeResult(status: SourceSnapshot<"pr-status">, at: number, idleAt: string | null): CheckWake["result"] | undefined {
+  const activity = status.checksActivity;
+  if (status.checks === "failed") {
+    const overdue = status.firstFailureAt !== undefined && at - Date.parse(status.firstFailureAt) >= RUNNING_FAILURE_WAIT_MS;
+    return activity === "idle" || (activity === "running" && overdue) ? "failed" : undefined;
+  }
+  if (idleAt !== null && at - Date.parse(idleAt) >= PR_STATUS_INTERVAL_MS
+    && (status.checks === "passed" || status.checks === "none")) return status.checks;
+  return undefined;
+}
+
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
 export const MIRROR_COLUMNS = {
   projectId: "project_id", statusConfirmed: "status_confirmed", updateConfirmed: "update_confirmed", statusSent: "status_sent",
@@ -1011,9 +1022,7 @@ export class TrackedWorkStore {
     if (ticket.role !== "pr-status" && ticket.role !== "merge") return;
     const pull = parsePullRequestRef(ticket.subject.externalId);
     if (pull === undefined) return;
-    const status = ticket.role === "pr-status" ? snapshot as SourceSnapshot<"pr-status"> | null : null;
-    const merge = ticket.role === "merge" ? snapshot as SourceSnapshot<"merge"> | null : null;
-    const pullStatus = status ?? merge;
+    const pullStatus = snapshot as SourceSnapshot<"pr-status" | "merge"> | null;
     const requested = `${pull.repository}#${pull.number}`;
     const reported = pullStatus === null ? undefined : parsePullRequestRef(`${pullStatus.repositoryRef.externalId}#${pull.number}`);
     const address = reported === undefined ? filedAddress(requested, storedRepositoryNames(this)) : `${reported.repository}#${reported.number}`;
@@ -1025,28 +1034,32 @@ export class TrackedWorkStore {
       this.#observationStatement("DELETE FROM pr_check_episodes WHERE address = ?").run(address);
       return;
     }
-    if (at === priorAt) return;
+    if (at === priorAt || ticket.role !== "pr-status") return;
+    const status = pullStatus as SourceSnapshot<"pr-status"> | null;
     if (status?.checksActivity === undefined) {
-      if (ticket.role === "pr-status" && prior !== undefined) this.#observationStatement("UPDATE pr_check_episodes SET idle_at = NULL, read_at = ? WHERE address = ?").run(readAt, address);
+      if (prior !== undefined) this.#observationStatement("UPDATE pr_check_episodes SET idle_at = NULL, read_at = ? WHERE address = ?").run(readAt, address);
       return;
     }
     const same = prior?.head === status.headOid ? prior : undefined;
+    return this.#advanceCheckEpisode(address, status, same, ticket.sequence, readAt);
+  }
+
+  #advanceCheckEpisode(address: string, status: SourceSnapshot<"pr-status">, same: Record<string, SQLOutputValue> | undefined, sequence: number, readAt: string): CheckWake | undefined {
     const activity = status.checksActivity;
     let phase = (same?.phase as CheckPhase | undefined) ?? "armed";
     if (phase !== "running" && activity === "idle") phase = "armed";
     const opening = phase === "armed" && activity === "running";
     if (opening) phase = "running";
-    const episode = opening ? ticket.sequence : typeof same?.episode === "number" ? same.episode : null;
-    const quietResult = activity === "idle" && (status.checks === "passed" || status.checks === "none") ? status.checks : undefined;
-    const idleAt = phase === "running" && quietResult !== undefined ? nullableText(same?.idle_at ?? null) ?? readAt : null;
+    const previousEpisode = same?.episode as number | null | undefined;
+    const episode = opening ? sequence : previousEpisode ?? null;
+    const quiet = activity === "idle" && (status.checks === "passed" || status.checks === "none");
+    const idleAt = quiet ? nullableText(same?.idle_at ?? null) ?? readAt : null;
     const waiting = activity === "running";
-    const failure = status.checks === "failed" && (activity === "idle" || (waiting && status.firstFailureAt !== undefined
-      && at - Date.parse(status.firstFailureAt) >= RUNNING_FAILURE_WAIT_MS));
-    const result = phase !== "running" ? undefined : failure ? "failed"
-      : idleAt !== null && at - Date.parse(idleAt) >= PR_STATUS_INTERVAL_MS ? quietResult : undefined;
+    const result = phase === "running" ? checkWakeResult(status, Date.parse(readAt), idleAt) : undefined;
     const nextPhase = result === undefined ? phase : waiting ? "spent" : "armed";
+    const active = nextPhase === "running" || nextPhase === "spent";
     this.#observationStatement("INSERT OR REPLACE INTO pr_check_episodes VALUES (?, ?, ?, ?, ?, ?)")
-      .run(address, status.headOid, nextPhase === "armed" || nextPhase === "baseline" ? null : episode, nextPhase, readAt, result === undefined ? idleAt : null);
+      .run(address, status.headOid, active ? episode : null, nextPhase, readAt, nextPhase === "running" ? idleAt : null);
     if (result === undefined) return;
     if (episode === null) throw new Error("A check wake needs an episode");
     this.#observationStatement("INSERT INTO pr_check_wakes VALUES (?, ?, ?, ?, ?, ?)").run(address, status.headOid, episode, result, readAt, Number(waiting));
@@ -1056,15 +1069,15 @@ export class TrackedWorkStore {
   #pruneCheckEpisodes(): void {
     if (this.#observationStatement("SELECT 1 FROM pr_check_episodes LIMIT 1").get() === undefined) return;
     const names = storedRepositoryNames(this);
-    const linked = this.#observationStatement(`SELECT DISTINCT json_extract(link.value, '$.prRef.externalId') AS address
+    const linked = this.#observationStatement(`SELECT DISTINCT json_extract("link"."value", '$.prRef.externalId') AS address
       FROM tracked_items AS item
       JOIN observations AS membership ON membership.role = 'membership' AND membership.connection_id = item.connection_id
         AND membership.external_id = item.external_id
       JOIN json_each(membership.confirmed_snapshot, '$.members') AS member
-      JOIN observations AS links ON links.role = 'open-links' AND links.connection_id = json_extract(member.value, '$.issueRef.connectionId')
-        AND links.external_id = json_extract(member.value, '$.issueRef.externalId')
+      JOIN observations AS links ON links.role = 'open-links' AND links.connection_id = json_extract("member"."value", '$.issueRef.connectionId')
+        AND links.external_id = json_extract("member"."value", '$.issueRef.externalId')
       JOIN json_each(links.confirmed_snapshot, '$.links') AS link
-      WHERE json_extract(member.value, '$.presence') = 'present'`).all()
+      WHERE json_extract("member"."value", '$.presence') = 'present'`).all()
       .map(row => filedAddress(text(row.address).toLowerCase(), names));
     this.#observationStatement("DELETE FROM pr_check_episodes WHERE address NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify(linked));
   }
