@@ -726,7 +726,7 @@ void test("merge reviews resolve pre-round asks across legacy rounds, later answ
     ...(askedRisk && { askedRisk }),
   });
   const storeRun = async (id: string, body: Record<string, unknown>, pr: number) => {
-    const saved = await host.send({ name: "review_run_record", operationId: `run-${id}`, arguments: body });
+    const saved = await host.send({ name: "review_run_record", operationId: `run-${id}`, arguments: body as Record<string, never> });
     assert.ok(saved.outcome === "tool-result" && saved.result.isError !== true, JSON.stringify(saved));
     const findings = await host.send({ name: "review_findings_record", operationId: `fin-${id}`, arguments: { runId: id, findings: [], declinedHolds: [], pr } });
     assert.ok(findings.outcome === "tool-result" && findings.result.isError !== true, JSON.stringify(findings));
@@ -736,7 +736,9 @@ void test("merge reviews resolve pre-round asks across legacy rounds, later answ
       pullRequests: [{ repository: "owner/repo", number: pr, head: headSha, targetBranch: "main", mergeBase, baseTip: mergeBase, headFiles }],
     } });
     assert.ok(res.outcome === "tool-result" && res.result.isError !== true);
-    return (JSON.parse(res.result.content[0]!.text) as { roundRisk?: Record<string, unknown> }[])[0]!.roundRisk;
+    const body = res.result.content[0]?.text;
+    assert.ok(typeof body === "string");
+    return (JSON.parse(body) as { roundRisk?: Record<string, unknown> }[])[0]!.roundRisk;
   };
 
   // Legacy run without askedRisk reports unknown.
