@@ -638,12 +638,39 @@ function hasCursorGlyph(line: RenderedLine): boolean {
 }
 
 function hasToggleFooter(lines: readonly RenderedLine[], startIndex: number): boolean {
-  return lines.slice(startIndex + 1).some((line) => isOptionFooter(line) && /\bspace to toggle\b/iu.test(line.normalized));
+  let endIndex = lines.length - 1;
+  while (endIndex > startIndex && lines[endIndex]?.normalized.length === 0) {
+    endIndex -= 1;
+  }
+  let firstIndex = endIndex;
+  while (firstIndex > startIndex) {
+    const line = lines[firstIndex];
+    if (line === undefined || line.normalized.length === 0 || isRule(line) || parseOptionLine(line, 0) !== undefined) {
+      firstIndex += 1;
+      break;
+    }
+    firstIndex -= 1;
+  }
+  if (firstIndex === startIndex || firstIndex > endIndex) {
+    return false;
+  }
+  const footerText = lines
+    .slice(firstIndex, endIndex + 1)
+    .map((line) => line.normalized)
+    .join(" ");
+  const footerLine: RenderedLine = {
+    raw: footerText,
+    plain: footerText,
+    normalized: normalizeText(footerText),
+    hasLeadingStrongAnsiStyle: false,
+    endsInsideHighlightedSpan: false,
+  };
+  return isOptionFooter(footerLine) && /\bspace to toggle\b/iu.test(footerLine.normalized);
 }
 
 function isCheckboxSubmitRow(option: ParsedOption, previousOptions: readonly ParsedOption[]): boolean {
   return option.number === undefined
-    && option.label === "Submit"
+    && (option.label === "Submit" || option.label === "Next")
     && previousOptions.some((parsed) => parsed.number !== undefined);
 }
 

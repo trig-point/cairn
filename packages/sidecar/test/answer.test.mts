@@ -1882,6 +1882,16 @@ const CLAUDE_MULTISELECT_TOP_ANSI = readFixture("claude-2.1.358-multiselect-top-
 const CLAUDE_MULTISELECT_DOWN_ANSI = readFixture("claude-2.1.358-multiselect-down-ansi.txt");
 const CLAUDE_MULTISELECT_TICKED_CHOICE_ANSI = readFixture("claude-2.1.358-multiselect-ticked-choice-ansi.txt");
 const CLAUDE_MULTISELECT_TICKED_SUBMIT_ANSI = readFixture("claude-2.1.358-multiselect-ticked-submit-ansi.txt");
+const CLAUDE_MULTISELECT_NEXT_ANSI = readFixture("claude-2.1.358-multiselect-next-ansi.txt");
+const CLAUDE_MULTISELECT_NO_SUBMIT_ANSI = CLAUDE_MULTISELECT_TOP_ANSI.replace(/\r?\n[^\n]*Submit[^\n]*/u, "");
+const CLAUDE_MULTISELECT_NEXT_CONFIRM_ANSI = CLAUDE_MULTISELECT_NEXT_ANSI.replace("space to toggle", "enter to confirm");
+const SINGLE_CHOICE_TOGGLE_LABEL = [
+  INTERACTION_RULE,
+  "? Which shortcut note should be shown?",
+  "❯ 1. Space to toggle, Enter to confirm",
+  "  2. Use defaults",
+  "Enter to select · ↑/↓ to navigate · Esc to cancel",
+].join("\n");
 const SINGLE_CHOICE_CHECKBOX_LABEL = [
   INTERACTION_RULE,
   "? Which status should be saved?",
@@ -1962,11 +1972,20 @@ void test("a cursor row or checkbox menu Submit row is never joined to the optio
     "[✔] Delta",
     "Submit",
   ];
+  const nextCheckboxOptions = [
+    "[ ] Alpha Enable alpha checks.",
+    "[ ] Beta Enable beta checks.",
+    "[ ] Type something else",
+    "Next",
+  ];
   for (const [name, screen, expectedOptions, selectedOptionIndex, answer] of [
     ["multi-select cursor on first choice", CLAUDE_MULTISELECT_TOP_ANSI, checkboxOptions, 0, "Submit"],
     ["multi-select cursor on Submit", CLAUDE_MULTISELECT_DOWN_ANSI, checkboxOptions, 4, "Submit"],
     ["ticked multi-select cursor on first choice", CLAUDE_MULTISELECT_TICKED_CHOICE_ANSI, tickedCheckboxOptions, 0, "Submit"],
     ["ticked multi-select cursor on Submit", CLAUDE_MULTISELECT_TICKED_SUBMIT_ANSI, tickedCheckboxOptions, 4, "Submit"],
+    ["multi-select without Submit row", CLAUDE_MULTISELECT_NO_SUBMIT_ANSI, checkboxOptions.slice(0, 4), 0, "1"],
+    ["two-question multi-select with Next row", CLAUDE_MULTISELECT_NEXT_ANSI, nextCheckboxOptions, 0, "Next"],
+    ["two-question multi-select with Next row and confirm footer", CLAUDE_MULTISELECT_NEXT_CONFIRM_ANSI, nextCheckboxOptions, 0, "Next"],
   ] as const) {
     const parsed = parseInteraction(screen, "claude");
     assert.deepEqual(parsed?.options, expectedOptions, name);
@@ -2003,6 +2022,14 @@ void test("a single-choice question labeled [x] Reviewed is answered", async () 
   );
   assert.equal(result.type, "question.answer.accepted");
   assert.deepEqual(port.writes, [["keys", ["Enter"]]]);
+
+  const togglePort = new MenuPort(SINGLE_CHOICE_TOGGLE_LABEL, [CLAUDE_IDLE_FIXTURE]);
+  const toggleHandler = steppedHandler(togglePort);
+  const toggleResult = await toggleHandler.handleClientMessage(
+    answerMessageFor(toggleHandler, SINGLE_CHOICE_TOGGLE_LABEL, { answer: "Space to toggle, Enter to confirm" }),
+  );
+  assert.equal(toggleResult.type, "question.answer.accepted");
+  assert.deepEqual(togglePort.writes, [["keys", ["Enter"]]]);
 });
 
 void test("refuses moving across a gap in visible option numbers without writes", async () => {
