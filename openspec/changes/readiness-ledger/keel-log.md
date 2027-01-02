@@ -110,6 +110,8 @@
 - 2026-12-31 | 12.2 | dependency | split | CTRF normalizer, 6-stack fixtures, and adapter gate wiring wait on workflow schema and ingestion in 12.2a (CAI-8067).
 - 2027-01-01 | 9.12 | added | split | Split merge delivery diff and hunk-location verification out of 9.10 (CAI-8057) into CAI-8246.
 - 2027-01-01 | 9.10 | dependency | split | Built proof verification waits on merge delivery verification in 9.12 (CAI-8246).
+- 2027-01-02 | 8.4 | order | other | CAI-8247 reopens 8.4: implementation merged in #1445 (CAI-7473) but the clean-Windows live check has not run.
+- 2027-01-02 | 8.6 | order | other | CAI-8247 names the remaining live check for 8.6: implementation merged in #1404 (CAI-7532), Claude-only Windows check passed, Codex-only Mac check outstanding.
 
 Requirement, 2026-12-28, task 3.5 (CAI-7669): a named wait also stands at the start of a ticket's description, and a repair is one on a held ticket in work.
 Requirement, 2026-12-29, task 3.6 (CAI-7887): earlier work also counts when a resumed conversation worked on the ticket before in any open status, and unreadable or unresolvable lifts on a held ticket read not-read.
