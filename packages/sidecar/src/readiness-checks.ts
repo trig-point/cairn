@@ -123,21 +123,21 @@ const absentAnswerOf = (going: boolean, queue: boolean): RequiredCheckAnswer =>
  * name and app together, so the same name from another app counts like any other.
  */
 export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts | UnreadCommit, ownApp: number | null, observe?: ObserveCheckRuns): ReadinessChecks {
-  if (!("failure" in commit) && commit.conflict === "conflict") return { answer: "conflict" };
-  if ("failure" in required) return { answer: "list-not-read", reason: required.failure };
+  const conflict = !("failure" in commit) && commit.conflict === "conflict";
+  if ("failure" in required) return conflict ? { answer: "conflict", listNotRead: required.failure } : { answer: "list-not-read", reason: required.failure };
   const own = (name: string): boolean => ownApp !== null && (READINESS_CHECK_NAMES as readonly string[]).includes(name);
   const wanted = required.checks.filter(({ name, app }) => !(own(name) && app === ownApp));
   // An unread commit may have left the branch the list was read for, so an empty list says nothing about it.
   if (wanted.length === 0) {
-    return "failure" in commit ? { answer: "list-not-read", reason: commit.failure } : {
-      answer: "nothing-required", ...queueMark(commit.inQueue), ...conflictUnknownMark(commit.conflict),
-    };
+    return "failure" in commit ? { answer: "list-not-read", reason: commit.failure }
+      : conflict ? { answer: "conflict", ...queueMark(commit.inQueue) }
+        : { answer: "nothing-required", ...queueMark(commit.inQueue), ...conflictUnknownMark(commit.conflict) };
   }
-  const unread = (reason: string, inQueue = false, conflict: CommitFacts["conflict"] = "none", complete = true): ReadinessChecks => ({
-    answer: "not-read",
+  const unread = (reason: string, inQueue = false, state: CommitFacts["conflict"] = "none", complete = true): ReadinessChecks => ({
+    answer: state === "conflict" ? "conflict" : "not-read",
     checks: wanted.map(({ name, app }) => ({ name, app, answer: "not-read", reason })),
     ...queueMark(inQueue),
-    ...conflictUnknownMark(conflict),
+    ...conflictUnknownMark(state),
     ...mergeIncompleteMark(complete),
   });
   if ("failure" in commit) return unread(commit.failure);
@@ -148,7 +148,7 @@ export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts 
   const checks = wanted.map((check) =>
     markUnknown(judgeCheck(check, others, workflowRuns, observe) ?? { name: check.name, app: check.app, answer: absentAnswer }, commit.conflict));
   return {
-    answer: worst(checks), checks, ...queueMark(commit.inQueue),
+    answer: conflict ? "conflict" : worst(checks), checks, ...queueMark(commit.inQueue),
     ...conflictUnknownMark(commit.conflict), ...mergeIncompleteMark(commit.mergeCommit.complete),
   };
 }

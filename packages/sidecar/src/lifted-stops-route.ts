@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LIFT_STOP, TAKE_BACK_LIFT, SWITCH_MERGE_STOPS, SWITCH_START_STOPS, githubPullRequestRequestSchema, pullRequestReasonText, type TrackedWorkLiftedStopsResultMessage } from "@cairn/contract";
+import { isInconclusiveCheckAnswer, LIFT_STOP, TAKE_BACK_LIFT, SWITCH_MERGE_STOPS, SWITCH_START_STOPS, githubPullRequestRequestSchema, pullRequestReasonText, type TrackedWorkLiftedStopsResultMessage } from "@cairn/contract";
 import {
   LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, MERGE_STOPS_SWITCH_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
   liftRequestSchema, mergeStopsSwitchRequestSchema, mergeReasonsLeft, mergeStopReasonsOf, reasonsLeft, startStopsSwitchRequestSchema, stopReasonKey, stopReasonOf, takeBackRequestSchema,
@@ -135,8 +135,8 @@ const UNREAD: Readonly<Record<StartUnreadKind, string>> = {
 
 function isUnreadMergeReason(reason: MergeReason): boolean {
   if (reason.kind === "required-checks-not-read" || reason.kind === "checks-not-read" || reason.kind === "pr-size-not-read"
-    || reason.kind === "readiness" || reason.kind === "design-decision-not-read") return true;
-  if (reason.kind === "required-check" && reason.check?.answer === "not-read") return true;
+    || reason.kind === "readiness" || reason.kind === "design-decision-not-read" || reason.kind === "verification-packet") return true;
+  if (reason.kind === "required-check" && reason.check !== undefined && isInconclusiveCheckAnswer(reason.check.answer)) return true;
   if (reason.kind === "repair-check" && reason.repair?.result === "not-read") return true;
   return reason.kind === "review"
     && (reason.openHolds === undefined || reason.unrecordedRuns === undefined || reason.reviewState === "not-read" || reason.missing === "Could not read the head review");

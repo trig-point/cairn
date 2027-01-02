@@ -128,13 +128,15 @@ function ledgerRefusal(reading: Reading, args: Request): string | undefined {
   if (reading.repository !== args.repository || reading.pr !== args.number || reading.headSha !== args.headSha ||
     reading.state !== "OPEN") return LEDGER_UNREAD;
   if (reading.designDecision === "none" && reading.mayMerge.ruleVersion < MAY_MERGE_RULE_VERSION) return LEDGER_UNREAD;
+  if (reading.mayMerge.answer === "may-merge" && reading.mayMerge.scope === undefined) return LEDGER_UNREAD;
   if (reading.designDecision === "blocking") return "A design decision stops this merge";
   if (reading.designDecision === "not-read") {
     return reading.mayMerge.reasons.find(({ kind }) => kind === "design-decision-not-read")?.cause
       ?? reading.diagnostic ?? "Design decisions could not be read";
   }
   if (reading.stops === "not-read" || reading.baseTip === undefined || reading.titleBodyDigest === undefined) return LEDGER_UNREAD;
-  return reading.stops === "on" && reading.mayMerge.answer !== "may-merge" ? "The ledger says to wait" : undefined;
+  if (reading.stops !== "on" || reading.mayMerge.answer === "may-merge") return undefined;
+  return reading.mayMerge.answer === "inconclusive" ? "The ledger is inconclusive" : "The ledger says to wait";
 }
 
 async function merge(args: Request, context: Context, io: Runtime): Promise<number> {

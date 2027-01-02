@@ -312,3 +312,16 @@ void test("Judged checks carry the newest checkRun and workflowRun IDs and omit 
   assert.ok("checks" in queuedRerun);
   assert.deepEqual(queuedRerun.checks, [{ name: "ci-result", app: ACTIONS, answer: "running" }]);
 });
+
+void test("Required checks preserve timed_out, cancelled, stale, action_required, and proof gaps alongside conflicts", async () => {
+  for (const [conclusion, expected] of [
+    ["TIMED_OUT", "timed_out"], ["CANCELLED", "cancelled"], ["STALE", "stale"], ["ACTION_REQUIRED", "action_required"],
+  ] as const) {
+    assert.deepEqual(await named({ contexts: [[check("ci-result", conclusion, [1])]], runs: [[workflowRun(1)]] }), [expected, `ci-result: ${expected}`]);
+  }
+  const unreadRulesConflict = await judge({ contexts: [[OLD_PASS]], mergeable: "CONFLICTING" }, { failure: "http-403" });
+  assert.deepEqual(unreadRulesConflict, { answer: "conflict", listNotRead: "http-403" });
+  const unreadJobsConflict = await judge({ contexts: [[check("ci-result", "SUCCESS", [1, 2])]], runs: [[workflowRun(1, "completed", 2)]], refuse: "jobs", mergeable: "CONFLICTING" });
+  assert.equal(unreadJobsConflict.answer, "conflict");
+  assert.ok("checks" in unreadJobsConflict && unreadJobsConflict.checks?.[0]?.answer === "not-read");
+});

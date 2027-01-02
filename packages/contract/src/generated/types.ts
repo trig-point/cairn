@@ -10,6 +10,8 @@ import type {
 } from "../pull-request-authorship.ts";
 import type {
   MergeCheckAnswer,
+  VerdictScope,
+  PacketSummaries,
   PullVerification,
 } from "../github-pull-request.ts";
 import type {
@@ -1765,12 +1767,14 @@ export type TrackedWorkPullRequestResultMessage = {
       changedAt: string;
       bundle: boolean;
       mayMerge?: {
-        answer: "may-merge" | "waits";
+        answer: "may-merge" | "waits" | "inconclusive";
         ruleVersion: number;
         decisionsHash?: string | undefined;
         factsAt: string;
         watchingOnly: true;
         note: string;
+        scope: VerdictScope;
+        packets: PacketSummaries;
         reviewNeed?: {
           status: "answered" | "calculating" | "could-not-decide";
           required: "none" | "quick" | "full";
@@ -1779,7 +1783,7 @@ export type TrackedWorkPullRequestResultMessage = {
           creditedBasis?: string | undefined;
         } | undefined;
         reasons: Array<{
-          kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness" | "design-decision" | "design-decision-not-read";
+          kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness" | "design-decision" | "design-decision-not-read" | "verification-packet";
           missing: string;
           owner: "pull-request-agent" | "orchestrator" | "github-ci";
           decisionId?: string | undefined;
@@ -1793,7 +1797,7 @@ export type TrackedWorkPullRequestResultMessage = {
           check?: {
             name: string;
             app: number | null;
-            answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+            answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
             reason?: string | undefined;
             checkRun?: number | undefined;
             workflowRun?: number | undefined;
@@ -1889,6 +1893,17 @@ export type TrackedWorkPullRequestResultMessage = {
       kind: "read";
       value: ({
         answer: "conflict";
+        checks?: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }> | undefined;
+        inQueue?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
+        listNotRead?: string | undefined;
       } | {
         answer: "nothing-required";
         inQueue?: true | undefined;
@@ -1898,7 +1913,7 @@ export type TrackedWorkPullRequestResultMessage = {
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
           checkRun?: number | undefined;
           workflowRun?: number | undefined;
@@ -1911,7 +1926,59 @@ export type TrackedWorkPullRequestResultMessage = {
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
+      } | {
+        answer: "timed_out";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
+      } | {
+        answer: "cancelled";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
+      } | {
+        answer: "stale";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
+      } | {
+        answer: "action_required";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
           checkRun?: number | undefined;
           workflowRun?: number | undefined;
@@ -1924,7 +1991,7 @@ export type TrackedWorkPullRequestResultMessage = {
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
           checkRun?: number | undefined;
           workflowRun?: number | undefined;
@@ -1937,7 +2004,7 @@ export type TrackedWorkPullRequestResultMessage = {
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
           checkRun?: number | undefined;
           workflowRun?: number | undefined;
@@ -1950,7 +2017,7 @@ export type TrackedWorkPullRequestResultMessage = {
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
           checkRun?: number | undefined;
           workflowRun?: number | undefined;
@@ -1963,7 +2030,7 @@ export type TrackedWorkPullRequestResultMessage = {
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
           checkRun?: number | undefined;
           workflowRun?: number | undefined;
@@ -1976,7 +2043,7 @@ export type TrackedWorkPullRequestResultMessage = {
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
           checkRun?: number | undefined;
           workflowRun?: number | undefined;
@@ -1989,7 +2056,7 @@ export type TrackedWorkPullRequestResultMessage = {
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
           checkRun?: number | undefined;
           workflowRun?: number | undefined;
@@ -2062,12 +2129,14 @@ export type TrackedWorkPullRequestResultMessage = {
       reason: string;
     });
     mayMerge: {
-      answer: "may-merge" | "waits";
+      answer: "may-merge" | "waits" | "inconclusive";
       ruleVersion: number;
       decisionsHash?: string | undefined;
       factsAt: string;
       watchingOnly: true;
       note: string;
+      scope: VerdictScope;
+      packets: PacketSummaries;
       reviewNeed?: {
         status: "answered" | "calculating" | "could-not-decide";
         required: "none" | "quick" | "full";
@@ -2076,7 +2145,7 @@ export type TrackedWorkPullRequestResultMessage = {
         creditedBasis?: string | undefined;
       } | undefined;
       reasons: Array<{
-        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness" | "design-decision" | "design-decision-not-read";
+        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness" | "design-decision" | "design-decision-not-read" | "verification-packet";
         missing: string;
         owner: "pull-request-agent" | "orchestrator" | "github-ci";
         decisionId?: string | undefined;
@@ -2090,7 +2159,7 @@ export type TrackedWorkPullRequestResultMessage = {
         check?: {
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "timed_out" | "cancelled" | "stale" | "action_required" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
           checkRun?: number | undefined;
           workflowRun?: number | undefined;

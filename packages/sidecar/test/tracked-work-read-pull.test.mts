@@ -349,7 +349,7 @@ void test("A host-only pull request read skips Linear and reports nothing requir
   for (const [options, reasons] of [
     [{ nothingRequired: true }, []],
     [{ nothingRequired: true, inQueue: true }, ["in-merge-queue"]],
-    [{ rulesDown: true, mergeable: ["CONFLICTING"] }, ["conflict"]],
+    [{ rulesDown: true, mergeable: ["CONFLICTING"] }, ["conflict", "required-checks-not-read"]],
   ] as const) {
     const answer = await fixture(context, { ...options, omitLinear: true }).read();
     assert.equal(answer.kind, "reading");

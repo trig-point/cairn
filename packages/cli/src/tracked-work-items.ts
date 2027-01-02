@@ -462,7 +462,7 @@ function pullRequestReadLines(repository: string, number: number, raw: PullReque
     ...pullCheckLines(answer),
     pullReviewLine(answer.review),
     ...pullTicketLines(answer.ticket),
-    `Merge readiness: ${answer.mayMerge.answer === "may-merge" ? "may merge" : "waits"} (read ${formatEastern(answer.mayMerge.factsAt)})`,
+    `Merge readiness: ${answer.mayMerge.answer === "may-merge" ? "may merge" : answer.mayMerge.answer === "inconclusive" ? "inconclusive" : "waits"} (read ${formatEastern(answer.mayMerge.factsAt)})`,
     ...answer.mayMerge.reviewNeed === undefined ? [] : [
       `  Review required: ${answer.mayMerge.reviewNeed.required} (${answer.mayMerge.reviewNeed.status})`,
       ...answer.mayMerge.reviewNeed.reasons.map((reason) => `    ${printable(reason)}`),
@@ -476,6 +476,7 @@ function pullRequestReadLines(repository: string, number: number, raw: PullReque
     ...answer.mayMerge.declaredWrong.map(({ id, by, reason }) => `  ${printable(id)} declared wrong by ${printable(by ?? "unknown")}. ${printable(reason)}`),
     ...answer.mayMerge.declinedHolds.map(({ reviewer, recordedBy, reason }) => `  ${printable(reviewer)} HOLD declined by ${printable(recordedBy ?? "unknown")}. ${printable(reason)}`),
     answer.mayMerge.note,
+    `  Scope: risk=${answer.mayMerge.scope.riskLevel.state === "observed" ? answer.mayMerge.scope.riskLevel.value : answer.mayMerge.scope.riskLevel.state}, panel=${answer.mayMerge.scope.panelTier.state === "observed" ? answer.mayMerge.scope.panelTier.value : answer.mayMerge.scope.panelTier.state}, rounds=${answer.mayMerge.scope.roundsRun.state === "observed" ? answer.mayMerge.scope.roundsRun.value : answer.mayMerge.scope.roundsRun.state}, notProven=${answer.mayMerge.scope.notProven.length}`,
     PULL_REQUEST_READ_NOTICE,
   ];
 }

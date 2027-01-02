@@ -47,10 +47,16 @@ const QUEUE_TITLES = [
   ["Merge queue is ready", "outside"],
   ["Merged via merge queue", "merged"],
 ] as const satisfies readonly (readonly [string, QueueStep])[];
-/** NEUTRAL is an answer of its own here, apart from the skipped it counts as elsewhere. */
+/** Preserves epistemic proof-deficit conclusions apart from the 4-bucket rollup counts. */
 function answerOf(state: unknown): RequiredCheckAnswer | undefined {
-  if (state === "NEUTRAL") return "neutral";
-  return typeof state === "string" && Object.hasOwn(CHECK_VERDICTS, state) ? CHECK_VERDICTS[state as keyof typeof CHECK_VERDICTS] : undefined;
+  switch (state) {
+    case "NEUTRAL": return "neutral";
+    case "TIMED_OUT": return "timed_out";
+    case "CANCELLED": return "cancelled";
+    case "STALE": return "stale";
+    case "ACTION_REQUIRED": return "action_required";
+    default: return typeof state === "string" && Object.hasOwn(CHECK_VERDICTS, state) ? CHECK_VERDICTS[state as keyof typeof CHECK_VERDICTS] : undefined;
+  }
 }
 
 /** Adds one page's checks and statuses; false if one of them cannot be read. */

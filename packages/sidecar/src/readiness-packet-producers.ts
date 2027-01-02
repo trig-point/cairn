@@ -1,4 +1,4 @@
-import { MAY_MERGE_RULE_VERSION, type MayMergeAnswer, type PullVerification, type ReadinessChecks } from "@cairn/contract";
+import { isInconclusiveCheckAnswer, MAY_MERGE_RULE_VERSION, type MayMergeAnswer, type PullVerification, type ReadinessChecks } from "@cairn/contract";
 import type { MergeReview } from "@cairn/contract/review-history-tools";
 import { DIGEST_ALGORITHM, digestRef, VERIFICATION_PAYLOAD_TYPE, type VerificationPayload, type VerificationSubject } from "@cairn/readiness";
 import type { PullDesignDecisionReader } from "./design-decision-pull.ts";
@@ -51,7 +51,7 @@ function reviewForSubject(review: MergeReview | undefined, { repository, pullNum
 }
 
 function checksForPacket(checks: ReadinessChecks | undefined, runs: CheckRuns | undefined) {
-  if (!checks || !("checks" in checks)) return [];
+  if (!checks || !("checks" in checks) || checks.checks === undefined) return [];
   return checks.checks.map(check => ({
     name: check.name, ...(check.app === null ? {} : { app: check.app }), answer: check.answer,
     runs: [...runs?.get(requiredCheckKey(check)) ?? []].sort((left, right) => left.id - right.id),
@@ -59,7 +59,10 @@ function checksForPacket(checks: ReadinessChecks | undefined, runs: CheckRuns | 
 }
 
 function checkOutcome(checks: ReadinessChecks | undefined, facts: ReturnType<typeof checksForPacket>): VerificationPayload["outcome"] {
-  if (checks?.answer === "conflict") return "fail";
+  if (checks?.answer === "conflict") {
+    return checks.listNotRead !== undefined || checks.mergeCommitIncomplete === true
+      || checks.checks?.some(check => isInconclusiveCheckAnswer(check.answer)) ? "inconclusive" : "fail";
+  }
   if (checks && "checks" in checks && checks.checks.some(check => check.answer === "failed" &&
     (check.checkRun === undefined || facts.some(fact => fact.name === check.name && fact.runs.some(({ id, conclusion }) =>
       id === check.checkRun && (conclusion === "FAILURE" || conclusion === "STARTUP_FAILURE")))))) return "fail";
@@ -118,8 +121,8 @@ function pullPackets(input: PullPacketInput) {
     ...input.omitChecks ? [] : [packet("test_step", "GitHub required checks were satisfied", checkOutcome(checks, checkFacts),
       "github-required-checks", { ...scope("github-checks", "graphql-v4", "Uses the observed rules and latest matching check runs", "Does not establish which tests ran"),
         excludedChecks: sorted(input.excludedChecks) }, { kind: "test_step", result: checks?.answer ?? "not-read", checks: checkFacts }, [],
-      checkFacts.some(({ runs }) => runs.some(({ conclusion }) => conclusion === "TIMED_OUT")) ? "timeout"
-        : checks?.answer === "skipped" ? "skipped-required" : "evidence-missing")],
+      checks?.answer === "timed_out" || checkFacts.some(({ runs }) => runs.some(({ conclusion }) => conclusion === "TIMED_OUT")) ? "timeout"
+        : checks?.answer === "skipped" || checks?.answer === "neutral" ? "skipped-required" : "evidence-missing")],
     packet("risk_check", "Risk and pull request size were evaluated", riskOutcome(scopedReview, size), "risk-and-pr-size",
       { ...scope("readiness", String(MAY_MERGE_RULE_VERSION), "Uses the host risk reading and the base-tip size limit", "Does not certify change safety"),
         panelTier: panel, ...(risk?.level === undefined ? {} : { riskLevel: risk.level }) },
@@ -155,7 +158,7 @@ export function recordPullVerification(store: Pick<VerificationPacketsStore, "ap
           scope: { tools: [], excludedPaths: [], excludedChecks: [], assumptions: [], notProven: ["Step evidence failed packet validation"] } });
       }
       if (!reading.accepted) return { kind: reading.nonEvidence.failureClass === "storage-unreadable" ? "storage-unreadable" : "evidence-unavailable" };
-      summaries.push({ stepKind: payload.stepKind, packetDigest: reading.packetDigest, outcome: reading.payload.outcome });
+      summaries.push({ stepKind: payload.stepKind, packetDigest: reading.packetDigest, outcome: reading.payload.outcome, observedAt: reading.statement.observedAt });
     }
     return { kind: "recorded", packets: summaries, ...(input.omitChecks && { checkAppUnknown: true }) };
   } catch (error) {

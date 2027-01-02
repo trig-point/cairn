@@ -1524,7 +1524,9 @@ void test("tracked-work.pull-request.get meters lane reads, enforces repository 
     checks: { kind: "read", value: { answer: "passed", checks: [{ name: "ci-result", app: null, answer: "passed" }] }, readAt: stamp },
     review: { kind: "read", value: { kind: "round", round: { number: 1, result: "SHIP", commit: head, at: stamp, worst: "none", touches: [] } }, readAt: stamp },
     ticket: { kind: "read", value: { kind: "no-stored-link" }, readAt: stamp },
-    mayMerge: { answer: "may-merge", ruleVersion: 1, factsAt: stamp, watchingOnly: true,
+    mayMerge: { answer: "may-merge", ruleVersion: 5, factsAt: stamp, watchingOnly: true,
+      scope: { riskLevel: { state: "unavailable" }, panelTier: { state: "unavailable" }, roundsRun: { state: "unavailable" },
+        reviewServiceVersion: { state: "unavailable" }, tools: [], excludedChecks: [], excludedPaths: [], assumptions: [], notProven: [] }, packets: [],
       note: "Watching only. Review need and size were not checked.", reasons: [], declaredWrong: [], declinedHolds: [] },
     ...overrides,
   });

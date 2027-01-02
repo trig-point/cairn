@@ -86,14 +86,33 @@ const mergeCheckReasonSchema = z.looseObject({ kind: z.string().min(1), missing:
   return reason.kind !== "design-decision" || [reason.decisionId, reason.decisionDate, reason.decisionWords, reason.line, reason.evidenceHash]
     .every((part) => part !== undefined);
 }, "Missing design decision evidence");
-export const mergeCheckJudgmentSchema = z.looseObject({ answer: z.enum(["may-merge", "waits"]), ruleVersion: z.int().positive(), factsAt: z.iso.datetime(),
-  reasons: z.array(mergeCheckReasonSchema) });
+const scopeValue = <Value extends z.ZodType>(value: Value) => z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("observed"), value }), z.strictObject({ state: z.enum(["unavailable", "inapplicable"]) }),
+]);
+const scopeShort = z.string().min(1).max(128);
+const scopeLong = z.string().min(1).max(512);
+export const verdictScopeSchema = z.strictObject({
+  riskLevel: scopeValue(z.enum(["none", "quick", "full"])), panelTier: scopeValue(z.enum(["none", "quick", "full"])),
+  roundsRun: scopeValue(z.int().nonnegative()), reviewServiceVersion: scopeValue(scopeShort),
+  tools: z.array(z.strictObject({ name: scopeShort, version: scopeShort })).max(32).readonly(),
+  excludedChecks: z.array(z.string().min(1).max(256)).max(64).readonly(),
+  excludedPaths: z.array(scopeLong).max(128).readonly(), assumptions: z.array(scopeLong).max(64).readonly(), notProven: z.array(scopeLong).max(64).readonly(),
+});
+export type VerdictScope = z.infer<typeof verdictScopeSchema>;
+const HOST_STEP_KINDS = ["review_round", "test_step", "risk_check", "repair_check", "design_decision_check"] as const;
+const packetBase = { packetDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/u), outcome: z.enum(["pass", "fail", "inconclusive"]), observedAt: z.iso.datetime().exactOptional() };
+const packetSummarySchema = z.strictObject({ stepKind: z.enum([...HOST_STEP_KINDS, "adapter_verification", "operator_acknowledgement", "repo_recon_receipt", "research_fanout_receipt"]), ...packetBase });
+export type PacketSummary = z.infer<typeof packetSummarySchema>;
+export const packetSummariesSchema = z.array(packetSummarySchema).max(32).readonly();
+export type PacketSummaries = z.infer<typeof packetSummariesSchema>;
+export const mergeCheckJudgmentSchema = z.looseObject({
+  answer: z.enum(["may-merge", "waits", "inconclusive"]), ruleVersion: z.int().positive(), factsAt: z.iso.datetime(),
+  reasons: z.array(mergeCheckReasonSchema), scope: verdictScopeSchema.optional(), packets: packetSummariesSchema.optional(),
+}).refine((judgment) => judgment.scope !== undefined || (judgment.answer !== "may-merge" && judgment.ruleVersion < 5),
+  "Verdict scope is required for v5 or positive merge verdicts");
 export const pullVerificationSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("recorded"), packets: z.array(z.strictObject({
-    stepKind: z.enum(["review_round", "test_step", "risk_check", "repair_check", "design_decision_check"]),
-    packetDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/u), outcome: z.enum(["pass", "fail", "inconclusive"]),
-  })).min(4).max(5).readonly(), checkAppUnknown: z.literal(true).exactOptional() })
-    .refine(({ packets, checkAppUnknown }) => packets.length === (checkAppUnknown ? 4 : 5)),
+  z.strictObject({ kind: z.literal("recorded"), packets: z.array(z.strictObject({ stepKind: z.enum(HOST_STEP_KINDS), ...packetBase })).min(4).max(5).readonly(),
+    checkAppUnknown: z.literal(true).exactOptional() }).refine(({ packets, checkAppUnknown }) => packets.length === (checkAppUnknown ? 4 : 5)),
   z.strictObject({ kind: z.enum(["storage-unreadable", "evidence-unavailable"]) }),
 ]);
 export type PullVerification = z.infer<typeof pullVerificationSchema>;

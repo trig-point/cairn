@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
-import { githubPullRequestRequestSchema, githubPullRequestResponseSchema } from "../src/github-pull-request.ts";
+import { githubPullRequestRequestSchema, githubPullRequestResponseSchema, mergeCheckJudgmentSchema } from "../src/github-pull-request.ts";
 
 void test("a pull request reply holds only its fixed fields, and counts come only with a read rollup", () => {
   const pullRequest = { title: "Look up one pull request", state: "open", checks: { state: "none" }, reviewDecision: "none" };
@@ -19,4 +19,17 @@ void test("a pull request request names a repository as owner and name, never an
     [accepted("Trig-Point/Cairn"), accepted(`${GITHUB_WEB_ORIGIN}/trig-point/cairn`), accepted("trig-point/cairn.git"), accepted("cairn"), accepted("trig-point/cairn", 0), accepted("trig-point/cairn", 1.5)],
     [true, false, false, false, false, false],
   );
+});
+
+void test("mergeCheckJudgmentSchema rejects scope-less positive or v5 verdicts while keeping legacy waits readable", () => {
+  const factsAt = "2026-12-31T12:00:00.000Z";
+  const scope = { riskLevel: { state: "observed", value: "quick" }, panelTier: { state: "observed", value: "quick" },
+    roundsRun: { state: "observed", value: 1 }, reviewServiceVersion: { state: "unavailable" },
+    tools: [{ name: "readiness-ledger", version: "5" }], excludedChecks: [], excludedPaths: [], assumptions: [], notProven: [] } as const;
+  assert.equal(mergeCheckJudgmentSchema.safeParse({ answer: "may-merge", ruleVersion: 4, factsAt, reasons: [] }).success, false);
+  assert.equal(mergeCheckJudgmentSchema.safeParse({ answer: "may-merge", ruleVersion: 5, factsAt, reasons: [] }).success, false);
+  assert.equal(mergeCheckJudgmentSchema.safeParse({ answer: "inconclusive", ruleVersion: 5, factsAt, reasons: [] }).success, false);
+  assert.equal(mergeCheckJudgmentSchema.safeParse({ answer: "waits", ruleVersion: 4, factsAt, reasons: [] }).success, true);
+  assert.equal(mergeCheckJudgmentSchema.safeParse({ answer: "may-merge", ruleVersion: 5, factsAt, reasons: [], scope, packets: [] }).success, true);
+  assert.equal(mergeCheckJudgmentSchema.safeParse({ answer: "inconclusive", ruleVersion: 5, factsAt, reasons: [], scope, packets: [] }).success, true);
 });

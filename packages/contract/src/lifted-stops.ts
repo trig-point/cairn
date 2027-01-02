@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { githubPullRequestRequestSchema, githubRepositoryNameSchema } from "./github-pull-request.ts";
-import type { RequiredCheckAnswer } from "./readiness-checks.ts";
+import { isInconclusiveCheckAnswer, type RequiredCheckAnswer } from "./readiness-checks.ts";
 import type { MayMergeAnswer } from "./tracked-work-pull-request.ts";
 
 /** Why a ticket's start is held, as the host reads it. Each one that holds has an identity or says it has none. */
@@ -58,7 +58,7 @@ export function stopReasonOf(reason: StartReason): StopReason | undefined {
 
 function checkStopEntry(reason: MergeReason): readonly MergeStopEntry[] {
   const check = reason.check;
-  if (check === undefined || check.reason === "mergeable-unknown" || check.answer === "not-read") return [];
+  if (check === undefined || check.reason === "mergeable-unknown" || isInconclusiveCheckAnswer(check.answer)) return [];
   return [{
     reason: {
       kind: "required-check", name: check.name, app: check.app,
@@ -149,6 +149,7 @@ export function mergeStopReasonsOf(reason: MergeReason): readonly MergeStopEntry
     case "checks-not-read":
     case "pr-size-not-read":
     case "readiness":
+    case "verification-packet":
       return [];
   }
 }

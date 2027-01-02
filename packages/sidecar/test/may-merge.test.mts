@@ -284,3 +284,18 @@ void test("Active lifts clear each liftable merge reason and return to waits on 
     assert.equal(mayMerge({ ...base, checks: unliftableChecks, lifts: [attempted] }).answer, "waits");
   }
 });
+
+void test("Merge readiness preserves proof gaps alongside conflict, keeps new check conclusions unliftable, and populates mandatory scope", () => {
+  const ci = { name: "ci-result", app: 17, checkRun: 101, workflowRun: 500 };
+  const conflictUnread = mayMerge({ ...base, required: unread, checks: read<ReadinessChecks>({ answer: "conflict", listNotRead: "http-403" }) });
+  assert.deepEqual(kinds(conflictUnread), ["conflict", "required-checks-not-read"]);
+  assert.deepEqual(conflictUnread.scope.riskLevel, { state: "unavailable" });
+  assert.deepEqual(conflictUnread.packets, []);
+  for (const status of ["timed_out", "cancelled", "stale", "action_required", "skipped", "neutral"] as const) {
+    const verdict = mayMerge({ ...base, required: read([ci]), checks: read<ReadinessChecks>({ answer: status, checks: [{ ...ci, answer: status }] }) });
+    const [first] = verdict.reasons;
+    assert.ok(first);
+    assert.equal(first.check?.answer, status);
+    assert.deepEqual(mergeStopReasonsOf(first), [], status);
+  }
+});
