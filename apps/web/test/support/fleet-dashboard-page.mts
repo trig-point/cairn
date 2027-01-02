@@ -86,7 +86,7 @@ declare global {
     dashboardHistory?: ReturnType<PageHarness["createMemoryHistory"]>;
     storyWire?: StoryWire;
     /** The page's fleet source, so a test can deliver a later snapshot. */
-    storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void>; receive: (message: ServerMessage) => Promise<void>; disconnect: () => Promise<void>; reconnect: () => Promise<void> };
+    storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void>; receive: (message: ServerMessage) => Promise<void>; disconnect: () => Promise<void>; reconnect: () => Promise<void>; signOut: () => Promise<void>; answerFromHost: (nodeId: string) => Promise<void> };
     storyTranscriptReads?: () => number;
     storyTranscriptCursors?: () => Promise<(string | null)[]>;
     publishStoryHealth?: (readings: FleetHealthSnapshotMessage["readings"], gatewayKeyFailures?: FleetHealthSnapshotMessage["gatewayKeyFailures"], disks?: FleetHealthSnapshotMessage["disks"]) => Promise<void>;
@@ -603,6 +603,8 @@ export async function openDashboardPage(
       receive: (message) => harness.act(() => { liveFleet?.source.receive(message); }),
       disconnect: () => harness.act(() => { liveFleet?.bridge.callbacks.onClose({} as CloseEvent); }),
       reconnect: () => harness.act(() => { leaseStore.setConnectionIdentity("story-operator"); liveFleet?.source.beginTransportRecovery(); liveFleet?.source.setNegotiatedVersion(protocolMax); liveFleet?.source.setTransportState("live"); }),
+      signOut: () => harness.act(() => { liveFleet?.source.setTransportState("unauthenticated"); }),
+      answerFromHost: (nodeId: string) => harness.act(() => { liveFleet?.source.acknowledgeHost(nodeId); }),
     };
     window.dashboardHistory = history;
     const transcripts = fleet.dashboardStoryTranscripts();

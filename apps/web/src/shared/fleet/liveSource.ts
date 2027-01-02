@@ -174,6 +174,15 @@ export class LiveFleetSource implements FleetSource {
 
   public acknowledgeHost(nodeId: string | undefined): void {
     if (this.hostNodeId === nodeId) return;
+    // An answer from another host empties every held value at once; the old host's readings are not this host's.
+    if (this.hostNodeId !== undefined) {
+      this.heldPicture.clear();
+      this.browserReplay.clear();
+      this.lastReadings.clear();
+      this.noticeDeadline = undefined;
+      this.cancelTransportNotice?.();
+      this.cancelTransportNotice = undefined;
+    }
     this.hostNodeId = nodeId;
     this.publish();
   }

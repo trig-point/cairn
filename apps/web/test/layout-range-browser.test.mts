@@ -208,6 +208,86 @@ void test("the agent page keeps its look through a drop and refuses presses", ce
   });
 });
 
+async function openDropAgentPage(browser: Browser) {
+  const original = dashboardStorySnapshot();
+  const agents = original.agents.filter((agent) => ["claude-cairn-orch", "cairn-web-cai-2565"].includes(agent.name))
+    .map((agent) => agent.name === "claude-cairn-orch" ? { ...agent, assignment: "working" as const, occurrenceId: "occurrence-working-one" } : agent);
+  const snapshot = {
+    ...original, agents,
+    feeds: original.feeds.filter((feed) => ["mac", "jetliner"].includes(feed.machine))
+      .map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true } : feed),
+  };
+  const transcript = { sessionId: "session-claude-cairn-orch", page: transcriptPage([toolItem()], false, "older"), nextPage: transcriptPage([agentItem("Working on the drop.")]) };
+  const page = await openDashboardPage(browser, { width: 1280, height: 900 }, {
+    route: "/agents/session-claude-cairn-orch", snapshot, wire: "fleet", transcript, sessionCommands: true,
+    heldLeases: [{ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "story-operator" }],
+  });
+  await page.clock.runFor(50);
+  await page.clock.resume();
+  await page.locator("[data-composer-slot] textarea").first().waitFor();
+  return page;
+}
+
+async function navigateTo(page: Page, path: string): Promise<void> {
+  await page.evaluate((target) => {
+    window.history.pushState({}, "", target);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, path);
+}
+
+void test("an ended agent does not come back when the page returns during a drop", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDropAgentPage(browser);
+    try {
+      assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 1);
+      await navigateTo(page, "/");
+      await page.evaluate(async () => window.storyFleet?.receive({
+        type: "agent.gone", nodeId: "mac", agentId: "term-claude-cairn-orch",
+        sessionId: "session-claude-cairn-orch", paneId: "pane-claude-cairn-orch",
+        occurrenceId: "occurrence-working-one", reason: "pane-closed",
+      }));
+      await page.evaluate(async () => window.storyFleet?.disconnect());
+      await page.clock.runFor(2_000);
+      await navigateTo(page, "/agents/session-claude-cairn-orch");
+      await page.getByRole("region", { name: "Agent departed" }).waitFor();
+      assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 0);
+    } finally {
+      await closeDashboardPage(page);
+    }
+  });
+});
+
+void test("signing out and an answer from another host empty the held picture", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDropAgentPage(browser);
+    try {
+      await page.evaluate(async () => window.storyFleet?.answerFromHost("mac"));
+      const stripItem = page.locator(".needs-you-strip__item").first();
+      assert.equal(await stripItem.getAttribute("data-stale"), "false");
+      await page.evaluate(async () => window.storyFleet?.disconnect());
+      await page.clock.runFor(6_000);
+      assert.equal(await stripItem.getAttribute("data-stale"), "true");
+      await page.evaluate(async () => window.storyFleet?.reconnect());
+      await page.evaluate(async () => window.storyFleet?.answerFromHost("jetliner"));
+      await page.waitForFunction(() => document.querySelector(".needs-you-strip__item")?.getAttribute("data-stale") === "false", undefined, { timeout: 15_000 });
+    } finally {
+      await closeDashboardPage(page);
+    }
+    const signedOut = await openDropAgentPage(browser);
+    try {
+      assert.equal(await signedOut.locator('[data-walk="agent-stop"]').count(), 1);
+      await signedOut.evaluate(async () => window.storyFleet?.disconnect());
+      await signedOut.clock.runFor(1_000);
+      assert.equal(await signedOut.locator('[data-walk="agent-stop"]').count(), 1);
+      await signedOut.evaluate(async () => window.storyFleet?.signOut());
+      await signedOut.getByText("Your sign-in was not accepted.").waitFor();
+      assert.equal(await signedOut.locator('[data-walk="agent-stop"]').count(), 0);
+    } finally {
+      await closeDashboardPage(signedOut);
+    }
+  });
+});
+
 void test("a touch drag across the 44 px resize handle changes the rail width without scrolling the page or selecting text", ceiling, async () => {
   await withBrowser(async (browser) => {
     const handle = ".fleet-rail__resize-handle";
