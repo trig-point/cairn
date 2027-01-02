@@ -1,6 +1,7 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
-import { machineNamesFromFeeds } from "../../shared/fleet/derive.ts";
+import { machineNamesFromFeeds, needsYouForDisplay } from "../../shared/fleet/derive.ts";
+import { connectionForDisplay, displayForSnapshot, heldWhileWaiting, leaseForDisplay, mayActWithKeys, paneActPhase, senderForPhase, type ActPhase, type HeldConnection } from "../../shared/fleet/display.ts";
 import { useTerminalView } from "../../shared/fleet/terminals.ts";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 
@@ -55,7 +56,7 @@ import {
   useTerminalPane,
 } from "../../features/terminal/index.ts";
 import type { RenderedForgetState } from "../../features/forget/index.ts";
-import { STOP_UNCONFIRMED_NOTICE } from "../../features/keyboard/index.ts";
+import { NOT_CONNECTED_NOTICE, STOP_UNCONFIRMED_NOTICE } from "../../features/keyboard/index.ts";
 import { resolveSidecarWebSocketUrl } from "../../features/transport/index.ts";
 import {
   chatAvailability,
@@ -65,8 +66,6 @@ import {
 } from "../../features/chat/index.ts";
 import { AgentChat, ChatUnavailable } from "../../features/chat/index.tsx";
 import {
-  applyFeeds,
-  dropUnreachable,
   FleetCount,
   FleetRail,
   TerminalGroup,
@@ -79,7 +78,6 @@ import {
   StatusWordBadge,
   isStartingAgentStuck,
   overviewCardAnchor,
-  needsYouItems,
   selectAgent,
   sessionLeaseKeys,
   selectDeparture,
@@ -110,14 +108,14 @@ import {
 } from "../../shared/fleet/selection.js";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import { pinnedOccurrenceView } from "../../features/spawn/index.ts";
-import { formatHostUpdateNotice, formatTransportNotice } from "../../shared/fleet/transport.js";
+import { formatHostUpdateNotice, visibleTransportNotice } from "../../shared/fleet/transport.js";
 import { isRunningWithoutSession } from "../../features/fleet/startingAge.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";
 import { modelMenuName, modelSwitchCommand, modelSwitchTarget, supportedAgentKindFor } from "@cairn/contract";
 import { knownModelsForKind } from "../../features/spawn/launchOptions.ts";
-import { commandSender, compactControl, modelSwitchSender, modelSwitchWay, type CommandActions } from "../../features/agent/commandRun.ts";
+import { commandSender, compactControl, modelSwitchSender, modelSwitchWay, type CommandActions, type CompactControl, type SendCommand } from "../../features/agent/commandRun.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
 import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
@@ -219,6 +217,7 @@ interface AgentSurfacePropsInput {
   terminalPane: ReturnType<typeof useTerminalPane>;
   stopControl: StopControl;
   sends: AgentSurfaceProps["sends"];
+  phase: ActPhase;
 }
 
 // Mounted as a component so only an open chat reads the team keys.
@@ -279,16 +278,23 @@ function terminalProtocolError(
     : { line: formatMachineFailure("transport-failed").line, details: `Agent feed is ${feedState}.` };
 }
 
+const refusingCommand: SendCommand = () => Promise.resolve({ outcome: "refused", reason: NOT_CONNECTED_NOTICE });
+type HeldTerminalLine = { frameState: ReturnType<typeof useTerminalPane>["frameState"]; protocolError: ReturnType<typeof useTerminalPane>["protocolError"]; notConnected: ReturnType<typeof useTerminalPane>["notConnected"] };
+const heldTerminalLines = new Map<string, HeldTerminalLine>();
 function commandActions(
   agent: SessionAgentRow,
   leaseState: LeaseState,
   sendTransport: SendTransportContextValue,
+  phase: ActPhase,
+  connection: HeldConnection,
 ): CommandActions | undefined {
-  const send = commandSender(agent, leaseState, sendTransport);
-  return send === undefined ? undefined : { send };
+  if (agent.agentKind !== "claude") return undefined;
+  const send = senderForPhase(phase, () => commandSender(agent, leaseState, sendTransport), refusingCommand);
+  if (phase === "live" ? send === undefined : connection.commands[agent.machine] !== true) return undefined;
+  return { send: send ?? refusingCommand };
 }
 
-function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseState: LeaseState, sendTransport: SendTransportContextValue): AgentSurfaceProps["modelSwitch"] {
+function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseState: LeaseState, sendTransport: SendTransportContextValue, phase: ActPhase, connection: HeldConnection): AgentSurfaceProps["modelSwitch"] {
   const kind = supportedAgentKindFor(agent.agentKind ?? "");
   // A paid key is reached only under its own model names, which the agent's menu does not have.
   if (kind === undefined || agent.paidKey !== undefined || agent.paidRecord !== undefined) return undefined;
@@ -297,11 +303,58 @@ function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseStat
     const models = machineFeed.geminiRouteModels?.[agent.geminiRoute] ?? [];
     return models.length === 0 ? { way: "restart", models: [], routeUnavailable: "Models unavailable" } : { way: "restart", models };
   }
-  const send = modelSwitchSender(agent, leaseState, sendTransport);
-  if (send === undefined) return undefined;
   const models = knownModelsForKind(kind, machineFeed).filter((model) => modelMenuName(kind, model) !== undefined
     && modelSwitchTarget(modelSwitchCommand(model)) !== undefined);
-  return models.length === 0 ? undefined : { send, models };
+  if (models.length === 0) return undefined;
+  const send = senderForPhase(phase, () => modelSwitchSender(agent, leaseState, sendTransport), refusingCommand);
+  if (phase === "live" ? send === undefined : connection.commands[agent.machine] !== true) return undefined;
+  return { send: send ?? refusingCommand, models };
+}
+function compactFor(agent: SessionAgentRow, machineFeed: MachineFeed, sendTransport: SendTransportContextValue, phase: ActPhase): CompactControl | undefined {
+  if (machineFeed.feed === "live" && machineFeed.reason !== undefined
+    && machineFeed.actionCapabilities?.includes("agent.compact.proof") !== true) {
+    return { kind: "unavailable", reason: machineFeed.reason };
+  }
+  if (phase !== "live") {
+    return machineFeed.feed === "live" && machineFeed.actionCapabilities?.includes("agent.compact.proof") === true
+      ? { kind: "available", request: () => Promise.resolve({ outcome: "refused", reason: NOT_CONNECTED_NOTICE }) }
+      : compactControl(agent, machineFeed, undefined);
+  }
+  return compactControl(agent, machineFeed, sendTransport.compact);
+}
+function stopSenderFor(agent: SessionAgentRow, machineFeed: MachineFeed, stopControl: StopControl): (() => boolean) | undefined {
+  return !usesGuardedStop(agent.agentKind) || machineFeed.guardedStop === true ? stopControl.onStop : undefined;
+}
+function stopSenderForPhase(agent: SessionAgentRow, machineFeed: MachineFeed, stopControl: StopControl, sendTransport: SendTransportContextValue, phase: ActPhase): (() => boolean) | undefined {
+  if (phase === "live") return stopSenderFor(agent, machineFeed, stopControl);
+  if (phase === "finished") return () => false;
+  return () => {
+    sendTransport.keyboardStore.markInputDropped({ nodeId: agent.machine, sessionId: agent.sessionId }, NOT_CONNECTED_NOTICE);
+    return false;
+  };
+}
+function surfaceSenders(
+  agent: SessionAgentRow,
+  machineFeed: MachineFeed,
+  leaseState: LeaseState,
+  sendTransport: SendTransportContextValue,
+  answerTransport: AnswerTransportContextValue,
+  stopControl: StopControl,
+  phase: ActPhase,
+  connection: HeldConnection,
+): Pick<AgentSurfaceProps, "onClearLine" | "onCancelWaiting" | "onSendPrompt" | "onStop" | "onSendEffortKey" | "onAnswer"> {
+  return {
+    onClearLine: senderForPhase(phase, () => clearLineForAgent(agent, machineFeed, leaseState, sendTransport), () => Promise.resolve({ failed: NOT_CONNECTED_NOTICE })),
+    onCancelWaiting: senderForPhase(phase, () => cancelWaitingForAgent(agent, leaseState, sendTransport), () => Promise.resolve({ failed: NOT_CONNECTED_NOTICE })),
+    onSendPrompt: senderForPhase(phase, () => promptSubmitForAgent(agent, agent.feed, machineFeed.os, leaseState, sendTransport), () => NOT_CONNECTED_NOTICE),
+    onStop: stopSenderForPhase(agent, machineFeed, stopControl, sendTransport, phase),
+    onSendEffortKey: connection.effortKeys ? senderForPhase<NonNullable<AgentSurfaceProps["onSendEffortKey"]>>(phase, () => (key, onDelivery) => {
+      const data = terminalKeySequence(key, { applicationCursor: false, ctrl: false });
+      return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
+    }, () => false) : undefined,
+    onAnswer: senderForPhase<NonNullable<AgentSurfaceProps["onAnswer"]>>(phase, () => (questionId, answer, freeText, open) =>
+      agent.questionId === questionId ? sendAnswerForAgent(agent, leaseState, answerTransport, questionId, answer, freeText, open) : null, () => null),
+  };
 }
 
 function createAgentSurfaceProps({
@@ -316,27 +369,36 @@ function createAgentSurfaceProps({
   terminalPane,
   stopControl,
   sends,
+  phase,
 }: AgentSurfacePropsInput): AgentSurfaceProps {
   const currentUser = leaseTransport.store.ownerId ?? "";
+  const unavailableReason = phase === "finished" ? NOT_CONNECTED_NOTICE : undefined;
+  const surfaceLeaseState = leaseForDisplay(phase, `${agent.machine}:${agent.sessionId}`, leaseState);
+  const terminalLine = heldWhileWaiting(heldTerminalLines, phase, `${agent.machine}:${agent.sessionId}`, {
+    frameState: terminalPane.frameState, protocolError: terminalProtocolError(agent.feed, terminalPane.protocolError), notConnected: terminalPane.notConnected });
+  const connection = connectionForDisplay(phase, {
+    takeover: sendTransport.takeoverAvailable?.() === true, effortKeys: sendTransport.effortKeysAvailable?.() === true,
+    attachments: sendTransport.attachmentsNegotiated?.() === true,
+    commands: { [agent.machine]: sendTransport.sessionCommandsAvailable?.(agent.machine) === true } });
   return {
-    ...killSurfaceForConfirmation(killControl, agent, leaseState),
+    ...killSurfaceForConfirmation(killControl, agent, leaseState, phase),
     nameHeading: agentNameHeading(agent, machineFeed),
     answerRecord,
     agent,
     machineFeed,
     currentUser,
     leaseOwner: leaseState.ownerId,
-    leaseState,
+    leaseState: surfaceLeaseState,
     terminal: {
-      frameState: terminalPane.frameState,
+      frameState: terminalLine.frameState,
       droppedOutput: terminalPane.droppedOutput,
       resetReason: terminalPane.epochReason,
       scrollbackLabel: terminalPane.scrollbackLabel,
       paneContent: terminalPane.paneContent,
       keyRow: terminalPane.keyRow,
-      protocolError: terminalProtocolError(agent.feed, terminalPane.protocolError),
-      notConnected: terminalPane.notConnected,
-      onRetry: terminalPane.retry,
+      protocolError: terminalLine.protocolError,
+      notConnected: terminalLine.notConnected,
+      onRetry: senderForPhase(phase, () => terminalPane.retry, () => undefined),
       keyboardRefusalReason: stopControl.refusalReason,
       chat: chatForAgent(agent, machineFeed, sends, false, sendTransport),
     },
@@ -345,27 +407,16 @@ function createAgentSurfaceProps({
     question: questionFor(agent),
     sends: sends ?? [],
     sendStore: sendTransport.store,
-    onClearLine: clearLineForAgent(agent, machineFeed, leaseState, sendTransport),
-    onCancelWaiting: cancelWaitingForAgent(agent, leaseState, sendTransport),
-    takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
-    onSendPrompt: promptSubmitForAgent(agent, agent.feed, machineFeed.os, leaseState, sendTransport),
-    attachmentsAvailable: machineFeed.promptAttachments === true && sendTransport.attachmentsNegotiated?.() === true,
-    onStop: !usesGuardedStop(agent.agentKind) || machineFeed.guardedStop === true ? stopControl.onStop : undefined,
-    onSendEffortKey: sendTransport.effortKeysAvailable?.() !== true ? undefined : (key, onDelivery) => {
-      const data = terminalKeySequence(key, { applicationCursor: false, ctrl: false });
-      return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
-    },
-    onCommand: commandActions(agent, leaseState, sendTransport),
-    compact: machineFeed.feed === "live" && machineFeed.reason !== undefined
-      && machineFeed.actionCapabilities?.includes("agent.compact.proof") !== true
-      ? { kind: "unavailable", reason: machineFeed.reason } : compactControl(agent, machineFeed, sendTransport.compact),
-    modelSwitch: modelSwitch(agent, machineFeed, leaseState, sendTransport),
-    onAnswer: (questionId, answer, freeText, open): string | null => {
-      if (agent.questionId !== questionId) {
-        return null;
-      }
-      return sendAnswerForAgent(agent, leaseState, answerTransport, questionId, answer, freeText, open);
-    },
+    controlsUnavailableReason: unavailableReason,
+    promptUnavailableReason: unavailableReason,
+    controlsHeld: phase === "finished",
+    ...surfaceSenders(agent, machineFeed, leaseState, sendTransport, answerTransport, stopControl, phase, connection),
+    sendHeld: phase !== "live",
+    takeoverAvailable: connection.takeover,
+    attachmentsAvailable: machineFeed.promptAttachments === true && connection.attachments,
+    onCommand: commandActions(agent, leaseState, sendTransport, phase, connection),
+    compact: compactFor(agent, machineFeed, sendTransport, phase),
+    modelSwitch: modelSwitch(agent, machineFeed, leaseState, sendTransport, phase, connection),
   };
 }
 
@@ -386,7 +437,10 @@ function pausedAgentSurfaceProps(
   sessionChanging: boolean,
   stopControl: StopControl,
   machineWaiting = false,
+  phase: ActPhase = "live",
 ): AgentSurfaceProps {
+  const terminalLine = heldWhileWaiting(heldTerminalLines, phase, `${agent.machine}:${agent.sessionId ?? agent.occurrenceId ?? agent.id}`, {
+    frameState: terminalPane.frameState, protocolError: terminalProtocolError(machineFeed.feed, terminalPane.protocolError), notConnected: terminalPane.notConnected });
   return {
     agent,
     machineFeed,
@@ -395,14 +449,14 @@ function pausedAgentSurfaceProps(
     leaseOwner: null,
     leaseState: { ...createUnclaimedLeaseState(), resumePending: true },
     terminal: {
-      frameState: terminalPane.frameState,
+      frameState: terminalLine.frameState,
       droppedOutput: terminalPane.droppedOutput,
       resetReason: terminalPane.epochReason,
       scrollbackLabel: terminalPane.scrollbackLabel,
       paneContent: terminalPane.paneContent,
       keyRow: machineWaiting ? null : terminalPane.keyRow,
-      protocolError: terminalProtocolError(machineFeed.feed, terminalPane.protocolError),
-      notConnected: terminalPane.notConnected,
+      protocolError: terminalLine.protocolError,
+      notConnected: terminalLine.notConnected,
       ...(machineWaiting ? {} : { onRetry: terminalPane.retry }),
       keyboardRefusalReason: stopControl.refusalReason === STOP_UNCONFIRMED_NOTICE ? stopControl.refusalReason : null,
       chat: chatForAgent(agent, machineFeed, [], sessionChanging),
@@ -549,6 +603,15 @@ export function agentNavigator(
   };
 }
 
+function startingMachineReady(actable: boolean, feed: MachineFeed | undefined): boolean {
+  return actable && machineCanStreamPanes(feed);
+}
+function agentFeedIfActable(agent: AgentRow | null | undefined, actable: boolean): FeedState | undefined {
+  return actable ? agent?.feed : undefined;
+}
+function feedOfAgentMachine(snapshot: FleetSnapshot | undefined, agent: AgentRow | null | undefined): MachineFeed | undefined {
+  return agent == null ? undefined : snapshot?.feeds.find((candidate) => candidate.machine === agent.machine);
+}
 interface FleetShellChromeInput {
   readonly snapshot: FleetSnapshot;
   readonly attentionItems: readonly NeedsYouItem[];
@@ -584,20 +647,18 @@ export function fleetShellChrome({
   agentMenuItems = [],
 }: FleetShellChromeInput): Omit<ShellProps, "center"> {
   const transportNotice = formatHostUpdateNotice(snapshot.transport) === null
-    ? formatTransportNotice(snapshot.transport)
+    ? visibleTransportNotice(snapshot.transport)
     : null;
   return {
     railHandle: <RailResizeHandle {...railWidthControls} />,
     railWidth: railWidthControls.width,
     menuItems: [newGroupMenuItem(railGroups.snapshot, "rail"), ...agentMenuItems],
+    floatingNotice: transportNotice === null ? null : (
+      <span className="cairn-transport-notice text-step--1 text-caution" role="status">{transportNotice}</span>
+    ),
     headerContent: (
       <>
         <FleetCount rows={snapshot.agents} machineFeeds={snapshot.feeds} />
-        {transportNotice === null ? null : (
-          <span className="text-step--1 text-caution" role="status">
-            {transportNotice}
-          </span>
-        )}
         {headerNote}
       </>
     ),
@@ -678,6 +739,7 @@ interface AgentPageCenterInput {
   terminalPane: ReturnType<typeof useTerminalPane>;
   stopControl: StopControl;
   sends: AgentSurfaceProps["sends"];
+  phase: ActPhase;
   onBackToBoard: () => void;
   phoneBack: PhoneBack;
 }
@@ -697,6 +759,7 @@ interface PreSessionAgentCenterInput {
   terminalPane: ReturnType<typeof useTerminalPane>;
   stopControl: StopControl;
   canAct: boolean;
+  phase: ActPhase;
   occurrenceSendRecords: NonNullable<AgentSurfaceProps["sends"]>;
   phoneBack: PhoneBack;
 }
@@ -716,10 +779,14 @@ function renderPreSessionAgentCenter({
   terminalPane,
   stopControl,
   canAct,
+  phase,
   occurrenceSendRecords,
   phoneBack,
 }: PreSessionAgentCenterInput): AgentCenter {
   const stuck = isStartingAgentStuck(agent);
+  const heldLeaseState = leaseForDisplay(phase, `${agent.machine}:${agent.sessionId ?? agent.occurrenceId ?? agent.id}`, leaseState);
+  const terminalLine = heldWhileWaiting(heldTerminalLines, phase, `${agent.machine}:${agent.sessionId ?? agent.occurrenceId ?? agent.id}`, {
+    frameState: terminalPane.frameState, protocolError: terminalProtocolError(agent.feed, terminalPane.protocolError), notConnected: terminalPane.notConnected });
   const agentSurface = (
     <AgentSurface
       {...phoneBack}
@@ -729,27 +796,28 @@ function renderPreSessionAgentCenter({
       machineNames={machineNames}
       currentUser={leaseTransport.store.ownerId ?? ""}
       leaseOwner={leaseState.ownerId}
-      leaseState={leaseState}
+      leaseState={heldLeaseState}
       terminal={{
-        frameState: terminalPane.frameState,
+        frameState: terminalLine.frameState,
         droppedOutput: terminalPane.droppedOutput,
         resetReason: terminalPane.epochReason,
         scrollbackLabel: terminalPane.scrollbackLabel,
         paneContent: terminalPane.paneContent,
         keyRow: terminalPane.keyRow,
-        protocolError: terminalProtocolError(agent.feed, terminalPane.protocolError),
-        notConnected: terminalPane.notConnected,
-        onRetry: terminalPane.retry,
+        protocolError: terminalLine.protocolError,
+        notConnected: terminalLine.notConnected,
+        onRetry: senderForPhase(phase, () => terminalPane.retry, () => undefined),
         keyboardRefusalReason: stopControl.refusalReason,
         chat: chatForAgent(agent, machineFeed, occurrenceSendRecords),
       }}
       keyboardOutcome={stopControl.outcome}
       keyboardPendingCount={stopControl.pendingCount}
-      controlsUnavailableReason={canAct ? undefined : "machine has not acknowledged keyboard authority"}
-      promptUnavailableReason={agent.inputReady === true && canAct
+      controlsUnavailableReason={phase === "waiting" || canAct ? undefined : "machine has not acknowledged keyboard authority"}
+      controlsHeld={phase === "finished"}
+      promptUnavailableReason={agent.inputReady === true && (canAct || phase === "waiting")
         ? undefined
         : "agent is starting"}
-      {...killSurfaceForConfirmation(normalKill, agent, leaseState)}
+      {...killSurfaceForConfirmation(normalKill, agent, leaseState, phase)}
       // The age warning carries Kill for a stuck agent.
       {...(stuck ? { killAvailable: false } : {})}
       sends={occurrenceSendRecords}
@@ -800,6 +868,26 @@ function settlingAwareLeaseState(
   return leaseState === undefined ? undefined : withResumeSettling(leaseState, resumeSettling);
 }
 
+function usePaneKeySenders(
+  paneAgent: SessionAgentRow | null,
+  paneLeaseState: LeaseState | undefined,
+  sendTransport: SendTransportContextValue,
+  mayAct: boolean,
+): { handleSendKeys: (input: string, source?: TerminalDataSource) => boolean; handlePaste: (pasteData: string) => boolean } {
+  const handleSendKeys = useCallback((input: string, source: TerminalDataSource = "user"): boolean => {
+    if (!mayAct || paneAgent === null || paneLeaseState === undefined) {
+      return false;
+    }
+    return sendKeysForAgent(paneAgent, paneAgent.feed, paneLeaseState, sendTransport, input, source);
+  }, [mayAct, paneAgent, paneLeaseState, sendTransport]);
+  const handlePaste = useCallback((pasteData: string): boolean => {
+    if (!mayAct || paneAgent === null || paneLeaseState === undefined) {
+      return false;
+    }
+    return sendInputForAgent(paneAgent, paneAgent.feed, paneLeaseState, sendTransport, pasteData);
+  }, [mayAct, paneAgent, paneLeaseState, sendTransport]);
+  return { handleSendKeys, handlePaste };
+}
 function useLegacyInputClaim(
   key: LeaseKey | null,
   legacyProtocol: boolean,
@@ -856,6 +944,7 @@ function renderAgentCenter({
   terminalPane,
   stopControl,
   sends,
+  phase,
   onBackToBoard,
   phoneBack,
 }: AgentPageCenterInput): AgentCenter {
@@ -876,7 +965,7 @@ function renderAgentCenter({
           <AgentSurface
             hostTransportState={hostTransportState}
             machineNames={machineNames}
-            {...pausedAgentSurfaceProps(paused.shown, paused.machineFeed, terminalPane, paused.reason, true, stopControl, paused.machineWaiting)}
+            {...pausedAgentSurfaceProps(paused.shown, paused.machineFeed, terminalPane, paused.reason, true, stopControl, paused.machineWaiting, phase)}
             {...phoneBack}
           />,
           paused.machineWaiting === true ? paused.message : undefined,
@@ -893,7 +982,7 @@ function renderAgentCenter({
       <AgentSurface
         hostTransportState={hostTransportState}
         machineNames={machineNames}
-        {...pausedAgentSurfaceProps(selectedAgent, selectedMachineFeed, terminalPane, "The session lease is not read yet.", false, stopControl)}
+        {...pausedAgentSurfaceProps(selectedAgent, selectedMachineFeed, terminalPane, "The session lease is not read yet.", false, stopControl, false, phase)}
         {...phoneBack}
       />
     );
@@ -915,6 +1004,7 @@ function renderAgentCenter({
         terminalPane,
         stopControl,
         sends,
+        phase,
       })}
     />
   );
@@ -967,7 +1057,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
   const leaseState = settlingAwareLeaseState(leaseQueries[0]?.data, useResumeSettling());
   const snapshot = fleetQuery.data === undefined
     ? undefined
-    : dropUnreachable(applyFeeds(fleetQuery.data));
+    : displayForSnapshot(fleetQuery.data).picture;
   const pinnedView = pinnedOccurrenceView(snapshot, nodeId, agentId, pinnedOccurrence, cairnAgent);
   useRememberAgentsView(startingAgentsViewTarget(pinnedView, cairnAgent));
   const { sessionId: pinnedSessionId, occurrenceId: sessionOccurrence, agent, waitingForBoundSession } = preSessionPageTarget(
@@ -975,12 +1065,13 @@ export function PreSessionAgentPage(): React.JSX.Element {
   );
   const departure = pinnedView.kind === "departed" ? pinnedView.departure : undefined;
   const machineFeed = snapshot?.feeds.find((candidate) => candidate.machine === nodeId);
-  const canAct = machineFeed?.actionCapabilities?.includes("pane.keys") === true;
+  const canAct = mayActWithKeys(fleetQuery.data, nodeId, machineFeed);
+  const phase = paneActPhase(fleetQuery.data, agent, null);
   const activeLeaseKey = agent === undefined || machineFeed === undefined || leaseState === undefined
     ? null
     : leaseKey;
   useLeaseKeepalive(activeLeaseKey);
-  useLegacyInputClaim(activeLeaseKey, sendTransport.takeoverAvailable?.() === false, agent?.feed);
+  useLegacyInputClaim(activeLeaseKey, sendTransport.takeoverAvailable?.() === false, agentFeedIfActable(agent, canAct));
   const stopControl = useStopControl({
     agent: null,
     leaseState: undefined,
@@ -999,7 +1090,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
     forget: startingForget,
     onForget: forgetStartingAgent,
     normalKill,
-  } = useStuckAgentActions(agent, nodeId, machineFeed);
+  } = useStuckAgentActions(agent, nodeId, machineFeed, phase);
   const terminalPane = useTerminalPane({
     nodeId,
     sessionId: leaseKey.sessionId,
@@ -1012,9 +1103,9 @@ export function PreSessionAgentPage(): React.JSX.Element {
     enabled: pinnedOccurrence.length > 0
       && agent !== undefined
       && agent.sessionId === null
-      && agent.feed === "live"
+      && phase !== "finished"
       && snapshot?.transport.state !== "unauthenticated",
-    machineReady: machineCanStreamPanes(machineFeed),
+    machineReady: startingMachineReady(canAct, machineFeed),
     onSendKeys: handleSendKeys,
     ...(leaseState === undefined ? {} : { leaseState }),
     harness: agent?.harness,
@@ -1041,7 +1132,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
     return <Shell center={<QueryState error message="Fleet state is unavailable." />} />;
   }
 
-  const liveSnapshot = dropUnreachable(applyFeeds(fleetQuery.data));
+  const liveSnapshot = displayForSnapshot(fleetQuery.data).picture;
   if (liveSnapshot.transport.state === "unauthenticated") {
     return <Shell center={<QueryState error message="The sidecar session is unauthenticated." />} />;
   }
@@ -1050,7 +1141,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
   const ownCard = agent !== undefined && headsCard(agent, liveSnapshot.agents);
   const chrome = fleetShellChrome({
     snapshot: liveSnapshot,
-    attentionItems: needsYouItems(fleetQuery.data),
+    attentionItems: needsYouForDisplay(fleetQuery.data),
     selection: null,
     expandedGroupIds,
     railWidthControls,
@@ -1112,8 +1203,9 @@ export function PreSessionAgentPage(): React.JSX.Element {
     terminalPane,
     stopControl,
     canAct,
+    phase,
     occurrenceSendRecords,
-    phoneBack: phoneBackFor(navigate, needsYouItems(fleetQuery.data), null),
+    phoneBack: phoneBackFor(navigate, needsYouForDisplay(fleetQuery.data), null),
   });
   return (
     <LiveAgents snapshot={liveSnapshot}>
@@ -1139,7 +1231,7 @@ export function AgentPage(): React.JSX.Element {
   const auth = useOptionalAuth();
   const paneSnapshot = fleetQuery.data === undefined
     ? undefined
-    : dropUnreachable(applyFeeds(fleetQuery.data));
+    : displayForSnapshot(fleetQuery.data).picture;
   // The route is resolved once, following a session replacement in the same pane, and every hook
   // below reads this one row, so no action can address the old launch or a different one (CAI-2219).
   const { routeTarget, paneAgent, actionSelection, terminalAgent, paused, ownCard } = useAgentRouteTarget(
@@ -1150,9 +1242,9 @@ export function AgentPage(): React.JSX.Element {
     routeSearch,
   );
   useRememberAgentsView(sessionAgentsViewTarget(paneAgent, overviewViewRequested));
-  const paneMachineFeed = paneAgent === null
-    ? undefined
-    : paneSnapshot?.feeds.find((candidate) => candidate.machine === paneAgent.machine);
+  const paneMachineFeed = feedOfAgentMachine(paneSnapshot, paneAgent);
+  const phase = paneActPhase(fleetQuery.data, paneAgent, paused?.shown);
+  const mayAct = phase === "live";
   const transportUnauthenticated = fleetQuery.data?.transport.state === "unauthenticated";
   const expandedGroupIds = useFleetUiStore((state) => state.expandedGroupIds);
   const toggleGroup = useFleetUiStore((state) => state.toggleGroup);
@@ -1175,23 +1267,12 @@ export function AgentPage(): React.JSX.Element {
     ? null
     : { nodeId: paneAgent.machine, sessionId: paneAgent.sessionId };
   useLeaseKeepalive(activeLeaseKey);
-  useLegacyInputClaim(activeLeaseKey, sendTransport.takeoverAvailable?.() === false, paneAgent?.feed, overviewViewRequested);
+  useLegacyInputClaim(activeLeaseKey, sendTransport.takeoverAvailable?.() === false, agentFeedIfActable(paneAgent, mayAct), overviewViewRequested);
   const stopControl = useStopControl({
     agent: paneAgent, leaseState: paneLeaseState, guardedStopAvailable: paneMachineFeed?.guardedStop === true,
     ...stopKeyboardTarget(paneAgent ?? paused?.shown),
   }, sendTransport);
-  const handleSendKeys = useCallback((input: string, source: TerminalDataSource = "user"): boolean => {
-    if (paneAgent === null || paneLeaseState === undefined) {
-      return false;
-    }
-    return sendKeysForAgent(paneAgent, paneAgent.feed, paneLeaseState, sendTransport, input, source);
-  }, [paneAgent, paneLeaseState, sendTransport]);
-  const handlePaste = useCallback((pasteData: string): boolean => {
-    if (paneAgent === null || paneLeaseState === undefined) {
-      return false;
-    }
-    return sendInputForAgent(paneAgent, paneAgent.feed, paneLeaseState, sendTransport, pasteData);
-  }, [paneAgent, paneLeaseState, sendTransport]);
+  const { handleSendKeys, handlePaste } = usePaneKeySenders(paneAgent, paneLeaseState, sendTransport, mayAct);
   const terminalPane = useTerminalPane({
     nodeId: terminalAgent?.machine ?? "",
     sessionId: terminalAgent?.sessionId ?? "",
@@ -1201,9 +1282,9 @@ export function AgentPage(): React.JSX.Element {
     ...(auth?.token === undefined ? {} : { token: auth.token }),
     ...(auth?.accessSession === true ? { credentialless: true } : {}),
     enabled: paneAgent !== null
-      && paneAgent.feed === "live"
+      && phase !== "finished"
       && transportUnauthenticated !== true,
-    machineReady: machineCanStreamPanes(paneMachineFeed),
+    machineReady: mayAct && machineCanStreamPanes(paneMachineFeed),
     inputPaused: paused?.machineWaiting === true,
     onSendKeys: handleSendKeys,
     onPaste: handlePaste,
@@ -1250,7 +1331,7 @@ export function AgentPage(): React.JSX.Element {
     return <Shell center={<QueryState error message="Fleet state is unavailable." />} />;
   }
 
-  const snapshot = dropUnreachable(applyFeeds(fleetQuery.data));
+  const snapshot = displayForSnapshot(fleetQuery.data).picture;
   if (snapshot.transport.state === "unauthenticated") {
     return (
       <UnauthenticatedState
@@ -1277,7 +1358,7 @@ export function AgentPage(): React.JSX.Element {
     ? undefined
     : leaseStates.get(`${selectedAgent.machine}\u0000${selectedAgent.sessionId}`);
 
-  const attentionItems = needsYouItems(fleetQuery.data);
+  const attentionItems = needsYouForDisplay(fleetQuery.data);
   const center = renderAgentCenter({
     hostTransportState: snapshot.transport.state,
     machineNames: machineNamesFromFeeds(snapshot.feeds),
@@ -1295,6 +1376,7 @@ export function AgentPage(): React.JSX.Element {
     terminalPane,
     stopControl,
     sends: selectedSendRecords,
+    phase,
     onBackToBoard: () => {
       void navigate({ to: "/" });
     },

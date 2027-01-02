@@ -22,7 +22,7 @@ import { createPortal } from "react-dom";
 import { Square } from "lucide-react";
 
 import type { AnswerRecord } from "../../answer/index.ts";
-import { NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE } from "../../keyboard/index.ts";
+import { NOT_CONNECTED_NOTICE, NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE } from "../../keyboard/index.ts";
 import {
   createUnclaimedLeaseState,
   type LeaseState,
@@ -208,6 +208,7 @@ interface SurfaceTopBarProps {
   killAvailable?: boolean | undefined;
   killBusy?: boolean | undefined;
   takeoverAvailable?: boolean | undefined;
+  controlsHeld?: boolean | undefined;
 }
 
 
@@ -253,6 +254,8 @@ interface PromptInputProps {
   keyboardOutcome: KeyboardOutcome | null;
   stopIsPending: boolean;
   stopIsVisible: boolean;
+  /** Drawn but disabled while the keyboard is off, so the composer row keeps its place. */
+  stopIsDrawn?: boolean | undefined;
   onStop?: (() => boolean) | undefined;
   /** The phone sizes the text box to its text; wider screens give it the drag handle's height. */
   phone: boolean;
@@ -521,6 +524,9 @@ interface AgentSurfaceBaseProps {
   machineWaiting?: boolean;
   hostTransportState?: FleetTransportState;
   controlsUnavailableReason?: string | undefined;
+  /** Drawn but inert while the host is not answering, so Kill keeps its place and cannot be pressed. */
+  controlsHeld?: boolean | undefined;
+  sendHeld?: boolean | undefined;
   killAvailable?: boolean | undefined;
   /** A kill in flight from elsewhere or a refusal, in plain words; busy keeps Kill disabled. */
   killStatus?: { readonly notice: string; readonly busy: boolean } | null | undefined;
@@ -659,6 +665,7 @@ function SurfaceTopBar({
   killAvailable = true,
   killBusy = false,
   takeoverAvailable = true,
+  controlsHeld,
   onBack,
   backCount,
   wide,
@@ -675,7 +682,7 @@ function SurfaceTopBar({
     ? "no session yet"
     : formatTerminalAge(agent.quietSeconds, agent.feed, agent.asOf, agent.quietSecondsUnavailableReason);
   const displayedLeaseState = leaseState ?? legacyLeaseState(leaseOwner, currentUser);
-  const controlsActive = agent.feed === "live" && ownershipControlsAvailable(displayedLeaseState);
+  const controlsActive = agent.feed === "live" && ownershipControlsAvailable(displayedLeaseState) && controlsHeld !== true;
   return (
     <AgentTopBar
       onBack={onBack}
@@ -970,6 +977,9 @@ function canControlStop(agent: AgentRow, leaseState: LeaseState | undefined, tak
   return leaseState?.kind === "yours" || (usesGuardedStop(agent.agentKind) && takeoverAvailable === true);
 }
 
+function stopHasPlace(agent: AgentRow, feedState: FeedState, leaseState: LeaseState | undefined, takeoverAvailable: boolean | undefined, onStop: (() => boolean) | undefined): boolean {
+  return stopsWithInterrupt(agent) && feedState === "live" && canControlStop(agent, leaseState, takeoverAvailable) && onStop !== undefined;
+}
 function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean, visible: boolean): ReactNode {
   if (!visible && !(keyboardOutcome?.kind === "accepted" && keyboardOutcome.notice !== undefined)) return null;
   const text = pending ? "Interrupt pending" : keyboardOutcome?.kind === "accepted" ? keyboardOutcomeNotice(keyboardOutcome) : null;
@@ -1114,6 +1124,7 @@ function PromptInput({
   keyboardOutcome,
   stopIsPending,
   stopIsVisible,
+  stopIsDrawn = stopIsVisible,
   onStop,
   attachmentsAvailable = false,
   machineTakesNoImages,
@@ -1362,8 +1373,8 @@ function PromptInput({
           rows={1}
         />
       </div>
-      {stopIsVisible ? (
-        <button aria-label="stop agent" data-walk="agent-stop" type="button" disabled={stopIsPending} onClick={onStop}>
+      {stopIsDrawn ? (
+        <button aria-label="stop agent" data-walk="agent-stop" type="button" disabled={stopIsPending || !stopIsVisible} onClick={onStop}>
           stop
         </button>
       ) : null}
@@ -1696,11 +1707,8 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   });
   const activeKeyboardOutcome = visibleKeyboardOutcome(keyboardOutcome, useNoticeClock(keyboardOutcome?.at));
   const activeKeyboardNotice = keyboardOutcomeNotice(activeKeyboardOutcome);
-  const stopIsVisible = stopsWithInterrupt(agent)
-    && effectiveFeedState === "live"
-    && canControlStop(agent, leaseState, takeoverAvailable)
-    && keyboardDisabledReason === null
-    && onStop !== undefined;
+  const stopIsDrawn = stopHasPlace(agent, effectiveFeedState, leaseState, takeoverAvailable, onStop);
+  const stopIsVisible = stopIsDrawn && keyboardDisabledReason === null;
   const effectiveTerminal = {
     ...terminal,
     keyboardDisabledReason,
@@ -1754,6 +1762,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       keyboardOutcome={activeKeyboardOutcome}
       stopIsPending={keyboardPendingCount > 0}
       stopIsVisible={stopIsVisible}
+      stopIsDrawn={stopIsDrawn}
       onStop={onStop}
       sendStore={props.sendStore}
       onClearLine={props.onClearLine}
@@ -1783,6 +1792,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     killAvailable,
     killBusy: killStatus?.busy === true,
     takeoverAvailable,
+    controlsHeld: props.controlsHeld,
   };
   const answer: AnswerFormInput | null = question === null ? null : {
     question,
@@ -1826,6 +1836,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                 inputReason={headerInputReason}
                 canSend={question === null && headerInputReason === null}
                 noticeTarget={noticeTarget}
+                sendHeld={props.sendHeld === true}
                 stop={headerStop(boxHidden, stopIsVisible, keyboardPendingCount, onStop)}
               />
             </>}
@@ -1918,7 +1929,7 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, asking, inputReason = null, noticeTarget, stop }: {
+export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, asking, inputReason = null, noticeTarget, sendHeld = false, stop }: {
   agent: AgentSurfaceProps["agent"];
   actions: CommandActions | undefined;
   compact?: CompactControl | undefined;
@@ -1927,6 +1938,7 @@ export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, 
   asking: boolean;
   inputReason?: string | null;
   noticeTarget: HTMLElement | null;
+  sendHeld?: boolean;
   /** Stop for a view that has no message box to hold it. */
   stop?: Readonly<{ visible: boolean; pending: boolean; press: (() => boolean) | undefined }> | undefined;
 }): React.JSX.Element | null {
@@ -1943,10 +1955,10 @@ export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, 
           <span className="in-data-[agent-surface-layout=phone]:hidden">Stop</span>
         </Button>
       )}
-      <AgentModelControl key={`model ${session}`} offer={modelSwitch}
+      <AgentModelControl key={`model ${session}`} offer={modelSwitch} sendHeld={sendHeld}
         reason={reason} model={agent.model} modelSource={agent.modelSource} agent={agent} noticeTarget={noticeTarget} />
       {showsCodexSpeed(agent) ? (
-          <CodexSpeedControl agent={agent} disabled={reason !== undefined} />
+          <CodexSpeedControl agent={agent} disabled={reason !== undefined} held={sendHeld} />
         ) : null}
       {agent.agentKind !== "claude" ? null : (
         <AgentCommandControls
@@ -1963,17 +1975,18 @@ export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, 
   );
 }
 
-function CodexSpeedControl({ agent, disabled }: { agent: AgentRow; disabled: boolean }): React.JSX.Element {
+function CodexSpeedControl({ agent, disabled, held }: { agent: AgentRow; disabled: boolean; held: boolean }): React.JSX.Element {
   const restart = useAgentRestart(restartSubjectOf(agent));
+  const [heldNotice, setHeldNotice] = useState(false);
   const fast = agent.codexSpeed === "priority";
   const open = isOpenSwitch(agent.agentSwitch);
   const speedKnown = agent.codexSpeed !== undefined && agent.away !== true && agent.sessionId !== null;
   const saved = agent.agentSwitch?.codexSpeed === undefined ? undefined : switchReading(agent.agentSwitch, { running: agent.away !== true });
-  const notice = saved?.line ?? (restart.record?.codexSpeed === undefined ? null : restart.notice);
+  const notice = held && heldNotice ? NOT_CONNECTED_NOTICE : saved?.line ?? (restart.record?.codexSpeed === undefined ? null : restart.notice);
   return (
     <div className="flex flex-col items-start gap-1">
       <Button aria-pressed={speedKnown ? fast : undefined} disabled={disabled || restart.busy || open || !speedKnown}
-        onClick={() => restart.submitSpeed(fast ? "default" : "priority")} type="button" variant="outline">
+        onClick={() => held ? setHeldNotice(true) : restart.submitSpeed(fast ? "default" : "priority")} type="button" variant="outline">
         {speedKnown ? `Fast mode ${fast ? "on" : "off"}` : "Fast mode"}
       </Button>
       <span className="text-xs text-muted-foreground">Restarts in this conversation</span>

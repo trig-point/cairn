@@ -143,9 +143,14 @@ export function useAgentRename(subject: RenameSubject | undefined): AgentRenameC
       renameTransport.store.refuseLocally(target, name, "invalid-name");
       return;
     }
+    if (leaseKey !== undefined && leaseTransport.store.get(leaseKey).resumePending === true) {
+      renameTransport.store.begin(target, name);
+      renameTransport.store.fail(target.occurrenceId, "machine-not-connected");
+      return;
+    }
     claimSent.current = false;
     renameTransport.store.begin(target, name);
-  }, [renameTransport.store, target]);
+  }, [leaseKey, leaseTransport.store, renameTransport.store, target]);
 
   const confirmFromFeed = useCallback((feedName: string | undefined): void => {
     if (target !== undefined) {

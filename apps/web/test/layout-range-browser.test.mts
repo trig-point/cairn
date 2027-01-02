@@ -67,6 +67,124 @@ void test("home keeps its rows and a two-page output read through a rerender and
   });
 });
 
+async function openDropAgentPage(browser: Browser, wire: "fleet" | "keyboard" = "fleet", assignment: "working" | "idle" = "working", route = "/agents/session-claude-cairn-orch") {
+  const original = dashboardStorySnapshot();
+  const agents = original.agents.filter((agent) => ["claude-cairn-orch", "cairn-web-cai-2565"].includes(agent.name))
+    .map((agent) => agent.name === "claude-cairn-orch"
+      ? { ...agent, assignment: assignment === "working" ? "working" as const : "waiting" as const, ...(assignment === "working" ? {} : { liveness: "idle" as const }), occurrenceId: "occurrence-working-one" }
+      : agent);
+  const snapshot = {
+    ...original, agents,
+    feeds: original.feeds.filter((feed) => ["mac", "jetliner"].includes(feed.machine)).map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true } : feed),
+  };
+  const transcript = { sessionId: "session-claude-cairn-orch", page: transcriptPage([toolItem()], false, "older"), nextPage: transcriptPage([agentItem("Working on the drop.")]) };
+  const page = await openDashboardPage(browser, { width: 1280, height: 900 }, {
+    route, snapshot, wire, transcript, sessionCommands: wire === "fleet",
+    heldLeases: [{ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "story-operator" }],
+  });
+  await page.clock.runFor(50);
+  await page.clock.resume();
+  if (route.startsWith("/agents/")) await page.locator("[data-composer-slot] textarea").first().waitFor();
+  return page;
+}
+async function navigateTo(page: Page, path: string): Promise<void> {
+  await page.evaluate((target) => window.dashboardHistory?.push(target), path);
+}
+void test("an ended agent does not come back when the page returns during a drop", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDropAgentPage(browser);
+    try {
+      await navigateTo(page, "/");
+      await page.evaluate(async () => window.storyFleet?.receive({
+        type: "agent.gone", nodeId: "mac", agentId: "term-claude-cairn-orch",
+        sessionId: "session-claude-cairn-orch", paneId: "pane-claude-cairn-orch",
+        occurrenceId: "occurrence-working-one", reason: "pane-closed",
+      }));
+      await page.evaluate(async () => window.storyFleet?.disconnect());
+      await navigateTo(page, "/agents/session-claude-cairn-orch");
+      await page.getByRole("region", { name: "Agent departed" }).waitFor();
+      assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 0);
+    } finally {
+      await closeDashboardPage(page);
+    }
+  });
+});
+void test("commands offered before the drop stay drawn while waiting, and their press refuses", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDropAgentPage(browser, "fleet", "idle");
+    try {
+      const newConversation = page.getByRole("button", { name: "New conversation" });
+      assert.equal(await newConversation.count(), 1);
+      await page.evaluate(() => window.storyFleet!.disconnect());
+      assert.equal(await newConversation.count(), 1);
+      await newConversation.click();
+      await page.getByRole("button", { name: "Start" }).click();
+      assert.match((await page.locator("[data-command-state]").first().textContent()) ?? "", /Keyboard disconnected/);
+    } finally {
+      await closeDashboardPage(page);
+    }
+  });
+});
+void test("signing out empties the held picture", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDropAgentPage(browser);
+    try {
+      await page.evaluate(async () => window.storyFleet?.disconnect());
+      await page.locator('[data-walk="agent-stop"]').first().waitFor();
+      await page.evaluate(async () => window.storyFleet?.signOut());
+      await page.getByText("Your sign-in was not accepted.").waitFor();
+      assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 0);
+    } finally {
+      await closeDashboardPage(page);
+    }
+  });
+});
+void test("the real connection readings hold their look through a drop and presses send nothing", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDropAgentPage(browser, "keyboard");
+    try {
+      const sent = () => page.evaluate(() => window.storyWire!.sent.filter((frame) => frame.type === "session.keys" || frame.type === "session.input").length);
+      const effortUp = page.locator('[aria-label="Raise effort"]');
+      const textarea = page.locator("[data-composer-slot] textarea").first();
+      assert.equal(await effortUp.count(), 1);
+      assert.equal(await page.locator("button", { hasText: "New conversation" }).count(), 0);
+      const lineBefore = await page.locator("[data-terminal-state-line]").evaluateAll((elements) => elements.map((element) => element.textContent));
+      const sentBeforeDrop = await sent();
+      await page.evaluate(() => window.storyWire!.drop());
+      assert.equal(await effortUp.count(), 1);
+      assert.equal(await textarea.isDisabled(), false);
+      assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 1);
+      assert.equal(await page.locator("button", { hasText: "New conversation" }).count(), 0);
+      assert.deepEqual(await page.locator("[data-terminal-state-line]").evaluateAll((elements) => elements.map((element) => element.textContent)), lineBefore);
+      await effortUp.click();
+      await page.getByText("Effort change not sent").waitFor();
+      await textarea.fill("hold this");
+      await textarea.press("Enter");
+      assert.equal(await textarea.inputValue(), "hold this");
+      assert.equal(await sent(), sentBeforeDrop);
+      await page.evaluate(() => window.storyWire!.reconnect());
+      await effortUp.click();
+      assert.equal(await sent(), sentBeforeDrop);
+    } finally {
+      await closeDashboardPage(page);
+    }
+  });
+});
+void test("opening an idle agent page during a drop from home keeps its controls", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDropAgentPage(browser, "keyboard", "idle", "/");
+    try {
+      await page.clock.runFor(1_100);
+      await page.getByText("claude-cairn-orch").first().waitFor({ timeout: 10_000 });
+      await page.evaluate(() => window.storyWire!.drop());
+      await navigateTo(page, "/agents/session-claude-cairn-orch");
+      await page.locator('[aria-label="Raise effort"]').waitFor({ timeout: 10_000 });
+      assert.equal(await page.locator("[data-composer-slot] textarea").first().isDisabled(), false);
+    } finally {
+      await closeDashboardPage(page);
+    }
+  });
+});
 void test("a touch drag across the 44 px resize handle changes the rail width without scrolling the page or selecting text", ceiling, async () => {
   await withBrowser(async (browser) => {
     const handle = ".fleet-rail__resize-handle";

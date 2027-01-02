@@ -21,6 +21,7 @@ interface PendingKeyboardRequest {
 /** What a failed send of the operator's input shows. */
 export const NOT_SENT_NOTICE = "Not sent";
 export const STOP_UNCONFIRMED_NOTICE = "Stop unconfirmed";
+export const NOT_CONNECTED_NOTICE = "Keyboard disconnected";
 
 export type KeyboardOutcome =
   | { readonly kind: "accepted"; readonly at: string; readonly notice?: string }
@@ -123,6 +124,7 @@ export class KeyboardStateStore {
    * it; the operator typing to that agent again does.
    */
   public markInputDropped(key: KeyboardSessionKey, reason: string): void {
+    if (this.droppedInput.get(keyboardStateKey(key))?.reason === STOP_UNCONFIRMED_NOTICE) return;
     this.unconfirmedStops.delete(keyboardStateKey(key));
     this.droppedInput.set(keyboardStateKey(key), { kind: "refused", at: this.now(), reason });
     this.publish(key);

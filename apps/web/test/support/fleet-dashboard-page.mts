@@ -71,6 +71,9 @@ export interface StoryWire {
   /** Kills the page sent, with the session and occurrence each one named. */
   readonly kills: { sessionId: string; occurrenceId: string }[];
   readonly keys: SessionKeysMessage[];
+  readonly sent: Record<string, unknown>[];
+  readonly drop: () => void;
+  readonly reconnect: () => void;
   readonly replyToKey: (reply: Record<string, unknown>) => void;
   /** Grants the latest claim on that session. */
   readonly grant: (sessionId: string) => void;
@@ -86,7 +89,7 @@ declare global {
     dashboardHistory?: ReturnType<PageHarness["createMemoryHistory"]>;
     storyWire?: StoryWire;
     /** The page's fleet source, so a test can deliver a later snapshot. */
-    storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void>; receive: (message: ServerMessage) => Promise<void>; disconnect: () => Promise<void>; reconnect: () => Promise<void> };
+    storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void>; receive: (message: ServerMessage) => Promise<void>; disconnect: () => Promise<void>; reconnect: () => Promise<void>; signOut: () => Promise<void> };
     storyTranscriptReads?: () => number;
     storyTranscriptCursors?: () => Promise<(string | null)[]>;
     publishStoryHealth?: (readings: FleetHealthSnapshotMessage["readings"], gatewayKeyFailures?: FleetHealthSnapshotMessage["gatewayKeyFailures"], disks?: FleetHealthSnapshotMessage["disks"]) => Promise<void>;
@@ -190,6 +193,7 @@ export interface DashboardPageOptions {
   readonly roles?: boolean;
   /** Leases held before the page opens; needs `wire`. The operator's own owner id is `story-operator`. */
   readonly heldLeases?: readonly StoryHeldLease[];
+  readonly sessionCommands?: boolean;
 }
 
 export interface StoryHeldLease {
@@ -222,7 +226,7 @@ export async function openDashboardPage(
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`, { waitUntil: "load" });
   if (options.transcript?.nextPage !== undefined) { await page.clock.install({ time: 0 }); await page.clock.pauseAt(86_400_000); }
-  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, protocolMax, heldLeases, health, trackedWorkHost, trackedWorkDetail, trackedWorkNumbers, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules, roles, clearLineFinds, usageReading }) => {
+  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, protocolMax, heldLeases, health, trackedWorkHost, trackedWorkDetail, trackedWorkNumbers, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules, roles, clearLineFinds, usageReading, sessionCommands }) => {
     const harness = await import(`${harnessOrigin}/session-replacement-browser-harness.js`) as unknown as PageHarness;
     const fleet = await import(`${harnessOrigin}/src/features/fleet/dashboard/dashboardStoryFleet.ts`) as
       typeof import("../../src/features/fleet/dashboard/dashboardStoryFleet.ts");
@@ -240,6 +244,7 @@ export async function openDashboardPage(
     const claims: string[] = [];
     const sentRestarts: string[] = [];
     const keys: SessionKeysMessage[] = [];
+    const sentFrames: Record<string, unknown>[] = []; const keyboardSocket: { drop?: () => void; reconnect?: () => void; source?: InstanceType<typeof harness.LiveFleetSource> } = {};
     let receive: StoryWire["replyToKey"] | undefined;
     const claimRequests = new Map<string, { nodeId: string; requestId: string }>();
     window.storyWire = {
@@ -247,6 +252,9 @@ export async function openDashboardPage(
       restarts: sentRestarts,
       kills: sentKills,
       keys,
+      sent: sentFrames,
+      drop: () => keyboardSocket.drop?.(),
+      reconnect: () => keyboardSocket.reconnect?.(),
       replyToKey: (reply) => receive?.(reply),
       grant: (sessionId) => {
         const request = claimRequests.get(sessionId);
@@ -335,12 +343,15 @@ export async function openDashboardPage(
       },
       restartAvailable: () => true,
     };
+    const shownFleet = snapshot ?? fleet.dashboardStorySnapshot();
     const keyboardTransport = wire === "keyboard" ? (() => {
       const send = storySendTransport();
       let helloId: string | undefined;
-      const bridge = harness.createLiveFleetSocketBridge(new harness.LiveFleetSource(), {
+      const keyboardSource = new harness.LiveFleetSource({ initialSnapshot: shownFleet, requireInputInference: true });
+      const bridge = harness.createLiveFleetSocketBridge(keyboardSource, {
         sendRef: { current: (payload) => {
           const frame = JSON.parse(payload) as SessionKeysMessage | { type: "hello"; requestId: string };
+          sentFrames.push(frame);
           if (frame.type === "hello") helloId = frame.requestId;
           if (frame.type === "session.keys") keys.push(frame);
           return true;
@@ -349,9 +360,15 @@ export async function openDashboardPage(
       }, leaseStore, undefined, undefined, undefined, send.store, undefined, undefined, undefined, send.keyboardStore);
       receive = (message) => bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify(message) }));
       bridge.callbacks.onOpen(new Event("open"), () => true, () => undefined);
-      receive({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator", protocolVersion: protocolFloor, protocolVersions: { min: protocolFloor, max: protocolFloor }, capabilities: [] });
+      receive({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator", protocolVersion: protocolFloor, protocolVersions: { min: protocolFloor, max: protocolFloor }, capabilities: ["agent.session-command", "agent.compact"] });
       if (!bridge.takeoverAvailable()) throw new Error("fixture did not negotiate takeover support");
-      return { ...send, sendKeys: bridge.sendKeys, takeoverAvailable: bridge.takeoverAvailable, effortKeysAvailable: bridge.effortKeysAvailable };
+      keyboardSocket.source = keyboardSource;
+      keyboardSocket.drop = () => bridge.callbacks.onClose({} as CloseEvent);
+      keyboardSocket.reconnect = () => {
+        bridge.callbacks.onOpen(new Event("open"), () => true, () => undefined);
+        receive?.({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator", protocolVersion: protocolMax, protocolVersions: { min: protocolFloor, max: protocolMax }, capabilities: ["agent.session-command", "agent.compact"] });
+      };
+      return { ...send, sendKeys: bridge.sendKeys, sendPrompt: bridge.sendPrompt, sendInput: bridge.sendInput, sendTerminalReply: bridge.sendTerminalReply, sendAnswer: bridge.sendAnswer, sendSessionCommand: bridge.sendSessionCommand, sessionCommandsAvailable: bridge.sessionCommandsAvailable, clearInputLine: bridge.clearInputLine, cancelWaiting: bridge.cancelWaiting, compact: bridge.compact, attachmentsNegotiated: bridge.attachmentsNegotiated, takeoverAvailable: bridge.takeoverAvailable, effortKeysAvailable: bridge.effortKeysAvailable };
     })() : undefined;
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const container = document.getElementById("root");
@@ -359,7 +376,6 @@ export async function openDashboardPage(
       throw new Error("index.html has no #root");
     }
     const history = harness.createMemoryHistory({ initialEntries: [route] });
-    const shownFleet = snapshot ?? fleet.dashboardStorySnapshot();
     const fixtureSource = new fixtures.FixtureFleetSource("allLive", clearLineFinds === null ? shownFleet
       : { ...shownFleet, feeds: shownFleet.feeds.map((feed) => ({ ...feed, clearLine: true })) });
     function liveFleetFixture() {
@@ -371,7 +387,8 @@ export async function openDashboardPage(
       return { source, bridge };
     }
     const liveFleet = liveFleetFixture();
-    const fleetSource = liveFleet?.source ?? fixtureSource;
+    const fleetSource = liveFleet?.source ?? keyboardSocket.source ?? fixtureSource;
+    const sessionCommandTransport = !sessionCommands ? undefined : { ...storySendTransport(), sessionCommandsAvailable: () => true, sendSessionCommand: () => Promise.resolve({ outcome: "refused" as const, reason: "story" }), compact: { available: () => true, request: () => Promise.resolve({ outcome: "refused" as const, reason: "story" }) } };
     const clearing = clearLineFinds === null ? undefined : { ...storySendTransport(), clearInputLine: (_key: unknown, _epoch: number, rows: readonly string[]) => {
       document.body.dataset["cleared"] = rows.join("/");
       return Promise.resolve({ rows: clearLineFinds });
@@ -600,6 +617,7 @@ export async function openDashboardPage(
       receive: (message) => harness.act(() => { liveFleet?.source.receive(message); }),
       disconnect: () => harness.act(() => { liveFleet?.bridge.callbacks.onClose({} as CloseEvent); }),
       reconnect: () => harness.act(() => { leaseStore.setConnectionIdentity("story-operator"); liveFleet?.source.beginTransportRecovery(); liveFleet?.source.setNegotiatedVersion(protocolMax); liveFleet?.source.setTransportState("live"); }),
+      signOut: () => harness.act(() => { liveFleet?.source.setTransportState("unauthenticated"); }),
     };
     window.dashboardHistory = history;
     const transcripts = fleet.dashboardStoryTranscripts();
@@ -694,6 +712,7 @@ export async function openDashboardPage(
           ...(leaseTransport === undefined ? {} : { leaseTransport }),
           ...(keyboardTransport === undefined ? {} : { sendTransport: keyboardTransport }),
           ...(clearing === undefined ? {} : { sendTransport: clearing }),
+          ...(sessionCommandTransport === undefined ? {} : { sendTransport: sessionCommandTransport }),
         })),
       );
       // Outside the page story, so that a test which wraps the story in a provider of its own is not hidden by this one.
@@ -707,7 +726,7 @@ export async function openDashboardPage(
         : harness.createElement("div", { className: "contents" }, rendered, harness.createElement(askToaster, {})));
       await Promise.resolve();
     });
-  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, protocolMax: PROTOCOL_VERSION_MAX, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, trackedWorkNumbers: options.trackedWorkNumbers ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true, clearLineFinds: options.clearLineFinds ?? null, usageReading: options.usage ?? null });
+  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, protocolMax: PROTOCOL_VERSION_MAX, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, trackedWorkNumbers: options.trackedWorkNumbers ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true, clearLineFinds: options.clearLineFinds ?? null, usageReading: options.usage ?? null, sessionCommands: options.sessionCommands === true });
   await page.locator("[data-layout-range]").first().waitFor();
   return page;
 }

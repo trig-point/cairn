@@ -8,6 +8,8 @@ import {
 } from "../../features/agent/index.ts";
 import type { LeaseState } from "../../features/lease/index.ts";
 import type { AgentRow } from "../../shared/fleet/model.js";
+import { NOT_CONNECTED_NOTICE } from "../../features/keyboard/index.ts";
+import { senderForPhase, type ActPhase } from "../../shared/fleet/display.ts";
 import { killEvidenceForAgent } from "./agentSend.ts";
 import type { KillConfirmationControl } from "./useKillConfirmation.ts";
 
@@ -39,17 +41,18 @@ export function killSurfaceForConfirmation(
   control: KillConfirmationControl,
   agent: Pick<AgentRow, "feed" | "occurrenceId" | "quietSeconds" | "asOf" | "quietSecondsUnavailableReason" | "parentId">,
   leaseState: LeaseState,
+  phase: ActPhase,
 ): KillSurfaceProps {
   const { record } = control;
   const feedIsLive = agent.feed === "live";
   const killEvidence = killEvidenceForAgent(agent, record);
   const handlers = {
     onKillRequest: control.request,
-    onKillConfirm: control.confirm,
+    onKillConfirm: senderForPhase(phase, () => control.confirm, () => undefined),
     onKillCancel: control.cancel,
   };
   if (control.owned === "open") {
-    return { ...handlers, killState: "confirming", killEvidence, killStatus: null };
+    return { ...handlers, killState: "confirming", killEvidence, killStatus: phase === "live" ? null : { notice: NOT_CONNECTED_NOTICE, busy: false } };
   }
   const reading = startingKillState(record, agent.occurrenceId, feedIsLive, leaseState.kind === "yours");
   const killStatus = (record?.status === "confirming" || record?.status === "failed") && reading.notice !== null

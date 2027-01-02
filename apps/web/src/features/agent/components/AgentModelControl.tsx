@@ -1,10 +1,11 @@
-import { useEffect, useReducer, useRef } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { modelSwitchCommand } from "@cairn/contract";
 import type { AgentRow } from "../../../shared/fleet/model.ts";
 import { isOpenSwitch, showsSwitch, SwitchNote } from "../../fleet/index.ts";
 import { restartSubjectOf, useAgentRestart } from "../../restart/index.ts";
+import { NOT_CONNECTED_NOTICE } from "../../keyboard/index.ts";
 import { splitGeminiModelPair, type CommandActions } from "../commandRun.ts";
 import { CommandReason } from "./AgentCommandControls.tsx";
 import { modelChangeReducer, reportedModel } from "./modelChange.ts";
@@ -14,7 +15,7 @@ export type ModelSwitchOffer =
   | Readonly<{ way: "restart"; models: readonly string[]; routeUnavailable?: string }>;
 
 /** Picks another model for this session. Key it by the agent's session, so nothing carries over. */
-export function AgentModelControl({ offer, reason, model, modelSource, agent, noticeTarget }: {
+export function AgentModelControl({ offer, reason, model, modelSource, agent, noticeTarget, sendHeld = false }: {
   /** Absent where no switch is offered; a run and its notice outlast that. */
   offer: ModelSwitchOffer | undefined;
   reason: string | undefined;
@@ -22,10 +23,11 @@ export function AgentModelControl({ offer, reason, model, modelSource, agent, no
   modelSource: AgentRow["modelSource"];
   agent: Pick<AgentRow, "agentKind" | "assignment" | "liveness" | "questionId" | "background" | "feed"> & Partial<AgentRow>;
   noticeTarget: HTMLElement | null;
+  sendHeld?: boolean;
 }): React.JSX.Element | null {
   if (offer !== undefined && "way" in offer) {
     return <GeminiModelControl offer={offer} reason={reason} model={model} modelSource={modelSource}
-      agent={agent as AgentRow} noticeTarget={noticeTarget} />;
+      agent={agent as AgentRow} noticeTarget={noticeTarget} sendHeld={sendHeld === true} />;
   }
   return <MenuModelControl offer={offer} reason={reason} model={model} modelSource={modelSource}
     agent={agent} noticeTarget={noticeTarget} />;
@@ -50,13 +52,14 @@ function geminiNoticeState(agent: AgentRow, restart: ReturnType<typeof useAgentR
   return { notice, showSwitchNote: newerSwitch || (hasSwitchNote && notice === null) };
 }
 
-function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTarget }: {
+function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTarget, sendHeld = false }: {
   offer: Readonly<{ way: "restart"; models: readonly string[]; routeUnavailable?: string }>;
   reason: string | undefined;
   model: string | undefined;
   modelSource: AgentRow["modelSource"];
   agent: AgentRow;
   noticeTarget: HTMLElement | null;
+  sendHeld?: boolean;
 }): React.JSX.Element {
   const restart = useAgentRestart(restartSubjectOf(agent));
   const switchOpen = isOpenSwitch(agent.agentSwitch);
@@ -72,8 +75,12 @@ function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTa
     : restart.busy ? "Changing model"
       : offer.routeUnavailable ?? (offer.models.length === 0 ? "Models unavailable" : undefined));
   const { notice, showSwitchNote } = geminiNoticeState(agent, restart);
+  const [heldNotice, setHeldNotice] = useState<string | null>(null);
+  const shownNotice = heldNotice ?? notice;
   const pick = (chosen: string): void => {
     if (offReason !== undefined) return;
+    if (sendHeld) { setHeldNotice(NOT_CONNECTED_NOTICE); return; }
+    setHeldNotice(null);
     restart.submitModel(splitGeminiModelPair(chosen));
   };
   return (
@@ -88,7 +95,7 @@ function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTa
       <span className="text-xs text-muted-foreground">Restarts in the same conversation</span>
       {noticeTarget === null ? null : createPortal(<>
         {changing ? <span role="status" data-model-state="" data-outcome="" title={changingText}>{changingText}</span> : null}
-        {notice === null ? null : <span role="status" data-model-state="" data-outcome="" title={notice}>{notice}</span>}
+        {shownNotice === null ? null : <span role="status" data-model-state="" data-outcome="" title={shownNotice}>{shownNotice}</span>}
         {showSwitchNote ? <SwitchNote row={agent} /> : null}
       </>, noticeTarget)}
     </div>
