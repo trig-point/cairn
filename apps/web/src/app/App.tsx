@@ -384,6 +384,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
   return (
     <BuildRevisionProvider
       connectionStatus={status}
+      fleetSource={source}
       isOpen={() => sendStore.hasPending() || answerStore.hasPending() || spawnStore.hasPending()
         || hasDraftImages() || composerDraftsHoldUncarried(sendStore)}
     >

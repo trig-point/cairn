@@ -1,13 +1,15 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { FleetTransport } from "./model.ts";
+import type { FleetSource } from "./source.ts";
 import { useOptionalFleetSource } from "./source.ts";
 
 export class DisplayHold<Value> {
   private last: Value | undefined;
   private drop: number | undefined;
 
-  read(value: Value | undefined, transport: FleetTransport): Readonly<{ value: Value | undefined; held: boolean }> {
-    if (transport.state === "live" && value !== undefined) {
+  read(value: Value | undefined, transport: FleetTransport, holdThroughReconnect = false): Readonly<{ value: Value | undefined; held: boolean }> {
+    const waiting = this.drop !== undefined && transport.displayGrace?.active.includes(this.drop) === true;
+    if (transport.state === "live" && value !== undefined && !(holdThroughReconnect && waiting)) {
       this.last = value;
       this.drop = undefined;
       return { value, held: false };
@@ -23,8 +25,9 @@ export class DisplayHold<Value> {
   }
 }
 
-export function useDisplayHold<Value>(value: Value | undefined, shared?: DisplayHold<Value>): Readonly<{ value: Value | undefined; held: boolean }> {
-  const source = useOptionalFleetSource();
+export function useDisplayHold<Value>(value: Value | undefined, shared?: DisplayHold<Value>, holdThroughReconnect = false, sourceOverride?: FleetSource): Readonly<{ value: Value | undefined; held: boolean }> {
+  const contextSource = useOptionalFleetSource();
+  const source = sourceOverride ?? contextSource;
   const subscribe = useCallback((listener: () => void) => source?.subscribe(listener) ?? (() => undefined), [source]);
   const read = useCallback(() => {
     const transport = source?.snapshot().transport;
@@ -33,5 +36,5 @@ export function useDisplayHold<Value>(value: Value | undefined, shared?: Display
   const transport = JSON.parse(useSyncExternalStore(subscribe, read, read)) as FleetTransport;
   const hold = useRef<DisplayHold<Value> | null>(null);
   hold.current ??= new DisplayHold<Value>();
-  return (shared ?? hold.current).read(value, transport);
+  return (shared ?? hold.current).read(value, transport, holdThroughReconnect);
 }

@@ -180,3 +180,28 @@ void test("a regular build check in flight at reconnect still reloads, and a fai
   assert.deepEqual(reloaded, ["rev-2", "rev-3b", "rev-3", "rev-4"]);
   assert.deepEqual(results.at(-1), { kind: "update", revision: "rev-5" });
 });
+
+void test("a reconnect checks the build immediately while its new notice waits", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { LiveFleetSource } = await import("../src/shared/fleet/liveSource.ts");
+  const { DisplayHold } = await import("../src/shared/fleet/displayHold.ts");
+  const source = new LiveFleetSource({ initialSnapshot: { agents: [], feeds: [], departures: [], transport: { state: "live", since: null, reason: null } }, monotonicNow: () => Date.now() });
+  const display = new DisplayHold<ReturnType<typeof applyBuildRevisionResult>>();
+  let notice = applyBuildRevisionResult(null, { kind: "match", revision: currentRevision });
+  let reloads = 0;
+  const runner = createBuildRevisionRunner({
+    check: async () => ({ kind: "update", revision: deployedRevision }),
+    onReconnectUpdate: () => { reloads += 1; return false; },
+    onResult: (result) => { notice = applyBuildRevisionResult(notice, result); },
+  });
+  display.read(notice, source.snapshot().transport, true);
+  source.markTransportUnavailable();
+  assert.deepEqual(display.read(notice, source.snapshot().transport, true), { value: null, held: true });
+  source.setTransportState("live");
+  await runner(true);
+  assert.equal(reloads, 1);
+  assert.deepEqual(display.read(notice, source.snapshot().transport, true), { value: null, held: true });
+  context.mock.timers.tick(5_000);
+  assert.deepEqual(display.read(notice, source.snapshot().transport, true), { value: { revision: deployedRevision, dismissed: false }, held: false });
+  source.reset();
+});
