@@ -21,6 +21,8 @@ interface PendingKeyboardRequest {
 /** What a failed send of the operator's input shows. */
 export const NOT_SENT_NOTICE = "Not sent";
 export const STOP_UNCONFIRMED_NOTICE = "Stop unconfirmed";
+/** The words for input refused because the connection is down. */
+export const NOT_CONNECTED_NOTICE = "Keyboard disconnected";
 
 export type KeyboardOutcome =
   | { readonly kind: "accepted"; readonly at: string; readonly notice?: string }

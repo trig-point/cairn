@@ -67,7 +67,7 @@ void test("home keeps its rows and a two-page output read through a rerender and
   });
 });
 
-void test("the agent page keeps its controls through a browser drop and refuses them", ceiling, async () => {
+void test("the agent page keeps its look through a drop and refuses presses", ceiling, async () => {
   await withBrowser(async (browser) => {
     const original = dashboardStorySnapshot();
     const agents = original.agents.filter((agent) => ["claude-cairn-orch", "cairn-web-cai-2565"].includes(agent.name)).map((agent) => agent.name === "claude-cairn-orch"
@@ -111,34 +111,55 @@ void test("the agent page keeps its controls through a browser drop and refuses 
       const newConversationBefore = await stateOf(newConversation);
       assert.equal(newConversationBefore.disabled, true);
       const killBefore = await stateOf(kill);
-      assert.equal(await page.locator("[data-terminal-key-row]").count(), 0);
-      await page.locator('[data-view-tab="terminal"]').click();
-      const headerStopsBefore = await visibleStops();
-      assert.deepEqual(headerStopsBefore.map((stop) => [stop.text, stop.disabled]), [["Stop", false]]);
-      await page.locator('[data-view-tab="chat"]').click();
-      await page.evaluate(async () => window.storyFleet?.disconnect());
-      assert.deepEqual(await visibleStops(), chatStopsBefore.map((stop) => ({ ...stop, disabled: true })));
-      assert.equal(await composer.isDisabled(), true);
-      assert.deepEqual(await stateOf(model), { ...modelBefore, disabled: true });
-      assert.deepEqual(await stateOf(newConversation), { ...newConversationBefore, disabled: true });
-      assert.deepEqual(await stateOf(kill), killBefore);
-      assert.equal(await kill.evaluate((element) => {
+      const lookOf = (locator: Locator): Promise<{ opacity: string; visibility: string; disabled: boolean }> => locator.first().evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { opacity: style.opacity, visibility: style.visibility, disabled: (element as HTMLButtonElement).disabled };
+      });
+      const stopLookBefore = await lookOf(page.locator('[data-composer-slot] button[data-walk="agent-stop"]'));
+      const killLookBefore = await lookOf(kill);
+      const inertOf = (locator: Locator): Promise<boolean> => locator.evaluate((element) => {
         let node: Element | null = element;
         while (node !== null) {
           if ((node as HTMLElement).inert === true) return true;
           node = node.parentElement;
         }
         return false;
-      }), true);
+      });
       assert.equal(await page.locator("[data-terminal-key-row]").count(), 0);
       await page.locator('[data-view-tab="terminal"]').click();
-      assert.deepEqual(await visibleStops(), headerStopsBefore.map((stop) => ({ ...stop, disabled: true })));
+      const headerStopsBefore = await visibleStops();
+      assert.deepEqual(headerStopsBefore.map((stop) => [stop.text, stop.disabled]), [["Stop", false]]);
+      await page.locator('[data-view-tab="chat"]').click();
+      await page.evaluate(async () => window.storyFleet?.disconnect());
+      // The first five seconds must look unchanged; only presses refuse, and they say why.
+      assert.deepEqual(await visibleStops(), chatStopsBefore);
+      assert.equal(await composer.isEnabled(), true);
+      assert.deepEqual(await stateOf(model), modelBefore);
+      assert.deepEqual(await stateOf(newConversation), newConversationBefore);
+      assert.deepEqual(await stateOf(kill), killBefore);
+      assert.deepEqual(await lookOf(page.locator('[data-composer-slot] button[data-walk="agent-stop"]')), stopLookBefore);
+      assert.deepEqual(await lookOf(kill), killLookBefore);
+      assert.equal(await inertOf(kill), false);
+      await composer.fill("hello drop");
+      await page.locator('[data-composer-slot] button[data-walk="agent-stop"]').click();
+      await page.getByText(/Keystroke refused/).waitFor();
+      assert.equal(await composer.inputValue(), "hello drop");
+      await page.getByRole("button", { name: "Send" }).click();
+      await page.getByText("Keyboard disconnected").first().waitFor();
+      assert.equal(await composer.inputValue(), "hello drop");
+      assert.equal(await page.locator("[data-terminal-key-row]").count(), 0);
+      await page.locator('[data-view-tab="terminal"]').click();
+      assert.deepEqual(await visibleStops(), headerStopsBefore);
       await page.locator('[data-view-tab="chat"]').click();
       await page.clock.runFor(5_000);
       await page.locator(".cairn-transport-notice").waitFor();
       const stripItem = page.locator(".needs-you-strip__item").first();
       if (await stripItem.count() > 0) assert.equal(await stripItem.getAttribute("data-stale"), "true");
       assert.deepEqual((await visibleStops()).map((stop) => stop.box), chatStopsBefore.map((stop) => stop.box));
+      assert.equal(await composer.isDisabled(), true);
+      assert.deepEqual((await visibleStops()).map((stop) => stop.disabled), [true]);
+      assert.equal(await inertOf(kill), true);
+      assert.equal((await lookOf(kill)).visibility, "hidden");
       await closeDashboardPage(page);
     }
   });

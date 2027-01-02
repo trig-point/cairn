@@ -13,7 +13,7 @@ import { promptAttachmentProblemText, WRITES_LANDED_PHRASE, type EncodedPromptAt
 import type { AnswerRecord } from "../answer/index.ts";
 import { ANSWER_ATTACHMENT_TEXT, FRAME_TOO_LARGE_TEXT } from "../send/index.ts";
 import type { LeaseState } from "../lease/index.ts";
-import { NOT_SENT_NOTICE } from "../keyboard/index.ts";
+import { NOT_CONNECTED_NOTICE, NOT_SENT_NOTICE } from "../keyboard/index.ts";
 
 export type { AgentRow, MachineFeed } from "../../shared/fleet/model.js";
 
@@ -260,7 +260,7 @@ export function keyboardDisabledHint(props: SendDisabledReasonProps): string | n
   if (props.unavailableReason !== undefined) {
     return props.unavailableReason;
   }
-  if (waitingOnReconnect(props)) return "Keyboard disconnected";
+  if (waitingOnReconnect(props)) return NOT_CONNECTED_NOTICE;
   return props.takeoverAvailable === false && !currentUserHoldsPane(props) ? "Keyboard unavailable." : null;
 }
 
