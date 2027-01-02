@@ -60,30 +60,44 @@ function answerOf(state: unknown): RequiredCheckAnswer | undefined {
   return typeof state === "string" && Object.hasOwn(CHECK_VERDICTS, state) ? CHECK_VERDICTS[state as keyof typeof CHECK_VERDICTS] : undefined;
 }
 
+/** One status of a commit as GitHub names its writer, or undefined when one part cannot be read. */
+const statusOf = (context: Fields): CommitStatus | undefined => {
+  const answer = answerOf(context.state);
+  if (answer === undefined || typeof context.context !== "string") return undefined;
+  const creator = fields(context.creator);
+  const creatorApp = integrationAppOf(context.avatarUrl) ?? integrationAppOf(creator?.avatarUrl);
+  return { name: context.context, answer,
+    ...(typeof creator?.login === "string" ? { creator: creator.login } : {}),
+    ...(creatorApp === undefined ? {} : { creatorApp }) };
+};
+
+/** One check run of a commit, or undefined when one part cannot be read. */
+const checkRunOf = (context: Fields): CommitCheckRun | undefined => {
+  const answer = answerOf(context.status === "COMPLETED" ? context.conclusion : context.status);
+  if (answer === undefined || typeof context.name !== "string" || typeof context.databaseId !== "number") return undefined;
+  const suite = fields(context.checkSuite);
+  const appFields = fields(suite?.app);
+  const made = fields(suite?.workflowRun);
+  const run = made === undefined ? undefined : runRef(made.databaseId, made.runAttempt, fields(made.workflow)?.databaseId, made.event);
+  if (made !== undefined && run === undefined) return undefined;
+  return { id: context.databaseId, name: context.name, app: typeof appFields?.databaseId === "number" ? appFields.databaseId : null,
+    ...(typeof appFields?.slug === "string" ? { appSlug: appFields.slug } : {}), answer, ...checkTitle(context.title), ...run === undefined ? {} : { run },
+    ...(context.status === "COMPLETED" && { conclusion: context.conclusion as CheckConclusion }) };
+};
+
 /** Adds one page's checks and statuses; false if one of them cannot be read. */
 export function addContexts(nodes: readonly unknown[], runs: CommitCheckRun[], statuses: CommitStatus[]): boolean {
   for (const node of nodes) {
     const context = fields(node);
     if (context?.__typename === "StatusContext") {
-      const answer = answerOf(context.state);
-      if (answer === undefined || typeof context.context !== "string") return false;
-      const creator = fields(context.creator);
-      const creatorApp = integrationAppOf(context.avatarUrl) ?? integrationAppOf(creator?.avatarUrl);
-      statuses.push({ name: context.context, answer,
-        ...(typeof creator?.login === "string" ? { creator: creator.login } : {}),
-        ...(creatorApp === undefined ? {} : { creatorApp }) });
+      const status = statusOf(context);
+      if (status === undefined) return false;
+      statuses.push(status);
       continue;
     }
-    const answer = answerOf(context?.status === "COMPLETED" ? context.conclusion : context?.status);
-    if (answer === undefined || typeof context?.name !== "string" || typeof context.databaseId !== "number") return false;
-    const suite = fields(context.checkSuite);
-    const app = fields(suite?.app)?.databaseId;
-    const made = fields(suite?.workflowRun);
-    const run = made === undefined ? undefined : runRef(made.databaseId, made.runAttempt, fields(made.workflow)?.databaseId, made.event);
-    if (made !== undefined && run === undefined) return false;
-    const slug = fields(suite?.app)?.slug;
-    runs.push({ id: context.databaseId, name: context.name, app: typeof app === "number" ? app : null, ...(typeof slug === "string" ? { appSlug: slug } : {}), answer, ...checkTitle(context.title), ...run === undefined ? {} : { run },
-      ...(context.status === "COMPLETED" && { conclusion: context.conclusion as CheckConclusion }) });
+    const run = context === undefined ? undefined : checkRunOf(context);
+    if (run === undefined) return false;
+    runs.push(run);
   }
   return true;
 }
