@@ -15,11 +15,17 @@ export type AgentTestJournalRecord = Readonly<{
   closeFailures: number;
 }>;
 
+export type AgentTestRecordedIds = Readonly<{
+  workspaceIds: ReadonlySet<string>;
+  paneIds: ReadonlySet<string>;
+  terminalIds: ReadonlySet<string>;
+}>;
+
 export function agentTestLabel(runId: string): string {
   return `${AGENT_TEST_LABEL_PREFIX}${runId}`;
 }
 
-function agentTestJournalPath(stateRoot: string): string {
+export function agentTestJournalPath(stateRoot: string): string {
   return resolve(stateRoot, "agent-tests", "journal.json");
 }
 
@@ -88,6 +94,18 @@ function readAgentTestJournalState(journalPath: string, onDiagnostic?: (message:
 function readAgentTestJournal(journalPath: string, onDiagnostic?: (message: string, error?: unknown) => void): AgentTestJournalRecord[] {
   const state = readAgentTestJournalState(journalPath, onDiagnostic);
   return state.kind === "ok" ? state.records : [];
+}
+
+export function readAgentTestRecordedIds(journalPath: string, onDiagnostic?: (message: string, error?: unknown) => void): AgentTestRecordedIds {
+  const workspaceIds = new Set<string>();
+  const paneIds = new Set<string>();
+  const terminalIds = new Set<string>();
+  for (const record of readAgentTestJournal(journalPath, onDiagnostic)) {
+    if (record.workspaceId !== undefined) workspaceIds.add(record.workspaceId);
+    if (record.paneId !== undefined) paneIds.add(record.paneId);
+    if (record.terminalId !== undefined) terminalIds.add(record.terminalId);
+  }
+  return { workspaceIds, paneIds, terminalIds };
 }
 
 /** Durable journal for agent-test terminals and run folders, sharing EnvironmentProbe's recovery. */
