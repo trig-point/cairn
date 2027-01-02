@@ -66,7 +66,7 @@ export function leaseForDisplay(phase: ActPhase, key: string, live: LeaseState):
   const held = heldWhileWaiting(heldLeases, phase, key, live);
   return phase === "waiting" && held === live ? { ...live, kind: "unclaimed", ownerId: null, reason: null, resumePending: false } : held;
 }
-export function heldWhileWaiting<T>(held: Map<string, T>, phase: ActPhase, key: string, live: T): T {
+function heldWhileWaiting<T>(held: Map<string, T>, phase: ActPhase, key: string, live: T): T {
   if (phase === "live") held.set(key, live);
   return phase === "waiting" ? held.get(key) ?? live : live;
 }
