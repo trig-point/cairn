@@ -220,7 +220,7 @@ One click on the page updates the whole fleet, and a failed update goes back.
 - [x] 11.61 CAI-8242 The machine check after an update gets through Gemini, or says that Gemini didn't answer and what it showed
 - [x] 11.62 CAI-8288 After an update a machine shows "Updated" when its Cairn services run, without starting an agent
 - [ ] 11.63 CAI-8289 The agent test names why Gemini did not answer, read from a private log of its own
-- [ ] 11.64 CAI-8291 Remove the host's old agent check after an update, its button and its message (depends on: 3.27, 11.75)
+- [ ] 11.64 CAI-8291 Remove the host's old agent check after an update, its button and its message (depends on: 3.27)
 - [ ] 11.65 CAI-8300 After an update, a missing agent program is shown in its own line, apart from the services state
 - [x] 11.66 CAI-8251 The nightly proof copies every file of the host update program, taken from the program's own list
 - [x] 11.67 CAI-8272 The release test shows that a host goes back by itself after the new build has changed the Tracked Work database
@@ -554,7 +554,7 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "11.61", "ticket": "CAI-8242", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.62", "ticket": "CAI-8288", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.63", "ticket": "CAI-8289", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "11.64", "ticket": "CAI-8291", "noPr": null, "dependsOn": ["3.27", "11.75"], "complexity": "standard", "gate": "none" },
+    { "task": "11.64", "ticket": "CAI-8291", "noPr": null, "dependsOn": ["3.27"], "complexity": "standard", "gate": "none" },
     { "task": "11.65", "ticket": "CAI-8300", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.66", "ticket": "CAI-8251", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.67", "ticket": "CAI-8272", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
