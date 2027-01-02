@@ -17,10 +17,9 @@ import {
 } from "../fleet/machine-updates.ts";
 import type { MachineFeed } from "../fleet/model.ts";
 
-function CopyUpdateCommand({ command, canAct }: Readonly<{ command: string; canAct: () => boolean }>): React.JSX.Element {
+function CopyUpdateCommand({ command }: Readonly<{ command: string }>): React.JSX.Element {
   const [result, setResult] = useState<Readonly<{ command: string; text: string }>>();
   const copy = async (): Promise<void> => {
-    if (!canAct()) return;
     try {
       await navigator.clipboard.writeText(command);
       setResult({ command, text: "Copied" });
@@ -30,7 +29,7 @@ function CopyUpdateCommand({ command, canAct }: Readonly<{ command: string; canA
     }
   };
   return (
-    <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" disabled={!canAct()} onClick={() => void copy()}>
+    <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" onClick={() => void copy()}>
       {result?.command === command ? result.text : "Copy update command"}
     </button>
   );
@@ -130,7 +129,7 @@ function moveFocusBeforeDismiss(button: HTMLButtonElement): void {
   }
 }
 
-function DismissUpdate({ run, name, canAct }: Readonly<{ run: MachineUpdateRun; name: string; canAct: () => boolean }>): React.JSX.Element {
+function DismissUpdate({ run, name }: Readonly<{ run: MachineUpdateRun; name: string }>): React.JSX.Element {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const dismiss = useSeenUpdates((state) => state.dismiss);
   useLayoutEffect(() => {
@@ -141,8 +140,8 @@ function DismissUpdate({ run, name, canAct }: Readonly<{ run: MachineUpdateRun; 
   }, []);
   return (
     <button ref={buttonRef} type="button" className="button-quiet pointer-coarse:min-h-[44px]" data-update-dismiss=""
-      aria-label={`Dismiss update for ${name}`} disabled={!canAct()}
-      onClick={(event) => { if (canAct()) { moveFocusBeforeDismiss(event.currentTarget); dismiss(run.nodeId, run.id); } }}>
+      aria-label={`Dismiss update for ${name}`}
+      onClick={(event) => { moveFocusBeforeDismiss(event.currentTarget); dismiss(run.nodeId, run.id); }}>
       Dismiss
     </button>
   );
@@ -193,7 +192,7 @@ function UpdateOffer({ machine, offer, failure, canAct }: Readonly<{
       {canRun && machine.machine !== undefined && machine.updateBuild !== undefined
         ? <RunUpdate key={machine.machine} nodeId={machine.machine} build={machine.updateBuild} canAct={canAct} /> : null}
       {machine.updateCommand !== undefined && offer !== undefined && (!canRun || failure !== undefined)
-        ? <CopyUpdateCommand command={machine.updateCommand} canAct={canAct} /> : null}
+        ? <CopyUpdateCommand command={machine.updateCommand} /> : null}
       {failure?.state === "exited" && failure.check === undefined ? <UpdateOutput run={failure} canAct={canAct} /> : null}
     </div>
   );
@@ -227,7 +226,7 @@ export function UpdateCairn({ machine, canAct = () => true }: Readonly<{ machine
       <span className="inline-flex flex-wrap items-center gap-2" data-update-standing="updated">
         <span role="status" className="text-ok">{updatedBuildLabel(run)}</span>
         {run.check?.reason === undefined ? null : <span>{run.check.reason}</span>}
-        <DismissUpdate run={run} name={machine.machineName ?? machine.machine ?? run.nodeId} canAct={canAct} />
+        <DismissUpdate run={run} name={machine.machineName ?? machine.machine ?? run.nodeId} />
       </span>
     );
   }
