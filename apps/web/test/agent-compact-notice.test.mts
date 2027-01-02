@@ -555,6 +555,7 @@ void test("The live Gemini agent page switches models via restart, shows route e
     const feedSender = Promise.withResolvers<(message: ServerMessage) => void>();
     const acted: Array<Record<string, unknown>> = [];
     const thirdActed = Promise.withResolvers<void>();
+    const secondPick = Promise.withResolvers<string>();
     page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
     const sent: Array<Record<string, unknown>> = [];
     const baseAgent = {
@@ -593,6 +594,10 @@ void test("The live Gemini agent page switches models via restart, shows route e
             epoch: 1, expiresAt: new Date(Date.now() + 60_000).toISOString(), expiresInMilliseconds: 60_000 });
         }
         if (request.type === "agent.model.restart") {
+          if (sent.filter((m) => m.type === "agent.model.restart").length === 2) {
+            secondPick.resolve(String(request.requestId));
+            return;
+          }
           send({ type: "agent.model.restart.result", requestId: String(request.requestId), nodeId,
             agentId: "agent-gem", occurrenceId: "occ-gem", model: String(request.model),
             effort: request.effort as "high" | null, outcome: "switching", sessionId, switchId: "sw-1" });
@@ -636,21 +641,26 @@ void test("The live Gemini agent page switches models via restart, shows route e
     await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("select[aria-label=\"Model\"]")?.value === "gemini-4-neon-high");
     assert.equal(await select.isDisabled(), false);
     assert.equal(await select.locator("option[value=\"gemini-4-neon\"]").count(), 0);
-    await page.setViewportSize({ width: 768, height: 1024 });
-    send({ ...baseAgent, away: true, agentSwitch: { id: "sw-2", permissionMode: "default", state: "stopped", launch } });
-    await notices.getByText("Did not come back").waitFor();
-    assert.equal(await notices.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
-    await notices.getByRole("button", { name: "Start with gemini-3.8-flash", exact: true }).click();
-    await page.setViewportSize({ width: 680, height: 800 });
-    send({ ...baseAgent, away: true, agentSwitch: { id: "sw-3", permissionMode: "default", state: "stopped", launch } });
-    await notices.getByText("Did not come back").waitFor();
-    assert.equal(await notices.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
-    await notices.getByRole("button", { name: "Start with gemini-3.8-flash", exact: true }).click();
-    await page.setViewportSize({ width: 390, height: 844 });
-    send({ ...baseAgent, away: true, agentSwitch: { id: "sw-4", permissionMode: "default", state: "stopped", launch } });
-    await notices.getByText("Did not come back").waitFor();
-    assert.equal(await notices.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
-    await notices.getByRole("button", { name: "Start with gemini-3.8-flash", exact: true }).click();
+    await select.selectOption("gemini-helium");
+    const req2 = await secondPick.promise;
+    const swOpen = { id: "sw-open", permissionMode: "default" as const, state: "waiting" as const, launch };
+    send({ ...baseAgent, agentSwitch: swOpen });
+    await notices.getByRole("button", { name: "Cancel", exact: true }).waitFor();
+    send({ type: "error", requestId: req2, code: "spawn-failed", message: "Machine disconnected" });
+    await page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }));
+    assert.equal(await notices.getByRole("button", { name: "Cancel", exact: true }).isVisible(), true);
+    send({ ...baseAgent, agentSwitch: { ...swOpen, state: "closed", reason: "cancelled" } });
+    await notices.getByText("Machine disconnected").waitFor();
+    const checkStop = async (id: string, width: number, height: number): Promise<void> => {
+      await page.setViewportSize({ width, height });
+      send({ ...baseAgent, away: true, agentSwitch: { id, permissionMode: "default", state: "stopped", launch } });
+      await notices.getByText("Did not come back").waitFor();
+      assert.equal(await notices.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+      await notices.getByRole("button", { name: "Start with gemini-3.8-flash", exact: true }).click();
+    };
+    await checkStop("sw-2", 768, 1024);
+    await checkStop("sw-3", 680, 800);
+    await checkStop("sw-4", 390, 844);
     await thirdActed.promise;
     assert.deepEqual(acted.map((request) => request.next), ["from", "from", "from"]);
   } finally {

@@ -43,7 +43,8 @@ function geminiNoticeState(agent: AgentRow, restart: ReturnType<typeof useAgentR
   const ownModel = record?.modelPair !== undefined;
   const isRefusal = ownModel && (record.status === "refused" || (record.status === "failed" && record.errorCode !== "answer-lost"));
   const sameAttempt = ownModel && agent.agentSwitch !== undefined
-    && (agent.agentSwitch.id === record.previousSwitchId || (isRefusal && agent.agentSwitch.id === record.seenSwitchId));
+    && (agent.agentSwitch.id === record.previousSwitchId
+      || (isRefusal && agent.agentSwitch.id === record.seenSwitchId && agent.agentSwitch.state === "closed"));
   const newerSwitch = hasSwitchNote && (!ownModel || !sameAttempt);
   const notice = !newerSwitch && ownModel ? restart.notice : null;
   return { notice, showSwitchNote: newerSwitch || (hasSwitchNote && notice === null) };
