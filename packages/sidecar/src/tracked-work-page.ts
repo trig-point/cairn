@@ -790,20 +790,13 @@ function workflowFailureText(failure: string): string {
   }
 }
 
-const RELEASE_PROBLEMS = new Map([
-  ["releases-truncated", "GitHub releases list exceeded 100; older unhandled releases may be missing"], ["releases-compare-incomplete", "GitHub release commits incomplete; retrying on next pass"],
-  ["releases-base-unknown", "GitHub release base commit unknown; base restarted without commits"], ["releases-range-too-large", "GitHub release commit range exceeded page cap; base restarted without commits"],
-  ["forbidden", "GitHub releases not read: no access on GitHub"], [GITHUB_NO_ACCESS, "GitHub releases not read: no access on GitHub"],
-  ["rate-limited", "GitHub releases not read: GitHub rate limit"], ["rate-limited-sent", "GitHub releases not read: GitHub rate limit"],
-]);
-const releaseProblemEntry = (problem: string, owner: string | undefined, prefix: string): NonNullable<ProjectDetail["workflow"]>["problems"][number] =>
-  problem === GITHUB_NO_ACCESS && owner !== undefined ? { kind: "access", text: `${prefix}GitHub releases not read: no access on GitHub`, owner }
-    : { kind: "read", text: prefix + (RELEASE_PROBLEMS.get(problem) ?? "GitHub releases not read") };
 const deploySourceProblems = (postMerge: ReturnType<typeof resolvePostMerge>["postMerge"], source: string): NonNullable<ProjectDetail["workflow"]>["problems"] => postMerge === undefined ? [] : [
   ...(postMerge.onDeploy !== undefined && postMerge.deploySource === undefined ? [{ kind: "status" as const, text: `${source}: onDeploy has no deploySource` }] : []),
   ...(postMerge.deploySource !== undefined && postMerge.onDeploy === undefined ? [{ kind: "status" as const, text: `${source}: deploySource has no onDeploy` }] : []),
   ...(postMerge.onDeploy !== undefined && postMerge.onDeploy === postMerge.onMerge ? [{ kind: "status" as const, text: `${source}: onDeploy equals onMerge` }] : []),
-  ...(postMerge.deploySource?.kind === "deployment" ? [{ kind: "status" as const, text: `${source}: GitHub deployments aren't supported yet` }] : [])];
+  ...(postMerge.deploySource?.kind === "deployment" ? [{ kind: "status" as const, text: `${source}: GitHub deployments aren't supported yet` }] : []),
+  ...(postMerge.deploySource?.kind === "release" && postMerge.onDeploy !== undefined && postMerge.onDeploy !== postMerge.onMerge
+    ? [{ kind: "status" as const, text: `${source}: Releases are not read yet` }] : [])];
 
 function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repository, workflow, postMerge, declared, failure }: ReturnType<typeof resolvePostMerge>): ProjectDetail["workflow"] {
   const own = item.workflowOverride?.kind === "statuses";
@@ -825,8 +818,7 @@ function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repo
       ? [{ kind: "access" as const, text: prefix + workflowFailureText(failure), owner }] : [{ kind: "read" as const, text: prefix + workflowFailureText(failure) }]),
     ...(declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? [{ kind: "read" as const, text: `${source}: team statuses not read` }] : []),
     ...missing.map((name) => ({ kind: "status" as const, text: `${source}: no status ${JSON.stringify(name)} in ${teams!.confirmed!.snapshot!.teams.length > 1 ? "any team" : "the team"}` })),
-    ...deploySourceProblems(postMerge, source),
-    ...(evidence.releaseProblem == null ? [] : evidence.releaseProblem.split(",").map((problem) => releaseProblemEntry(problem, owner, prefix)))];
+    ...deploySourceProblems(postMerge, source)];
   return { statuses: declared, problems, ...(item.workflowOverride == null ? {} : { source: item.workflowOverride }) };
 }
 

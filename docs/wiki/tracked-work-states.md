@@ -14,7 +14,7 @@ Only pull requests merged in the workflow's repository can move tickets. Cairn m
 
 Cairn reads the ticket just before updating it, so a status somebody sets at the same moment can be replaced. Failed reads and writes are retried while the rule is enabled. A waiting move holds the project's Done status in the Linear mirror for at most two refresh intervals. Settled moves are final. If Cairn cannot verify the history, the project page and `cairn tracked-work show` list tickets that are still completed in another status.
 
-Set `postMerge.deploySource` to `{"kind":"release"}` (or `{"kind":"deployment","environment":"<name>"}`, which shows a note because GitHub deployments are not supported yet) to record which commits each published GitHub release contains once `onDeploy` differs from `onMerge`. Update the host before adding `deploySource` to `.cairn/workflow.json`: an older host release rejects a file with `deploySource`. The project page and `cairn tracked-work show` show notes when `onDeploy` and `deploySource` disagree or when releases cannot be read, are truncated past 100, are incomplete, or restart the base commit.
+`postMerge.deploySource` accepts `{"kind":"release"}` or `{"kind":"deployment","environment":"<name>"}`. Update the host before adding `deploySource` to `.cairn/workflow.json`: an older host release rejects a file with `deploySource`. The project page and `cairn tracked-work show` show notes when `onDeploy` and `deploySource` disagree, for unsupported GitHub deployments, and that releases are not read yet.
 
 ## Read this first
 

@@ -29,7 +29,6 @@ import { keyFileSource, reconcileLinearConnections, settingsPolling } from "./tr
 import { HOUR_MS, leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota, type LinearQuotaKind } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { moveMergedTickets } from "./tracked-work-merge-moves.ts";
-import { releaseDeployActive, syncRepositoryReleases } from "./tracked-work-releases.ts";
 import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, DIRECTOR_SWEEP_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { readRequiredChecks } from "./tracked-work-required-checks.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
@@ -57,7 +56,7 @@ import type { LinearConnectionsControl } from "./linear-connections-route.ts";
 const withinLimit = <Asked>(first: readonly Asked[], more: readonly Asked[], limit: number): Asked[] => [...first, ...more.slice(0, Math.max(0, limit - first.length))];
 
 /** The GitHub reader; it alone decides an owner's effective refusal. */
-export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelAndWorkflow" | "readRepositoryWorkflow" | "readRepositoryReleases" | "compareCommits" | "accessDecision" | "followRepositoryNames" | "repositoryNumber" | "sendCall" | "readBranch">;
+export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelAndWorkflow" | "readRepositoryWorkflow" | "accessDecision" | "followRepositoryNames" | "repositoryNumber" | "sendCall" | "readBranch">;
 
 export type TrackedWorkRefresherOptions = Readonly<{
   store: TrackedWorkStore;
@@ -236,7 +235,6 @@ export class TrackedWorkRefresher {
   readonly #mergeFailures = new Map<string, number>();
   /** When each repository was last asked what its branches require. */
   readonly #requiredChecksAt = new Map<string, number>();
-  readonly #releasesAt = new Map<string, number>();
   readonly #notices: KeelNotices | undefined;
   readonly #waits: ReadyWaits | undefined;
   /** The items whose plan is being read after a read of their tickets alone. */
@@ -1011,23 +1009,8 @@ export class TrackedWorkRefresher {
       spend: (used) => { spent = addCost(spent, used); } })) {
       spent = addCost(spent, (await this.#readMembership(item, signal))?.cost ?? NO_COST);
     }
-    await this.#readReleases(item, driver.refreshIntervalMs, workflowAfter, signal);
     this.#log(ref, membership.outcome, spent);
     return !pending.retry;
-  }
-
-  async #readReleases(item: TrackedItem, intervalMs: number, workflowAfter: number, signal: AbortSignal): Promise<void> {
-    const reader = this.#merges, current = this.#store.item(item.itemId);
-    if (reader === undefined || signal.aborted || current === undefined || current.abandonment !== null) return;
-    const { repository, latest, postMerge } = resolvePostMerge(current, loadItemEvidence(this.#store, current));
-    const own = current.workflowOverride?.kind === "statuses";
-    if (!own && (latest === undefined || latest.latest.sequence <= workflowAfter || latest.latest.outcome === "failed")) return;
-    if (!releaseDeployActive(postMerge) || !repository) { this.#store.recordDeploySource(current.projectRef, null, null); return; }
-    const firstRepository = storedRepositoryNames(this.#store).first(repository).toLowerCase(), now = this.#now().getTime();
-    this.#store.recordDeploySource(current.projectRef, firstRepository, own ? this.#now().toISOString() : latest!.latest.readAt);
-    if (now - (this.#releasesAt.get(firstRepository) ?? -Infinity) < intervalMs) return;
-    this.#releasesAt.set(firstRepository, now);
-    await syncRepositoryReleases({ store: this.#store, github: reader, repository, firstRepository, signal });
   }
 
   #workflowSequence(item: TrackedItem): number {
