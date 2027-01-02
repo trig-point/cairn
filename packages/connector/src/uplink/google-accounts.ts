@@ -130,7 +130,9 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, museUsage, no
   async function usage(current: Step, ask: boolean, resetAccountIds: boolean): Promise<ProviderAccountsResult> {
     const code = await balancerCode();
     const { manage } = current;
-    let reading = await code.readCliproxyGeminiUsage(manage, code.createCliproxyGeminiPool(manage).list, undefined, now());
+    let reading = await code.readCliproxyGeminiUsage(
+      manage, code.createCliproxyGeminiPool(manage).list, undefined, now(), onDiagnostic, current.left,
+    );
     if (limits !== undefined && reading.accounts.rows !== null) {
       withLimits ??= Promise.resolve(code.createGoogleLimits({ ...limits, stepBudgetMs: STEP_BUDGET_MILLISECONDS, onDiagnostic, now }));
       const rows = await (await withLimits)(reading.accounts.rows, reading.identities, ask, current);

@@ -175,6 +175,35 @@ void test("paused model families follow each account's offered models and real c
   const unread = await rig.port.usage(signal());
   assert.ok(unread.status === "usage");
   assert.equal(unread.pausedModels, undefined);
+  assert.ok(rig.world.logged.includes("provider accounts: gemini models not read: http-server-error"));
+  assert.doesNotMatch(rig.world.logged.join("\n"), /antigravity-/u);
+
+  const heliumOnly = balancer([
+    google({ name: "antigravity-one", quota_blocked: false, disabled: false, requires_sign_in: false,
+      cooldowns: [{ scope: "model", model_key: "gemini-helium-low", reason: "quota", retry_at: neonEnd, remaining_seconds: 147_120 }] }),
+    google({ name: "antigravity-two", status: "error", quota_blocked: false, disabled: false, requires_sign_in: false }),
+  ]);
+  heliumOnly.world.wall = Date.parse("2027-01-01T07:31:00.000Z");
+  heliumOnly.world.models = {
+    "antigravity-one": ["gemini-helium", "gemini-helium-low", "gemini-helium-high", "gemini-helium-tiered-high"],
+    "antigravity-two": ["gemini-4-neon-high"],
+  };
+  const variant = await heliumOnly.port.usage(signal());
+  assert.ok(variant.status === "usage");
+  assert.deepEqual(variant.pausedModels, [{ family: "helium", until: neonEnd }]);
+
+  heliumOnly.world.models["antigravity-two"] = ["gemini-helium-high"];
+  const withErrorAccount = await heliumOnly.port.usage(signal());
+  assert.ok(withErrorAccount.status === "usage");
+  assert.equal(withErrorAccount.pausedModels, undefined);
+
+  heliumOnly.world.models["antigravity-two"] = ["gemini-4-neon-high"];
+  heliumOnly.world.onCredentials = () => { heliumOnly.world.now += 26_000; };
+  const outOfTime = await heliumOnly.port.usage(signal());
+  assert.ok(outOfTime.status === "usage");
+  assert.equal(outOfTime.pausedModels, undefined);
+  assert.ok(heliumOnly.world.logged.includes("provider accounts: gemini models not read: time-budget"));
+  assert.doesNotMatch(heliumOnly.world.logged.join("\n"), /antigravity-/u);
 });
 
 void test("each Google account state reads as its row state", async () => {

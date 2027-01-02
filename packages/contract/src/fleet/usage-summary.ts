@@ -184,7 +184,7 @@ function geminiLines(gemini: GeminiUsage | undefined, now: number, format: Forma
   const halves = [geminiHalf("accounts", accounts, gemini.limitsReading === true), geminiHalf("keys", keys)].filter(half => half !== undefined);
   const pausedLines = accounts.status === "read"
     ? (gemini.pausedModels ?? []).filter(({ until }) => until === null || Date.parse(until) > now)
-      .map(({ family, until }) => `  ${GEMINI_FAMILY_NAMES[family]} paused${until === null ? "" : ` until ${format(Date.parse(until))}`}`)
+      .map(({ family, until }) => `  ${GEMINI_FAMILY_NAMES[family]} paused${until === null ? "" : ` until ${format(Date.parse(until))}`}${accounts.stale ? " · old reading" : ""}`)
     : [];
   return [`Gemini: ${halves.join(", ") || "no accounts or keys"}`, ...rows([...accountEntries, ...keyEntries]), ...pausedLines];
 }

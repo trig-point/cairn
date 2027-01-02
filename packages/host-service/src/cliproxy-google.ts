@@ -3,7 +3,7 @@ import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
 
 type GoogleAccountState = "active" | "sign-in-required" | "refused" | "off" | "unknown";
 export type GooglePause = Readonly<{ until: string | null }>;
-export type ActiveCooldown = Readonly<{ scope: "credential" | "model"; modelKey: string | null; untilMs: number }>;
+export type ActiveCooldown = Readonly<{ scope: "credential" | "model"; modelKey: string | null; reason: string | null; untilMs: number }>;
 /** `name` is the balancer's file name, which can hold an address: it never leaves the gateway machine. */
 export type GoogleAccount = Readonly<{ name: string; state: GoogleAccountState; pause?: GooglePause; stamp: string }>;
 
@@ -50,7 +50,12 @@ export function activeCooldowns(value: unknown, now: number): ActiveCooldown[] {
     if (item.scope !== "credential" && item.scope !== "model") continue;
     const untilMs = cooldownUntilMs(item, now);
     if (Number.isNaN(untilMs) || untilMs <= now) continue;
-    active.push({ scope: item.scope, modelKey: typeof item.model_key === "string" ? item.model_key : null, untilMs });
+    active.push({
+      scope: item.scope,
+      modelKey: typeof item.model_key === "string" ? item.model_key : null,
+      reason: typeof item.reason === "string" ? item.reason : null,
+      untilMs,
+    });
   }
   return active;
 }

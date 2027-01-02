@@ -197,6 +197,14 @@ void test("the usage summary marks passed Google resets on both windows includin
   } };
   assert.ok(usageSummary(paused, Date.parse("2027-01-01T07:31:00.000Z"), "America/New_York").split("\n").includes("  Neon paused until Jan 2, 7:23 PM"));
   assert.equal(usageSummary(paused, Date.parse("2027-01-01T07:31:00.000Z"), "America/New_York").includes("Flash paused"), false);
+  const stalePaused: UsageSnapshot = { ...paused, gemini: { status: "available",
+    accounts: { status: "read", readAt: "2027-01-01T07:31:00.000Z", stale: true, rows: [
+      { state: "paused", pausedUntil: "2027-01-03T00:23:00.000Z", counts: null },
+    ] },
+    keys: { status: "read", readAt: "2027-01-01T07:31:00.000Z", stale: false, rows: [] },
+    pausedModels: [{ family: "neon", until: "2027-01-03T00:23:00.000Z" }],
+  } };
+  assert.ok(usageSummary(stalePaused, Date.parse("2027-01-01T07:31:00.000Z"), "America/New_York").split("\n").includes("  Neon paused until Jan 2, 7:23 PM · old reading"));
 });
 
 void test("usage prints a Muse reading when the other providers are unconfigured", () => {
