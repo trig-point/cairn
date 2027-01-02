@@ -13,18 +13,26 @@ export function resolveGatewayMoveStatePath(environment: NodeJS.ProcessEnv): str
 
 export type GatewayMoveStateLocation = Readonly<{ environment: NodeJS.ProcessEnv; move: GatewayMoveStateIdentity; operations?: ConfigWriteOperations }>;
 
-async function readState(path: string, move: GatewayMoveStateIdentity) {
+async function readState(path: string, move: GatewayMoveStateIdentity, recover?: (state: GatewayMoveState) => Promise<void>, preparing = false) {
   const state = await readHostFile(path, gatewayMoveStateSchema);
   if (state !== undefined && (state.number !== move.number || state.recordAt !== move.recordAt || state.dockerHost !== move.dockerHost)) {
-    throw new Error("Gateway recovery state belongs to a different move or Docker endpoint.");
+    if (recover !== undefined && state.number <= move.number && (state.number < move.number || preparing || Date.parse(state.recordAt) < Date.parse(move.recordAt))
+      && state.triedImage !== undefined && state.held === undefined && state.packHelper === undefined
+      && state.unpacked === undefined && state.containers === undefined) {
+      if (!preparing || state.number !== move.number) await recover(state);
+      return undefined;
+    }
+    throw new GatewayMoveStateMismatch("Gateway recovery state belongs to a different move or Docker endpoint.");
   }
   return state;
 }
 
+export class GatewayMoveStateMismatch extends Error {}
+
 /** Read back only state that can survive a restart, including a previous unconfirmed save. */
-export async function readGatewayMoveState({ environment, move, operations }: GatewayMoveStateLocation): Promise<GatewayMoveState | undefined> {
+export async function readGatewayMoveState({ environment, move, operations }: GatewayMoveStateLocation, recover?: (state: GatewayMoveState) => Promise<void>, preparing = false): Promise<GatewayMoveState | undefined> {
   const path = resolveGatewayMoveStatePath(environment);
-  const state = await readState(path, move);
+  const state = await readState(path, move, recover, preparing);
   if (state === undefined) return undefined;
   await confirmConfigFileSurvives(path, operations);
   if (!isDeepStrictEqual(await readState(path, move), state)) throw new Error("Gateway recovery state changed during confirmation.");
@@ -33,7 +41,7 @@ export async function readGatewayMoveState({ environment, move, operations }: Ga
 
 /** The caller supplies private write operations and holds the install lock through the Docker changes. */
 export async function saveGatewayMoveState({ environment, move, operations }: GatewayMoveStateLocation & { operations: ConfigWriteOperations },
-  recovery: Pick<GatewayMoveState, "held" | "packHelper" | "unpacked" | "containers">): Promise<void> {
+  recovery: Pick<GatewayMoveState, "held" | "packHelper" | "unpacked" | "containers" | "triedImage">): Promise<void> {
   const path = resolveGatewayMoveStatePath(environment);
   const state = gatewayMoveStateSchema.parse({ ...recovery, ...move, version: 1 });
   const text = `${JSON.stringify(state)}\n`;

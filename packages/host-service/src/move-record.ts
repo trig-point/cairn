@@ -1,5 +1,6 @@
 import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { ConfigEnvironment } from "@cairn/contract/config";
+import { pendingGatewayRolePlan } from "@cairn/contract/gateway-move-state";
 import { followRecord, isSameMove, readRecordEntries, RecordMisfit, resolveHostRecordPaths, saveRecordCopy, withOutcome, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
 import { aheadIn, canStillStartASide, journalMatchesMove, MachineAhead, OPERATOR_GO_BACK_REASON, programRunProgress, readProgramRun, ROLE_MOVE_RUN, roleMoveStarted, saveProgramRun, type ProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
 import { continueProgramRun, RemovalNeedsVerification, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
@@ -36,18 +37,23 @@ export function localRecordCopy(machine: string, environment: ConfigEnvironment,
     machine,
     read: () => readRecordEntries(environment),
     confirmDurable: () => confirmConfigFileSurvives(resolveHostRecordPaths(environment).recordPath, operations),
-    save: (target, move) => withMoveRecordSave(target, move, environment, () => saveRecordCopy(target, move, environment, operations)),
+    save: (target, move) => withMoveRecordSave(target, move, environment, () => saveRecordCopy(target, move, environment, operations), machine),
     installing: () => readRunningInstall(environment),
     withRestartLocks: start => withMoveRestartLocks(environment, start),
   };
 }
 
 /** The move run lock is already held. Gateway commands must finish before their local copy opens. */
-export function withMoveRecordSave<Result>(target: Entries, move: MoveReference, environment: ConfigEnvironment, save: () => Promise<Result>): Promise<Result> {
+export function withMoveRecordSave<Result>(target: Entries, move: MoveReference, environment: ConfigEnvironment, save: () => Promise<Result>, machine?: string): Promise<Result> {
   const own = findMove(target, move);
   if (own?.role !== "gateways" || own.outcome !== "open") return save();
   return withMoveInstallLocks(environment, "opening the gateway move", async () => {
     if (target.some(entry => entry !== own && isRunning(entry))) throw new Error("The host sent another running move.");
+    const existing = findMove(await readRecordEntries(environment), move);
+    if (existing?.outcome !== "open" || !isSameMove(existing, own)) {
+      const pending = await pendingGatewayRolePlan(environment, machine);
+      if (pending !== undefined) throw new Error(pending);
+    }
     return save();
   });
 }

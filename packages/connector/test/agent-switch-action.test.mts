@@ -1063,7 +1063,7 @@ void test("the record keeps the old pair until a model switch is confirmed, then
       return [stored.records[0]?.launchSettings, stored.records[0]?.switch?.launch?.to];
     };
     assert.deepEqual(await settings(), [{ model: "gemini-4-neon", effort: "low", permissionMode: "default" }, to]);
-    await completeAgentSwitch(path, "switch-1", { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 } });
+    await completeAgentSwitch(path, "switch-1", { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 }, modelPair: to });
     assert.deepEqual(await settings(), [{ model: to.model, ...(to.effort === null ? {} : { effort: to.effort }),
       permissionMode: "default" }, undefined]);
   }
@@ -1084,7 +1084,8 @@ void test("a model switch keeps role and bypass, and a restart for the role keep
     const stored = await readAgentIdentities(path);
     assert.ok(stored.kind === "ok");
     assert.deepEqual([shown.permissionMode, stored.records[0]?.switch?.agentRole], ["bypass", "lane"], name);
-    await completeAgentSwitch(path, "switch-1", { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 } });
+    await completeAgentSwitch(path, "switch-1", { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 },
+      ...("launch" in asked ? { modelPair: pair } : {}) });
     const completed = await readAgentIdentities(path);
     assert.ok(completed.kind === "ok");
     assert.deepEqual(completed.records[0]?.launchSettings, { ...pair, permissionMode: "bypass" }, name);
@@ -1647,4 +1648,26 @@ void test("a harness check reports when its marker is missing", async context =>
   await recordHarnessTarget(fixture.path);
   const reply = await fixture.ask({ ...harnessTarget, step: "check", process: { pid: process.pid, startedAtMs: 100 } });
   assert.deepEqual(harnessResult(reply), { kind: "no-marker" });
+});
+
+void test("Start selects a known old model and a plain Start clears the choice", async (context) => {
+  for (const known of [true, false]) {
+    const { deps } = await scratch(context, { ...geminiProcess(...(known ? ["--model", "gemini-4-neon-low"] : [])), model: quiet });
+    const { switch: saved } = await runAgentSwitch(modelSave, deps);
+    await deps.identities.updateSwitch!(saved.id, current => ({ ...current, state: "stopped", goneAtMs: 10 }));
+    const start = { step: "start", switchId: saved.id, next: "from" } as const;
+    if (!known) {
+      assert.equal(saved.launch?.from, undefined);
+      await assert.rejects(runAgentSwitch(start, deps), /Previous model unknown/u);
+      continue;
+    }
+    const { switch: started } = await runAgentSwitch(start, deps);
+    assert.equal(started.state, "starting");
+    assert.deepEqual(started.launch, { ...saved.launch, next: "from" });
+    assert.deepEqual((await runAgentSwitch(start, deps)).switch, started);
+    await assert.rejects(runAgentSwitch({ step: "start", switchId: saved.id }, deps), /Another model is already queued/u);
+    assert.deepEqual((await runAgentSwitch(start, deps)).switch, started);
+    await deps.identities.updateSwitch!(saved.id, current => ({ ...current, state: "stopped" }));
+    assert.deepEqual((await runAgentSwitch({ step: "start", switchId: saved.id }, deps)).switch.launch, saved.launch);
+  }
 });

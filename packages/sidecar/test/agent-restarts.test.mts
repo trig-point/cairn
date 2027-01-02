@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ServerMessage } from "@cairn/contract";
-import type { UplinkActionName } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, type UplinkActionName } from "@cairn/contract/fleet";
 import { agentRestartsDisposition } from "../src/agent-restarts.ts";
 import type { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
 import { SerialDispatcher, type RouterHandlerContext } from "../src/router/router.ts";
@@ -11,7 +11,7 @@ const LISTED = { state: "listed", since: "2026-12-23T12:00:00.000Z", entries: [{
 const later = () => Date.now() + 60_000;
 const operator = () => ({ inputOrigin: "operator", operatorAccess: { email: "operator", assertion: "now", expiresAt: later() } });
 
-async function ask(message: { nodeId?: string; dismiss?: string; switchId?: string; switchStep?: "start" | "cancel" },
+async function ask(message: { nodeId?: string; dismiss?: string; switchId?: string; switchStep?: "start" | "cancel"; next?: "from" | "to" },
   answer?: MachineAuthorityRegistry["dispatch"], caller: object = operator(), served: UplinkActionName[] = ["agent.restarts"]) {
   const dispatched: unknown[] = [];
   const dispatch = ((nodeId: string, _caller: unknown, action: UplinkActionName, payload: unknown) => {
@@ -132,7 +132,10 @@ const authority = (actions: unknown[], settlement: object): MachineAuthorityRegi
 
 void test("a switch step acts on that switch and answers the machine's list, with the machine's refusal", async () => {
   for (const [settlement, words] of [[{ outcome: "ok" }, {}],
-    [{ outcome: "refused", reason: { code: "not-found" } }, { refused: "not found" }]] as const) {
+    [{ outcome: "refused", reason: { code: "not-found" } }, { refused: "not found" }],
+    ...[AGENT_SWITCH_REFUSALS.previousModelUnknown, AGENT_SWITCH_REFUSALS.anotherModelQueued].map(cause =>
+      [{ outcome: "refused", reason: { code: "launch-precondition-failed", cause } }, { refused: cause }] as const),
+  ] as const) {
     const actions: unknown[] = [];
     const { sent } = await ask({ ...SWITCH_ASKED, switchStep: "start" }, authority(actions, settlement), operator(), WITH_SWITCH);
     assert.deepEqual(actions, [{ action: "agent.switch", payload: { step: "start", switchId: "switch-1" } },
@@ -181,7 +184,10 @@ void test("an operator-origin caller who is not a live operator is refused Start
 
 void test("an unknown step is not a refusal, and neither is lost with the list", async () => {
   for (const [settlement, step] of [[{ outcome: "unknown", cause: "deadline" }, { unconfirmed: true }],
-    [{ outcome: "refused", reason: { code: "not-found" } }, { refused: "not found" }]] as const) {
+    [{ outcome: "refused", reason: { code: "not-found" } }, { refused: "not found" }],
+    ...[AGENT_SWITCH_REFUSALS.previousModelUnknown, AGENT_SWITCH_REFUSALS.anotherModelQueued].map(cause =>
+      [{ outcome: "refused", reason: { code: "launch-precondition-failed", cause } }, { refused: cause }] as const),
+  ] as const) {
     const dispatch = ((_nodeId: string, _caller: unknown, action: UplinkActionName) => ({ kind: "dispatched",
       settled: Promise.resolve({ settlement: action === "agent.switch" ? settlement : { outcome: "unknown", cause: "deadline" } }),
     })) as unknown as MachineAuthorityRegistry["dispatch"];
@@ -189,4 +195,13 @@ void test("an unknown step is not a refusal, and neither is lost with the list",
     assert.deepEqual(sent, [{ type: "agent.restarts.result", requestId: "ask-1",
       machines: [{ nodeId: "answers", state: "no-answer", reason: "deadline", ...step }] }]);
   }
+});
+
+void test("only a start forwards the saved model selection to the connector", async () => {
+  const request = { nodeId: "answers", switchId: "switch-1", next: "from" } as const;
+  const { dispatched } = await ask({ ...request, switchStep: "start" }, undefined, operator(), ["agent.switch", "agent.restarts"]);
+  assert.deepEqual(dispatched[0], { nodeId: "answers", action: "agent.switch", payload: { step: "start", switchId: "switch-1", next: "from" } });
+  const rejected = await ask({ ...request, switchStep: "cancel" });
+  assert.equal(rejected.sent[0]?.type, "error");
+  assert.deepEqual(rejected.dispatched, []);
 });

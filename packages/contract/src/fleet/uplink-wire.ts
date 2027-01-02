@@ -55,7 +55,7 @@ import {
 import { parseConnectorAgentSpawn, parseConnectorAgentSpawnReply, parseSpawnProfile, PROFILE_SPAWN_REFUSALS, managedRouteSchema, managedRoutesSchema, type ManagedRoute, type ManagedRoutes,
   type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame, type SpawnProfile } from "./spawn-relay.ts";
 import type { AgentParentLink } from "./parent-ref.ts";
-import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, CODEX_SPEEDS,
+import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, CODEX_SPEEDS, SWITCH_MODEL_CHOICES,
   type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ModelPair, type SwitchLaunch } from "../agent-switch.ts";
 import type { MachineSlashCommands } from "../slash-commands.ts";
 import type { CorpusHelperReading } from "../corpus-helper.ts";
@@ -3939,7 +3939,9 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
   const step = oneOf(payload, "step", AGENT_SWITCH_STEPS, context);
   const switchId = requiredString(payload, "switchId");
   if (step === "cancel") return { step, switchId, ...(payload.onlyOpen === true ? { onlyOpen: true } : {}) };
-  if (step !== "save") return { step, switchId };
+  if (step === "start") return { step, switchId,
+    ...(payload.next === undefined ? {} : { next: oneOf(payload, "next", SWITCH_MODEL_CHOICES, context) }) };
+  if (step === "end") return { step, switchId };
   return {
     step,
     switchId,
@@ -3973,7 +3975,10 @@ function parseModelPair(value: unknown): ModelPair {
 
 function parseSwitchLaunch(value: unknown): SwitchLaunch {
   const launch = asRecord(value, "Uplink switch launch");
-  return { to: parseModelPair(launch.to), ...(launch.from === undefined ? {} : { from: parseModelPair(launch.from) }) };
+  const next = launch.next === undefined ? undefined : oneOf(launch, "next", SWITCH_MODEL_CHOICES, "Uplink switch launch");
+  if (next === "from" && launch.from === undefined) throw new UplinkWireError("Uplink switch launch has no previous model");
+  return { to: parseModelPair(launch.to), ...(launch.from === undefined ? {} : { from: parseModelPair(launch.from) }),
+    ...(next === undefined ? {} : { next }) };
 }
 
 export function parseAgentSwitch(value: unknown): AgentSwitch {

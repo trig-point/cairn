@@ -270,7 +270,7 @@ type Claim = { reserve: (nodeId?: string, route?: ManagedRoute, numberTakenName?
 export type ReadStartAttempt = (nodeId: string, id: string, revoke: boolean) => Promise<RecoveredAttempt | undefined>;
 type BrowserReplay = { owner: string; isCurrent?: () => boolean };
 type ReleaseCheck = Readonly<{
-  paneId: string | undefined; generation: number | undefined; operatorConfirmed: boolean; pane: "live" | "unknown" | "missing";
+  paneId: string | undefined; generation: number | undefined; proofGeneration?: number | undefined; operatorConfirmed: boolean; pane: "live" | "unknown" | "missing";
 }>;
 type Replay = { replay: (read?: ReadStartAttempt, browser?: BrowserReplay) => Promise<{
   nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string; failure?: StartFailure; released?: true; reason?: string; ended?: true;
@@ -397,6 +397,7 @@ export class LaneReservations {
   }
 
   public useLaunchGeneration(read: (nodeId: string) => number | undefined): void { this.#launchGeneration = read; }
+  public currentLaunchGeneration(nodeId: string): number | undefined { return this.#launchGeneration?.(nodeId); }
 
   public withLaunchStore<Result>(required: boolean, operation: (launches: Launches) => Result, options?: { refuseBusy: true }): Result | undefined {
     try {
@@ -1500,15 +1501,19 @@ export class LaneReservations {
     const target = this.releasableStart(nodeId, attemptId);
     const launch = this.launchForRelease(nodeId, attemptId);
     const retired = launch !== undefined && this.retiredLaunch(launch);
+    const waiting = launch !== undefined && (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
     if ((target?.row.managementLaunch === true && launch === undefined) || (launch !== undefined && check === undefined)) return false;
     const paneId = target?.row.binding?.paneId ?? launch?.paneId ?? undefined;
     const fleet = this.#liveFleet?.(nodeId) ?? this.#observations.get(nodeId);
-    if (check?.pane === "live" || (!retired && paneId !== undefined && fleet !== undefined && fleet !== "stale"
+    if (check?.pane === "live" || ((!retired || waiting) && paneId !== undefined && fleet !== undefined && fleet !== "stale"
       && fleet.agents.some(agent => agent.paneId === paneId))) return false;
     if (check !== undefined && (check.paneId !== paneId || check.generation !== launch?.generation)) return false;
     if (launch?.management === 1 && check?.operatorConfirmed !== true) return false;
     const endLaunch = launch === undefined ? undefined : () => {
-      const clearSlot = retired || launch.armed === 0 || (check?.pane === "missing" && launch.generation === this.#launchGeneration?.(nodeId));
+      const proofGeneration = check?.proofGeneration ?? check?.generation;
+      const provenGone = launch.terminalId !== null && check?.pane === "missing" && proofGeneration !== undefined
+        && proofGeneration === this.#launchGeneration?.(nodeId);
+      const clearSlot = waiting ? provenGone : retired || launch.armed === 0 || (check?.pane === "missing" && launch.generation === this.#launchGeneration?.(nodeId));
       if (!this.launches.end(launch, paneId ?? null, clearSlot)) throw new ReservationRefused("Launch changed");
     };
     if (target !== undefined) this.recordRelease(target.row, operator, undefined, endLaunch, launch?.management === 1);
