@@ -65,7 +65,7 @@ function gatewayConversationIn(database: DatabaseSync, sessionId: string): boole
  * The route a conversation was first seen on, the one answer to "which route". An unrouted sighting
  * comes first: such a conversation has no route that can be trusted.
  */
-function rememberedRouteIn(database: DatabaseSync, sessionId: string): "gateway" | "own-login" | "unrouted" | undefined {
+export function rememberedRouteIn(database: DatabaseSync, sessionId: string): "gateway" | "own-login" | "unrouted" | undefined {
   if (unclearGeminiIn(database, sessionId) === "unrouted") return "unrouted";
   if (gatewayConversationIn(database, sessionId)) return "gateway";
   const own = database.prepare(`

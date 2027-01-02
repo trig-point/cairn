@@ -696,6 +696,14 @@ const launchModelsField = {
   } satisfies Readonly<Record<SupportedAgentKind, FieldTable[string]>>,
   optional: true,
 } as const;
+const geminiRouteModelsField = {
+  kind: "object",
+  fields: {
+    gateway: launchModelListField,
+    "own-login": launchModelListField,
+  },
+  optional: true,
+} as const;
 const codexModelEffortsField = {
   kind: "array",
   items: {
@@ -2533,6 +2541,27 @@ export const wireMessageTable = {
       roleMissing: { kind: "literal", value: true, optional: true },
     },
   },
+  "tracked-work.workflow.set": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.workflow.set" },
+      requestId: usageRequestIdField,
+      version: { kind: "literal", value: "1" },
+      itemId: nonEmptyStringField,
+      /** A `WorkflowOverride` as JSON, or null to clear; the store's schema parses it and names the first invalid field. */
+      value: { kind: "string", nullable: true },
+    },
+  },
+  "tracked-work.workflow.saved": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.workflow.saved" },
+      requestId: usageRequestIdField,
+      itemId: nonEmptyStringField,
+    },
+  },
   "tracked-work.lifted-stops.get": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -3920,6 +3949,7 @@ export const wireMessageTable = {
       // Whether the machine's config allows a bypass spawn; absent means its connector cannot start one.
       bypass: { kind: "enum", values: ["allowed", "not-allowed"], optional: true },
       launchModels: launchModelsField,
+      geminiRouteModels: geminiRouteModelsField,
       codexModelEfforts: codexModelEffortsField,
       agentCliPresence: {
         kind: "object",
@@ -4121,8 +4151,8 @@ export const wireMessageTable = {
           },
         },
       },
-      // Sent only for a Gemini lane on the gateway, which cannot switch permissions.
-      geminiRoute: { kind: "enum", values: ["gateway"], optional: true },
+      // Confirmed route of a Gemini lane; absent means not known.
+      geminiRoute: { kind: "enum", values: ["gateway", "own-login"], optional: true },
       // The name of the paid key that the agent's conversation is recorded on, whether or not its port works.
       paidKey: { ...nonEmptyStringField, optional: true },
       // A switch is refused: the record cannot be read, or names a key that this agent was not started on.

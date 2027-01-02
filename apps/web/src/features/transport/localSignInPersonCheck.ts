@@ -7,7 +7,7 @@ type Answer = { id: string; response: unknown };
 
 function choose(text: string, keyLabel: string | undefined, recoveryLabel: string | undefined, useKey: () => void): Promise<Choice> {
   const dialog = document.createElement("dialog");
-  dialog.className = "m-auto max-w-sm space-y-3 rounded-lg bg-surface p-6 text-ink backdrop:bg-black/60";
+  dialog.className = "m-auto max-w-sm space-y-3 rounded-lg bg-surface p-6 text-ink backdrop:bg-backdrop-strong";
   dialog.setAttribute("aria-label", text);
   const message = document.createElement("p");
   message.textContent = text;

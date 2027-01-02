@@ -1838,7 +1838,9 @@ void test("start refusal parser accepts both product names during an update", ()
     ["Resume it in Cairn Web", "Resume it in Harborwall Web"],
     ["Launch it in Cairn Web", "Launch it in Harborwall Web"],
     ["Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Harborwall Web"],
+    ["Grok conversation: resume it in Cairn Web", "Grok conversation: resume it in Harborwall Web"],
     ["Cairn could not open the paid key's port.", "Harborwall could not open the paid key's port."],
+    ["Cairn could not open the Grok account's port.", "Harborwall could not open the Grok account's port."],
   ]));
   for (const cause of [
     "Cairn can't read this agent's permission mode", "Harborwall can't read this agent's permission mode",
@@ -1849,7 +1851,9 @@ void test("start refusal parser accepts both product names during an update", ()
     "Resume it in Cairn Web", "Resume it in Harborwall Web",
     "Launch it in Cairn Web", "Launch it in Harborwall Web",
     "Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Harborwall Web",
+    "Grok conversation: resume it in Cairn Web", "Grok conversation: resume it in Harborwall Web",
     "Cairn could not open the paid key's port.", "Harborwall could not open the paid key's port.",
+    "Cairn could not open the Grok account's port.", "Harborwall could not open the Grok account's port.",
   ]) {
     const frame = { ...refusalFrame, action: "agent.start", reason: { code: "launch-precondition-failed", cause } };
     assert.deepEqual(parseConnectorFrame(JSON.stringify(frame)), frame, cause);

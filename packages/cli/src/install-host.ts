@@ -67,7 +67,7 @@ import { readFleetModelGatewayMode } from "@cairn/sidecar/registry-install";
 import { cancelGeminiRemoval } from "./model-gateway-record.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
 import { AGENT_COMMANDS, NO_AGENT_CLI } from "./installed-agent-commands.ts";
-import { addGeminiPage, earlierGatewayPinLines, installModelGateway } from "./model-gateway-install.ts";
+import { addGeminiPage, earlierGatewayPinLines, installModelGateway, stageHostMuseHelper } from "./model-gateway-install.ts";
 import { hostGatewayRerunCommand, hostTunnelRerunCommand } from "./install-command.ts";
 import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
@@ -1007,6 +1007,8 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
   paths: HostPaths, record: InstallRecord, config: CairnConfig): Promise<InstallOutcome> {
   if (readiness.status !== "written") return readiness;
   if (request.modelGateway !== true) {
+    await stageHostMuseHelper({ adapter: context.docker, record, environment: context.environment, platform: context.platform,
+      print: context.print, signal: context.signal });
     const clock = context.clock ?? admissionClock;
     const lines = await installWait({ progress: context.progress }, "checking gateway versions", clock, () => earlierGatewayPinLines(context.docker, record, clock, context.signal));
     for (const line of lines) context.print?.(line);

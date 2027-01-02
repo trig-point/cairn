@@ -79,11 +79,12 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 3.21 CAI-7422 `cairn setup check --machine` says whose fault a failure is, notices an agent kind that vanished, and proves one tool message
 - [x] 3.23 CAI-7936 Setup, updates and health checks notice when Gemini (agy) is installed without Cairn tools registered
 - [x] 3.24 CAI-8235 Harborwall recognizes Claude's question about auto mode as the default, so a new Claude agent doesn't hang at it
-- [ ] 3.25 CAI-8261 Setup's last check names an agent's start question only a person can answer, instead of waiting nine minutes
+- [x] 3.25 CAI-8261 Setup's last check names an agent's start question only a person can answer, instead of waiting nine minutes
 - [x] 3.26 CAI-8283 A setup check whose agent has already ended says so, instead of warning that it may still be running
 - [ ] 3.27 CAI-8328 Every start that only tests whether an agent works uses the cheapest model of its kind, never the machine's saved one
-- [ ] 3.28 CAI-8332 OPS (no PR): one throwaway try shows whether an ordinary user on GitHub's Windows machine can install Cairn and its service answers from the scheduled task
+- [x] 3.28 CAI-8332 OPS (no PR): one throwaway try shows whether an ordinary user on GitHub's Windows machine can install Cairn and its service answers from the scheduled task
 - [ ] 3.29 CAI-8333 Cairn's install, setup, update and uninstall no longer refuse an administrator window on Windows
+- [ ] 3.30 CAI-8371 Cairn's Windows installer also runs when it is started from a PowerShell 7 window or from an agent inside one
 
 ## 4. The install pages
 
@@ -219,7 +220,7 @@ One click on the page updates the whole fleet, and a failed update goes back.
 - [x] 11.61 CAI-8242 The machine check after an update gets through Gemini, or says that Gemini didn't answer and what it showed
 - [x] 11.62 CAI-8288 After an update a machine shows "Updated" when its Cairn services run, without starting an agent
 - [ ] 11.63 CAI-8289 The agent test names why Gemini did not answer, read from a private log of its own
-- [ ] 11.64 CAI-8291 Remove the host's old agent check after an update, its button and its message (depends on: 3.27, 11.75)
+- [ ] 11.64 CAI-8291 Remove the host's old agent check after an update, its button and its message (depends on: 3.27)
 - [ ] 11.65 CAI-8300 After an update, a missing agent program is shown in its own line, apart from the services state
 - [x] 11.66 CAI-8251 The nightly proof copies every file of the host update program, taken from the program's own list
 - [x] 11.67 CAI-8272 The release test shows that a host goes back by itself after the new build has changed the Tracked Work database
@@ -227,10 +228,19 @@ One click on the page updates the whole fleet, and a failed update goes back.
 - [x] 11.69 CAI-8282 A workflow starts the way-back test on the Windows test machine that is reset before each run
 - [x] 11.70 CAI-8310 The way-back test accepts and removes the sign-in files that every reset of the Windows test machine carries in
 - [ ] 11.71 CAI-8323 The way-back test gets past its start step on the clean Windows test machine, and a failed step names its part and reason
-- [ ] 11.72 CAI-8275 OPS (no PR): one real run shows that a failed update puts the old build and the old database back (depends on: 11.71)
+- [x] 11.72 CAI-8275 OPS (no PR): one real run shows that a failed update puts the old build and the old database back (depends on: 11.71)
 - [ ] 11.73 CAI-8311 After the night's green proof, the way back to the build the host runs now is tested without a person, and only matching positive evidence is reused (depends on: 11.72)
 - [x] 11.74 CAI-8331 SPIKE (no PR): can Gemini (agy) and Muse each answer from a fake model on a local address, without an account or usage?
-- [ ] 11.75 CAI-8330 After an update Cairn tests each installed agent with a small fake model on that machine, without an account or usage
+- [ ] 11.75 CAI-8330 After an update Cairn tests each installed agent with a small fake model on that machine, without an account or usage (depends on: 11.82, 11.83, 11.84)
+- [ ] 11.76 CAI-8360 Cairn ships a small fake model as one file that answers Claude, Codex, Gemini and Muse on the same machine
+- [ ] 11.77 CAI-8361 The safe ground for an agent test: a throwaway home and only one Cairn tool
+- [ ] 11.78 CAI-8372 An agent test cleans up after a crash and never closes a person's terminal
+- [ ] 11.79 CAI-8375 An agent test ends its own programs by itself, and its terminal never shows up as an agent (depends on: 11.78)
+- [ ] 11.80 CAI-8362 A machine can test its installed Claude with the fake model, started by hand, and keeps the result until the host has it (depends on: 11.76, 11.77, 11.78, 11.79)
+- [ ] 11.81 CAI-8363 The host tests each agent after every new Cairn build or agent version on a machine, and keeps the result apart from the update (depends on: 11.80)
+- [ ] 11.82 CAI-8366 The Fleet page shows the agent test, the update and the accounts as three separate things (depends on: 11.81)
+- [ ] 11.83 CAI-8364 The fake-model test also covers Codex and Gemini (depends on: 11.80)
+- [ ] 11.84 CAI-8365 The fake-model test also covers Muse (depends on: 11.80)
 
 ## 12. The host moves to another machine
 
@@ -439,6 +449,7 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "3.27", "ticket": "CAI-8328", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.28", "ticket": "CAI-8332", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.29", "ticket": "CAI-8333", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.30", "ticket": "CAI-8371", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6638", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4021", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.4", "ticket": "CAI-6972", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -543,7 +554,7 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "11.61", "ticket": "CAI-8242", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.62", "ticket": "CAI-8288", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.63", "ticket": "CAI-8289", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "11.64", "ticket": "CAI-8291", "noPr": null, "dependsOn": ["3.27", "11.75"], "complexity": "standard", "gate": "none" },
+    { "task": "11.64", "ticket": "CAI-8291", "noPr": null, "dependsOn": ["3.27"], "complexity": "standard", "gate": "none" },
     { "task": "11.65", "ticket": "CAI-8300", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.66", "ticket": "CAI-8251", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.67", "ticket": "CAI-8272", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -554,7 +565,16 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "11.72", "ticket": "CAI-8275", "noPr": "OPS", "dependsOn": ["11.71"], "complexity": "standard", "gate": "none" },
     { "task": "11.73", "ticket": "CAI-8311", "noPr": null, "dependsOn": ["11.72"], "complexity": "standard", "gate": "none" },
     { "task": "11.74", "ticket": "CAI-8331", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "11.75", "ticket": "CAI-8330", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "11.75", "ticket": "CAI-8330", "noPr": null, "dependsOn": ["11.82", "11.83", "11.84"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.76", "ticket": "CAI-8360", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.77", "ticket": "CAI-8361", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "11.78", "ticket": "CAI-8372", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "11.79", "ticket": "CAI-8375", "noPr": null, "dependsOn": ["11.78"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.80", "ticket": "CAI-8362", "noPr": null, "dependsOn": ["11.76", "11.77", "11.78", "11.79"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.81", "ticket": "CAI-8363", "noPr": null, "dependsOn": ["11.80"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.82", "ticket": "CAI-8366", "noPr": null, "dependsOn": ["11.81"], "complexity": "standard", "gate": "none" },
+    { "task": "11.83", "ticket": "CAI-8364", "noPr": null, "dependsOn": ["11.80"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.84", "ticket": "CAI-8365", "noPr": null, "dependsOn": ["11.80"], "complexity": "standard", "gate": "none" },
     { "task": "12.2", "ticket": "CAI-7287", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.3", "ticket": "CAI-7387", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.4", "ticket": "CAI-7289", "noPr": null, "dependsOn": ["12.2"], "complexity": "judgment", "gate": "none" },
