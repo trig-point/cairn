@@ -19,6 +19,7 @@ import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
   boundedLine,
   changedBetween,
+  CHECK_HEX_CHARACTERS,
   clipOf,
   clipText,
   countDrop,
@@ -76,9 +77,15 @@ import { ClaudeToolResults } from "./tool-results.ts";
 
 /** Sessions indexed at once; the least recently read one is dropped past this. */
 const DEFAULT_CLAUDE_TRANSCRIPT_SESSIONS = 8;
+const EVICTED_WAITING_MULTIPLIER = 4;
 /** An index not read for this long is dropped at the next read of any session. */
 const DEFAULT_CLAUDE_TRANSCRIPT_IDLE_MILLISECONDS = 10 * 60_000;
 
+// Sized from chat controller's 50-item newest + history open plus one older page before full indexing.
+const DEFAULT_TAIL_TARGET_ITEMS = 100;
+const DEFAULT_TAIL_RECORD_STEP = 1_500;
+const DEFAULT_TAIL_MAX_RECORDS = 8_000;
+const DEFAULT_TAIL_MAX_BYTES = 16 * 1024 * 1024;
 const FORWARD_STEP_RECORDS = 2_000;
 const STORED_OUTPUT_YIELD_STEP = 8;
 const BUILD_ATTEMPTS = 3;
@@ -218,6 +225,12 @@ class ClaudeSessionIndex {
   public workedAt: string | undefined;
   private readonly records: RecordChain;
   public queue = new ClaudeQueueTracker();
+  public readonly seenUuids = new Set<string>();
+  public readonly unresolvedToolKeys = new Set<string>();
+  public readonly unresolvedReconnectParents = new Set<string>();
+  public unresolvedFollowAt = -1;
+  public danglingForkOffset = -1;
+  public firstCleanOffset: number | undefined;
   private readonly itemsById = new Map<string, IndexedItem>();
   private readonly agentByMessage = new Map<string, IndexedItem>();
   private lastPromptOffset = -1;
@@ -280,6 +293,7 @@ class ClaudeSessionIndex {
         this.applyResults(record, body);
         break;
       case "compaction":
+        this.firstCleanOffset ??= record.startOffset;
         this.addItem(record, 0, "compaction", `compaction:${record.uuid ?? `@${record.startOffset}`}`, undefined);
         break;
       case "reconnect-sent":
@@ -289,13 +303,19 @@ class ClaudeSessionIndex {
         // Keyed by the command's own entry, which is what the host saved for the agent that sent it.
         if (record.parentKey !== undefined && this.reconnectsSent.has(record.parentKey)) {
           this.addItem(record, 0, "tools-reconnected", toolsReconnectedKey(record.parentKey), turn);
+        } else if (!this.complete && record.parentKey !== undefined) {
+          this.unresolvedReconnectParents.add(record.parentKey);
+          this.unresolvedFollowAt = Math.max(this.unresolvedFollowAt, record.startOffset);
         }
         break;
       case "none":
         break;
     }
-    if (record.uuid !== undefined && !this.turnByUuid.has(record.uuid)) {
-      this.turnByUuid.set(record.uuid, turn);
+    if (record.uuid !== undefined) {
+      this.seenUuids.add(record.uuid);
+      if (!this.turnByUuid.has(record.uuid)) {
+        this.turnByUuid.set(record.uuid, turn);
+      }
     }
   }
 
@@ -305,6 +325,12 @@ class ClaudeSessionIndex {
     let turn = parentTurn;
     let sub = 0;
     if (body.forkable) {
+      if (!this.complete && record.parentKey !== undefined && !this.seenUuids.has(record.parentKey)) {
+        this.danglingForkOffset = record.startOffset;
+        this.unresolvedFollowAt = Math.max(this.unresolvedFollowAt, record.startOffset);
+      } else {
+        this.firstCleanOffset ??= record.startOffset;
+      }
       turn = new Turn(parentTurn);
       if (record.parentKey !== undefined) {
         const siblings = this.promptsByParent.get(record.parentKey) ?? [];
@@ -365,6 +391,11 @@ class ClaudeSessionIndex {
   private applyResults(record: ParsedRecord, body: Extract<ParsedBody, { kind: "results" }>): void {
     for (const result of body.results) {
       const item = this.toolByKey.get(result.toolKey);
+      if (item === undefined && !this.complete) {
+        this.unresolvedToolKeys.add(result.toolKey);
+        this.unresolvedFollowAt = Math.max(this.unresolvedFollowAt, record.startOffset);
+        continue;
+      }
       if (item === undefined || item.hasResult) {
         this.countDrop(item === undefined ? "orphan-tool-result" : "duplicate-tool-result");
         continue;
@@ -479,6 +510,7 @@ function abandonTurn(root: Turn, changedAt: number): void {
 type SessionState = {
   permissionOnly: boolean;
   complete: boolean;
+  safeFromOffset: number;
   index: ClaudeSessionIndex;
   device: string;
   inode: string;
@@ -493,6 +525,21 @@ type SessionState = {
   lastReadAt: number;
 };
 
+type DecodedCursor = NonNullable<ReturnType<typeof CURSOR_CODEC.decode>>;
+type PositionCursor = Extract<DecodedCursor, { kind: "position" }>;
+type TailView = Readonly<{ index: ClaudeSessionIndex; safeFromOffset: number; device: string; inode: string }>;
+type TailEvaluation = TailView & Readonly<{ safeCount: number }>;
+type TailQuery =
+  | Readonly<{ kind: "read"; request: TranscriptReadRequest; cursor: DecodedCursor | undefined }>
+  | Readonly<{ kind: "item"; itemId: string }>;
+type EvictedWaiting = {
+  readonly since: number;
+  readonly device: string;
+  readonly inode: string;
+  readonly endOffset: number;
+  readonly waiting: readonly (string | undefined)[];
+  lastReadAt: number;
+};
 type FullBuildOutcome =
   | Readonly<{ ok: true; state: SessionState | undefined }>
   | Readonly<{ ok: false; error: unknown }>;
@@ -512,7 +559,7 @@ function permissionState(state: SessionState): SessionState {
   index.lastTurn = state.index.lastTurn;
   index.workedAt = state.index.workedAt;
   index.endOffset = state.index.endOffset;
-  return { ...state, permissionOnly: true, complete: false, index };
+  return { ...state, permissionOnly: true, complete: false, safeFromOffset: 0, index };
 }
 
 /** With no mask the records are read for their live readings alone; an API error's text is masked when handed out. */
@@ -533,6 +580,9 @@ type ClaudeTranscriptReaderOptions = Readonly<{
   replyFrameBytes?: number;
   /** Records per backward read while a session is first indexed. */
   recordPageLimit?: number;
+  tailTargetItems?: number;
+  tailMaxRecords?: number;
+  tailMaxBytes?: number;
   now?: () => number;
   /** When the session's running process started. Without it no queue is offered. */
   processStartedAt?: (sessionId: string) => Promise<number | undefined>;
@@ -544,6 +594,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
   private readonly options: ClaudeTranscriptReaderOptions;
   private readonly sessions = new Map<string, SessionState>();
   private readonly permissionSessions = new Map<string, SessionState>();
+  private readonly evictedWaiting = new Map<string, EvictedWaiting>();
   private readonly locks = new SessionLocks();
   private readonly permissionLocks = new SessionLocks();
   private readonly fullBuilds = new Map<string, FullBuildEntry>();
@@ -575,11 +626,11 @@ export class ClaudeTranscriptReader implements TranscriptReader {
         ));
       if (state === undefined) {
         this.permissionSessions.delete(sessionId);
-        if (chat !== undefined) this.sessions.delete(sessionId);
+        if (chat !== undefined) this.rememberState(sessionId, undefined, undefined);
         return {};
       }
       this.permissionSessions.set(sessionId, permissionState(state));
-      if (chat !== undefined) this.sessions.set(sessionId, state);
+      if (chat !== undefined) this.rememberState(sessionId, state, chat.startUnread ? undefined : state.queueSince);
       const { permissionMode, permissionModeAt = -Infinity } = state.index;
       const current = processStartedAt === undefined || permissionModeAt >= processStartedAt;
       return { permissionMode: current ? permissionMode : undefined, lastTurn: maskedTurn(state.index.lastTurn, this.options.openMask) };
@@ -592,15 +643,26 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     request.signal.throwIfAborted();
     const since = boundMs === undefined ? await this.options.processStartedAt?.(request.sessionId) : undefined;
     request.signal.throwIfAborted();
-    const built = boundMs === undefined
-      ? await this.ensureFullFor(request.sessionId, request.signal, since)
-      : await this.buildFull(request.sessionId, this.options.openMask(), undefined, boundMs);
-    return await this.withSessionLock(request.sessionId, async () => {
+    if (boundMs === undefined && request.requireExisting !== true) {
       this.evictIdle();
-      const state = boundMs === undefined
-        ? await this.refreshComplete(request.sessionId, this.options.openMask(), since, built)
-        : built;
+      const idlePage = await this.tryColdIdlePoll(request, cursor, since);
+      if (idlePage !== undefined) return idlePage;
+    }
+    const boundedState = boundMs === undefined
+      ? undefined
+      : await this.buildFull(request.sessionId, this.options.openMask(), undefined, boundMs);
+    return await this.withReadPass(request.sessionId, request.signal, since, async (pass, built) => {
+      this.evictIdle();
+      const state = boundMs !== undefined
+        ? boundedState
+        : pass === 0
+          ? await this.refreshForRead(request, cursor, this.options.openMask(), since)
+          : await this.refreshComplete(request.sessionId, this.options.openMask(), since, built);
       request.signal.throwIfAborted();
+      if (state === "need-full") return "need-full";
+      if (boundMs === undefined && pass === 0 && state !== undefined && !canTailAnswer(state, { kind: "read", request, cursor })) {
+        return "need-full";
+      }
       if (state === undefined) {
         if (request.requireExisting) throw new TranscriptReadRefusal("not-found", "no Claude session file was found");
         if (cursor !== undefined && cursor.kind === "position") {
@@ -608,17 +670,21 @@ export class ClaudeTranscriptReader implements TranscriptReader {
         }
         return { entries: [], cursor: CURSOR_CODEC.emptyCursor, reachedEnd: true };
       }
+      const evicted = state.complete
+        ? undefined
+        : this.matchingEvictedWaiting(request.sessionId, since, state.device, state.inode, state.index.endOffset);
+      const waiting = state.complete ? waitingPart(state) : evicted === undefined ? {} : { waiting: evicted.waiting };
       if (request.direction === "before") {
         const older = pageBefore(state, cursor, request.limit, CURSOR_CODEC, toTranscriptItem);
         // What waits belongs to the newest end of the chat; an older page says nothing about it.
-        return cursor?.kind === "position" ? older : { ...older, ...waitingPart(state) };
+        return cursor?.kind === "position" ? older : { ...older, ...waiting };
       }
       const room = itemRoom(this.options.replyFrameBytes ?? MAX_TRANSCRIPT_REPLY_FRAME_BYTES, request.envelopeBytes);
       const { page, skipped } = pageAfter(state, cursor, request.limit, room, CURSOR_CODEC, toTranscriptItem);
       if (skipped > 0) {
         this.options.onDiagnostic(`claude transcript ${request.sessionId}: skipped ${skipped} repeated item(s) too large for the reply frame beside the anchor`);
       }
-      return { ...page, ...waitingPart(state) };
+      return { ...page, ...waiting };
     });
   }
 
@@ -646,13 +712,18 @@ export class ClaudeTranscriptReader implements TranscriptReader {
   public async readItem(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput> {
     request.signal.throwIfAborted();
     const since = await this.options.processStartedAt?.(request.sessionId);
-    request.signal.throwIfAborted();
-    const built = await this.ensureFullFor(request.sessionId, request.signal, since);
-    return await this.withSessionLock(request.sessionId, async () => {
+    return await this.withReadPass(request.sessionId, request.signal, since, async (pass, built) => {
       this.evictIdle();
       const mask = this.options.openMask();
-      const state = await this.refreshComplete(request.sessionId, mask, since, built);
+      const tailRequest = { sessionId: request.sessionId, direction: "before" as const, limit: 1, signal: request.signal };
+      const state = pass === 0
+        ? await this.refreshForRead(tailRequest, undefined, mask, since)
+        : await this.refreshComplete(request.sessionId, mask, since, built);
       request.signal.throwIfAborted();
+      if (state === "need-full") return "need-full";
+      if (pass === 0 && state !== undefined && !canTailAnswer(state, { kind: "item", itemId: request.itemId })) {
+        return "need-full";
+      }
       const item = state?.index.itemById(request.itemId);
       if (state === undefined || item === undefined) {
         throw new TranscriptReadRefusal("not-found", "the Claude session holds no item with that id");
@@ -717,8 +788,112 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     return this.options.now?.() ?? Date.now();
   }
 
+  private maxSessions(): number {
+    return this.options.maxSessions ?? DEFAULT_CLAUDE_TRANSCRIPT_SESSIONS;
+  }
+
   private evictIdle(): void {
-    evictIdleSessions(this.sessions, this.now(), this.options.idleMilliseconds ?? DEFAULT_CLAUDE_TRANSCRIPT_IDLE_MILLISECONDS);
+    const idleMs = this.options.idleMilliseconds ?? DEFAULT_CLAUDE_TRANSCRIPT_IDLE_MILLISECONDS;
+    evictIdleSessions(this.sessions, this.now(), idleMs, (sessionId, state) => this.recordEvictedWaiting(sessionId, state));
+  }
+
+  private recordEvictedWaiting(sessionId: string, state: SessionState): void {
+    if (!state.complete || state.queueSince === undefined) return;
+    const waiting = state.index.queue.snapshot().waiting.map(({ sendId }) => sendId);
+    const record: EvictedWaiting = {
+      since: state.queueSince, device: state.device, inode: state.inode,
+      endOffset: state.index.endOffset, waiting, lastReadAt: state.lastReadAt,
+    };
+    touchLruSession(this.evictedWaiting, sessionId, record, this.now(), this.maxSessions() * EVICTED_WAITING_MULTIPLIER);
+  }
+
+  private matchingEvictedWaiting(
+    sessionId: string, since: number | undefined, device: string, inode: string, endOffset: number,
+  ): EvictedWaiting | undefined {
+    const saved = since === undefined ? undefined : this.evictedWaiting.get(sessionId);
+    if (saved === undefined || saved.since !== since || saved.device !== device || saved.inode !== inode || saved.endOffset !== endOffset) {
+      return undefined;
+    }
+    return saved;
+  }
+
+  private async withReadPass<Result>(
+    sessionId: string, signal: AbortSignal, since: number | undefined,
+    run: (pass: number, built: SessionState | undefined) => Promise<Result | "need-full">,
+  ): Promise<Result> {
+    let built: SessionState | undefined;
+    for (let pass = 0; ; pass += 1) {
+      const result = await this.withSessionLock(sessionId, () => run(pass, built));
+      if (result !== "need-full") return result;
+      built = await this.ensureFullIndex(sessionId, signal, since);
+    }
+  }
+
+  private async tryColdIdlePoll(
+    request: TranscriptReadRequest, cursor: DecodedCursor | undefined, since: number | undefined,
+  ): Promise<TranscriptReaderPage | undefined> {
+    if (
+      this.sessions.has(request.sessionId) || request.direction !== "after" || cursor?.kind !== "position"
+      || cursor.pass !== undefined || cursor.from.sub !== 0 || cursor.from.offset !== cursor.watermark
+    ) return undefined;
+    if (since !== undefined && this.evictedWaiting.get(request.sessionId)?.since !== since) return undefined;
+    let page;
+    try {
+      page = await this.readBackwardsPage(request.sessionId, 1);
+    } catch (error: unknown) {
+      throw refusalFor(error);
+    }
+    request.signal.throwIfAborted();
+    if (page === undefined) throw new TranscriptReadRefusal("cursor-stale", "the Claude session file is gone");
+    const { device, inode, offset } = page.followCursor;
+    assertCursorWithin(cursor, device, inode, offset);
+    if (offset > cursor.from.offset) return undefined;
+    const saved = this.matchingEvictedWaiting(request.sessionId, since, device, inode, offset);
+    if (since !== undefined && saved === undefined) return undefined;
+    const lastRecord = page.records[0];
+    const check = lastRecord === undefined
+      ? EMPTY_CHECK
+      : createHash("sha256").update(lastRecord.raw).digest("hex").slice(0, CHECK_HEX_CHARACTERS);
+    if (check !== cursor.check) throw staleCursorError();
+    if (saved !== undefined) {
+      touchLruSession(this.evictedWaiting, request.sessionId, saved, this.now(), this.maxSessions() * EVICTED_WAITING_MULTIPLIER);
+    }
+    return { entries: [], cursor: request.cursor as string, reachedEnd: true, ...(saved === undefined ? {} : { waiting: saved.waiting }) };
+  }
+
+  private async refreshForRead(
+    request: TranscriptReadRequest, cursor: DecodedCursor | undefined, mask: TextMask, since: number | undefined,
+  ): Promise<SessionState | "need-full" | undefined> {
+    const held = this.sessions.get(request.sessionId);
+    if (held?.permissionOnly === false && held.complete && since !== undefined && held.queueSince !== since) {
+      return "need-full";
+    }
+    let state = held !== undefined && !held.permissionOnly
+      ? await this.follow(request.sessionId, held, mask, () => this.buildTail(request.sessionId, mask, since, request, cursor))
+      : await this.buildTail(request.sessionId, mask, since, request, cursor);
+    if (
+      state !== undefined && state !== "need-full" && !state.complete
+      && request.direction === "after" && cursor?.kind === "position"
+    ) {
+      const needed = cursorMinOffset(cursor);
+      const maxBytes = this.options.tailMaxBytes ?? DEFAULT_TAIL_MAX_BYTES;
+      if (needed < state.safeFromOffset && state.index.endOffset - needed <= maxBytes) {
+        state = await this.buildTail(request.sessionId, mask, since, request, cursor);
+      }
+    }
+    if (state !== "need-full") {
+      this.rememberState(request.sessionId, state, since);
+      // Start one background full build for running chats so waiting lists resolve without blocking opens or previews.
+      if (
+        state !== undefined && !state.complete && since !== undefined
+        && !this.fullBuilds.has(request.sessionId)
+        && this.matchingEvictedWaiting(request.sessionId, since, state.device, state.inode, state.index.endOffset) === undefined
+        && (request.direction === "after" || state.index.queue.snapshot().waiting.length > 0)
+      ) {
+        this.startFullIndex(request.sessionId, since);
+      }
+    }
+    return state;
   }
 
   private async readBackwardsPage(
@@ -772,7 +947,15 @@ export class ClaudeTranscriptReader implements TranscriptReader {
 
   private rememberState(sessionId: string, state: SessionState | undefined, since: number | undefined): void {
     if (state !== undefined) state.startUnread = since === undefined;
-    touchLruSession(this.sessions, sessionId, state, this.now(), this.options.maxSessions ?? DEFAULT_CLAUDE_TRANSCRIPT_SESSIONS);
+    const saved = this.evictedWaiting.get(sessionId);
+    const savedStale = saved !== undefined && state !== undefined
+      && (saved.device !== state.device || saved.inode !== state.inode || saved.endOffset !== state.index.endOffset);
+    if (state === undefined || state.complete || savedStale) this.evictedWaiting.delete(sessionId);
+    touchLruSession(
+      this.sessions, sessionId, state, this.now(), this.maxSessions(),
+      (held) => held.complete && held.queueSince !== undefined && held.index.queue.snapshot().waiting.length > 0,
+      (evictedId, evictedState) => this.recordEvictedWaiting(evictedId, evictedState),
+    );
     if (state !== undefined && state.complete && this.permissionSessions.has(sessionId)) {
       this.permissionSessions.set(sessionId, permissionState(state));
     }
@@ -852,6 +1035,76 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     }
   }
 
+  private buildTail(
+    sessionId: string, mask: TextMask, since: number | undefined,
+    request: TranscriptReadRequest, cursor: DecodedCursor | undefined,
+  ): Promise<SessionState | "need-full" | undefined> {
+    return this.retryOnStale(async () => {
+      const stepLimit = this.options.recordPageLimit ?? DEFAULT_TAIL_RECORD_STEP;
+      const maxBytes = this.options.tailMaxBytes ?? DEFAULT_TAIL_MAX_BYTES;
+      const parsed: ParsedRecord[] = [];
+      let followCursor: FollowCursor | undefined;
+      let heldBytes = 0;
+      let beforeCursor: Awaited<ReturnType<typeof readClaudeSessionBackwards>>["beforeCursor"] | undefined;
+      let reachedStart = false;
+      let evaluated: TailEvaluation | undefined;
+      for (;;) {
+        const page = await this.readBackwardsPage(sessionId, stepLimit, beforeCursor);
+        if (page === undefined) return undefined;
+        if (followCursor === undefined) {
+          heldBytes = page.heldBytes;
+          followCursor = page.followCursor;
+          if (cursorBeyondTail(request, cursor, followCursor, page.reachedStart, maxBytes)) return "need-full";
+        }
+        parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, mask));
+        reachedStart = page.reachedStart;
+        if (reachedStart) break;
+        const step = this.evaluateTailStep(parsed, followCursor, page.beforeCursor.offset, request, cursor, since);
+        evaluated = step.evaluated;
+        if (step.decision === "ready") break;
+        if (step.decision === "need-full") return "need-full";
+        beforeCursor = page.beforeCursor;
+      }
+      return await this.finalizeTail(sessionId, mask, since, parsed, followCursor, heldBytes, reachedStart, evaluated);
+    });
+  }
+
+  private async finalizeTail(
+    sessionId: string, mask: TextMask, since: number | undefined, parsed: readonly ParsedRecord[],
+    followCursor: FollowCursor, heldBytes: number, reachedStart: boolean, evaluated: TailEvaluation | undefined,
+  ): Promise<SessionState | "need-full"> {
+    let index = evaluated?.index;
+    if (reachedStart) {
+      index = new ClaudeSessionIndex(this.options.inlineClipBytes, false);
+      index.queue = new ClaudeQueueTracker(since);
+      applyAll(index, [...parsed].reverse(), followCursor.offset);
+    }
+    if (index === undefined) return "need-full";
+    const safeFromOffset = reachedStart ? 0 : evaluated?.safeFromOffset ?? 0;
+    const state = this.makeState(sessionId, index, followCursor, heldBytes, since, false, reachedStart, safeFromOffset);
+    await this.resolveStoredOutputs(sessionId, state, mask);
+    if (reachedStart) this.reportIndexed(sessionId, index);
+    return state;
+  }
+
+  private evaluateTailStep(
+    parsed: readonly ParsedRecord[], followCursor: FollowCursor, beforeOffset: number,
+    request: TranscriptReadRequest, cursor: DecodedCursor | undefined, since: number | undefined,
+  ): Readonly<{ evaluated: TailEvaluation | undefined; decision: "ready" | "more" | "need-full" }> {
+    const maxRecords = this.options.tailMaxRecords ?? DEFAULT_TAIL_MAX_RECORDS;
+    const maxBytes = this.options.tailMaxBytes ?? DEFAULT_TAIL_MAX_BYTES;
+    const atCap = parsed.length >= maxRecords || followCursor.offset - beforeOffset >= maxBytes;
+    const evaluated = parsed.length >= 2
+      ? buildTailIndex(parsed, followCursor, this.options.inlineClipBytes, since)
+      : undefined;
+    const targetItems = Math.max(request.limit, this.options.tailTargetItems ?? DEFAULT_TAIL_TARGET_ITEMS);
+    const answerable = evaluated !== undefined && canTailAnswer(evaluated, { kind: "read", request, cursor });
+    if (answerable && evaluated.index.unresolvedToolKeys.size === 0 && evaluated.safeCount >= targetItems) {
+      return { evaluated, decision: "ready" };
+    }
+    return { evaluated, decision: !atCap ? "more" : answerable ? "ready" : "need-full" };
+  }
+
   private async buildFull(
     sessionId: string,
     mask: TextMask,
@@ -923,11 +1176,13 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     since: number | undefined,
     permissionOnly: boolean,
     complete: boolean,
+    safeFromOffset = 0,
   ): SessionState {
     return {
       queueSince: since,
       permissionOnly,
       complete,
+      safeFromOffset,
       index,
       device: followCursor.device,
       inode: followCursor.inode,
@@ -998,6 +1253,77 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       );
     }
   }
+}
+
+function staleCursorError(): TranscriptReadRefusal {
+  return new TranscriptReadRefusal("cursor-stale", "the Claude session file changed under the cursor");
+}
+
+function cursorMinOffset(cursor: PositionCursor): number {
+  return Math.min(
+    cursor.from.offset, cursor.watermark,
+    cursor.pass?.next.offset ?? Number.POSITIVE_INFINITY, cursor.pass?.watermark ?? Number.POSITIVE_INFINITY,
+  );
+}
+
+function assertCursorWithin(cursor: PositionCursor, device: string, inode: string, endOffset: number): void {
+  const passOut = cursor.pass !== undefined && (cursor.pass.next.offset > endOffset || cursor.pass.watermark > endOffset);
+  if (
+    cursor.device !== device || cursor.inode !== inode
+    || cursor.from.offset > endOffset || cursor.watermark > endOffset || passOut
+  ) {
+    throw staleCursorError();
+  }
+}
+
+function cursorBeyondTail(
+  request: TranscriptReadRequest, cursor: DecodedCursor | undefined,
+  followCursor: FollowCursor, reachedStart: boolean, maxBytes: number,
+): boolean {
+  if (cursor?.kind !== "position") return false;
+  assertCursorWithin(cursor, followCursor.device, followCursor.inode, followCursor.offset);
+  const needed = request.direction === "after" ? cursorMinOffset(cursor) : cursor.from.offset;
+  return !reachedStart && followCursor.offset - needed > maxBytes;
+}
+
+function canTailAnswer(tail: TailView, query: TailQuery): boolean {
+  if (tail.index.complete) return true;
+  if (tail.index.danglingForkOffset !== -1 || tail.index.unresolvedReconnectParents.size > 0) {
+    return false;
+  }
+  if (query.kind === "item") {
+    const item = tail.index.itemById(query.itemId);
+    return item !== undefined && item.position.offset >= tail.safeFromOffset && item.kind === "tool" && item.output !== undefined;
+  }
+  const { request, cursor } = query;
+  const safeIndex = tail.index.firstIndexAtOrAfter({ offset: tail.safeFromOffset, sub: 0 });
+  if (cursor === undefined) return tail.index.items.length - safeIndex >= request.limit;
+  if (cursor.kind === "empty") return false;
+  assertCursorWithin(cursor, tail.device, tail.inode, tail.index.endOffset);
+  if (request.direction === "before") {
+    if (cursor.from.offset < tail.safeFromOffset) return false;
+    return tail.index.firstIndexAtOrAfter(CURSOR_CODEC.startOf(tail, cursor).from) - safeIndex >= request.limit;
+  }
+  if (cursorMinOffset(cursor) < tail.safeFromOffset) return false;
+  return tail.index.unresolvedFollowAt < CURSOR_CODEC.startOf(tail, cursor).watermark;
+}
+
+// Keeps the oldest read record as the check and parent anchor so tail cursors match a full index.
+function buildTailIndex(
+  newestFirst: readonly ParsedRecord[], followCursor: FollowCursor, clipBytes: number, since: number | undefined,
+): TailEvaluation | undefined {
+  const [anchor, ...applied] = [...newestFirst].reverse();
+  const baseCheck = anchor!.digest.slice(0, CHECK_HEX_CHARACTERS);
+  const index = new ClaudeSessionIndex(clipBytes, false, applied[0]!.startOffset, baseCheck);
+  index.queue = new ClaudeQueueTracker(since);
+  if (anchor!.uuid !== undefined) index.seenUuids.add(anchor!.uuid);
+  applyAll(index, applied, followCursor.offset);
+  if (index.firstCleanOffset === undefined) return undefined;
+  const safeIndex = index.firstIndexAtOrAfter({ offset: index.firstCleanOffset, sub: 0 });
+  return {
+    index, safeFromOffset: index.firstCleanOffset,
+    device: followCursor.device, inode: followCursor.inode, safeCount: index.items.length - safeIndex,
+  };
 }
 
 function awaitWithAbort<Result>(promise: Promise<Result>, signal: AbortSignal | undefined): Promise<Result> {

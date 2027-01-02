@@ -43,6 +43,9 @@ type SessionOptions = Readonly<{
   now?: () => number;
   fileSystem?: ClaudeFileSystem;
   recordPageLimit?: number;
+  tailTargetItems?: number;
+  tailMaxRecords?: number;
+  tailMaxBytes?: number;
   replyFrameBytes?: number;
   /** No start: the session's process is not known. */
   unknownStart?: true;
@@ -68,6 +71,9 @@ async function withSession(options: SessionOptions, run: (session: Session) => P
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
     ...(options.recordPageLimit === undefined ? {} : { recordPageLimit: options.recordPageLimit }),
+    ...(options.tailTargetItems === undefined ? {} : { tailTargetItems: options.tailTargetItems }),
+    ...(options.tailMaxRecords === undefined ? {} : { tailMaxRecords: options.tailMaxRecords }),
+    ...(options.tailMaxBytes === undefined ? {} : { tailMaxBytes: options.tailMaxBytes }),
     ...(options.replyFrameBytes === undefined ? {} : { replyFrameBytes: options.replyFrameBytes }),
   });
   // The path is spliced into JSON text, so a Windows path needs its backslashes escaped.
@@ -1151,7 +1157,7 @@ void test("stepped full indexing shares one build, isolates aborts and live read
         await waitGate;
       }
     });
-    await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 4 }, async (session) => {
+    await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 4, tailMaxRecords: 1 }, async (session) => {
       const turns = await paddedTurns(14, scenario);
       turns.push({ type: "permission-mode", permissionMode: "bypassPermissions", timestamp: "2026-12-27T09:55:00.000Z" });
       const initial = chain(turns);
@@ -1221,5 +1227,208 @@ void test("bounded and normal reads of one conversation stay separate in either 
     assert.deepEqual(summary(normalAfter.entries.map((entry) => entry.item)), ["you:after-handover", "you:before-handover"]);
     const boundedSecond = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal, recordedAtOrBefore: bound });
     assert.deepEqual(summary(boundedSecond.entries.map((entry) => entry.item)), ["you:before-handover"]);
+  });
+});
+
+const nextTick = (): Promise<void> => new Promise((resolve) => {
+  setImmediate(resolve);
+});
+
+async function waitFor<Result>(check: () => Promise<Result | undefined> | Result | undefined): Promise<Result | undefined> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const value = await check();
+    if (value !== undefined) return value;
+    await nextTick();
+  }
+  return undefined;
+}
+
+const makeReader = (
+  claudeHome: string,
+  extra: Partial<ConstructorParameters<typeof ClaudeTranscriptReader>[0]> = {},
+): ClaudeTranscriptReader => new ClaudeTranscriptReader({
+  openMask: transcriptMask([]), claudeHome, inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES, onDiagnostic: () => undefined, ...extra,
+});
+
+const enqueueRecord = (sessionId: string): JsonRecord => ({
+  type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId, content: `${sentLine(SENT)}\nwait`,
+});
+
+void test("tail-first reading matches the full index across split tools, orphans, waiting backfill and concurrent polls", async () => {
+  const scenarios = ["parity-and-full-fallback", "split-tool-across-border", "orphan-tool-capped", "early-waiting-backfill", "concurrent-poll-mid-build"] as const;
+  for (const scenario of scenarios) {
+    let paused = false;
+    let releasePause: (() => void) | undefined;
+    let pauseHit: (() => void) | undefined;
+    const hitPause = new Promise<void>((resolve) => { pauseHit = resolve; });
+    const waitGate = new Promise<void>((resolve) => { releasePause = resolve; });
+    const tracked = trackedFs(async (position) => {
+      if ((scenario === "early-waiting-backfill" || scenario === "concurrent-poll-mid-build") && position === 0 && !paused) {
+        paused = true;
+        pauseHit?.();
+        await waitGate;
+      }
+    });
+    const opts = { fileSystem: tracked.fileSystem, recordPageLimit: 4, tailTargetItems: 4, tailMaxRecords: 16 };
+    await withSession(scenario === "early-waiting-backfill" ? opts : { ...opts, unknownStart: true }, async (session) => {
+      const { calls, results } = await toolCallTurn(2);
+      const turns = await paddedTurns(14, scenario);
+      const enqueued = enqueueRecord(SESSION_ID);
+      if (scenario === "split-tool-across-border") {
+        turns.splice(22, 0, calls[0] as JsonRecord);
+        turns.splice(27, 0, results[0] as JsonRecord);
+      } else if (scenario === "orphan-tool-capped") {
+        turns.push({ ...(results[1] as JsonRecord), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_never_existed", content: "orphan" }] } });
+      } else if (scenario === "parity-and-full-fallback" || scenario === "early-waiting-backfill") {
+        turns.splice(2, 0, calls[0] as JsonRecord, results[0] as JsonRecord, enqueued);
+        turns.push(calls[1] as JsonRecord, results[1] as JsonRecord);
+      }
+      const initial = chain(turns);
+      await session.write(initial);
+      const fullReader = makeReader(session.claudeHome, { processStartedAt: () => Promise.resolve(0) });
+      await fullReader.readQueue(SESSION_ID);
+      const read4 = (reader: ClaudeTranscriptReader, direction: "before" | "after", cursor?: string) =>
+        reader.read({ sessionId: SESSION_ID, direction, limit: 4, signal, ...(cursor === undefined ? {} : { cursor }) });
+      const newestAfter = await read4(session.reader, "after");
+      if (scenario === "early-waiting-backfill") {
+        assert.equal(newestAfter.waiting, undefined);
+        assert.equal(await waitFor(() => (paused ? true : undefined)), true, "early queued message starts background full build without scrolling");
+        assert.equal((await read4(session.reader, "after", newestAfter.cursor)).waiting, undefined);
+        releasePause?.();
+        const ready = await waitFor(async () => (await read4(session.reader, "after", newestAfter.cursor)).waiting);
+        assert.deepEqual([ready, tracked.positions.filter((pos) => pos === 0).length], [[SENT], 1]);
+        return;
+      }
+      const newestBefore = await read4(session.reader, "before");
+      assert.deepEqual([newestBefore.reachedEnd, newestBefore.waiting, tracked.positions.includes(0)], [false, undefined, false], scenario);
+      if (scenario === "concurrent-poll-mid-build") {
+        const olderBuild = read4(session.reader, "before", newestBefore.cursor);
+        await hitPause;
+        const tailUuid = (initial.at(-1) as JsonRecord).uuid as string;
+        await session.append(chain([await prompt("added during build"), await reply("live reply", "msg_live")], tailUuid));
+        const concurrent = await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 10, cursor: newestAfter.cursor, signal });
+        assert.deepEqual(summary(concurrent.entries.map((entry) => entry.item)), ["you:added during build", "agent:live reply"]);
+        releasePause?.();
+        assert.equal((await olderBuild).entries.length, 4);
+        assert.deepEqual(await readAll(session.reader, 4), await readAll(fullReader, 4));
+        return;
+      }
+      const [fullAfter, fullBefore] = [await read4(fullReader, "after"), await read4(fullReader, "before")];
+      assert.deepEqual(
+        [newestAfter.entries, newestAfter.cursor, newestBefore.entries, newestBefore.cursor],
+        [fullAfter.entries, fullAfter.cursor, fullBefore.entries, fullBefore.cursor],
+        scenario,
+      );
+      if (scenario === "parity-and-full-fallback") {
+        const allFull = await readAll(fullReader, 4);
+        const olderTool = allFull.find((item) => item.kind === "tool")!;
+        const toolOut = await session.reader.readItem({ sessionId: SESSION_ID, itemId: olderTool.itemId, offset: 0, maxBytes: 1024, signal });
+        assert.equal(toolOut.bytes.toString("utf8"), "result 0");
+        assert.deepEqual(await readAll(session.reader, 4), allFull);
+      }
+    });
+  }
+});
+
+void test("held-tail rewind and cold poll past tailMaxBytes fall back to the full index", async () => {
+  await withSession({ recordPageLimit: 4, tailTargetItems: 4, tailMaxBytes: 1_500, unknownStart: true }, async (session) => {
+    const base = chain(await paddedTurns(14, "rewind-tail"));
+    await session.write(base);
+    const tailOpts = { recordPageLimit: 4, tailTargetItems: 4, tailMaxRecords: 16, tailMaxBytes: 1_500 };
+    const fullReader = makeReader(session.claudeHome);
+    const makeTail = () => makeReader(session.claudeHome, tailOpts);
+    const [newestReader, beforeReader, afterReader] = [makeTail(), makeTail(), makeTail()];
+    const beforeCursor = (await beforeReader.read({ sessionId: SESSION_ID, direction: "before", limit: 2, signal })).cursor;
+    const afterCursor = (await afterReader.read({ sessionId: SESSION_ID, direction: "after", limit: 2, signal })).cursor;
+    await newestReader.read({ sessionId: SESSION_ID, direction: "before", limit: 2, signal });
+    const earlyCursor = (await fullReader.read({ sessionId: SESSION_ID, direction: "after", limit: 2, signal })).cursor;
+    await session.append(chain(
+      [await prompt("rewound prompt"), await reply("rewound reply", "msg_rewind"), ...(await paddedTurns(4, "after-rewind"))],
+      (base[3] as JsonRecord).uuid as string,
+    ));
+    const checks = [
+      ["held-tail rewind newest page", newestReader, { sessionId: SESSION_ID, direction: "before" as const, limit: 12, signal }],
+      ["held-tail rewind before page", beforeReader, { sessionId: SESSION_ID, direction: "before" as const, limit: 6, cursor: beforeCursor, signal }],
+      ["held-tail rewind after poll", afterReader, { sessionId: SESSION_ID, direction: "after" as const, limit: 40, cursor: afterCursor, signal }],
+      ["cold poll past tailMaxBytes", makeReader(session.claudeHome, tailOpts), { sessionId: SESSION_ID, direction: "after" as const, limit: 40, cursor: earlyCursor, signal }],
+    ] as const;
+    for (const [label, reader, req] of checks) assert.deepEqual(await reader.read(req), await fullReader.read(req), label);
+  });
+});
+
+void test("twenty sessions previewed, nine refreshed and a waiting session kept past the eight-session limit", async () => {
+  const tracked = trackedFs();
+  let clock = 1_000;
+  let start: number | undefined = 0;
+  await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 12, tailTargetItems: 20, now: () => clock, processStart: () => start }, async (session) => {
+    const projectDir = join(session.claudeHome, "projects", "test-project");
+    const sessionIds = Array.from({ length: 20 }, (_unused, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`);
+    const baseRecords = chain(await paddedTurns(25, "twenty"));
+    const baseText = baseRecords.map((record) => `${JSON.stringify(record)}\n`).join("");
+    for (const sessionId of sessionIds) await writeFile(join(projectDir, `${sessionId}.jsonl`), baseText);
+    const read20 = (sessionId: string, direction: "before" | "after", cursor?: string) =>
+      session.reader.read({ sessionId, direction, limit: 20, signal, ...(cursor === undefined ? {} : { cursor }) });
+    for (const sessionId of sessionIds) {
+      const preview = await read20(sessionId, "before");
+      assert.deepEqual([preview.entries.length, preview.reachedEnd], [20, false]);
+    }
+    assert.equal(tracked.positions.includes(0), false, "previewing 20 sessions never reads byte 0");
+    start = undefined;
+    const orchestrators = sessionIds.slice(0, 9);
+    const cursors = new Map<string, string>();
+    for (const sessionId of orchestrators) cursors.set(sessionId, (await read20(sessionId, "after")).cursor);
+    tracked.reset();
+    clock += 30_000;
+    for (const sessionId of orchestrators) {
+      const poll = await read20(sessionId, "after", cursors.get(sessionId));
+      assert.deepEqual(poll.entries, []);
+      cursors.set(sessionId, poll.cursor);
+    }
+    assert.equal(tracked.positions.includes(0), false, "idle refreshing 9 orchestrators after 30s never reads byte 0");
+    tracked.reset();
+    clock += 30_000;
+    const tailUuid = (baseRecords.at(-1) as JsonRecord).uuid as string;
+    for (const sessionId of orchestrators) {
+      const added = chain([await prompt(`follow ${sessionId.slice(-2)}`)], tailUuid)[0];
+      await appendFile(join(projectDir, `${sessionId}.jsonl`), `${JSON.stringify(added)}\n`);
+      const poll = await read20(sessionId, "after", cursors.get(sessionId));
+      assert.deepEqual(summary(poll.entries.map((entry) => entry.item)), [`you:follow ${sessionId.slice(-2)}`]);
+      cursors.set(sessionId, poll.cursor);
+    }
+    assert.equal(tracked.positions.includes(0), false, "active refreshing 9 orchestrators after 30s never reads byte 0");
+    start = 0;
+    const waitingId = sessionIds[0]!;
+    await appendFile(join(projectDir, `${waitingId}.jsonl`), `${JSON.stringify(enqueueRecord(waitingId))}\n`);
+    await session.reader.readQueue(waitingId);
+    const beforeEviction = await read20(waitingId, "after", cursors.get(waitingId));
+    assert.deepEqual(beforeEviction.waiting, [SENT]);
+    for (const otherId of sessionIds.slice(1, 11)) await read20(otherId, "before");
+    const afterOthers = await read20(waitingId, "after", beforeEviction.cursor);
+    assert.deepEqual(afterOthers.waiting, [SENT], "waiting session survives LRU eviction past eight other sessions");
+    clock += 10 * 60_000 + 1;
+    await read20(sessionIds[11]!, "before");
+    assert.equal(session.reader.droppedKinds(waitingId), undefined);
+    tracked.reset();
+    const afterIdle = await read20(waitingId, "after", afterOthers.cursor);
+    assert.deepEqual([afterIdle.waiting, tracked.positions.includes(0)], [[SENT], false], "resting chat keeps waiting list after eviction");
+    start = undefined;
+    assert.equal((await read20(waitingId, "after", afterOthers.cursor)).waiting, undefined, "ended agent shows no waiting list after eviction");
+    start = 0;
+    for (const extraWaitingId of sessionIds.slice(1, 8)) {
+      await appendFile(join(projectDir, `${extraWaitingId}.jsonl`), `${JSON.stringify(enqueueRecord(extraWaitingId))}\n`);
+      await session.reader.readQueue(extraWaitingId);
+    }
+    start = undefined;
+    assert.equal((await read20(sessionIds[1]!, "after")).waiting, undefined, "ended agent shows no waiting list while held");
+    start = 0;
+    const ninthId = sessionIds[8]!;
+    tracked.reset();
+    await read20(ninthId, "before");
+    const firstBuildReads = tracked.positions.length;
+    assert.equal(session.reader.heldSessions, 8);
+    assert.notEqual(session.reader.droppedKinds(ninthId), undefined, "ninth session stays held after its own read");
+    tracked.reset();
+    await read20(ninthId, "before");
+    assert.ok(tracked.positions.length < firstBuildReads, "second read of ninth session follows instead of rebuilding");
   });
 });
