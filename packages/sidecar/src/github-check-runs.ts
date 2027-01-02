@@ -174,6 +174,13 @@ export const needsWorkflowRuns = (statusCheckRollup: unknown, observeActivity: b
 
 export const workflowRunsWereRead = (answer: unknown): boolean => typeof workflowRunsOf(answer) !== "string";
 
+export function mayChangeUnderTheSameCounts(answer: unknown): boolean {
+  const runs = workflowRunsOf(answer);
+  if (typeof runs === "string") return false;
+  const ids = newestRunIds(runs);
+  return runs.some(({ id, verdict }) => ids.has(id) && verdict === "running");
+}
+
 function verdictsIn(list: unknown): ReadonlySet<Verdict | undefined> {
   return new Set((Array.isArray(list) ? list : []).map(fields).filter((item) => item?.count !== 0).map((item) => verdictOf(item?.state)));
 }

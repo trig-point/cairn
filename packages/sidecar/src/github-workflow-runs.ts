@@ -1,5 +1,5 @@
 /** When the next read of a commit's workflow runs may go out, and how long an answer counts. */
-import { isRefusedCheck, needsWorkflowRuns, workflowRunsWereRead } from "./github-check-runs.ts";
+import { isRefusedCheck, mayChangeUnderTheSameCounts, needsWorkflowRuns, workflowRunsWereRead } from "./github-check-runs.ts";
 import type { GitHubRest } from "./github-rest.ts";
 import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 
@@ -51,7 +51,7 @@ export class WorkflowRunReads {
     const kept = this.#kept.get(head);
     if (kept === undefined || this.#now().getTime() >= kept.until) return false;
     rollup.lastWorkflowRuns = kept.answer;
-    if (kept.counts !== counts || (time !== undefined && kept.statusRead !== time)) return false;
+    if (kept.counts !== counts || mayChangeUnderTheSameCounts(kept.answer) || (time !== undefined && kept.statusRead !== time)) return false;
     rollup.workflowRuns = kept.answer;
     return true;
   }

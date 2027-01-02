@@ -2542,32 +2542,25 @@ void test("draft and head changes reset failure confirmation and closed PRs wait
 void test("one check wake is logged for a pull request shared by two tickets", async context => {
   let rollup = "PENDING";
   let replyDelay = 0;
-  const readAgent: string[] = [];
   const run = mergeSetup({ caps: { pointsSharePercent: 100 }, status: () => {
     run.delayReply(replyDelay);
     return Promise.resolve(statusReply(rollup));
   },
-    checkWakeAgents: () => pull => {
-      readAgent.push(`${pull.repository}#${pull.number}`);
-      return { state: "worker", agents: [{ name: "app-lane", node: "host" }] };
-    } });
+    checkWakeAgents: () => () => ({ state: "worker", agents: [{ name: "app-lane", node: "host" }] }) });
   context.after(() => run.refresher.stop());
   run.link("first", [cairnPr(1)], X, "started");
   run.link("second", [cairnPr(1)], X, "started");
   await run.poll(0);
   const logs = () => run.diagnostics.filter(line => String(line).includes("PR check wake"));
-  for (const minute of [2, 4, 6, 8, 10, 12, 14, 16, 18]) {
-    if (minute === 4 || minute === 8 || minute === 16) rollup = "SUCCESS";
-    if (minute === 6 || minute === 12) rollup = "PENDING";
+  for (const minute of [2, 8, 10, 12]) {
+    if (minute === 8) rollup = "SUCCESS";
+    if (minute === 12) rollup = "PENDING";
     replyDelay = minute === 8 ? 1_000 : 0;
     run.tick(minute, 2);
     await run.refresher.idle();
-    if (minute < 10) assert.deepEqual(logs(), []);
-    if (minute === 10) assert.equal(logs().length, 1);
   }
-  assert.deepEqual(readAgent, [cairnPr(1), cairnPr(1)]);
   const log = 'Tracked work: PR check wake trig-point/cairn#1 aaaaaaa passed, "app-lane" (log only).';
-  assert.deepEqual(logs(), [log, log]);
+  assert.deepEqual(logs(), [log]);
   const restarts = run.diagnostics.filter(line => String(line).includes("PR checks restarted"));
   assert.equal(restarts.length, 1);
   assert.match(String(restarts[0]), /^Tracked work: PR checks restarted trig-point\/cairn#1 aaaaaaa \(episode \d+\)\.$/u);

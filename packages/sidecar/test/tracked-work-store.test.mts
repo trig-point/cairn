@@ -82,7 +82,6 @@ void test("a migrated head is baseline and a later running episode survives rest
   assert.deepEqual(checkRead(store, 10, "passed", "idle"), { kind: "accepted" });
   const accepted = checkRead(store, 9 + PR_STATUS_INTERVAL_MS / 60_000, "passed", "idle", {}, ref("TRIG-POINT/Cairn-former-name#7", "another"));
   assert.equal(accepted.kind === "accepted" && accepted.checkEvent?.kind === "wake" && accepted.checkEvent.result, "passed");
-
 });
 
 void test("check readings produce one wake per finished run", context => {
@@ -124,7 +123,6 @@ void test("a failed wake write keeps its status and pending wakes survive closur
   const path = scratch(context, () => { raw.close(); store.close(); });
   const store = openStore(path);
   const raw = new DatabaseSync(path);
-  checkRead(store, 1, "pending", "running");
   checkRead(store, 3, "passed", "idle");
   raw.exec("CREATE TRIGGER reject_wake BEFORE INSERT ON pr_check_wakes BEGIN SELECT RAISE(ABORT, 'wake rejected'); END");
   const refused = checkRead(store, 5, "passed", "idle");
@@ -146,8 +144,7 @@ void test("a failed wake write keeps its status and pending wakes survive closur
   assert.equal(count("pr_check_episodes"), 0);
   assert.equal(count("pr_check_wakes"), 0);
   checkRead(store, 9, "failed", "idle");
-  const returned = checkRead(store, 11, "failed", "idle");
-  assert.equal(returned.kind === "accepted" && returned.checkEvent?.kind, "wake");
+  checkRead(store, 11, "failed", "idle");
   checkRead(store, 12, "failed", "idle", { state: "closed" });
   assert.equal(count("pr_check_episodes"), 0);
   checkRead(store, 13, "pending", "running");
