@@ -1089,10 +1089,12 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
         const path = failsDesignation ? `${world.statePath}.operator-asks` : `${world.statePath}.sender-identity.sqlite`;
         const update = failsDesignation ? "UPDATE director_designation SET record = ?" : "UPDATE agent_roles SET ref_json = ?";
         const diagnostic = failsDesignation ? "Director designation failed to load for parents" : "Sender identity store failed to read parent roles";
+        const validRecord = failsDesignation ? designation : JSON.stringify(ref);
+        const diagnosticCounts = failsDesignation ? [1, 1, 1, 2] : [0, 0, 0, 0];
         const database = new DatabaseSync(path);
         try {
           for (const [index, fail] of [true, true, false, true].entries()) {
-            database.prepare(update).run(fail ? "{" : failsDesignation ? designation : JSON.stringify(ref));
+            database.prepare(update).run(fail ? "{" : validRecord);
             const name = `${childName}-${index}`;
             const startId = `0d64dda8-17ab-4b62-85d7-726fb7ad727${index}`;
             const offer = await send(`store-offer-${index}`, undefined, name, startId);
@@ -1108,7 +1110,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
                 await reconnect();
               }
             }
-            assert.equal(world.diagnostics.filter(message => String(message).includes(diagnostic)).length, !failsDesignation ? 0 : index === 3 ? 2 : 1);
+            assert.equal(world.diagnostics.filter(message => String(message).includes(diagnostic)).length, diagnosticCounts[index]);
           }
         } finally { database.close(); }
       }
