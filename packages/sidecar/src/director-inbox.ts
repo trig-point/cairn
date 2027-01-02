@@ -196,7 +196,7 @@ export function openInbox(path: string): DatabaseSync {
   const file = lstatSync(path);
   if (!file.isFile() || file.size === 0) throw new Error(`The director inbox is not a nonempty file: ${path}`);
   return openWalStore(path, "director inbox", inboxSchema, db => {
-    const checked = withStallSection("backup", () => db.prepare("PRAGMA quick_check").all());
+    const checked = db.prepare("PRAGMA quick_check").all();
     if (checked.length !== 1 || checked[0]?.quick_check !== "ok") {
       throw new Error(`The director inbox failed its integrity check: ${path}: ${checked.map(row => String(row.quick_check)).join("; ")}`);
     }

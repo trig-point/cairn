@@ -1,16 +1,11 @@
 /** Closed list of host work sections so no prompt text, person name, key, or query value can enter a record. */
-export type StallSection =
-  | "board-pass"
-  | "agent-list"
-  | "agent-db-read"
-  | "backup"
-  | "review-store-read";
+export type StallSection = "board-pass" | "agent-list" | "agent-db-read" | "backup" | "review-store-read" | "tracked-work-page";
 type RecordedStallSection = StallSection | "unnamed";
-type StallCause = "busy" | "not running";
+type StallCause = "busy" | "low processor use";
 
 export const UNNAMED_SECTION = "unnamed";
 export const EVENT_LOOP_LAG_THRESHOLD_MS = 2_000;
-const EVENT_LOOP_WATCH_INTERVAL_MS = 500;
+const EVENT_LOOP_WATCH_INTERVAL_MS = 100;
 export const EVENT_LOOP_RATE_LIMIT_MS = 60_000;
 const EVENT_LOOP_BUSY_CPU_RATIO = 0.25;
 
@@ -37,11 +32,7 @@ export type StallSectionTracker = Readonly<{
   takeLongest(minimumMs: number): StallSection | undefined;
 }>;
 
-type SectionFrame = {
-  section: StallSection;
-  enteredAt: number;
-  childMs: number;
-};
+type SectionFrame = { section: StallSection; enteredAt: number; childMs: number };
 
 /** Tracks active nested sections and the longest self-time section since the previous lag check. */
 export function createStallSectionTracker(now: () => number = () => performance.now()): StallSectionTracker {
@@ -61,15 +52,10 @@ export function createStallSectionTracker(now: () => number = () => performance.
         const selfMs = Math.max(0, elapsedMs - frame.childMs);
         const parent = stack.at(-1);
         if (parent !== undefined) parent.childMs += elapsedMs;
-        if (selfMs > longestSelfMs) {
-          longestSection = frame.section;
-          longestSelfMs = selfMs;
-        }
+        if (selfMs > longestSelfMs) { longestSection = frame.section; longestSelfMs = selfMs; }
       }
     },
-    activeSection(): StallSection | undefined {
-      return stack.at(-1)?.section;
-    },
+    activeSection: () => stack.at(-1)?.section,
     takeLongest(minimumMs: number): StallSection | undefined {
       const chosen = longestSelfMs >= minimumMs ? longestSection : undefined;
       longestSection = undefined;
@@ -96,11 +82,7 @@ const systemClock: EventLoopClock = {
   clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
 };
 
-export type EventLoopLagReading = Readonly<{
-  lagMs: number;
-  elapsedMs?: number;
-  cpuMs?: number;
-}>;
+export type EventLoopLagReading = Readonly<{ lagMs: number; elapsedMs?: number; cpuMs?: number }>;
 
 export type EventLoopWatcherOptions = Readonly<{
   clock?: EventLoopClock;
@@ -112,6 +94,7 @@ export type EventLoopWatcherOptions = Readonly<{
   rateLimitMs?: number;
   busyCpuRatio?: number;
   onRecord?: (record: EventLoopLagRecord) => void;
+  onRecordError?: (error: unknown) => void;
 }>;
 
 /**
@@ -128,6 +111,7 @@ export class EventLoopWatcher {
   readonly #rateLimitMs: number;
   readonly #busyCpuRatio: number;
   readonly #onRecord: ((record: EventLoopLagRecord) => void) | undefined;
+  readonly #onRecordError: ((error: unknown) => void) | undefined;
 
   #timer: unknown;
   #stopped = true;
@@ -145,11 +129,10 @@ export class EventLoopWatcher {
     this.#rateLimitMs = options.rateLimitMs ?? EVENT_LOOP_RATE_LIMIT_MS;
     this.#busyCpuRatio = options.busyCpuRatio ?? EVENT_LOOP_BUSY_CPU_RATIO;
     this.#onRecord = options.onRecord;
+    this.#onRecordError = options.onRecordError;
   }
 
-  public get suppressedCount(): number {
-    return this.#suppressedCount;
-  }
+  public get suppressedCount(): number { return this.#suppressedCount; }
 
   public start(): void {
     if (!this.#stopped) return;
@@ -160,27 +143,21 @@ export class EventLoopWatcher {
 
   public stop(): void {
     this.#stopped = true;
-    if (this.#timer !== undefined) {
-      this.#clock.clearTimeout(this.#timer);
-      this.#timer = undefined;
-    }
+    if (this.#timer !== undefined) { this.#clock.clearTimeout(this.#timer); this.#timer = undefined; }
   }
 
   /** Evaluates one lag reading directly so tests can drive the watcher without waiting on real timers. */
   public check(reading: EventLoopLagReading): EventLoopLagRecord | undefined {
     const durationMs = Math.round(reading.lagMs);
     const elapsedMs = reading.elapsedMs ?? reading.lagMs;
-    let cpuMs: number;
-    if (reading.cpuMs !== undefined) {
-      cpuMs = reading.cpuMs;
-    } else {
+    const cpuMs = reading.cpuMs ?? (() => {
       const delta = this.#cpuUsage(this.#lastCpu);
       this.#lastCpu = this.#cpuUsage();
-      cpuMs = (delta.user + delta.system) / 1_000;
-    }
+      return (delta.user + delta.system) / 1_000;
+    })();
     // Always drain the window's longest section so a fast section cannot leak into a later stall.
     const longestSection = this.#sections.takeLongest(reading.lagMs / 2);
-    if (reading.lagMs <= this.#thresholdMs) return undefined;
+    if (reading.lagMs < this.#thresholdMs) return undefined;
 
     const now = this.#clock.now();
     if (this.#lastEmittedAt !== undefined && now - this.#lastEmittedAt < this.#rateLimitMs) {
@@ -188,24 +165,22 @@ export class EventLoopWatcher {
       return undefined;
     }
 
-    const activeSection = this.#sections.activeSection();
-    const section: RecordedStallSection = activeSection ?? longestSection ?? UNNAMED_SECTION;
+    const section: RecordedStallSection = this.#sections.activeSection() ?? longestSection ?? UNNAMED_SECTION;
     const cpuRatio = elapsedMs > 0 ? cpuMs / elapsedMs : 0;
-    const cause: StallCause = cpuRatio >= this.#busyCpuRatio ? "busy" : "not running";
+    // Low processor use can mean waiting for a disk or a suspended process.
+    const cause: StallCause = cpuRatio >= this.#busyCpuRatio ? "busy" : "low processor use";
     const startedAtMs = Math.max(0, Math.round(this.#wallNow() - reading.lagMs));
     const record: EventLoopLagRecord = {
-      event: "event-loop-lag",
-      startedAt: new Date(startedAtMs).toISOString(),
-      startedAtMs,
-      durationMs,
-      cpuMs: Math.round(cpuMs),
-      cause,
-      section,
-      suppressedCount: this.#suppressedCount,
+      event: "event-loop-lag", startedAt: new Date(startedAtMs).toISOString(), startedAtMs,
+      durationMs, cpuMs: Math.round(cpuMs), cause, section, suppressedCount: this.#suppressedCount,
     };
     this.#suppressedCount = 0;
     this.#lastEmittedAt = now;
-    this.#onRecord?.(record);
+    try {
+      this.#onRecord?.(record);
+    } catch (error: unknown) {
+      this.#onRecordError?.(error);
+    }
     return record;
   }
 
@@ -217,13 +192,13 @@ export class EventLoopWatcher {
     this.#timer = this.#clock.setTimeout(() => {
       if (this.#stopped) return;
       this.#timer = undefined;
-      const now = this.#clock.now();
-      const elapsedMs = now - startedAt;
-      const lagMs = now - dueAt;
-      const cpuDelta = this.#cpuUsage(startCpu);
-      const cpuMs = (cpuDelta.user + cpuDelta.system) / 1_000;
-      this.check({ lagMs, elapsedMs, cpuMs });
-      this.#schedule();
+      try {
+        const now = this.#clock.now();
+        const cpuDelta = this.#cpuUsage(startCpu);
+        this.check({ lagMs: now - dueAt, elapsedMs: now - startedAt, cpuMs: (cpuDelta.user + cpuDelta.system) / 1_000 });
+      } finally {
+        this.#schedule();
+      }
     }, this.#intervalMs);
   }
 }

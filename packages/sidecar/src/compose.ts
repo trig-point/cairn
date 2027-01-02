@@ -1370,6 +1370,7 @@ async function composeStartedSidecar(
         if (!telemetryStopping.signal.aborted) diagnostics(error);
       });
     },
+    onRecordError: (error) => diagnostics(error),
   });
   eventLoopWatcher.start();
   const stopEventLoopWatcher = (): void => {
