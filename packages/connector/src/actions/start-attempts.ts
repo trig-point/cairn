@@ -65,7 +65,7 @@ function gatewayConversationIn(database: DatabaseSync, sessionId: string): boole
  * The route a conversation was first seen on, the one answer to "which route". An unrouted sighting
  * comes first: such a conversation has no route that can be trusted.
  */
-function rememberedRouteIn(database: DatabaseSync, sessionId: string): "gateway" | "own-login" | "unrouted" | undefined {
+export function rememberedRouteIn(database: DatabaseSync, sessionId: string): "gateway" | "own-login" | "unrouted" | undefined {
   if (unclearGeminiIn(database, sessionId) === "unrouted") return "unrouted";
   if (gatewayConversationIn(database, sessionId)) return "gateway";
   const own = database.prepare(`
@@ -85,32 +85,6 @@ function gatewayPaneIn(database: DatabaseSync, paneId: string, terminalId?: stri
 export function readGeminiGatewayLane(database: DatabaseSync, { paneId, terminalId, conversation }: GeminiListedLane): boolean {
   return conversation === undefined ? gatewayPaneIn(database, paneId, terminalId)
     : unclearGeminiIn(database, conversation) !== "unrouted" && gatewayConversationIn(database, conversation);
-}
-
-function unsavedGatewayStartsIn(database: DatabaseSync) {
-  return database.prepare(`
-    SELECT pane, json_extract(result, '$.launch.folder') AS folder
-    FROM start_attempts JOIN start_receipts USING (id)
-      LEFT JOIN launch_settlements ON attempt = id
-    WHERE started = 1 AND refusal IS NULL AND (outcome IS NULL OR outcome = 'ready' OR json_extract(result, '$.launch.ran') = 1)
-      AND json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} IS NULL
-      AND id NOT IN (SELECT start FROM gemini_conversations)
-  `).all();
-}
-
-export function readGeminiConversationRoute(database: DatabaseSync, sessionId: string, paneId: string, folder?: string): "gateway" | "own-login" | "unrecorded" {
-  const known = rememberedRouteIn(database, sessionId);
-  if (known !== undefined) return known === "unrouted" ? "unrecorded" : known;
-  if (unclearGeminiIn(database, sessionId) === "unread") return "unrecorded";
-  const asked = folder === undefined ? undefined : folderKey(folder);
-  return unsavedGatewayStartsIn(database).some(start => start.pane === paneId
-    || (asked !== undefined && typeof start.folder === "string" && folderKey(start.folder) === asked))
-    ? "unrecorded" : "own-login";
-}
-
-export function readGeminiFolderDecides(database: DatabaseSync, sessionId: string): boolean {
-  return unclearGeminiIn(database, sessionId) === undefined && rememberedRouteIn(database, sessionId) === undefined
-    && unsavedGatewayStartsIn(database).some(start => typeof start.folder === "string");
 }
 
 /** The verified Cairn agent ID is kept beside the public receipt, so its launches can be read in order. */
@@ -702,20 +676,32 @@ export class StartAttempts {
     return database !== undefined && gatewayConversationIn(database, sessionId);
   }
 
-  public hasStartRecords(): boolean {
-    return this.existingDatabase() !== undefined;
-  }
-
   /** Never decided by terminal, which changes on upgrade and is released by own-login starts. */
   public geminiConversationRoute(sessionId: string, paneId: string, folder?: string): "gateway" | "own-login" | "unrecorded" {
-    const database = this.existingDatabase();
-    return database === undefined ? "own-login" : readGeminiConversationRoute(database, sessionId, paneId, folder);
+    const known = this.rememberedGeminiRoute(sessionId);
+    if (known !== undefined) return known === "unrouted" ? "unrecorded" : known;
+    if (this.unclearGeminiConversation(sessionId) === "unread") return "unrecorded";
+    const asked = folder === undefined ? undefined : folderKey(folder);
+    return this.unsavedGatewayStarts().some(start => start.pane === paneId
+      || (asked !== undefined && typeof start.folder === "string" && folderKey(start.folder) === asked))
+      ? "unrecorded" : "own-login";
   }
 
   /** False for a recorded conversation, which gets its answer whatever folder is asked from. */
   public geminiFolderDecides(sessionId: string): boolean {
-    const database = this.existingDatabase();
-    return database !== undefined && readGeminiFolderDecides(database, sessionId);
+    return this.unclearGeminiConversation(sessionId) === undefined && this.rememberedGeminiRoute(sessionId) === undefined
+      && this.unsavedGatewayStarts().some(start => typeof start.folder === "string");
+  }
+
+  private unsavedGatewayStarts() {
+    return this.existingDatabase()?.prepare(`
+      SELECT pane, json_extract(result, '$.launch.folder') AS folder
+      FROM start_attempts JOIN start_receipts USING (id)
+        LEFT JOIN launch_settlements ON attempt = id
+      WHERE started = 1 AND refusal IS NULL AND (outcome IS NULL OR outcome = 'ready' OR json_extract(result, '$.launch.ran') = 1)
+        AND json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} IS NULL
+        AND id NOT IN (SELECT start FROM gemini_conversations)
+    `).all() ?? [];
   }
 
   public rememberedGeminiRoute(sessionId: string): "gateway" | "own-login" | "unrouted" | undefined {

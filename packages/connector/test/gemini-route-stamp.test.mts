@@ -64,14 +64,22 @@ void test("a listed conversation no record knows is not marked by its terminal's
   assert.deepEqual(marks(store, [{ pane_id: "pane-a", terminal_id: gateway.terminalId, conversation: "typed-by-hand" }]), [undefined]);
 });
 
+void test("a conversation without a record has no route, and an own-login record says own-login", async (context) => {
+  const { store, launch } = await laneStore(context);
+  launch("one", "pane-a", "own-login", "recorded-own");
+
+  assert.deepEqual(marks(store, [
+    { pane_id: "pane-b", terminal_id: "terminal-b", conversation: "after-clear-no-record" },
+    { pane_id: "pane-a", terminal_id: "terminal-one", conversation: "recorded-own" },
+  ]), [undefined, "own-login"]);
+});
+
 void test("unreadable lane records leave the list unmarked and are reported", () => {
   const reported: string[] = [];
   const list = { event: "agent.list", agents: [{ agent: "agy", pane_id: "pane-a", terminal_id: "terminal-a" }] } as unknown as RawFeedEvent;
   const unreadable: GeminiLaneRecords = {
-    hasStartRecords: () => true,
     runsOnGeminiGateway: () => { throw new Error("locked"); },
-    geminiConversationRoute: () => { throw new Error("locked"); },
-    geminiFolderDecides: () => { throw new Error("locked"); },
+    rememberedGeminiRoute: () => { throw new Error("locked"); },
   };
   assert.equal(stampGeminiRoute(list, unreadable, (message) => reported.push(message)), list);
   assert.deepEqual(reported, ["Gemini lane routes could not be read."]);
@@ -85,10 +93,8 @@ void test("missing records leave gemini_route absent instead of own-login", () =
   const list = { event: "agent.list", agents: [{ agent: "agy", pane_id: "pane-a", terminal_id: "terminal-a",
     agent_session: session("unknown-session"), gemini_route: "own-login" }] } as unknown as RawFeedEvent;
   const empty: GeminiLaneRecords = {
-    hasStartRecords: () => false,
-    runsOnGeminiGateway: () => { throw new Error("should not read"); },
-    geminiConversationRoute: () => { throw new Error("should not read"); },
-    geminiFolderDecides: () => { throw new Error("should not read"); },
+    runsOnGeminiGateway: () => false,
+    rememberedGeminiRoute: () => undefined,
   };
   for (const records of [undefined, empty]) {
     const stamped = stampGeminiRoute(list, records, () => assert.fail("no diagnostic"));

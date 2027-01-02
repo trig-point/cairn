@@ -749,6 +749,13 @@ void test("geminiGatewayOffersHelium requires both a gateway start route and a c
   assert.equal(geminiGatewayOffersHelium({ route: "gateway" }, undefined), false);
 });
 
+async function readGeminiRoutes(probe: LaunchModelProbe) {
+  probe.geminiRouteModels();
+  await Promise.resolve();
+  await Promise.resolve();
+  return probe.geminiRouteModels();
+}
+
 void test("geminiRouteModels reports both routes separately and leaves only a failed route out", async () => {
   const timer = new ManualTimer();
   const agyCapture = "gemini-4-neon-high\tNeon High\ngemini-4-carbon-high\tCarbon High\n";
@@ -778,23 +785,23 @@ void test("geminiRouteModels reports both routes separately and leaves only a fa
   try {
     await probe.refresh();
     assert.deepEqual(probe.reading().gemini, ["gemini-4-neon-high", "gemini-4-carbon-high"]);
-    assert.deepEqual(probe.geminiRouteModels(), {
+    assert.deepEqual(await readGeminiRoutes(probe), {
       gateway: ["gemini-helium", "gemini-4-neon-high"],
       "own-login": ["gemini-4-neon-high", "gemini-4-carbon-high"],
     });
     gatewayOk = false;
     expireAll();
     await probe.refresh();
-    assert.deepEqual(probe.geminiRouteModels(), { "own-login": ["gemini-4-neon-high", "gemini-4-carbon-high"] });
+    assert.deepEqual(await readGeminiRoutes(probe), { "own-login": ["gemini-4-neon-high", "gemini-4-carbon-high"] });
     gatewayOk = true;
     agyOk = false;
     expireAll();
     await probe.refresh();
-    assert.deepEqual(probe.geminiRouteModels(), { gateway: ["gemini-helium", "gemini-4-neon-high"] });
+    assert.deepEqual(await readGeminiRoutes(probe), { gateway: ["gemini-helium", "gemini-4-neon-high"] });
     gatewayOk = false;
     expireAll();
     await probe.refresh();
-    assert.equal(probe.geminiRouteModels(), undefined);
+    assert.equal(await readGeminiRoutes(probe), undefined);
   } finally {
     probe.stop();
   }
@@ -818,7 +825,7 @@ void test("geminiRouteModels filters gateway models against agy when read and ke
   });
   try {
     await probe.refresh();
-    assert.deepEqual(probe.geminiRouteModels(), {
+    assert.deepEqual(await readGeminiRoutes(probe), {
       gateway: ["gemini-helium", "gemini-4-neon-high", "gemini-4-hydrogen"],
       "own-login": ["gemini-4-neon-high", "gemini-4-hydrogen-high"],
     });
@@ -826,9 +833,31 @@ void test("geminiRouteModels filters gateway models against agy when read and ke
     const agyCount = timer.countDelay(agyIntervalMs);
     for (let index = 0; index < agyCount; index++) timer.runDelay(agyIntervalMs);
     await probe.refresh();
-    assert.deepEqual(probe.geminiRouteModels(), {
+    assert.deepEqual(await readGeminiRoutes(probe), {
       gateway: ["gemini-helium", "gemini-4-neon-high", "gemini-4-hydrogen", "gemini-3.8-flash"],
     });
+  } finally {
+    probe.stop();
+  }
+});
+
+void test("refresh does not ask the Gemini gateway before reading or geminiRouteModels runs", async () => {
+  let gatewayCalls = 0;
+  const probe = new LaunchModelProbe({
+    agyRefreshTimer: new ManualTimer(),
+    runCodex: () => Promise.resolve({ kind: "missing", reason: "test" }),
+    readGeminiGateway: () => {
+      gatewayCalls++;
+      return Promise.resolve(["gemini-helium"]);
+    },
+    onDiagnostic: () => undefined,
+  });
+  try {
+    await probe.refresh();
+    assert.equal(gatewayCalls, 0);
+    probe.geminiRouteModels();
+    await Promise.resolve();
+    assert.equal(gatewayCalls, 1);
   } finally {
     probe.stop();
   }

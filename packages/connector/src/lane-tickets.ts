@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
-import { readGeminiConversationRoute, readGeminiFolderDecides, readGeminiGatewayLane, readLaneTickets, startAttemptsPath, type GeminiListedLane } from "./actions/start-attempts.ts";
+import { readGeminiGatewayLane, readLaneTickets, rememberedRouteIn, startAttemptsPath, type GeminiListedLane } from "./actions/start-attempts.ts";
 
 export type ReadLaneTickets = (cairnAgentIds: readonly string[]) => ReadonlyMap<string, string>;
 
@@ -39,23 +39,14 @@ export class LaneTicketReader {
     return database === undefined ? new Map() : readLaneTickets(database, cairnAgentIds);
   }
 
-  public hasStartRecords(): boolean {
-    return this.#open() !== undefined;
-  }
-
   public runsOnGeminiGateway(lane: GeminiListedLane): boolean {
     const database = this.#open();
     return database !== undefined && readGeminiGatewayLane(database, lane);
   }
 
-  public geminiConversationRoute(sessionId: string, paneId: string, folder?: string): "gateway" | "own-login" | "unrecorded" {
+  public rememberedGeminiRoute(sessionId: string): "gateway" | "own-login" | "unrouted" | undefined {
     const database = this.#open();
-    return database === undefined ? "unrecorded" : readGeminiConversationRoute(database, sessionId, paneId, folder);
-  }
-
-  public geminiFolderDecides(sessionId: string): boolean {
-    const database = this.#open();
-    return database !== undefined && readGeminiFolderDecides(database, sessionId);
+    return database === undefined ? undefined : rememberedRouteIn(database, sessionId);
   }
 
   #open(): DatabaseSync | undefined {

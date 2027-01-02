@@ -812,7 +812,7 @@ export class LaunchModelProbe {
     this.#inFlight ??= this.#probe().finally(() => {
       this.#inFlight = undefined;
     });
-    await Promise.all([this.#inFlight, this.#refreshAgy(), this.#refreshGeminiGateway()]);
+    await Promise.all([this.#inFlight, this.#refreshAgy()]);
   }
 
   public stop(): void {
