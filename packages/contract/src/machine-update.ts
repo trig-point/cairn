@@ -13,7 +13,7 @@ export const updateHoldReason = (hold: UpdateHold): string => UPDATE_HOLDS[hold]
 const isHold = (blocked: MachineUpdateStatus["updateBlocked"]): blocked is UpdateHold => blocked !== undefined && blocked in UPDATE_HOLDS;
 
 export type MachineUpdateRun = MachineUpdateListMessage["runs"][number];
-/** How the host's check of an updated machine stands. A failure has a fault, a code and the reason. */
+/** Readiness state of an updated machine. Older saved runs may still carry a failed fault, code, and reason. */
 export type MachineUpdateCheck = NonNullable<MachineUpdateRun["check"]>;
 
 /**
@@ -87,7 +87,7 @@ export function updateOffered(machine: MachineUpdateStatus, run: MachineUpdateRu
 
 /**
  * A failed update goes once the host has no update for its machine, as after an update by the copied command.
- * A failed check stays: its machine is on the wanted build, so the host has nothing for it.
+ * An older saved row with a failed check stays: its machine is on the wanted build, so the host has nothing for it.
  */
 export function isFailureOver(run: MachineUpdateRun, machine: MachineUpdateStatus | undefined): boolean {
   return machineUpdateOutcome(run) === "failed" && run.check === undefined && machine?.updateCommand === undefined
