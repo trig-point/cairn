@@ -56,6 +56,7 @@ export type EnvironmentProbeOptions = Readonly<{
   /** The pane CLI reading's shell text, completion check and collector; runs only with codexProbeDirectory, the spawn root. */
   paneHarness?: Readonly<{ command(directory: string): string; done(directory: string): boolean; collect(directory: string): void }>;
   windowsHarness?: Readonly<{ workMs: number; closeMs: number; observe(pane: WindowsProbePane): Promise<void> }>;
+  onRecover?: (generation: number, work: Deadline) => Promise<void>;
 }>;
 
 const ENV_PROBE_LABEL_PREFIX = "cairn-env-probe-";
@@ -136,42 +137,129 @@ function deadlineLeft(deadline: Deadline): boolean {
   return deadline.remainingMs() > POLL_MILLISECONDS;
 }
 
-type ListedWorkspace = Readonly<{ workspaceId: string; label: string }>;
+type ListedWorkspace = Readonly<{ workspaceId: string; label: string; paneCount?: number }>;
+
+export type ListedJournalPane = Readonly<{ paneId: string; terminalId: string; workspaceId: string }>;
+
+export type WorkspaceJournalRecord = Readonly<{
+  label: string;
+  workspaceId?: string;
+  paneId?: string;
+  terminalId?: string;
+  closeFailures: number;
+  closed?: true;
+}>;
 
 type RecoveryVerdict =
-  | Readonly<{ kind: "close"; workspaceId: string }>
+  | Readonly<{ kind: "close"; workspaceId: string; paneCount?: number }>
   | Readonly<{ kind: "drop" }>
   | Readonly<{ kind: "ambiguous"; count: number }>;
 
 /**
- * A recorded id is closed only while it still carries the nonce's exact label; a missing id falls back
+ * A recorded id is closed only while it still carries the exact label; a missing id falls back
  * to the label, closed only when exactly one workspace carries it.
  */
-function recoveryVerdict(record: ProbeRecord, listed: readonly ListedWorkspace[]): RecoveryVerdict {
-  const label = envProbeLabel(record.nonce);
+function recoveryVerdict(record: Pick<WorkspaceJournalRecord, "label" | "workspaceId">, listed: readonly ListedWorkspace[]): RecoveryVerdict {
   const byId = record.workspaceId === undefined
     ? undefined
     : listed.find((workspace) => workspace.workspaceId === record.workspaceId);
   if (byId !== undefined) {
-    return byId.label === label ? { kind: "close", workspaceId: byId.workspaceId } : { kind: "drop" };
+    return byId.label === record.label
+      ? { kind: "close", workspaceId: byId.workspaceId, ...(byId.paneCount === undefined ? {} : { paneCount: byId.paneCount }) }
+      : { kind: "drop" };
   }
-  const matching = listed.filter((workspace) => workspace.label === label);
+  const matching = listed.filter((workspace) => workspace.label === record.label);
   const [only] = matching;
-  // An empty match forgets the nonce; a create that herdr completes after this list is outside the threat model.
-  if (only === undefined) {
-    return { kind: "drop" };
-  }
-  return matching.length === 1 ? { kind: "close", workspaceId: only.workspaceId } : { kind: "ambiguous", count: matching.length };
+  // An empty match forgets the record; a create that herdr completes after this list is outside the threat model.
+  if (only === undefined) return { kind: "drop" };
+  return matching.length === 1
+    ? { kind: "close", workspaceId: only.workspaceId, ...(only.paneCount === undefined ? {} : { paneCount: only.paneCount }) }
+    : { kind: "ambiguous", count: matching.length };
 }
 
-function recordOf(value: unknown): Record<string, unknown> {
+export function workspaceHasForeignPane(
+  record: Pick<WorkspaceJournalRecord, "paneId" | "terminalId">,
+  panes: readonly ListedJournalPane[],
+  paneCount?: number,
+): boolean {
+  if ((paneCount !== undefined && paneCount > 1) || panes.length > 1) return true;
+  return panes.some((pane) =>
+    (record.paneId !== undefined && pane.paneId !== record.paneId)
+    || (record.terminalId !== undefined && pane.terminalId !== record.terminalId));
+}
+
+export type WorkspaceJournalRecoveryOptions<TRecord extends WorkspaceJournalRecord> = Readonly<{
+  records: readonly TRecord[];
+  call: (method: string, params: Readonly<Record<string, unknown>>, expectedResultType: string) => Promise<Readonly<Record<string, unknown>>>;
+  checkForeignPanes?: boolean;
+  isStopped?: (error: unknown) => boolean;
+  onDiagnostic: (message: string, error?: unknown) => void;
+  onDropped: (record: TRecord) => void;
+  onClosed: (record: TRecord) => void;
+  onCloseFailed: (record: TRecord, error: unknown) => void;
+  onForeignPane?: (record: TRecord, workspaceId: string) => void;
+  subject: string;
+}>;
+
+async function readRecoveryLists<TRecord extends WorkspaceJournalRecord>(
+  options: WorkspaceJournalRecoveryOptions<TRecord>,
+): Promise<Readonly<{ workspaces: readonly ListedWorkspace[]; panes?: readonly ListedJournalPane[] }> | undefined> {
+  try {
+    const result = await options.call("workspace.list", {}, "workspace_list");
+    if (!Array.isArray(result.workspaces)) throw new HerdrDaemonClientError("malformed-response", "workspace.list had no workspaces");
+    const workspaces = result.workspaces.map((workspace): ListedWorkspace => {
+      const entry = recordOf(workspace);
+      const paneCount = typeof entry.pane_count === "number" ? entry.pane_count : undefined;
+      return { workspaceId: stringOf(entry, "workspace_id"), label: typeof entry.label === "string" ? entry.label : "", ...(paneCount === undefined ? {} : { paneCount }) };
+    });
+    if (!options.checkForeignPanes) return { workspaces };
+    const paneResult = await options.call("pane.list", {}, "pane_list");
+    if (!Array.isArray(paneResult.panes)) throw new HerdrDaemonClientError("malformed-response", "pane.list had no panes");
+    const panes = paneResult.panes.map((pane): ListedJournalPane => {
+      const entry = recordOf(pane);
+      return { paneId: stringOf(entry, "pane_id"), terminalId: stringOf(entry, "terminal_id"), workspaceId: stringOf(entry, "workspace_id") };
+    });
+    return { workspaces, panes };
+  } catch (error: unknown) {
+    if (options.isStopped?.(error) === true) throw error;
+    options.onDiagnostic(`${options.subject}: workspace list failed; kept ${options.records.length} recorded workspace(s)`, error);
+    return undefined;
+  }
+}
+
+/** Shared journal recovery for EnvironmentProbe and agent tests; refuses to close any workspace holding a foreign pane. */
+export async function recoverWorkspaceJournal<TRecord extends WorkspaceJournalRecord>(
+  options: WorkspaceJournalRecoveryOptions<TRecord>,
+): Promise<void> {
+  if (options.records.length === 0) return;
+  const lists = await readRecoveryLists(options);
+  if (lists === undefined) return;
+  for (const record of options.records) {
+    const verdict = recoveryVerdict(record, lists.workspaces);
+    if (verdict.kind === "drop") { options.onDropped(record); continue; }
+    if (verdict.kind === "ambiguous") { options.onDiagnostic(`${options.subject}: ${verdict.count} workspaces carry ${record.label}; closed none`); continue; }
+    if (lists.panes !== undefined && workspaceHasForeignPane(record, lists.panes.filter((pane) => pane.workspaceId === verdict.workspaceId), verdict.paneCount)) {
+      options.onForeignPane?.(record, verdict.workspaceId);
+      continue;
+    }
+    try {
+      await options.call("workspace.close", { workspace_id: verdict.workspaceId }, "ok");
+      options.onClosed(record);
+    } catch (error: unknown) {
+      if (options.isStopped?.(error) === true) throw error;
+      options.onCloseFailed(record, error);
+    }
+  }
+}
+
+export function recordOf(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new HerdrDaemonClientError("malformed-response", "herdr answered the environment probe with a non-object");
   }
   return value as Record<string, unknown>;
 }
 
-function stringOf(record: Record<string, unknown>, key: string): string {
+export function stringOf(record: Record<string, unknown>, key: string): string {
   const value = record[key];
   if (typeof value !== "string" || value.length === 0) {
     throw new HerdrDaemonClientError("malformed-response", `herdr answered the environment probe without ${key}`);
@@ -587,50 +675,17 @@ export class EnvironmentProbe {
 
   /** Closes only workspaces this machine recorded, matched by id and exact nonce label. */
   private async recover(generation: number, work: Deadline): Promise<void> {
-    const records = this.load();
-    if (records.length === 0) {
-      return;
-    }
-    let listed: readonly ListedWorkspace[];
-    try {
-      const result = await this.call("workspace.list", {}, "workspace_list", generation, work);
-      const workspaces = result.workspaces;
-      if (!Array.isArray(workspaces)) {
-        throw new HerdrDaemonClientError("malformed-response", "workspace.list had no workspaces");
-      }
-      listed = workspaces.map((workspace) => {
-        const entry = recordOf(workspace);
-        return { workspaceId: stringOf(entry, "workspace_id"), label: typeof entry.label === "string" ? entry.label : "" };
-      });
-    } catch (error: unknown) {
-      if (error instanceof ProbeStopped) {
-        throw error;
-      }
-      // Only a successful list may close a workspace or forget a nonce.
-      this.options.onDiagnostic(`environment probe: workspace list failed; kept ${records.length} recorded probe workspace(s)`);
-      return;
-    }
-    for (const record of records) {
-      const verdict = recoveryVerdict(record, listed);
-      if (verdict.kind === "drop") {
-        if (!record.closed) this.update((kept) => kept.nonce === record.nonce, () => undefined);
-        continue;
-      }
-      if (verdict.kind === "ambiguous") {
-        this.options.onDiagnostic(`environment probe: ${verdict.count} workspaces carry ${envProbeLabel(record.nonce)}; closed none`);
-        continue;
-      }
-      const target = verdict.workspaceId;
-      try {
-        await this.call("workspace.close", { workspace_id: target }, "ok", generation, work);
-        this.rememberClose(record.nonce);
-      } catch (error: unknown) {
-        if (error instanceof ProbeStopped) {
-          throw error;
-        }
-        this.noteCloseFailure(record.nonce, error);
-      }
-    }
+    await recoverWorkspaceJournal({
+      records: this.load().map((record) => ({ ...record, label: envProbeLabel(record.nonce) })),
+      call: (method, params, expected) => this.call(method, params, expected, generation, work),
+      isStopped: (error) => error instanceof ProbeStopped,
+      onDiagnostic: (message) => this.options.onDiagnostic(message),
+      onDropped: (record) => { if (!record.closed) this.update((kept) => kept.nonce === record.nonce, () => undefined); },
+      onClosed: (record) => this.rememberClose(record.nonce),
+      onCloseFailed: (record, error) => this.noteCloseFailure(record.nonce, error),
+      subject: "environment probe",
+    });
+    if (this.options.onRecover !== undefined) await this.options.onRecover(generation, work);
   }
 
   private load(): ProbeRecord[] {

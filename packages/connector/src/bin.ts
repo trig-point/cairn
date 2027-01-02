@@ -135,6 +135,7 @@ import { AGY_PATH_KEY, GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_CANCEL, GATEWA
 import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { agyProblem } from "./gemini-launch-env.ts";
 import { EnvironmentProbe, type EnvironmentProbeOptions } from "./environment-probe.ts";
+import { AgentTestJournal } from "./agent-test/journal.ts";
 import { canonicalCorpusInbox } from "./corpus/canonical-inbox.ts";
 import { collectPublication, systemCollectorDependencies } from "./corpus/publication-collector.ts";
 import { CorpusPublicationReporter } from "./corpus/publication-reporter.ts";
@@ -642,11 +643,13 @@ export async function buildConnector(
   });
   const harnessReport = startHarnessReport(harnessProbe);
   // Runs only while the connector runs, and the connector runs only while it holds the node lock.
+  const probeDaemon = {
+    request: async (method: string, params: Readonly<Record<string, unknown>>, expectedResultType: string, options: Parameters<EnvironmentProbeOptions["daemon"]["request"]>[3]) =>
+      await daemonClient.request(credential.nodeId, method, params, expectedResultType, options),
+  };
+  const agentTestJournal = new AgentTestJournal({ stateRoot: connectorConfig.paths.stateRoot, onDiagnostic });
   const environmentProbe = new EnvironmentProbe({
-    daemon: {
-      request: async (method, params, expectedResultType, options) =>
-        await daemonClient.request(credential.nodeId, method, params, expectedResultType, options),
-    },
+    daemon: probeDaemon,
     statePath: resolve(connectorConfig.paths.stateRoot, "env-probe.json"),
     nodePath: process.execPath,
     helperPath: resolve(dirname(fileURLToPath(import.meta.url)), "env-probe.js"),
@@ -654,6 +657,7 @@ export async function buildConnector(
     codexProbeDirectory: connectorConfig.paths.spawnRoot ?? homedir(),
     platform: process.platform,
     onDiagnostic,
+    onRecover: (generation, work) => agentTestJournal.recover(probeDaemon, generation, work),
     paneHarness: paneHarnessCollector(harnessProbe),
     ...windowsHarnessCollector(windowsHarnessPort, harnessProbe),
   });
