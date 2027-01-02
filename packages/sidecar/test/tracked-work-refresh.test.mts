@@ -2552,14 +2552,19 @@ void test("one check wake is logged for a pull request shared by two tickets", a
   run.link("second", [cairnPr(1)], X, "started");
   await run.poll(0);
   const logs = () => run.diagnostics.filter(line => String(line).includes("PR check wake"));
-  for (const minute of [2, 4, 6, 8]) {
-    if (minute === 4) rollup = "SUCCESS";
+  for (const minute of [2, 4, 6, 8, 10, 12, 14, 16, 18]) {
+    if (minute === 4 || minute === 8 || minute === 16) rollup = "SUCCESS";
+    if (minute === 6 || minute === 12) rollup = "PENDING";
     run.tick(minute, 2);
     await run.refresher.idle();
-    if (minute < 6) assert.deepEqual(logs(), []);
+    if (minute < 10) assert.deepEqual(logs(), []);
   }
-  assert.deepEqual(readAgent, [cairnPr(1)]);
-  assert.deepEqual(logs(), ['Tracked work: PR check wake trig-point/cairn#1 aaaaaaa passed, "app-lane" (log only).']);
+  assert.deepEqual(readAgent, [cairnPr(1), cairnPr(1)]);
+  const log = 'Tracked work: PR check wake trig-point/cairn#1 aaaaaaa passed, "app-lane" (log only).';
+  assert.deepEqual(logs(), [log, log]);
+  const restarts = run.diagnostics.filter(line => String(line).includes("PR checks restarted"));
+  assert.equal(restarts.length, 1);
+  assert.match(String(restarts[0]), /^Tracked work: PR checks restarted trig-point\/cairn#1 aaaaaaa \(episode \d+\)\.$/u);
 });
 
 void test("a completed member's merged PR moves the item to Done, an open one keeps it In review, and PRs all closed unmerged leave it In progress", async () => {

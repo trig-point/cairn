@@ -2008,11 +2008,19 @@ export class TrackedWorkRefresher {
     const subject = `${ticket.subject.connectionId}/${ticket.subject.externalId}`;
     if (committed.kind === "busy") this.#diagnostics(`Tracked work: ${subject} ${ticket.role}: the store was busy at commit, so the read was dropped.`);
     if (committed.kind === "accepted" && committed.filled === true) this.#diagnostics(`Tracked work: ${subject} stored its Linear project ID ${options.canonicalProjectId}.`);
-    if (committed.kind === "accepted" && committed.checkWake !== undefined) this.#logCheckWake(committed.checkWake);
+    if (committed.kind === "accepted" && committed.checkEvent !== undefined) {
+      const event = committed.checkEvent;
+      switch (event.kind) {
+        case "wake": this.#logCheckWake(event); break;
+        case "restarted":
+          this.#diagnostics(`Tracked work: PR checks restarted ${event.address} ${event.head.slice(0, 7)} (episode ${event.episode}).`);
+          break;
+      }
+    }
     return committed;
   }
 
-  #logCheckWake({ address, head, result, waiting }: NonNullable<Extract<CommitResult, { kind: "accepted" }>["checkWake"]>): void {
+  #logCheckWake({ address, head, result, waiting }: Extract<Extract<CommitResult, { kind: "accepted" }>["checkEvent"], { kind: "wake" }>): void {
     const pull = parsePullRequestRef(address);
     let agent: string | undefined;
     let reason: string | undefined;
