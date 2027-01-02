@@ -48,12 +48,9 @@ export function modelSwitchWay(kind: string | undefined): "menu" | "restart" | u
 /** Splits a Gemini model ID into the wire model slug and optional effort level. */
 export function splitGeminiModelPair(chosen: string): ModelPair {
   const match = GEMINI_MODEL_EFFORT_SUFFIX.exec(chosen);
-  if (match !== null) {
-    const base = match[1]!;
-    const suffix = match[2]!.toLowerCase();
-    if (agentKindAcceptsEffort("gemini", suffix)) {
-      return { model: base, effort: suffix as AgentEffortLevel };
-    }
+  const suffix = match?.[2]?.toLowerCase();
+  if (match !== null && suffix !== undefined && agentKindAcceptsEffort("gemini", suffix)) {
+    return { model: match[1]!, effort: suffix as AgentEffortLevel };
   }
   return { model: chosen, effort: null };
 }

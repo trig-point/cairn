@@ -259,7 +259,7 @@ function tookEffect({ agentKind, forRole, permissionMode, codexSpeed, modelPair 
 
 /** A restart for the role whose switch no row has shown may be long over, so it keeps no click off. */
 export function holdsForSwitch(record: RestartRecord | undefined): boolean {
-  return record?.status === "switching" && (record.forRole === undefined || record.shown === true);
+  return record?.status === "switching" && ((record.forRole === undefined && record.modelPair === undefined) || record.shown === true);
 }
 
 function recordKey(target: Pick<RestartTarget, "nodeId" | "agentId">): string {
@@ -410,7 +410,24 @@ export class RestartStateStore {
     const base = lost ? withoutError(record) : record;
     if (saved !== undefined) return this.applySavedModelRow(record, base, saved, sessionId, same, lost);
     if (row.away === true || row.sessionId === null) return undefined;
-    if (same && (tookEffect(record, row) || (!lost && record.shown === true && row.modelSource !== "live"))) {
+    if (same && tookEffect(record, row)) {
+      this.set({ ...base, status: "restarted", sessionId });
+      return { nodeId: record.nodeId, sessionId };
+    }
+    if (!same || row.modelSource === "live") {
+      if (!lost) this.set({ ...base, status: "ended" });
+      return undefined;
+    }
+    if (record.switchId !== undefined && row.modelSource === "unconfirmed") {
+      this.clearModeWait(recordKey(record));
+      if (lost || record.status !== "switching" || record.shown === true || record.sessionId !== sessionId) {
+        const next: RestartRecord = { ...base, status: "switching", sessionId };
+        delete (next as { shown?: true }).shown;
+        this.set(next);
+      }
+      return undefined;
+    }
+    if (record.shown === true && !lost) {
       this.set({ ...base, status: "restarted", sessionId });
       return { nodeId: record.nodeId, sessionId };
     }
@@ -437,13 +454,8 @@ export class RestartStateStore {
     return undefined;
   }
 
-  private settleNonModelSwitch(
-    record: RestartRecord,
-    row: SwitchReading,
-    sessionId: string,
-    mine: boolean,
-    same: boolean,
-  ): Readonly<{ nodeId: string; sessionId: string }> | undefined {
+  private settleNonModelSwitch(record: RestartRecord, row: SwitchReading, sessionId: string, mine: boolean,
+    same: boolean): Readonly<{ nodeId: string; sessionId: string }> | undefined {
     if (same && !mine && waitingForLiveSetting(record, row)) {
       this.waitForMode(record);
       return undefined;

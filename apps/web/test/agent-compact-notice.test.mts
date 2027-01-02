@@ -554,16 +554,16 @@ void test("The live Gemini agent page switches models via restart, shows route e
     const feedSender = Promise.withResolvers<(message: ServerMessage) => void>();
     const acted = Promise.withResolvers<Record<string, unknown>>();
     page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-    const nodeId = "machine-a";
-    const sessionId = "session-gem";
     const sent: Array<Record<string, unknown>> = [];
     const baseAgent = {
-      type: "agent.state" as const, nodeId, sessionId, agentId: "agent-gem", occurrenceId: "occ-gem",
+      type: "agent.state" as const, nodeId: "machine-a", sessionId: "session-gem", agentId: "agent-gem", occurrenceId: "occ-gem",
       paneId: "pane-gem", name: "Gemini test agent", agentKind: "gemini" as const, geminiRoute: "gateway" as const,
       model: "gemini-3.8-flash", modelObservation: { value: "gemini-3.8-flash", source: "live" as const },
       state: "waiting" as const, parentAgentId: null, questionId: null, idleSeconds: 1,
       lastMeaningfulOutputAt: null, sidecarNow: "2027-01-02T05:00:00.000Z",
     };
+    const { nodeId, sessionId } = baseAgent;
+    const launch = { to: { model: "gemini-4-neon", effort: "high" as const }, from: { model: "gemini-3.8-flash", effort: null } };
     await page.route(`**${LOCAL_SIGN_IN_PATH}`, (route) => route.fulfill({ json: { mode: "access", person: true } }));
     await page.routeWebSocket("**/ws", (socket) => {
       const send = (message: ServerMessage): void => socket.send(JSON.stringify(message));
@@ -594,9 +594,7 @@ void test("The live Gemini agent page switches models via restart, shows route e
             agentId: "agent-gem", occurrenceId: "occ-gem", model: String(request.model),
             effort: request.effort as "high" | null, outcome: "switching", sessionId, switchId: "sw-1" });
           send({ ...baseAgent, modelObservation: { value: "gemini-3.8-flash", source: "unconfirmed" },
-            agentSwitch: { id: "sw-1", permissionMode: "default", state: "waiting",
-              launch: { to: { model: String(request.model), effort: request.effort as "high" | null },
-                from: { model: "gemini-3.8-flash", effort: null } } } });
+            agentSwitch: { id: "sw-1", permissionMode: "default", state: "waiting", launch } });
         }
       });
     });
@@ -624,17 +622,18 @@ void test("The live Gemini agent page switches models via restart, shows route e
     const restart = sent.find((message) => message.type === "agent.model.restart");
     assert.equal(restart?.model, "gemini-4-neon");
     assert.equal(restart?.effort, "high");
-    // Point 7: gone from row marks switch done even while row still shows old model.
+    // Point 7: gone from row with unconfirmed keeps changing (no warning), live report settles it.
     send({ ...baseAgent, agentSwitch: undefined, modelObservation: { value: "gemini-3.8-flash", source: "unconfirmed" } });
-    await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("select[aria-label=\"Model\"]")?.disabled === false);
+    await notices.getByText("gemini-3.8-flash, changing").waitFor();
+    assert.equal(await notices.getByText("Restart outcome unknown").count(), 0);
     // Point 4: split model+effort matches combined offered name without adding a duplicate base option.
     send({ ...baseAgent, model: "gemini-4-neon", effort: "high", modelObservation: { value: "gemini-4-neon", source: "live" } });
     await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("select[aria-label=\"Model\"]")?.value === "gemini-4-neon-high");
+    assert.equal(await select.isDisabled(), false);
     assert.equal(await select.locator("option[value=\"gemini-4-neon\"]").count(), 0);
     // Points 5, 6, 8: Did not come back while away shows Start and Start with <old>, control stays off, and phone fits without sideways scroll.
     await page.setViewportSize({ width: 390, height: 844 });
-    send({ ...baseAgent, away: true, agentSwitch: { id: "sw-2", permissionMode: "default", state: "stopped",
-      launch: { to: { model: "gemini-4-neon", effort: "high" }, from: { model: "gemini-3.8-flash", effort: null } } } });
+    send({ ...baseAgent, away: true, agentSwitch: { id: "sw-2", permissionMode: "default", state: "stopped", launch } });
     await notices.getByText("Did not come back").waitFor();
     assert.equal(await notices.getByRole("button", { name: "Start", exact: true }).isVisible(), true);
     const startOld = notices.getByRole("button", { name: "Start with gemini-3.8-flash", exact: true });
