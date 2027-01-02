@@ -125,7 +125,7 @@ const PLACEMENT_BATCH_SHAPE: BatchShape = { name: "IssuePlacements", fields: "tr
 const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, variables: "$first: Int!", size: LIGHT_BATCH };
 const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: `id identifier url updatedAt trashed description state { name type } project { name url } inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
 const DESCRIPTION_BATCH_SHAPE: BatchShape = { name: "IssueDescriptions", fields: "description", variables: "", size: DETAIL_BATCH };
-const DECISION_TICKET_BATCH: BatchShape = { name: "DecisionTicketStates", fields: "trashed state { type }", variables: "", size: LIGHT_BATCH };
+const DECISION_TICKET_BATCH: BatchShape = { name: "DecisionTicketStates", fields: "id trashed state { type }", variables: "", size: LIGHT_BATCH };
 const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } }`, variables: "", size: DETAIL_BATCH, entity: "Project" };
 const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "", size: DETAIL_BATCH };
 
@@ -675,7 +675,8 @@ export class LinearDriver implements TrackerDriver {
   readDecisionTicketStates(keys: readonly string[], signal: AbortSignal) {
     return this.#readNow(DECISION_TICKET_BATCH, keys, reply => {
       if (reply instanceof ReadFailure) throw reply;
-      return { kind: "read", state: reply === MISSING || reply.trashed === true ? "not-found" : categoryOf(fields(reply.state).type) } as const;
+      return { kind: "read", state: reply === MISSING || reply.trashed === true ? "not-found" : categoryOf(fields(reply.state).type),
+        issueId: reply === MISSING ? undefined : text(reply.id) } as const;
     }, signal, undefined, "poll");
   }
 
@@ -1095,7 +1096,7 @@ export class LinearDriver implements TrackerDriver {
    * Reads each issue's PR links from every attachment page, generic attachments included. Linear keeps no change
    * time for an issue's attachment set (a removal leaves no row), so the source time is the store's null.
    */
-  async readLinks(issueIds: readonly string[], signal: AbortSignal, keepReserve = false): Promise<LinkReads> {
+  async readLinks(issueIds: readonly string[], signal: AbortSignal, keepReserve = false, requestLimit = this.#requestBudget): Promise<LinkReads> {
     const results = new Map<string, RefreshResult<"links">>();
     const failed = (error: unknown): RefreshResult<"links"> => ({
       outcome: "failed",
@@ -1104,7 +1105,7 @@ export class LinearDriver implements TrackerDriver {
     });
     let session: Session;
     try {
-      session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, kind: linkQuotaKind(keepReserve) };
+      session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: Math.min(requestLimit, this.#requestBudget), points: 0, uncounted: false, refusal: null, kind: linkQuotaKind(keepReserve) };
     } catch (error) {
       for (const id of issueIds) results.set(id, failed(error));
       return Object.assign(results, { cost: costOf(undefined) });

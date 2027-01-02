@@ -5,11 +5,11 @@ import {
   DESIGN_DECISION_TICKET_LIMIT_MS, designDecisionTickets, OPERATOR_ASKS_PATH, quoted, readDesignDecisionDraft, readDesignDecisionPivot,
   receiptCheckWords, receiptWords, type AskOperation, type DesignDecisionDraft, type DesignDecisionPivot, type DesignDecisionReceipt,
   type ReceiptCheck, type StoredDesignDecision,
-  type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type DesignDecisionTicketState, type DesignDecisionView,
+  type DesignDecisionProofState, type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type DesignDecisionTicketState, type DesignDecisionView,
 } from "@cairn/contract";
 import { pivotStanding, tiePivot, type PivotStanding } from "./design-decision-pivot-store.ts";
 import {
-  addDesignDecision, addDesignDecisionTickets, checkedWords, replaceReceipt, sameWords, standingOf, type CheckedDesignDecision, type Standing,
+  addDesignDecision, addDesignDecisionTickets, checkedWords, readDesignDecisionsInForce, replaceReceipt, sameWords, standingOf, type CheckedDesignDecision, type Standing,
 } from "./design-decision-store.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
@@ -34,6 +34,7 @@ type Options = Readonly<{
   trackedStore: () => TrackedWorkStore | undefined;
   /** Whether no connected workspace has the team, after reading the teams again. */
   lacksTeam: (teamKey: string) => Promise<boolean>;
+  mergeProof?: (decision: CheckedDesignDecision, key: string) => DesignDecisionProofState;
   /** Saves the question and what `tie` writes beside it, or neither. */
   postQuestion: (machine: string, owner: string, decision: string, operation: Extract<AskOperation, { action: "post" }>,
     tie: (db: DatabaseSync) => void) => string | undefined;
@@ -172,8 +173,17 @@ export function designDecisionDisposition(options: Options): Handler {
 
   function view(decision: CheckedDesignDecision, read: ReadonlyMap<string, Ticket>): DesignDecisionView {
     const { entry, check, links } = withSource(receipts, decision);
-    const tickets = entry.tickets.map((key) => ({ key, state: read.get(key)?.state ?? "unread" }));
-    return { ...entry, ...links, check, tickets, nobodyBuilds: tickets.every(({ state }) => state === "canceled" || state === "not-found") };
+    const live = entry.words === "" && decision.replacement === undefined
+      ? readDesignDecisionsInForce(options.database, options.onError) : undefined;
+    const effective = live === undefined ? decision : live.kind === "read" ? live.decisions.find(item => item.entry.id === entry.id) : undefined;
+    const tickets = entry.tickets.map((key) => {
+      const state = read.get(key)?.state ?? "unread";
+      const mergeProof = effective !== undefined && (state === "done" || state === "canceled") ? options.mergeProof?.(effective, key) ?? "unread" : "unread";
+      return { key, state, mergeProof } as const;
+    });
+    const built = tickets.some(({ mergeProof }) => mergeProof === "verified") &&
+      tickets.every(({ mergeProof }) => mergeProof === "verified" || mergeProof === "canceled");
+    return { ...entry, ...links, check, tickets, built, nobodyBuilds: tickets.every(({ state }) => state === "canceled" || state === "not-found") };
   }
 
   async function list(offset: number, readTickets: ReadTickets): Promise<Result> {

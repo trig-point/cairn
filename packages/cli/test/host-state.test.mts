@@ -397,16 +397,19 @@ cases.push(suite.test("restore prefers the newer inbox moved aside during an ear
 
 cases.push(suite.test("undoing an update keeps the live open pull list and its additive readiness answers", async (context) => {
   const { live, lines, folder, host: saved, link } = host(context);
-  const readiness = live("readiness");
+  const readiness = live("readiness"), proofs = live("design-decision-proofs");
   run(readiness, "CREATE TABLE open_pulls (number INTEGER); INSERT INTO open_pulls VALUES (1); PRAGMA user_version = 1;");
+  run(proofs, "CREATE TABLE proofs (merge_commit_sha TEXT)");
   assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
   link.release = "cairn-new";
   run(readiness, `CREATE TABLE ${MERGE_READINESS_ANSWERS_TABLE} (generation INTEGER);
     INSERT INTO ${MERGE_READINESS_ANSWERS_TABLE} VALUES (2); INSERT INTO open_pulls VALUES (2)`);
+  run(proofs, "INSERT INTO proofs VALUES ('squash')");
   assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
   assert.equal(link.release, "cairn-old");
   assert.deepEqual(query(readiness, "SELECT * FROM open_pulls ORDER BY number"), [{ number: 1 }, { number: 2 }]);
   assert.deepEqual(query(readiness, `SELECT * FROM ${MERGE_READINESS_ANSWERS_TABLE}`), [{ generation: 2 }]);
+  assert.deepEqual(query(proofs, "SELECT merge_commit_sha FROM proofs"), [{ merge_commit_sha: "squash" }]);
 }));
 cases.push(suite.test("undo keeps live lifts and both stops switches across the additive table", async (context) => {
   const { live, lines, folder, host: saved, link } = host(context);

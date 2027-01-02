@@ -23,6 +23,7 @@ import { readsTickets, chooseTicketConnection, createTicketLookUp, ticketsUnavai
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
 import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-follow-ups.ts";
 import { RATE_LIMITED_SENT, type AccessDecision, type GitHubMergeReader, type MergeReads } from "./tracked-work-github.ts";
+import type { designDecisionProofs } from "./design-decision-proofs.ts";
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows, type MayStartAnswer } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { keyFileSource, reconcileLinearConnections, settingsPolling } from "./tracked-work-linear-connections.ts";
@@ -62,6 +63,7 @@ export type TrackedWorkRefresherOptions = Readonly<{
   store: TrackedWorkStore;
   decisionCompliance?: ReturnType<typeof designDecisionCompliance> | undefined;
   decisionNotices?: ReturnType<typeof designDecisionNotices> | undefined;
+  reconcileDecisionProofs?: ReturnType<typeof designDecisionProofs>["reconcile"] | undefined;
   registry: TrackerDriverRegistry;
   /** Each configured connection's policy; an item on any other connection is never evaluated for follow-ups. */
   policies: ReadonlyMap<string, ConnectionPolicy>;
@@ -134,6 +136,7 @@ const refusedLinks = (ids: readonly string[], failure: string, readAt: string): 
 const describeCost = ({ requests, points }: ReadCost): string => `${requests} requests, ${points === null ? "points unknown" : `${points} points`}`;
 
 /** The in-flight key of a connection's outside ticket read; never equal to an item ID. */
+const DECISION_PROOFS_READ = "design-decision-proofs";
 const decisionRead = (connectionId: string) => `decision-ticket:${connectionId}`;
 const outsideRead = (connectionId: string): string => `outside-tickets:${connectionId}`;
 const requiredChecksRead = (connectionId: string): string => `required-checks:${connectionId}`;
@@ -204,6 +207,8 @@ export class TrackedWorkRefresher {
   readonly #discover: () => void;
   readonly #decisionCompliance: TrackedWorkRefresherOptions["decisionCompliance"];
   readonly #decisionNotices: TrackedWorkRefresherOptions["decisionNotices"];
+  #proofGeneration = 0;
+  readonly #reconcileDecisionProofs: TrackedWorkRefresherOptions["reconcileDecisionProofs"];
   readonly #ledger = new FollowUpLedger();
   readonly #plans = new Map<string, readonly FollowUp[]>();
   /** Merge reads that sent nothing and wrote nothing, not asked again until the item's next tick. */
@@ -259,6 +264,7 @@ export class TrackedWorkRefresher {
     this.#store = options.store;
     this.#decisionCompliance = options.decisionCompliance;
     this.#decisionNotices = options.decisionNotices;
+    this.#reconcileDecisionProofs = options.reconcileDecisionProofs;
     this.#registry = options.registry;
     this.#policies = options.policies;
     this.#quota = options.quota;
@@ -289,6 +295,10 @@ export class TrackedWorkRefresher {
     const connections = this.#registry.connections();
     for (const [connectionId, driver] of connections) this.#arm(connectionId, driver.refreshIntervalMs);
     this.#armSweep();
+    if (this.#reconcileDecisionProofs !== undefined) {
+      this.#armOwnRead(DECISION_PROOFS_READ, () => this.#readDecisionProofs(), OPEN_LINKS_INTERVAL_MS / SWEEP_TICKS_PER_INTERVAL);
+      void this.#readDecisionProofs();
+    }
     const [history, builds] = [this.#readReviewHistory, this.#buildTokens];
     if (history !== undefined) {
       this.#armOwnRead("rounds", () => this.#readReviewsInTurn(history));
@@ -379,12 +389,13 @@ export class TrackedWorkRefresher {
    */
   async hold(connectionId: string): Promise<void> {
     this.#held.add(connectionId);
+    this.#proofGeneration++;
     this.#armStatus();
     const teamKeys = this.#teamKeys?.forget(connectionId);
     const tickets = this.#ticketReads?.forget(connectionId);
     const webhook = this.#webhooks?.forget(connectionId);
     const held = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).map((item) => item.itemId);
-    const reads = [...held, decisionRead(connectionId), outsideRead(connectionId), requirementsRead(connectionId), requiredChecksRead(connectionId)].flatMap((key) => {
+    const reads = [...held, DECISION_PROOFS_READ, decisionRead(connectionId), outsideRead(connectionId), requirementsRead(connectionId), requiredChecksRead(connectionId)].flatMap((key) => {
       this.#cancels.get(key)?.abort();
       const running = this.#inFlight.get(key);
       return running === undefined ? [] : [running.done];
@@ -710,6 +721,16 @@ export class TrackedWorkRefresher {
     }
     await this.#sendNotices();
     await this.#dispatchDue();
+  }
+
+  #readDecisionProofs(): Promise<void> {
+    const teamKeys = this.#teamKeys, reconcile = this.#reconcileDecisionProofs;
+    if (reconcile === undefined || teamKeys === undefined || this.#awaiting || this.#shutdown.signal.aborted) return Promise.resolve();
+    const generation = this.#proofGeneration;
+    return this.#inFlight.get(DECISION_PROOFS_READ)?.done ?? this.#track(DECISION_PROOFS_READ, false, signal => reconcile(team => {
+      const choice = chooseTicketConnection(this.#registry.connections(), !this.#awaiting, teamKeys, team);
+      return generation !== this.#proofGeneration || ("scope" in choice && this.#held.has(choice.scope.holder)) ? { refusal: "unavailable" } : choice;
+    }, signal));
   }
 
   #warmDecisionReadings(): void {
@@ -1602,9 +1623,9 @@ export class TrackedWorkRefresher {
    * Each read on its own timer, since the status timer stops with the last active project and no read may hold up
    * another. The next wait starts when a read ends, so two of one kind never overlap.
    */
-  #armOwnRead(kind: "rounds" | "review-tokens" | "build-tokens", refresh: () => Promise<void>): void {
+  #armOwnRead(kind: "rounds" | "review-tokens" | "build-tokens" | typeof DECISION_PROOFS_READ, refresh: () => Promise<void>, interval = REVIEWS_INTERVAL_MS): void {
     if (this.#shutdown.signal.aborted) return;
-    this.#ownReadCancels.set(kind, this.#schedule(REVIEWS_INTERVAL_MS, () => void refresh().catch(this.#diagnostics).finally(() => this.#armOwnRead(kind, refresh))));
+    this.#ownReadCancels.set(kind, this.#schedule(interval, () => void refresh().catch(this.#diagnostics).finally(() => this.#armOwnRead(kind, refresh, interval))));
   }
 
   /** Armed again when a pass has ended, so two never overlap; `stop` waits for one that runs. */
@@ -2059,6 +2080,7 @@ export async function startTrackedWork(options: Readonly<{
   catchUpOnStart?: boolean;
   decisionCompliance?: TrackedWorkRefresherOptions["decisionCompliance"];
   decisionNotices?: TrackedWorkRefresherOptions["decisionNotices"];
+  reconcileDecisionProofs?: TrackedWorkRefresherOptions["reconcileDecisionProofs"];
   pullDecisions?: Pick<Parameters<typeof pullDesignDecisionReader>[0], "decisions" | "cache" | "authors">;
   lifts?: Pick<LiftedStopStore, "list"> | undefined;
   onPullReading?: ((repository: string, number: number, reading: FreshPullReading) => void) | undefined;
@@ -2181,7 +2203,7 @@ export async function startTrackedWork(options: Readonly<{
     vault: options.linearWebhookVault, retryMs: DISCOVERY_RETRY_MS, schedule, diagnostics,
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId, "poll"); },
   }, snapshot);
-  const refresher: TrackedWorkRefresher | undefined = store === undefined ? undefined : new TrackedWorkRefresher({ store, decisionCompliance: options.decisionCompliance, decisionNotices: options.decisionNotices, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
+  const refresher: TrackedWorkRefresher | undefined = store === undefined ? undefined : new TrackedWorkRefresher({ store, decisionCompliance: options.decisionCompliance, decisionNotices: options.decisionNotices, reconcileDecisionProofs: options.reconcileDecisionProofs, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
     schedule, awaitingConnections: !settled, discover, catchUpOnStart: options.catchUpOnStart, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics), directorSweep });
   let stopLaneLists: (() => void) | undefined;
   const linear: LinearConnectionsControl = {

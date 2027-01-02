@@ -29,6 +29,8 @@ export type ReceiptSource = Readonly<{
 export const RECEIPT_LIST_CHARS = 500;
 export const DESIGN_DECISION_TICKET_STATES = ["open", "canceled", "done", "not-found", "unread"] as const;
 export type DesignDecisionTicketState = (typeof DESIGN_DECISION_TICKET_STATES)[number];
+export const DESIGN_DECISION_PROOF_STATES = ["unread", "missing", "mismatch", "verified", "canceled"] as const;
+export type DesignDecisionProofState = (typeof DESIGN_DECISION_PROOF_STATES)[number];
 
 export type DesignDecisionReceipt = Readonly<
   | { kind: "message"; id: string; machine: string }
@@ -64,9 +66,10 @@ export type DesignDecisionSummary = Readonly<
 >;
 
 export type DesignDecisionView = Omit<StoredDesignDecision, "tickets"> & DesignDecisionLinks & Readonly<{
-  tickets: Readonly<{ key: string; state: DesignDecisionTicketState }>[];
+  tickets: Readonly<{ key: string; state: DesignDecisionTicketState; mergeProof: DesignDecisionProofState }>[];
   check: ReceiptCheck & ReceiptSource & Readonly<{ at?: string | undefined }>;
   nobodyBuilds: boolean;
+  built: boolean;
 }>;
 
 export type DesignDecisionFields = Readonly<{
@@ -187,8 +190,12 @@ const CHECK_WORDS: Readonly<Record<DesignDecisionCheck, string>> = {
   unreadable: "could not be read", "not-checked": "not checked yet",
 };
 const TICKET_WORDS: Readonly<Record<DesignDecisionTicketState, string>> = {
-  open: "open", canceled: "canceled", done: "done, not checked against the decision",
+  open: "open", canceled: "canceled", done: "done",
   "not-found": "not in Linear", unread: "could not be read",
+};
+const PROOF_WORDS: Readonly<Record<Exclude<DesignDecisionProofState, "canceled">, string>> = {
+  unread: "merge proof unread", missing: "merge proof missing", verified: "merge proof verified",
+  mismatch: "merge proof mismatch (check by hand: compare the reviewed commit against the merged commit on GitHub or with git diff)",
 };
 
 const HOW_WORDS: Readonly<Record<(typeof RECEIPT_WORDS_FOUND)[number], string>> = {
@@ -238,7 +245,8 @@ export function designDecisionLines(entry: DesignDecisionView): string[] {
     ...receiptSourceLines(entry.check),
     `  Covers: ${entry.covers}`,
     `  Proof: ${entry.proof}`,
-    ...entry.tickets.map(({ key, state }) => `  Ticket: ${key} ${TICKET_WORDS[state]}`),
+    ...entry.tickets.map(({ key, state, mergeProof }) => `  Ticket: ${key} ${TICKET_WORDS[state]}${mergeProof === "canceled" ? "" : `, ${PROOF_WORDS[mergeProof]}`}`),
+    `  ${entry.built ? "Built" : "Build unverified"}`,
     ...(entry.nobodyBuilds ? ["  Nobody builds this"] : []),
     `  Written by ${entry.writtenBy ?? "an unnamed agent"} on ${entry.node} at ${entry.writtenAt}`,
   ];

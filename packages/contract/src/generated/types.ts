@@ -676,6 +676,7 @@ export type DesignDecisionResultMessage = {
       tickets: Array<{
         key: string;
         state: "open" | "canceled" | "done" | "not-found" | "unread";
+        mergeProof: "unread" | "missing" | "mismatch" | "verified" | "canceled";
       }>;
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
@@ -688,6 +689,7 @@ export type DesignDecisionResultMessage = {
         at?: string | undefined;
       };
       nobodyBuilds: boolean;
+      built: boolean;
       writtenBy?: string | undefined;
       node: string;
       writtenAt: string;
@@ -719,6 +721,7 @@ export type DesignDecisionResultMessage = {
       tickets: Array<{
         key: string;
         state: "open" | "canceled" | "done" | "not-found" | "unread";
+        mergeProof: "unread" | "missing" | "mismatch" | "verified" | "canceled";
       }>;
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
@@ -731,6 +734,7 @@ export type DesignDecisionResultMessage = {
         at?: string | undefined;
       };
       nobodyBuilds: boolean;
+      built: boolean;
       writtenBy?: string | undefined;
       node: string;
       writtenAt: string;
@@ -766,6 +770,7 @@ export type DesignDecisionResultMessage = {
       tickets: Array<{
         key: string;
         state: "open" | "canceled" | "done" | "not-found" | "unread";
+        mergeProof: "unread" | "missing" | "mismatch" | "verified" | "canceled";
       }>;
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
@@ -778,6 +783,7 @@ export type DesignDecisionResultMessage = {
         at?: string | undefined;
       };
       nobodyBuilds: boolean;
+      built: boolean;
       writtenBy?: string | undefined;
       node: string;
       writtenAt: string;

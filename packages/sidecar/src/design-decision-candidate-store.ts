@@ -14,7 +14,14 @@ export type FollowsReading = PullHead & Readonly<{
   votes: readonly ["follows", "follows"]; readAt: string;
 }>;
 
-const schema = `CREATE TABLE IF NOT EXISTS follows_readings (
+const schema = `CREATE TABLE IF NOT EXISTS proofs (
+  decision_id TEXT NOT NULL, repository TEXT NOT NULL, pull_number INTEGER NOT NULL, head_sha TEXT NOT NULL,
+  merge_commit_sha TEXT NOT NULL, ticket_key TEXT NOT NULL, issue_id TEXT NOT NULL, decision_revision TEXT NOT NULL,
+  decision_hash TEXT NOT NULL, merge_base_sha TEXT NOT NULL, text_hash TEXT NOT NULL, models TEXT NOT NULL,
+  read_at TEXT NOT NULL, merged_at TEXT NOT NULL,
+  PRIMARY KEY (decision_id, repository, pull_number, head_sha, merge_commit_sha, ticket_key, issue_id, decision_revision, decision_hash)
+) STRICT;
+CREATE TABLE IF NOT EXISTS follows_readings (
   repository TEXT NOT NULL, number INTEGER NOT NULL, head TEXT NOT NULL,
   input TEXT NOT NULL, decision_id TEXT NOT NULL, models TEXT NOT NULL, record TEXT NOT NULL,
   PRIMARY KEY (repository, number, head, input, decision_id, models)) STRICT;`;

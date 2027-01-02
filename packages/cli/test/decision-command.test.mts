@@ -13,7 +13,7 @@ import { startFakePlane } from "./support/setup-plane.mts";
 
 const entry = { id: "abcdef11-1111-4111-8111-111111111111", words: "Say \"yes\"\nthen stop", saidAt: "2027-01-15T18:30:00.000Z",
   receipt: { kind: "ask" as const, id: "abcdef22-2222-4222-8222-222222222222" }, covers: "Covers it", proof: "Proves it",
-  tickets: [{ key: "CAI-1", state: "done" as const }], check: { result: "not-checked" as const }, nobodyBuilds: false,
+  tickets: [{ key: "CAI-1", state: "done" as const, mergeProof: "missing" as const }], check: { result: "not-checked" as const }, nobodyBuilds: false, built: false,
   node: "m1", writtenAt: "2027-01-15T18:31:00.000Z" };
 const words = entry.words;
 const receipt = ["--ask", entry.receipt.id];
@@ -54,7 +54,7 @@ void test("add sends the words from standard input whole and shows the entry it 
   const added = await run([...add, ...receipt, "--ticket", "cai-1"]);
   assert.equal(added.code, 0, added.warned);
   assert.partialDeepStrictEqual(requests[0], { action: "add", paneId: "pane-lane", words, ask: entry.receipt.id, tickets: ["cai-1"] });
-  for (const part of [entry.id, JSON.stringify(words), "not checked yet", "CAI-1 done, not checked against the decision"]) {
+  for (const part of [entry.id, JSON.stringify(words), "not checked yet", "CAI-1 done, merge proof missing", "Build unverified"]) {
     assert.ok(added.printed.includes(part), part);
   }
 });

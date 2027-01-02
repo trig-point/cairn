@@ -1,4 +1,4 @@
-import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
+import { TEST_HANG_CEILING_MILLISECONDS, TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -36,7 +36,7 @@ import { deriveTrackedWork } from "../src/tracked-work-state.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
-import { startTrackedWork, TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
+import { startTrackedWork, TrackedWorkRefresher, type TrackedWorkRefresherOptions } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { WebhookStore } from "../src/webhook-store.ts";
 import { busyStoreSetup, holdReadTransaction } from "./support/tracked-work-busy-store.mts";
@@ -660,7 +660,7 @@ const present = ({ id, completedAt, category, classLabels, blockers }: Linked) =
   descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; staleAfterMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
+function mergeSetup(options: { reconcileDecisionProofs?: TrackedWorkRefresherOptions["reconcileDecisionProofs"]; catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; staleAfterMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -743,7 +743,7 @@ function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetRead
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
-  const refresher = new TrackedWorkRefresher({ store, catchUpOnStart: options.catchUpOnStart, policies: new Map([["linear-work", { derive, staleAfterMs: options.staleAfterMs ?? null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ hasTeam: () => true, store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
+  const refresher = new TrackedWorkRefresher({ store, reconcileDecisionProofs: options.reconcileDecisionProofs, catchUpOnStart: options.catchUpOnStart, policies: new Map([["linear-work", { derive, staleAfterMs: options.staleAfterMs ?? null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ hasTeam: () => true, store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
   const pass = (minutes: number) => {
     clock = new Date(NOW.getTime() + minutes * MINUTE);
     return refresher.passConnection("linear-work");
@@ -3881,6 +3881,21 @@ void test("a hold and a stop end a signal's read and keep the signal, a held, un
   tell();
   await runTo(30);
   assert.deepEqual([taken(), signals.pending().length], [[], 3]);
+});
+
+void test("proof reconciliation refreshes before expiry and a hold drains its pending read", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const finish = Promise.withResolvers<void>(), first = Promise.withResolvers<AbortSignal>();
+  let reads = 0;
+  const run = mergeSetup({ teams: ["CAI"], intervalMs: 60 * MINUTE, reconcileDecisionProofs: async (_choose, signal) => { if (++reads === 1) { first.resolve(signal); await finish.promise; } } });
+  await run.refresher.start();
+  const signal = await first.promise;
+  try {
+    let drained = false;
+    const held = run.refresher.hold("linear-work").then(() => { drained = true; });
+    await nextTick(); assert.deepEqual([signal.aborted, drained], [true, false]);
+    finish.resolve(); await held; assert.equal(drained, true);
+    run.refresher.release("linear-work"); run.tick(1.25, 1.25); await run.refresher.idle(); assert.equal(reads, 2);
+  } finally { finish.resolve(); await run.refresher.stop(); }
 });
 
 void test("a signal reads the links and blockers of the finished tickets it names, and of no other", async () => {

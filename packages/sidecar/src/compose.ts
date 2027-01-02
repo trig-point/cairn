@@ -18,7 +18,7 @@ import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
 import { PULL_REQUEST_READ_DEADLINE_MS } from "@cairn/contract";
-import { GitHubAppRoutes, installedCheckRepositories, storedCheckAppId } from "./github-app.ts";
+import { createRepositoryToken, GitHubAppRoutes, installedCheckRepositories, storedCheckAppId } from "./github-app.ts";
 import { createCommitLookUp } from "./github-commit-lookup.ts";
 import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
 import { allowsRepository } from "./tracked-work-read.ts";
@@ -64,6 +64,9 @@ import { createRulingWorkClosed, operatorRulingDisposition } from "./operator-ru
 import { ResetNews, type ResetAccountSample } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
+import { designDecisionCandidates } from "./design-decision-candidate-store.ts";
+import { DELIVERY_APP_PERMISSIONS, readDeliveredDecisionVerdict } from "./design-decision-delivery.ts";
+import { designDecisionProofs } from "./design-decision-proofs.ts";
 import { designDecisionCompliance } from "./design-decision-compliance.ts";
 import { designDecisionNotices } from "./design-decision-notices.ts";
 import { crewNoticeTargets, sendDecisionStartNotice, type CrewNoticeSubject } from "./crew-notice.ts";
@@ -2599,10 +2602,19 @@ async function composeStartedSidecar(
     // A host without an uplink keeps no asks store, so no question can be open there.
     return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
   } };
+  const authors = (pull: { repository: string; number: number }) => boardAgents.current?.authorFamilies(pull) ?? [];
+  const proofHeld = () => updateHeld() || shuttingDown || boardAgents.current === undefined;
+  const proofs = designDecisionProofs({ statePath, held: proofHeld, decisions, github, authors,
+    delivery: readDeliveredDecisionVerdict(repository => {
+      const vault = githubAppsVault(vaultDirectory);
+      return vault ? createRepositoryToken(vault, repository, DELIVERY_APP_PERMISSIONS) : Promise.resolve({ kind: "no-app" });
+    }, undefined, message => diagnostics(message)),
+    candidates: designDecisionCandidates(statePath, diagnostics, proofHeld),
+    models: decisionCompliance.pullModels, lifts: subject => liftedStops.list(subject), diagnostics });
   let verificationPacketsStore: VerificationPacketsStore | undefined;
   const verificationPackets = () => shuttingDown ? undefined : verificationPacketsStore;
-  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, verificationPackets,
-    pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, recipients: crewNotice, reports: reportPrompts, diagnostics }),
+  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, verificationPackets, reconcileDecisionProofs: proofs.reconcile,
+    pullDecisions: { decisions, cache: decisionCache, authors }, decisionNotices: designDecisionNotices({ statePath, decisions, recipients: crewNotice, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: boardReaders,
     directorSweep: {
@@ -2698,7 +2710,7 @@ async function composeStartedSidecar(
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
         lookUp: trackedWork.lookUpTicket, trackedStore: () => trackedWork.access?.store(), lacksTeam: trackedWork.lacksTeam,
-        postQuestion: asks.postDecisionAsk, onError: error => diagnostics(error) }),
+        mergeProof: proofs.status, postQuestion: asks.postDecisionAsk, onError: error => diagnostics(error) }),
       "receipt-check.request": receiptCheckDisposition(receiptChecks),
       ...askRuns.dispositions,
       ...updates.dispositions,
@@ -3035,6 +3047,9 @@ async function composeStartedSidecar(
     agentMessages?.close();
     inbox.close();
     workflowChanges.close();
+    openPullsLoop?.stop();
+    await repositoryMaps?.stop();
+    await trackedWork.stop();
     pullRequestAgents.close();
     rulings.close();
     askRuns.close();
@@ -3043,10 +3058,6 @@ async function composeStartedSidecar(
     stopDirectorRoleGuide();
     senderIdentity.close();
     terminalRecord.close();
-    // A map read under way needs the names in Tracked work's store.
-    openPullsLoop?.stop();
-    await repositoryMaps?.stop();
-    await trackedWork.stop();
     asks.close();
     await uplink?.close();
     router.close();
@@ -3202,6 +3213,8 @@ async function composeStartedSidecar(
         acceptingUsage = false;
         inbox.close();
         workflowChanges.close();
+        await repositoryMaps?.stop();
+        await trackedWork.stop();
         pullRequestAgents.close();
         rulings.close();
         askRuns.close();
@@ -3216,9 +3229,6 @@ async function composeStartedSidecar(
         await provenBuilds?.stop();
         stopActionsPoll()?.();
         await sidecar.close().finally(async () => {
-          // A map read under way needs the names in Tracked work's store.
-          await repositoryMaps?.stop();
-          await trackedWork.stop();
           gatewayKeys?.stop();
           removeGatewayKeyReadiness()?.();
           const startsStopped = onboardingStarts?.stop();
