@@ -71,10 +71,10 @@ void test("a migrated head is baseline and a later running episode survives rest
   old.exec(`DROP TABLE pr_check_episodes; DROP TABLE pr_check_wakes; PRAGMA user_version = ${MIGRATIONS.length}`);
   old.close();
   store = openStore(path);
-  assert.deepEqual(checkRead(store, 1, "pending", "running"), { kind: "accepted" });
-  assert.deepEqual(checkRead(store, 3, "passed", "idle"), { kind: "accepted" });
-  assert.deepEqual(checkRead(store, 5, "passed", "idle"), { kind: "accepted" }, "the first observed streak was baseline");
-  checkRead(store, 7, "pending", "running");
+  assert.deepEqual(checkRead(store, 1, "passed", "idle"), { kind: "accepted" });
+  assert.deepEqual(checkRead(store, 3, "passed", "idle"), { kind: "accepted" }, "the upgrade baseline gives no wake");
+  const rerun = checkRead(store, 7, "pending", "running");
+  assert.equal(rerun.kind === "accepted" && rerun.checkEvent?.kind, "restarted");
   store.close();
   store = openStore(path);
   assert.deepEqual(checkRead(store, 9, "passed", "idle"), { kind: "accepted" });
@@ -88,7 +88,8 @@ void test("a migrated head is baseline and a later running episode survives rest
   assert.equal(restarted.kind === "accepted" && restarted.checkEvent?.kind, "restarted");
   assert.deepEqual(checkRead(store, 15, "pending", "running"), { kind: "accepted" });
   assert.deepEqual(checkRead(store, 17, "none", "idle", { headOid: "b".repeat(40) }), { kind: "accepted" });
-  assert.deepEqual(checkRead(store, 19, "none", "idle", { headOid: "b".repeat(40) }), { kind: "accepted" }, "a head first seen idle has no wake");
+  const firstSeenIdle = checkRead(store, 19, "none", "idle", { headOid: "b".repeat(40) });
+  assert.equal(firstSeenIdle.kind === "accepted" && firstSeenIdle.checkEvent?.kind === "wake" && firstSeenIdle.checkEvent.result, "none");
 });
 
 void test("confirmed failure spends an episode and unknown activity resets the idle pair", context => {
@@ -103,16 +104,16 @@ void test("confirmed failure spends an episode and unknown activity resets the i
   assert.deepEqual(checkRead(store, 18, "failed", "idle", { firstFailureAt }), { kind: "accepted" });
   checkRead(store, 20, "pending", "running");
   const failedAtIdle = checkRead(store, 22, "failed", "idle", { firstFailureAt: at(20) });
-  assert.equal(failedAtIdle.kind === "accepted" && failedAtIdle.checkEvent?.kind === "wake" && failedAtIdle.checkEvent.result, "failed");
-  checkRead(store, 24, "pending", "running");
-  checkRead(store, 26, "none", "idle");
-  checkRead(store, 27, "unknown", "unknown");
-  assert.deepEqual(checkRead(store, 28, "none", "idle"), { kind: "accepted" });
-  const empty = checkRead(store, 30, "none", "idle");
+  assert.deepEqual(failedAtIdle, { kind: "accepted" }, "this head already has its wake");
+  const nextHead = { headOid: "b".repeat(40) };
+  checkRead(store, 26, "none", "idle", nextHead);
+  checkRead(store, 27, "unknown", "unknown", nextHead);
+  assert.deepEqual(checkRead(store, 28, "none", "idle", nextHead), { kind: "accepted" });
+  const empty = checkRead(store, 30, "none", "idle", nextHead);
   assert.equal(empty.kind === "accepted" && empty.checkEvent?.kind === "wake" && empty.checkEvent.result, "none");
 });
 
-void test("a wake write rolls back its status and pending wakes survive closure and unlinking", context => {
+void test("a failed wake write keeps its status and pending wakes survive closure and unlinking", context => {
   const path = scratch(context, () => { raw.close(); store.close(); });
   const store = openStore(path);
   const raw = new DatabaseSync(path);
@@ -127,18 +128,19 @@ void test("a wake write rolls back its status and pending wakes survive closure 
   checkRead(store, 1, "pending", "running");
   checkRead(store, 3, "passed", "idle");
   raw.exec("CREATE TRIGGER reject_wake BEFORE INSERT ON pr_check_wakes BEGIN SELECT RAISE(ABORT, 'wake rejected'); END");
-  assert.throws(() => checkRead(store, 5, "passed", "idle"), /wake rejected/u);
-  assert.equal(stored(store.readObservation(checkPull, { role: "pr-status" })).latest.readAt, at(3));
-  assert.equal(raw.prepare("SELECT phase FROM pr_check_episodes").get()?.phase, "running");
+  const refused = checkRead(store, 5, "passed", "idle");
+  assert.equal(refused.kind, "accepted");
+  assert.equal(stored(store.readObservation(checkPull, { role: "pr-status" })).latest.readAt, at(5));
+  assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_wakes").get()?.count, 0);
   raw.exec("DROP TRIGGER reject_wake");
-  assert.equal(checkRead(store, 5, "passed", "idle").kind, "accepted");
+  assert.equal(checkRead(store, 7, "passed", "idle").kind, "accepted");
   link(completedMember.issueRef, false);
   assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 1);
   link(other.issueRef, false);
   assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 0);
   link(other.issueRef, true);
-  checkRead(store, 7, "pending", "running");
-  checkRead(store, 9, "failed", "idle", { firstFailureAt: at(7) });
+  checkRead(store, 8, "failed", "idle");
+  checkRead(store, 10, "failed", "idle");
   checkRead(store, 11, "failed", "idle", { state: "closed" });
   assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 0);
   checkRead(store, 13, "pending", "running");
@@ -146,7 +148,7 @@ void test("a wake write rolls back its status and pending wakes survive closure 
   store.commitRefresh(begin(store, checkPull, mergeScope, 15), read<"merge">({ ...merged, repositoryRef: checkSnapshot.repositoryRef }, 15));
   assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 0);
   assert.deepEqual(raw.prepare("SELECT result, head FROM pr_check_wakes ORDER BY episode").all().map(row => [row.result, row.head]),
-    [["passed", checkHead], ["failed", checkHead]]);
+    [["passed", checkHead]]);
 });
 
 void test("the first onMerge observation stays until cleared", (context) => {

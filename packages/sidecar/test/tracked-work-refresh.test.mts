@@ -2559,9 +2559,9 @@ void test("one check wake is logged for a pull request shared by two tickets", a
     await run.refresher.idle();
     if (minute < 10) assert.deepEqual(logs(), []);
   }
-  assert.deepEqual(readAgent, [cairnPr(1), cairnPr(1)]);
+  assert.deepEqual(readAgent, [cairnPr(1)]);
   const log = 'Tracked work: PR check wake trig-point/cairn#1 aaaaaaa passed, "app-lane" (log only).';
-  assert.deepEqual(logs(), [log, log]);
+  assert.deepEqual(logs(), [log]);
   const restarts = run.diagnostics.filter(line => String(line).includes("PR checks restarted"));
   assert.equal(restarts.length, 1);
   assert.match(String(restarts[0]), /^Tracked work: PR checks restarted trig-point\/cairn#1 aaaaaaa \(episode \d+\)\.$/u);
