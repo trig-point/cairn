@@ -1,3 +1,4 @@
+import { DisplayHold } from "../src/shared/fleet/displayHold.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_REFUSED, PERSON_CHECK_UNCHANGED, SWITCH_CORPUS_APPROVAL } from "@cairn/contract";
@@ -3008,4 +3009,32 @@ void test("a signed-out close clears the list display grace", (context) => {
   assert.equal(publications, 1);
   assert.equal(empty.snapshot().transport.displayGrace, undefined);
   empty.reset();
+});
+
+void test("lists hold their own loss deadline and preserve fresh empty values", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const source = new LiveFleetSource({ initialSnapshot: new FixtureFleetSource("allLive").snapshot(), monotonicNow: () => Date.now() });
+  const groups = new DisplayHold<readonly string[]>();
+  const terminals = new DisplayHold<readonly string[]>();
+  const asks = new DisplayHold<number>();
+  const transport = () => source.snapshot().transport;
+  groups.read(["group"], transport()); terminals.read(["terminal"], transport()); asks.read(0, transport());
+  source.markTransportUnavailable();
+  assert.deepEqual(groups.read(undefined, transport()), { value: ["group"], held: true });
+  assert.deepEqual(terminals.read(undefined, transport()), { value: ["terminal"], held: true });
+  assert.deepEqual(asks.read(undefined, transport()), { value: 0, held: true });
+  context.mock.timers.tick(4_000);
+  source.beginTransportRecovery(); source.setTransportState("live");
+  assert.deepEqual(terminals.read([], transport()), { value: [], held: false });
+  context.mock.timers.tick(500);
+  source.markTransportUnavailable();
+  assert.deepEqual(groups.read(undefined, transport()), { value: ["group"], held: true });
+  assert.deepEqual(terminals.read(undefined, transport()), { value: [], held: true });
+  context.mock.timers.tick(500);
+  assert.deepEqual(groups.read(undefined, transport()), { value: undefined, held: false });
+  assert.deepEqual(terminals.read(undefined, transport()), { value: [], held: true });
+  assert.deepEqual(asks.read(undefined, transport()), { value: undefined, held: false });
+  context.mock.timers.tick(4_500);
+  assert.deepEqual(terminals.read(undefined, transport()), { value: undefined, held: false });
+  source.reset();
 });

@@ -240,6 +240,7 @@ after(async () => { await browser.close(); }, ceiling);
 
 declare global {
   interface Window {
+    railGrace: { drop: () => Promise<void>; reconnectEmpty: () => Promise<void>; attempt: () => number };
     railWire: {
       readonly sent: FleetRailGroupsRequestMessage[];
       readonly opened: string[];
@@ -250,6 +251,7 @@ declare global {
 }
 
 interface RailHarness {
+  readonly act: (callback: () => void) => Promise<void>;
   readonly RailGroupsStore: typeof import("../src/features/fleet/state/railGroupsStore.ts").RailGroupsStore;
   readonly RailGroupsContext: { readonly Provider: unknown };
   readonly RailWithGroups: unknown;
@@ -856,4 +858,48 @@ void test("a cross-group drag cancels when the orchestrator becomes a stand-in",
   }, second);
   await page.mouse.up();
   assert.deepEqual(await sentOrders(page), []);
+});
+
+void test("groups stay visible but cannot change during a short browser drop", ceiling, async () => {
+  const page = await (await browser.newContext()).newPage();
+  await page.clock.install();
+  const origin = sharedWebTestServerUrl();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${origin}/`);
+  await page.evaluate(async ({ origin, rows, feeds, group }) => {
+    const harness = await import(`${origin}/rail-groups-browser-harness.js`) as RailHarness;
+    const { LiveFleetSource } = await import(`${origin}/src/shared/fleet/liveSource.ts`) as typeof import("../src/shared/fleet/liveSource.ts");
+    const { FleetSourceProvider } = await import(`${origin}/src/shared/fleet/source.ts`) as typeof import("../src/shared/fleet/source.ts");
+    const source = new LiveFleetSource({ initialSnapshot: { agents: rows, feeds, departures: [], transport: { state: "live", since: null, reason: null } }, monotonicNow: () => Date.now() });
+    const sent: FleetRailGroupsRequestMessage[] = [];
+    const store = new harness.RailGroupsStore((text) => sent.push(JSON.parse(text) as FleetRailGroupsRequestMessage) > 0,
+      () => ({ getItem: () => null, removeItem: () => undefined }));
+    store.connect();
+    store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups: [group] });
+    const root = harness.createRoot(document.getElementById("root")!);
+    await harness.act(() => root.render(harness.createElement(FleetSourceProvider, { source },
+      harness.createElement(harness.RailGroupsContext.Provider, { value: store }, harness.createElement(harness.RailWithGroups, { rows, machineFeeds: feeds })))));
+    window.railGrace = {
+      drop: () => harness.act(() => { store.disconnect(); source.markTransportUnavailable(); }),
+      reconnectEmpty: () => harness.act(() => {
+        source.beginTransportRecovery(); source.setTransportState("live"); store.connect();
+        store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent.at(-1)!.requestId, groups: [] });
+      }),
+      attempt: () => { store.apply({ kind: "create", groupId: "blocked", name: "Blocked" }); return sent.length; },
+    };
+  }, { origin, rows: orderedRows, feeds, group: storedGroup });
+  try {
+    const group = page.locator('[data-rail-group="g"]');
+    await group.waitFor();
+    await page.evaluate(() => window.railGrace.drop());
+    assert.equal(await group.count(), 1);
+    assert.equal(await page.evaluate(() => window.railGrace.attempt()), 1);
+    await page.clock.runFor(1_000);
+    await page.evaluate(() => window.railGrace.reconnectEmpty());
+    assert.equal(await group.count(), 0);
+    await page.evaluate(() => window.railGrace.drop());
+    assert.equal(await group.count(), 0);
+    await page.clock.runFor(5_000);
+    assert.equal(await page.getByText("Groups unavailable").count(), 1);
+  } finally { await page.context().close(); }
 });

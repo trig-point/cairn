@@ -1,3 +1,4 @@
+import { DisplayHold } from "../../../shared/fleet/displayHold.ts";
 import type { FleetRailGroupsRequestMessage, ServerMessage } from "@cairn/contract";
 import {
   applyRailGroupsAction,
@@ -52,6 +53,7 @@ type LegacyStorage = Pick<Storage, "getItem" | "removeItem">;
 const unavailable: RailGroupsSnapshot = { read: { kind: "unreadable" }, writable: false, notSaved: false };
 
 export class RailGroupsStore {
+  readonly display = new DisplayHold<RailGroupsSnapshot>();
   private snapshot = unavailable;
   private connected = false;
   private requestSequence = 0;

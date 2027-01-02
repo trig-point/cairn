@@ -1,5 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 
+import { useDisplayHold } from "../../../shared/fleet/displayHold.ts";
+
 import type { RailGroupsAction } from "../railGroups.ts";
 import { RailGroupsStore, type RailGroupsSnapshot } from "./railGroupsStore.ts";
 
@@ -14,5 +16,6 @@ export const RailGroupsContext = createContext<RailGroupsStore | undefined>(unde
 export function useRailGroups(): RailGroupsControls {
   const store = useContext(RailGroupsContext) ?? unavailableStore;
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  return { snapshot, apply: store.apply };
+  const display = useDisplayHold(snapshot.read.kind === "valid" ? snapshot : undefined, store.display);
+  return { snapshot: display.held && display.value !== undefined ? { ...display.value, writable: false } : snapshot, apply: store.apply };
 }
