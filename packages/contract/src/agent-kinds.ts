@@ -95,7 +95,7 @@ export const CHECK_AGENT_MODELS = {
   gemini: { model: "gemini-3.8-flash", effort: "low" },
 } as const satisfies Record<SetupAgentKind, Readonly<{ model: string; effort: string }>>;
 
-export function checkAgentModelAvailability(kind: SetupAgentKind, models: LaunchModels | undefined): "available" | "unavailable" | "unknown" {
+export function checkAgentModelAvailability(kind: SetupAgentKind, models: Readonly<Partial<Record<SupportedAgentKind, readonly string[] | undefined>>> | undefined): "available" | "unavailable" | "unknown" {
   const offered = models?.[kind];
   if (offered === undefined) return "unknown";
   const { model, effort } = CHECK_AGENT_MODELS[kind];

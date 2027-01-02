@@ -29,6 +29,7 @@ void test("the Gemini check accepts the machine's suffixed Flash offer", () => {
 void test("an absent check model report stays unknown", () => {
   assert.equal(checkAgentModelAvailability("codex", undefined), "unknown");
   assert.equal(checkAgentModelAvailability("codex", { claude: ["claude-haiku-5-5"] }), "unknown");
+  assert.equal(checkAgentModelAvailability("codex", { codex: undefined }), "unknown");
 });
 
 void test("Gemini reports require the current kind protocol and capability", () => {
