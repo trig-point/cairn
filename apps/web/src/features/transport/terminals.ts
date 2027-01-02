@@ -21,6 +21,9 @@ export function createTerminalTransport(send: (text: string) => boolean) {
     if (next !== undefined) display.record(next);
     for (const listener of listeners) listener();
   };
+  const removeClosed = (message: ServerMessage): void => {
+    if (message.type === "terminal.closed" && view !== undefined) publish({ ...view, terminals: view.terminals.filter((terminal) => terminal.id !== message.id) });
+  };
   const post = (message: ClientMessage): boolean => {
     try {
       return send(JSON.stringify(message));
@@ -143,9 +146,7 @@ export function createTerminalTransport(send: (text: string) => boolean) {
       }
       const request = pending.get(message.requestId);
       if (request === undefined) return message.type !== "error";
-      if (message.type === "terminal.closed" && view !== undefined) {
-        publish({ ...view, terminals: view.terminals.filter((terminal) => terminal.id !== message.id) });
-      }
+      removeClosed(message);
       request.settle(message.type === "error" ? message.message : null);
       return true;
     },

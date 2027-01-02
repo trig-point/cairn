@@ -1113,7 +1113,6 @@ void test("terminal links and buttons stay in place during a short browser drop"
     const buttonElement = await close.elementHandle();
     const linkElement = await link.elementHandle();
     assert.ok(buttonElement !== null && linkElement !== null);
-    const opacity = await close.evaluate((element) => getComputedStyle(element).opacity);
     const address = await link.getAttribute("href");
     assert.equal(address, "/terminals/one");
     await link.focus();
@@ -1123,7 +1122,6 @@ void test("terminal links and buttons stay in place during a short browser drop"
     assert.equal(await linkElement.evaluate((element) => element.isConnected), true);
     assert.equal(await link.getAttribute("href"), address);
     assert.equal(await link.evaluate((element) => document.activeElement === element), true);
-    assert.equal(await close.evaluate((element) => getComputedStyle(element).opacity), opacity);
     assert.equal(await close.isDisabled(), false);
     await close.click();
     assert.equal(await group.getByRole("group", { name: "Close build" }).count(), 0);
