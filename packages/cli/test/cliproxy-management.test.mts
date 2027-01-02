@@ -614,7 +614,7 @@ function shutdownTimeoutGateway(initial: unknown, firstWrite?: "conflict" | "los
   const read = { method: "GET", path: serverPath };
   const write = (ifMatch: string) => ({ method: "PUT", path: `${serverPath}/shutdown-timeout`, ifMatch, body: CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS });
   return {
-    refresh: (onLogFailure?: () => void) => refreshGeminiModels(createCliGeminiPool(manage), undefined, onLogFailure),
+    refresh: (onSettingFailure?: (label: string) => void) => refreshGeminiModels(createCliGeminiPool(manage), undefined, onSettingFailure),
     calls, read, write,
   };
 }
@@ -662,9 +662,9 @@ void test("Gemini setup refuses a malformed shutdown timeout without writing", a
 
 void test("Gemini setup still sets shutdown timeout when log limit fails with a callback", async () => {
   const { refresh, calls, read, write } = shutdownTimeoutGateway(0, undefined, 500);
-  let logFailed = 0;
-  await refresh(() => { logFailed += 1; });
-  assert.equal(logFailed, 1);
+  const failed: string[] = [];
+  await refresh(label => { failed.push(label); });
+  assert.deepEqual(failed, ["log limit"]);
   assert.deepEqual(calls, [read, write(ETAG), read]);
 });
 

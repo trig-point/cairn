@@ -28,6 +28,9 @@ import type { InstallRecord, InstallOutcome, MemberInstallRequest } from "../src
 import { SteppedAdmissionClock, memberFixture, memberRequest, memberUninstallContext } from "./member-install-fixture.mts";
 import { recordingPrivateDirectories } from "./support/windows-member-fixture.mts";
 import { checkSetupGateway, setupGatewayTools } from "../src/setup-gateway-runtime.ts";
+import { createSetupHostRuntime } from "../src/setup-host-runtime.ts";
+import { setupHostSteps } from "../src/setup-host.ts";
+import { runSetupSteps } from "../src/setup-runner.ts";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { GATEWAY_MOVE_STAYING, gatewayMoveFiles } from "../src/gateway-move-items.ts";
 import { GatewayKeyRecords } from "@cairn/connector/gateway-key-records";
@@ -2759,7 +2762,7 @@ void test("CAI-3286 case 16: install records only the image it pulled, with the 
 
 function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi", onLogRead?: () => number, onServerRead?: () => number) {
   const docker = new FakeDockerAdapter();
-  const state = { panelLostAfterWrite: false, page: GEMINI_PAGE_SHA256 as string, steps: [] as string[], secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
+  const state = { panelLostAfterWrite: false, page: GEMINI_PAGE_SHA256 as string, steps: [] as string[], secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, settingWrites: [] as string[], deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
   let etag = `"${"a".repeat(64)}"`;
   const expectedProgram = platform === "win32" ? "wsl.exe" : "docker";
   const run: DockerProgramRunner = (program, raw, mode) => {
@@ -2839,14 +2842,28 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi", onLogRea
     return true;
   }
   function logsRequest(stdin: string, emit: (value: string) => void): boolean {
-    if (!stdin.includes('/v8/management/config/observability/logs"')) return false;
-    const config = JSON.parse(state.config) as { observability: { logs: unknown } };
+    const put = stdin.includes('/v8/management/config/observability/logs/logs-max-total-size-mb"');
+    if (!put && !stdin.includes('/v8/management/config/observability/logs"')) return false;
+    const config = JSON.parse(state.config) as { observability: { logs: Record<string, unknown> } };
+    if (put) {
+      const written = stdin.split("\n").find(line => line.startsWith("data-binary = "))!;
+      config.observability.logs["logs-max-total-size-mb"] = JSON.parse(JSON.parse(written.slice("data-binary = ".length)) as string) as unknown;
+      state.config = JSON.stringify(config);
+      state.settingWrites.push("logs-max-total-size-mb");
+    }
     emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${JSON.stringify(config.observability.logs)}`);
     return true;
   }
   function serverRequest(stdin: string, emit: (value: string) => void): boolean {
-    if (!stdin.includes('/v8/management/config/server"')) return false;
-    const config = JSON.parse(state.config) as { server: unknown };
+    const put = stdin.includes('/v8/management/config/server/shutdown-timeout"');
+    if (!put && !stdin.includes('/v8/management/config/server"')) return false;
+    const config = JSON.parse(state.config) as { server: Record<string, unknown> };
+    if (put) {
+      const written = stdin.split("\n").find(line => line.startsWith("data-binary = "))!;
+      config.server["shutdown-timeout"] = JSON.parse(JSON.parse(written.slice("data-binary = ".length)) as string) as unknown;
+      state.config = JSON.stringify(config);
+      state.settingWrites.push("shutdown-timeout");
+    }
     emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${JSON.stringify(config.server)}`);
     return true;
   }
@@ -3776,6 +3793,110 @@ void test("setup's check reads the Gemini container itself", async () => withTem
   await writeInstallRecord(recordPath, finished);
   docker.containers.get("cliproxyapi")!.running = false;
   assert.deepEqual(await inspect(), { state: "absent" });
+}));
+
+function hostGatewaySetupFixture() {
+  const domain = ["example", "test"].join(".");
+  const answers: SetupAnswers = {
+    version: 1, role: "host", nodeId: "host", agents: [], gatewayKinds: ["gemini"],
+    destination: { hostNodeId: "host", uplinkUrl: `wss://uplink.${domain}/connector`, reviewResearchHost: "host",
+      corpusRepository: "unused", modelGatewayMachine: "host" },
+    cloudflare: { domain, browserHostname: `browser.${domain}`, uplinkHostname: `uplink.${domain}`,
+      relayHostname: `relay.${domain}`, allowedEmail: `tester@${domain}` },
+  };
+  const hostArgs = ["--tunnel-id", "00000000-0000-4000-8000-000000000001", "--tunnel-credentials-file", "/private/credentials.json",
+    "--access-team-domain", ["tester", "cloudflareaccess", "com"].join("."), "--access-audience-tag", "a".repeat(64)];
+  return { answers, hostArgs };
+}
+
+void test("setup's host-gateway step writes missing Gemini settings on a healthy gateway once without restarting", async () => withTemporaryDirectory(async (directory) => {
+  const environment = { HOME: directory, XDG_CONFIG_HOME: join(directory, "config"), XDG_STATE_HOME: join(directory, "state") };
+  const paths = resolveHostInstallPaths(environment, "host");
+  await mkdir(paths.cairnState, { recursive: true });
+  const { adapter, docker, state, saved } = await geminiGateway(paths.cairnState, ["gemini"]);
+  await writeInstallRecord(paths.recordPath, await saved());
+  const parsed = JSON.parse(state.config) as { server: Record<string, unknown>; observability: { logs: Record<string, unknown> } };
+  delete parsed.server["shutdown-timeout"];
+  delete parsed.observability.logs["logs-max-total-size-mb"];
+  state.config = JSON.stringify(parsed);
+  state.settingWrites.length = 0;
+  docker.calls.length = 0;
+  const { answers, hostArgs } = hostGatewaySetupFixture();
+  const context = { answers, environment, platform: "darwin" as const, repositoryRoot: directory };
+  const runOnce = async () => {
+    const lines: string[] = [];
+    const print = (line: string) => { lines.push(line); };
+    const steps = setupHostSteps({ hostInstallArguments: () => Promise.resolve(hostArgs), print,
+      printJoin: () => assert.fail("A local gateway does not need a join line."),
+      runtime: () => createSetupHostRuntime({ ...context, docker: adapter }, print, {
+        hostCheck: () => Promise.resolve({ state: "done-and-ours" }),
+        keyCheck: () => Promise.resolve({ accepted: true }),
+        install: () => assert.fail("A healthy gateway must not rerun install."),
+      }) });
+    const result = await runSetupSteps(steps.filter(step => step.id === "host-gateway"), context, { mode: "answers", isTTY: false, print });
+    return { result, lines };
+  };
+  const first = await runOnce();
+  assert.equal(first.result.exitCode, 0, first.result.reason);
+  assert.ok(first.lines.includes("host-gateway: Checked"));
+  assert.deepEqual(state.settingWrites, ["logs-max-total-size-mb", "shutdown-timeout"]);
+  const after = JSON.parse(state.config) as { server: Record<string, unknown>; observability: { logs: Record<string, unknown> } };
+  assert.equal(after.observability.logs["logs-max-total-size-mb"], 12);
+  assert.equal(after.server["shutdown-timeout"], 25);
+  assert.equal(docker.calls.some(({ argumentsList }) => argumentsList[0] === "container" && ["stop", "restart", "rm", "create"].includes(argumentsList[1]!)), false);
+  state.settingWrites.length = 0;
+  const second = await runOnce();
+  assert.equal(second.result.exitCode, 0, second.result.reason);
+  assert.ok(second.lines.includes("host-gateway: Checked"));
+  assert.deepEqual(state.settingWrites, []);
+}));
+
+void test("setup's host-gateway step stays checked and warns when a Gemini setting fails", async () => withTemporaryDirectory(async (directory) => {
+  const environment = { HOME: directory, XDG_CONFIG_HOME: join(directory, "config"), XDG_STATE_HOME: join(directory, "state") };
+  const paths = resolveHostInstallPaths(environment, "host");
+  await mkdir(paths.cairnState, { recursive: true });
+  let serverCalls = 0;
+  const { adapter, docker, state } = fakeGemini("darwin", undefined, undefined, () => { serverCalls += 1; return 28; });
+  const record = emptyRecord();
+  assert.equal(await installModelGatewayProduction({ adapter, record, platform: "darwin", stateDirectory: paths.cairnState,
+    balancers: ["gemini"], rerunCommand: "unused", persist: async () => {}, print: () => {} }), undefined);
+  await writeInstallRecord(paths.recordPath, record);
+  const parsed = JSON.parse(state.config) as { server: Record<string, unknown>; observability: { logs: Record<string, unknown> } };
+  delete parsed.server["shutdown-timeout"];
+  delete parsed.observability.logs["logs-max-total-size-mb"];
+  state.config = JSON.stringify(parsed);
+  state.settingWrites.length = 0;
+  serverCalls = 0;
+  const { answers, hostArgs } = hostGatewaySetupFixture();
+  const context = { answers, environment, platform: "darwin" as const, repositoryRoot: directory };
+  const lines: string[] = [];
+  const print = (line: string) => { lines.push(line); };
+  const steps = setupHostSteps({ hostInstallArguments: () => Promise.resolve(hostArgs), print,
+    printJoin: () => assert.fail("A local gateway does not need a join line."),
+    runtime: () => createSetupHostRuntime({ ...context, docker: adapter }, print, {
+      hostCheck: () => Promise.resolve({ state: "done-and-ours" }),
+      keyCheck: () => Promise.resolve({ accepted: true }),
+      install: () => assert.fail("A healthy gateway must not rerun install."),
+    }) });
+  const result = await runSetupSteps(steps.filter(step => step.id === "host-gateway"), context, { mode: "answers", isTTY: false, print });
+  assert.equal(result.exitCode, 0, result.reason);
+  assert.ok(lines.includes("host-gateway: Checked"));
+  assert.ok(serverCalls >= 1);
+  assert.deepEqual(state.settingWrites, ["logs-max-total-size-mb"]);
+  assert.ok(lines.some(line => line.startsWith("Gemini shutdown timeout could not be confirmed. Run again: ")), lines.join("\n"));
+  assert.equal(docker.containers.get("cliproxyapi")?.running, true);
+}));
+
+void test("plain gateway check writes no missing Gemini settings", async () => withTemporaryDirectory(async (directory) => {
+  const { adapter, state, saved } = await geminiGateway(directory, ["gemini"]);
+  const parsed = JSON.parse(state.config) as { server: Record<string, unknown>; observability: { logs: Record<string, unknown> } };
+  delete parsed.server["shutdown-timeout"];
+  delete parsed.observability.logs["logs-max-total-size-mb"];
+  state.config = JSON.stringify(parsed);
+  state.settingWrites.length = 0;
+  assert.deepEqual(await inspectGatewayBalancer({ adapter, stateDirectory: directory, record: await saved(), balancer: "gemini", signal: new AbortController().signal }),
+    { state: "done-and-ours" });
+  assert.deepEqual(state.settingWrites, []);
 }));
 
 void test("Grok claim names a stopped balancer without exposing the install record", async () => withTemporaryDirectory(async directory => {

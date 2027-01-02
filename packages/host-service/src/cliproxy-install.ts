@@ -28,7 +28,8 @@ export const CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS = CLIPROXY_OWN_STOP_SECONDS - 5;
 export const SHUTDOWN_TIMEOUT_UNCONFIRMED = "CLIProxyAPI did not confirm the shutdown timeout.";
 export const BAD_SERVER_SETTINGS = "Invalid CLIProxyAPI server settings response.";
 
-type CliproxyNumberSetting = Readonly<{
+export type CliproxyNumberSetting = Readonly<{
+  label: string;
   sectionPath: typeof CLIPROXY_LOGS_PATH | typeof CLIPROXY_SERVER_PATH;
   settingPath: typeof CLIPROXY_LOG_LIMIT_PATH | typeof CLIPROXY_SHUTDOWN_TIMEOUT_PATH;
   key: typeof CLIPROXY_LOG_LIMIT_KEY | typeof CLIPROXY_SHUTDOWN_TIMEOUT_KEY;
@@ -39,6 +40,7 @@ type CliproxyNumberSetting = Readonly<{
 }>;
 
 const LOG_LIMIT_SETTING: CliproxyNumberSetting = {
+  label: "log limit",
   sectionPath: CLIPROXY_LOGS_PATH,
   settingPath: CLIPROXY_LOG_LIMIT_PATH,
   key: CLIPROXY_LOG_LIMIT_KEY,
@@ -49,6 +51,7 @@ const LOG_LIMIT_SETTING: CliproxyNumberSetting = {
 };
 
 const SHUTDOWN_TIMEOUT_SETTING: CliproxyNumberSetting = {
+  label: "shutdown timeout",
   sectionPath: CLIPROXY_SERVER_PATH,
   settingPath: CLIPROXY_SHUTDOWN_TIMEOUT_PATH,
   key: CLIPROXY_SHUTDOWN_TIMEOUT_KEY,
@@ -57,6 +60,12 @@ const SHUTDOWN_TIMEOUT_SETTING: CliproxyNumberSetting = {
   unconfirmed: SHUTDOWN_TIMEOUT_UNCONFIRMED,
   badResponse: BAD_SERVER_SETTINGS,
 };
+
+// Every managed numeric CLIProxyAPI setting joins here so setup, provisioning, and diagnostics share one list.
+export const CLIPROXY_NUMBER_SETTINGS: readonly CliproxyNumberSetting[] = [
+  LOG_LIMIT_SETTING,
+  SHUTDOWN_TIMEOUT_SETTING,
+];
 
 function readNumberSetting(body: string, key: CliproxyNumberSetting["key"], badResponse: string): number | undefined {
   let section: unknown;
@@ -103,6 +112,21 @@ export function applyCliproxyLogLimit(manage: CliproxyManagement, signal?: Abort
 
 export function applyCliproxyShutdownTimeout(manage: CliproxyManagement, signal?: AbortSignal): Promise<void> {
   return applyCliproxyNumberSetting(manage, SHUTDOWN_TIMEOUT_SETTING, signal);
+}
+
+export async function applyCliproxyNumberSettings(
+  manage: CliproxyManagement, signal?: AbortSignal, onFailure?: (setting: CliproxyNumberSetting) => void,
+): Promise<void> {
+  for (const setting of CLIPROXY_NUMBER_SETTINGS) {
+    try {
+      await applyCliproxyNumberSetting(manage, setting, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (onFailure === undefined) throw error;
+      onFailure(setting);
+    }
+  }
+  signal?.throwIfAborted();
 }
 
 const PAGE_SETTINGS = "management page";

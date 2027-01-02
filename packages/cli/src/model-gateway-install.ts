@@ -18,7 +18,7 @@ import type { InstallRecord } from "./install-shared-types.ts";
 import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import { IMAGE_ID, receiptPath, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, receiptSite, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
-import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH, CAIRN_CREATED_LABEL, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH, CAIRN_CREATED_LABEL, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, geminiSettingWarning, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import { runDockerStream } from "./model-gateway-stream.ts";
 import type { FilterProof, ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, DockerArgumentPrivacy, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardAnswer, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
@@ -1115,12 +1115,9 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
       }
       readiness.throwIfAborted();
     }, true, signal);
-    await refreshGeminiModels(await openInstalledGeminiPool(adapter, record.modelGateway, signal, target.name), signal, () => {
+    await refreshGeminiModels(await openInstalledGeminiPool(adapter, record.modelGateway, signal, target.name), signal, label => {
       endLine();
-      inputs.print(`Gemini log limit could not be confirmed. Run again: ${inputs.rerunCommand}`);
-    }, () => {
-      endLine();
-      inputs.print(`Gemini shutdown timeout could not be confirmed. Run again: ${inputs.rerunCommand}`);
+      inputs.print(geminiSettingWarning(label, inputs.rerunCommand));
     });
     return undefined;
   } catch (error) {
@@ -1812,6 +1809,8 @@ type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; codexGatewayImage: string | undefined; stateDirectory: string; record: InstallRecord;
   balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
+  /** When set, applies missing managed CLIProxyAPI number settings without restarting and reports failures here. */
+  onSettingFailure?: (label: string) => void;
 };
 
 export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
@@ -1859,8 +1858,9 @@ async function inspectGeminiPool(inputs: GatewayInspectionInputs, adapter: Model
   const { cliproxyDiagnostic, openInstalledGeminiPool } = await import("./cliproxy-install.ts");
   const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
   try {
-    const signal = cliproxyDeadline(inputs.signal);
-    await (await openInstalledGeminiPool(adapter, inputs.record.modelGateway, signal, name)).list(signal);
+    const pool = await openInstalledGeminiPool(adapter, inputs.record.modelGateway, inputs.signal, name);
+    await pool.list(cliproxyDeadline(inputs.signal));
+    if (inputs.onSettingFailure !== undefined) await pool.applyNumberSettings(inputs.signal, inputs.onSettingFailure);
     return { state: "done-and-ours" };
   } catch (error) {
     inputs.signal.throwIfAborted();
