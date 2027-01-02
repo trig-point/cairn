@@ -37,7 +37,6 @@ import {
   TerminalGroup,
   newGroupMenuItem,
   useNewGroupClosesWithPage,
-  needsYouItems,
   StuckStarts,
   preSessionNavigator,
   RailResizeHandle,
@@ -46,11 +45,12 @@ import {
   useRailGroups,
   useRailWidthControls,
 } from "../../features/fleet/index.ts";
+import { fleetForDisplay, needsYouForDisplay } from "../../shared/fleet/derive.ts";
 import { STUCK_STARTS_SECTION_ID } from "@cairn/contract";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import type { MachineFeed } from "../../shared/fleet/model.ts";
 import { NeedsWebAddress } from "../../shared/components/NeedsWebAddress.tsx";
-import { formatTransportNotice } from "../../shared/fleet/transport.js";
+import { visibleTransportNotice } from "../../shared/fleet/transport.js";
 import { isPersonContext, loginRedirectTarget, personNeeded, useOptionalAuth } from "../auth.js";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
 import { Shell } from "../layout/Shell.tsx";
@@ -403,7 +403,7 @@ export function SettingsPage(): React.JSX.Element {
     );
   }
 
-  const snapshot = dropUnreachable(applyFeeds(fleetQuery.data));
+  const snapshot = dropUnreachable(applyFeeds(fleetForDisplay(fleetQuery.data)));
   if (snapshot.transport.state === "unauthenticated") {
     return (
       <UnauthenticatedState
@@ -420,9 +420,9 @@ export function SettingsPage(): React.JSX.Element {
     );
   }
 
-  const attentionItems = needsYouItems(fleetQuery.data);
+  const attentionItems = needsYouForDisplay(fleetQuery.data);
   const transportNotice = formatHostUpdateNotice(snapshot.transport) === null
-    ? formatTransportNotice(snapshot.transport)
+    ? visibleTransportNotice(snapshot.transport)
     : null;
 
   return (
@@ -432,14 +432,10 @@ export function SettingsPage(): React.JSX.Element {
       railHandle={<RailResizeHandle {...railWidthControls} />}
       railWidth={railWidthControls.width}
       menuItems={[newGroupMenuItem(railGroups.snapshot, "rail")]}
+      floatingNotice={transportNotice === null ? null : <span className="cairn-transport-notice text-step--1 text-caution" role="status">{transportNotice}</span>}
       headerContent={
         <>
           <FleetCount rows={snapshot.agents} machineFeeds={snapshot.feeds} />
-          {transportNotice === null ? null : (
-            <span className="text-step--1 text-caution" role="status">
-              {transportNotice}
-            </span>
-          )}
         </>
       }
       topStrip={

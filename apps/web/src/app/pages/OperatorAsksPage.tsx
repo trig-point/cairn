@@ -15,7 +15,7 @@ import { OperatorText } from "./OperatorText.tsx";
 import { LiveAgents } from "../LiveAgents.tsx";
 import { agentRoleRefs } from "../../shared/fleet/agent-roles.ts";
 import { applyFeeds, dropUnreachable, useFleetSnapshot } from "../../features/fleet/index.ts";
-import { machineRosterComplete } from "../../shared/fleet/derive.ts";
+import { fleetForDisplay, machineRosterComplete } from "../../shared/fleet/derive.ts";
 import type { FleetSnapshot } from "../../shared/fleet/model.ts";
 import { AskCommand } from "./AskCommand.tsx";
 import { listOrchestrators } from "../../features/parent/state.ts";
@@ -41,7 +41,7 @@ export function AskPage({ title, children, back }: {
   title: string; children: ReactNode; back?: typeof OPERATOR_ASKS_PATH | typeof OPERATOR_ANSWERS_PATH;
 }): React.JSX.Element {
   const fleet = useFleetSnapshot().data;
-  const snapshot = useMemo(() => fleet === undefined ? undefined : dropUnreachable(applyFeeds(fleet)), [fleet]);
+  const snapshot = useMemo(() => fleet === undefined ? undefined : dropUnreachable(applyFeeds(fleetForDisplay(fleet))), [fleet]);
   return <Shell backToAgents railless center={(<LiveAgents snapshot={snapshot}>
     <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-5 px-5 py-8">
       {back !== undefined && <Link className="text-ink-2 underline" to={back}>{back === OPERATOR_ASKS_PATH ? "Back to asks" : "Back to answers"}</Link>}

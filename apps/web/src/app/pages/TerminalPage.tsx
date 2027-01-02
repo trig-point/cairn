@@ -4,7 +4,6 @@ import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
   applyFeeds,
   dropUnreachable,
-  needsYouItems,
   preSessionNavigator,
   useFleetSnapshot,
   useFleetUiStore,
@@ -14,6 +13,7 @@ import {
 } from "../../features/fleet/index.ts";
 import { TerminalPanel, type TerminalFrameProps } from "../../features/terminal/index.ts";
 import { usePaneHeightHold } from "../../shared/usePaneHeightHold.ts";
+import { fleetForDisplay, needsYouForDisplay } from "../../shared/fleet/derive.ts";
 import { terminalName } from "../../shared/fleet/terminals.ts";
 import { Shell } from "../layout/Shell.tsx";
 import { agentNavigator, fleetShellChrome } from "./AgentPage.tsx";
@@ -85,12 +85,12 @@ function TerminalPageFrame({ row, pane, notice, keyRow }: TerminalFrameProps): R
   );
 
   if (fleet === undefined) return <Shell phoneFullScreen backToAgents center={center} />;
-  const snapshot = dropUnreachable(applyFeeds(fleet));
+  const snapshot = dropUnreachable(applyFeeds(fleetForDisplay(fleet)));
   return (
     <Shell
       {...fleetShellChrome({
         snapshot,
-        attentionItems: needsYouItems(fleet),
+        attentionItems: needsYouForDisplay(fleet),
         selection: null,
         expandedGroupIds,
         railWidthControls,
