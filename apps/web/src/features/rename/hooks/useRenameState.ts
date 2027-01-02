@@ -84,7 +84,7 @@ function leaseKeyFor(subject: RenameSubject, occurrenceId: string): LeaseKey {
  * Renames under the input lease, claiming it first when this browser does not hold it, like any
  * other write. The new name shows on the rail when the feed reports it, not when herdr answers.
  */
-export function useAgentRename(subject: RenameSubject | undefined, held = false): AgentRenameControl {
+export function useAgentRename(subject: RenameSubject | undefined): AgentRenameControl {
   const renameTransport = useRenameTransport();
   const leaseTransport = useLeaseTransport();
   const occurrenceId = subject?.occurrenceId;
@@ -143,13 +143,13 @@ export function useAgentRename(subject: RenameSubject | undefined, held = false)
       renameTransport.store.refuseLocally(target, name, "invalid-name");
       return;
     }
-    if (held) {
+    if (leaseKey !== undefined && leaseTransport.store.get(leaseKey).resumePending === true) {
       renameTransport.store.fail(target.occurrenceId, "machine-not-connected");
       return;
     }
     claimSent.current = false;
     renameTransport.store.begin(target, name);
-  }, [held, renameTransport.store, target]);
+  }, [leaseKey, leaseTransport.store, renameTransport.store, target]);
 
   const confirmFromFeed = useCallback((feedName: string | undefined): void => {
     if (target !== undefined) {

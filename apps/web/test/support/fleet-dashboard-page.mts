@@ -367,8 +367,7 @@ export async function openDashboardPage(
       keyboardSocket.drop = () => bridge.callbacks.onClose({} as CloseEvent);
       keyboardSocket.reconnect = () => {
         bridge.callbacks.onOpen(new Event("open"), () => true, () => undefined);
-        receive?.({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator",
-          protocolVersion: protocolMax, protocolVersions: { min: protocolFloor, max: protocolMax }, capabilities: [] });
+        receive?.({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator", protocolVersion: protocolMax, protocolVersions: { min: protocolFloor, max: protocolMax }, capabilities: [] });
       };
       return { ...send, sendKeys: bridge.sendKeys, sendPrompt: bridge.sendPrompt, sendInput: bridge.sendInput, sendTerminalReply: bridge.sendTerminalReply, sendAnswer: bridge.sendAnswer, sendSessionCommand: bridge.sendSessionCommand, sessionCommandsAvailable: bridge.sessionCommandsAvailable, clearInputLine: bridge.clearInputLine, cancelWaiting: bridge.cancelWaiting, compact: bridge.compact, attachmentsNegotiated: bridge.attachmentsNegotiated, takeoverAvailable: bridge.takeoverAvailable, effortKeysAvailable: bridge.effortKeysAvailable };
     })() : undefined;

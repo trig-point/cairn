@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect } from "react";
 
+import { useOptionalSendTransport } from "../../send/index.ts";
+import { recordConnectionReadings } from "../../../shared/fleet/display.ts";
 import {
   applyInputUnknownDismissals,
   inputUnknownDismissalStore,
@@ -12,13 +14,18 @@ import { fleetQueryKeys } from "./queryKeys.js";
 
 export function useFleetSnapshot(): UseQueryResult<FleetSnapshot, Error> {
   const source = useFleetSource();
+  const sendTransport = useOptionalSendTransport();
   const queryClient = useQueryClient();
   const dismissals = useInputUnknownDismissals();
   const publishSnapshot = useCallback((): void => {
     const snapshot = source.snapshot();
+    if (snapshot.transport.state === "live" && sendTransport !== null) recordConnectionReadings({
+      takeover: sendTransport.takeoverAvailable?.() === true, effortKeys: sendTransport.effortKeysAvailable?.() === true,
+      attachments: sendTransport.attachmentsNegotiated?.() === true, compact: sendTransport.compact?.available() === true,
+      commands: Object.fromEntries(snapshot.feeds.map((feed) => [feed.machine, sendTransport.sessionCommandsAvailable?.(feed.machine) === true])) });
     inputUnknownDismissalStore.prune(snapshot);
     queryClient.setQueryData(fleetQueryKeys.snapshot, snapshot);
-  }, [queryClient, source]);
+  }, [queryClient, sendTransport, source]);
   const withDismissals = useCallback(
     (snapshot: FleetSnapshot): FleetSnapshot => applyInputUnknownDismissals(snapshot, dismissals),
     [dismissals],

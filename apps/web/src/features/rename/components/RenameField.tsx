@@ -15,15 +15,14 @@ export interface RenameFieldProps {
   /** Unsaved text to reopen with, in place of the current name. */
   readonly initialDraft?: string | undefined;
   readonly onDraftChange?: ((draft: string) => void) | undefined;
-  readonly held?: boolean | undefined;
 }
 
 /**
  * The agent's name as a text field: Enter saves, Escape or clicking elsewhere cancels, and a refusal
  * shows one short label. A saved name closes the field only once the feed reports it.
  */
-export function RenameField({ subject, currentName, onClose, className, initialDraft, onDraftChange, held }: RenameFieldProps): React.JSX.Element {
-  const rename = useAgentRename(subject, held === true);
+export function RenameField({ subject, currentName, onClose, className, initialDraft, onDraftChange }: RenameFieldProps): React.JSX.Element {
+  const rename = useAgentRename(subject);
   const [draft, setDraft] = useState(initialDraft ?? currentName ?? "");
   const field = useRef<HTMLSpanElement | null>(null);
   const input = useRef<HTMLInputElement | null>(null);

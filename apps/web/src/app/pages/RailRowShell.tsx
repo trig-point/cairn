@@ -160,14 +160,13 @@ export function railRowShell(
 }
 
 /** The agent page's heading with Rename beside it, under the same rule as the rail's menu item. */
-export function agentNameHeading(agent: AgentRow, machineFeed: MachineFeed | undefined, held = false): React.JSX.Element {
+export function agentNameHeading(agent: AgentRow, machineFeed: MachineFeed | undefined): React.JSX.Element {
   return (
     <AgentNameHeading
       subject={agent}
       displayName={agent.name}
       currentName={realAgentName(agent)}
       canRename={rowCanRename(agent, machineFeed)}
-      held={held}
     />
   );
 }

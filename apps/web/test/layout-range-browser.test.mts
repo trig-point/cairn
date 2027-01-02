@@ -67,57 +67,7 @@ void test("home keeps its rows and a two-page output read through a rerender and
   });
 });
 
-void test("the agent page keeps its look through a drop and refuses presses", ceiling, async () => {
-  await withBrowser(async (browser) => {
-    const original = dashboardStorySnapshot();
-    const agents = original.agents.filter((agent) => ["claude-cairn-orch", "cairn-web-cai-2565"].includes(agent.name)).map((agent) => agent.name === "claude-cairn-orch"
-      ? { ...agent, assignment: "working" as const, occurrenceId: "occurrence-working-one" }
-      : agent);
-    const snapshot = {
-      ...original, agents,
-      feeds: original.feeds.filter((feed) => ["mac", "jetliner"].includes(feed.machine))
-        .map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true } : feed),
-    };
-    const transcript = { sessionId: "session-claude-cairn-orch", page: transcriptPage([toolItem()], false, "older"), nextPage: transcriptPage([agentItem("Working on the drop.")]) };
-    { const page = await openDashboardPage(browser, { width: 1280, height: 900 }, {
-        route: "/agents/session-claude-cairn-orch", snapshot, wire: "fleet", transcript, sessionCommands: true,
-        heldLeases: [{ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "story-operator" }],
-      });
-      await page.clock.runFor(50);
-      await page.clock.resume();
-      const composer = page.locator("[data-composer-slot] textarea").first();
-      await composer.waitFor();
-      const visibleStops = (): Promise<{ text: string; box: number[]; disabled: boolean }[]> => page.locator('button[data-walk="agent-stop"]').evaluateAll((elements) => elements.flatMap((element) => {
-        const rect = element.getBoundingClientRect();
-        return rect.width > 0 ? [{ text: element.textContent?.trim() ?? "", box: [rect.x, rect.y, rect.width, rect.height], disabled: (element as HTMLButtonElement).disabled }] : [];
-      }));
-      const kill = page.locator('[data-walk="agent-kill"]');
-      const chatStopsBefore = await visibleStops();
-      await page.evaluate(async () => window.storyFleet?.disconnect());
-      // The first five seconds must look unchanged; only presses refuse, and they say why.
-      assert.deepEqual(await visibleStops(), chatStopsBefore);
-      assert.equal(await composer.isEnabled(), true);
-      await composer.fill("hello drop");
-      await page.locator('[data-composer-slot] button[data-walk="agent-stop"]').click();
-      await page.getByText(/Keystroke refused/).waitFor();
-      await page.clock.runFor(5_000);
-      await page.locator(".cairn-transport-notice").waitFor();
-      assert.deepEqual((await visibleStops()).map((stop) => stop.box), chatStopsBefore.map((stop) => stop.box));
-      assert.equal(await composer.isDisabled(), true);
-      assert.equal(await kill.evaluate((element) => {
-        let node: Element | null = element;
-        while (node !== null) {
-          if ((node as HTMLElement).inert === true) return true;
-          node = node.parentElement;
-        }
-        return false;
-      }), true);
-      await closeDashboardPage(page);
-    }
-  });
-});
-
-async function openDropAgentPage(browser: Browser, wire: "fleet" | "keyboard" = "fleet", assignment: "working" | "idle" = "working") {
+async function openDropAgentPage(browser: Browser, wire: "fleet" | "keyboard" = "fleet", assignment: "working" | "idle" = "working", route = "/agents/session-claude-cairn-orch") {
   const original = dashboardStorySnapshot();
   const agents = original.agents.filter((agent) => ["claude-cairn-orch", "cairn-web-cai-2565"].includes(agent.name))
     .map((agent) => agent.name === "claude-cairn-orch"
@@ -129,20 +79,17 @@ async function openDropAgentPage(browser: Browser, wire: "fleet" | "keyboard" = 
   };
   const transcript = { sessionId: "session-claude-cairn-orch", page: transcriptPage([toolItem()], false, "older"), nextPage: transcriptPage([agentItem("Working on the drop.")]) };
   const page = await openDashboardPage(browser, { width: 1280, height: 900 }, {
-    route: "/agents/session-claude-cairn-orch", snapshot, wire, transcript, sessionCommands: wire === "fleet",
+    route, snapshot, wire, transcript, sessionCommands: wire === "fleet",
     heldLeases: [{ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "story-operator" }],
   });
   await page.clock.runFor(50);
   await page.clock.resume();
-  await page.locator("[data-composer-slot] textarea").first().waitFor();
+  if (route.startsWith("/agents/")) await page.locator("[data-composer-slot] textarea").first().waitFor();
   return page;
 }
 
 async function navigateTo(page: Page, path: string): Promise<void> {
-  await page.evaluate((target) => {
-    window.history.pushState({}, "", target);
-    window.dispatchEvent(new PopStateEvent("popstate"));
-  }, path);
+  await page.evaluate((target) => window.dashboardHistory?.push(target), path);
 }
 
 void test("an ended agent does not come back when the page returns during a drop", ceiling, async () => {
@@ -207,13 +154,22 @@ void test("the real connection readings hold their look through a drop and press
     } finally {
       await closeDashboardPage(page);
     }
-    const idlePage = await openDropAgentPage(browser, "keyboard", "idle");
+  });
+});
+
+void test("opening an idle agent page during a drop from home keeps its controls", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDropAgentPage(browser, "keyboard", "idle", "/");
     try {
-      const idleEffort = idlePage.locator('[aria-label="Raise effort"]');
-      await idlePage.evaluate(() => window.storyWire!.drop());
-      assert.equal(await idleEffort.count(), 1);
+      await page.clock.runFor(1_100);
+      await page.getByText("claude-cairn-orch").first().waitFor({ timeout: 10_000 });
+      await page.evaluate(() => window.storyWire!.drop());
+      await navigateTo(page, "/agents/session-claude-cairn-orch");
+      await page.locator('[aria-label="Raise effort"]').waitFor({ timeout: 10_000 });
+      assert.equal(await page.locator("[data-composer-slot] textarea").first().isDisabled(), false);
+      assert.equal(await page.locator("button", { hasText: "New conversation" }).count(), 1);
     } finally {
-      await closeDashboardPage(idlePage);
+      await closeDashboardPage(page);
     }
   });
 });
