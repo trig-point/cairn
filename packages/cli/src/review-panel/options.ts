@@ -52,7 +52,11 @@ Run activate once on each computer. The reviewers get a standard brief.
 Where one company alone is set up, a second model of it joins and votes:
 Opus for Claude, gpt-6.1-terra for Codex, Gemini 4 Hydrogen (hydrogen-agy) for Gemini.
 
-On Windows, default seats are CLI-only (plus any unpaused direct seat). Native Windows supports the gateway seats (glm-5.4 / glm-5.3, qwen3.8, deepseek-v4.1-flash-1214, kimi-k3.1-pro, and opt-in minimax-m3.1-flash, ember1) when launched through ${windowsCredentialOwner} --gateway with --include listing every seat you want (since --include replaces defaults).
+On Windows, gateway seats need a credential-owner handoff to run.
+With the handoff, enabled gateway seats run by default and --include is optional.
+Without the handoff, use --include to select a gateway seat explicitly. It still needs a handoff to run.
+--include replaces the default selection. Examples of gateway seats (glm-5.4 / glm-5.3, qwen3.8,
+  deepseek-v4.1-flash-1214, kimi-k3.1-pro, and opt-in minimax-m3.1-flash, ember1).
 To pin a Windows CLI-only round without the gateway, pass --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000.
 Muse reviewers are opt-in on all platforms (Windows included): pass --include muse-ember-1.1 or --include musewonder-1.0.
 

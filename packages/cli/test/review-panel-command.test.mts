@@ -320,15 +320,16 @@ void test("minimax-m3.1-flash is omitted from default options and selectable wit
   assert.deepEqual(included.seats.map(seat => seat.id), ["minimax-m3.1-flash-gw"]);
 });
 
-void test("the help text shows Windows gateway seats need --include and names the CLI-only pin", async () => {
+void test("the help text explains Windows gateway selection with and without a handoff", async () => {
   const printed: string[] = [];
   assert.equal(await runReviewPanelCommand(["--help"], line => printed.push(line)), 0);
   const help = printed.join("\n");
   assert.equal(help, REVIEW_PANEL_USAGE);
   assert.ok(help.includes("cairn-review-credential-owner --gateway [--google <approved-google-base-url>] -- cairn review-panel ..."));
-  assert.ok(help.includes("cairn-review-credential-owner.cmd --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel --include <seat-ids> ..."));
-  assert.ok(help.includes("default seats are CLI-only (plus any unpaused direct seat)"));
-  assert.ok(help.includes("with --include listing every seat you want (since --include replaces defaults)"));
+  assert.ok(help.includes("cairn-review-credential-owner.cmd --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel ..."));
+  assert.ok(help.includes("With the handoff, enabled gateway seats run by default and --include is optional."));
+  assert.ok(help.includes("Without the handoff, use --include to select a gateway seat explicitly. It still needs a handoff to run."));
+  assert.ok(help.includes("--include replaces the default selection."));
   assert.ok(help.includes("To pin a Windows CLI-only round without the gateway, pass --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000"));
   assert.ok(!help.includes("GLM-5.4"));
   const args = ["--prompt-file", "focus.md", "--request-id", "help-seat-check"];
