@@ -33,7 +33,7 @@ import { DEFAULT_INSTALL_CONNECTOR_REDIAL_MS, DEFAULT_INSTALL_FEED } from "@cair
 import { DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS, MAXIMUM_TIMER_DELAY_MILLISECONDS } from "@cairn/contract/config";
 import { managedStartForeground } from "@cairn/contract/fleet";
 import type { HarnessStatusField } from "../harness-status.ts";
-import type { HarnessSuccessor } from "../harness-successors.ts";
+import { switchRefs, type HarnessSuccessor } from "../harness-successors.ts";
 import type { MachineUpdate, UpdateBlock } from "../update-command.ts";
 import { classifyGeminiTaskStrip, recognizeEmptyPrompt, recognizeGeminiIdleDraft, recognizeTurnInProgress, type AgentStateReader } from "../answer/index.ts";
 import {
@@ -1010,14 +1010,22 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private successorParent(nodeId: string, message: AgentStateMessage): Pick<AgentStateMessage, "parentRef"> {
     const parent = message.parentRef;
     if (parent === undefined) return {};
-    const successor = this.options.successor?.(parent, stableAgentRef({ ...message, nodeId }));
+    const successor = this.options.successor?.(parent, switchRefs({ ...message, nodeId }));
     return successor === undefined ? {} : { parentRef: successor.ref };
+  }
+
+  public rawParent(nodeId: string, agentId: string): AgentStateMessage["parentRef"] | null {
+    const machine = this.machines.get(nodeId);
+    const record = machine?.rosterComplete === true ? present(machine, agentId) : undefined;
+    if (record?.message === undefined || record.snapshot.parent_links_unavailable === true
+      || record.snapshot.dispatch_roster_unavailable === true || record.absenceObserved) return undefined;
+    return record.message.parentRef ?? null;
   }
 
   private unlistedParent(snapshot: RawAgentSnapshot, context: SnapshotMappingContext, sessionId: string | null | undefined) {
     const original = parentRefForSnapshot(snapshot, context);
     if (original === undefined) return undefined;
-    const child = stableAgentRef({ nodeId: context.nodeId, agentKind: agentKindForSnapshot(snapshot), sessionId,
+    const child = switchRefs({ nodeId: context.nodeId, agentKind: agentKindForSnapshot(snapshot), sessionId,
       cairnAgentId: snapshot.cairn_agent_id, cairnAgentIdStatus: snapshot.cairn_agent_id_status });
     const successor = this.options.successor?.(fleetParentRefToWire(original), child);
     return successor === undefined ? original : fleetParentRefFromWire(successor.ref);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { MuseSessions } from "@cairn/connector";
@@ -10,7 +11,7 @@ import { fleetParentRefFromWire, fleetParentRefKey, type AgentStateMessage, type
 
 import { FeedConsumer } from "../src/feed/index.ts";
 import { parentRefForSnapshot } from "../src/feed/mapping.ts";
-import { harnessSuccessors } from "../src/harness-successors.ts";
+import { HARNESS_SWITCH_SCHEMA, harnessSuccessors } from "../src/harness-successors.ts";
 import { openAsks } from "../src/operator-asks.ts";
 import type {
   DaemonFeedSource,
@@ -172,10 +173,11 @@ for (const condition of ["cycle", "link into a cycle", "damaged row", "same name
   });
 }
 const cases: readonly { name: string; raw: Partial<RawAgentSnapshot>; before: FleetParentRefWire; after: FleetParentRefWire;
-  childProven?: boolean; offline?: boolean; reassign?: boolean; chain?: boolean }[] = [
+  childProven?: boolean; childBound?: boolean; offline?: boolean; reassign?: boolean; chain?: boolean }[] = [
   { name: "the operator previously set the parent", raw: asParent(firstSession), before: firstSession, after: secondParent },
   { name: "the lane holds the Cairn ID", raw: asParent(firstParent), before: firstParent, after: secondParent },
   { name: "the lane holds only the proven name", raw: namedParent, before: nameRef, after: secondParent, childProven: true },
+  { name: "the lane binds an ID after its session was saved", raw: namedParent, before: nameRef, after: secondParent, childProven: true, childBound: true },
   { name: "the lane holds an unproven matching name", raw: namedParent, before: nameRef, after: nameRef },
   { name: "the lane machine is offline during the switch", raw: asParent(firstParent), before: firstParent, after: secondParent, offline: true },
   { name: "the operator gives the lane to another parent", raw: asParent(firstParent), before: firstParent, after: chosenParent, reassign: true },
@@ -221,7 +223,8 @@ for (const scenario of cases) {
         assert.deepEqual(consumer.agentsOn(CHILD_NODE).get(snapshot(raw).terminal_id)?.parentRef, expected);
       } finally { consumer.close(); database.close(); }
     };
-    const raw = scenario.reassign ? { ...namedParent, ...asParent(chosenParent) } : scenario.raw;
+    const raw = { ...(scenario.reassign ? { ...namedParent, ...asParent(chosenParent) } : scenario.raw),
+      ...(scenario.childBound ? { cairn_agent_id: "bound-child", cairn_agent_id_status: "bound" as const } : {}) };
     inspect(scenario.raw, scenario.before);
     save(firstParent);
     inspect(scenario.raw, scenario.before);
@@ -230,6 +233,24 @@ for (const scenario of cases) {
     inspect(raw, scenario.after);
   });
 }
+
+void test("conflicting Cairn and session switch records cannot choose an inbox heir", context => {
+  const database = new DatabaseSync(":memory:");
+  context.after(() => database.close());
+  database.exec(HARNESS_SWITCH_SCHEMA);
+  const sessionIdentity = { ref: firstSession, sessionRef: firstSession };
+  const parentIdentity = { ...sessionIdentity, ref: firstParent };
+  const insert = database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)");
+  const write = (id: string, predecessor: typeof sessionIdentity | typeof parentIdentity, ref: typeof secondParent) => {
+    insert.run(id, predecessor.ref.value, JSON.stringify({ predecessor, children: [] }),
+      JSON.stringify({ ref, sessionRef: { ...firstSession, value: JSON.stringify(["codex", ref.value]) } }));
+  };
+  write("cairn-switch", parentIdentity, secondParent);
+  write("session-switch", sessionIdentity, lastParent);
+  const reader = harnessSuccessors(() => database);
+  const inherited = reader.inboxPredecessors([fleetParentRefKey(fleetParentRefFromWire(secondParent))]);
+  assert.deepEqual(inherited, []);
+});
 
 void test("a qualified snapshot keeps the machine the connector recorded", () => {
   assert.deepEqual(

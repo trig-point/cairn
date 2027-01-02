@@ -56,7 +56,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   const memberFeed = new ScriptedFeedSource(member);
   const feedDiagnostics: unknown[] = [];
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
-  const { successor, inboxPredecessors } = harnessSuccessors(asks.openDatabase);
+  const { successor, inboxPredecessors, replacementStatus } = harnessSuccessors(asks.openDatabase, error => { failures.push(error); });
   const feed = new FeedConsumer([hostFeed, memberFeed], { heartbeatSilenceMs: timeout, successor, onDiagnostic: event => { feedDiagnostics.push(event); } });
   hostFeed.open();
   hostFeed.emit(agentList([rawAgent("orch"), rawAgent("director")]));
@@ -73,7 +73,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   let at = new Date(now);
   const failures: unknown[] = [];
   const openInbox = () => directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities: roles,
-    asks, inboxPredecessors, crewFor: node => crews.get(node), now: () => at, onError: error => { failures.push(error); },
+    asks, inboxPredecessors, replacementStatus, crewFor: node => crews.get(node), now: () => at, onError: error => { failures.push(error); },
   });
   let inbox = openInbox();
   const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"));
@@ -1232,6 +1232,42 @@ for (const scenario of ["conflicting bindings", "one binding", "unread count"] a
     assert.equal(page.entries.length, scenario === "conflicting bindings" ? 0 : 1);
   });
 }
+
+void test("a reopened agent cannot read or acknowledge the successor's inherited inbox", { timeout }, async context => {
+  const { asks, hostInbox, laneRequest, memberFeed } = await fixture(context);
+  const previous = cairnDirector("previous-id"), next = cairnDirector("next-id");
+  const nextSession = { ...director, value: '["claude","next-session"]' };
+  const id = storedId(hostInbox().send({ ref: director }, sendRequest(), laneMail));
+  asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", previous.value,
+    JSON.stringify({ predecessor: { ref: previous, sessionRef: director }, children: [] }),
+    JSON.stringify({ ref: next, sessionRef: nextSession }));
+  const requestInbox = async (operation: object) => {
+    const reply = await laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation });
+    assert.equal(reply.type, "agent.inbox.result");
+    return reply.result;
+  };
+  memberFeed.emit(agentList([boundDirector("reopened-id")]));
+  const refused = { kind: "error", code: "unauthorized", detail: "Agent was replaced" };
+  const read = { action: "read" }, ack = { action: "ack", ids: [id] };
+  const reopened = [await requestInbox(read), await requestInbox(ack)];
+  memberFeed.emit(agentList([boundDirector(next.value, "next-session")]));
+  assert.deepEqual(reopened, [refused, refused]);
+  const inherited = await requestInbox(read);
+  assert.equal(inherited.kind, "entries");
+  assert.deepEqual(inherited.entries.map(entry => entry.id), [id]);
+  assert.equal(inherited.entries[0]?.acknowledgedAt, undefined);
+  assert.deepEqual(await requestInbox(ack), { kind: "acked", results: [{ id, status: "acked" }] });
+});
+
+void test("agent inbox refuses read and acknowledge when the switch store cannot be read", { timeout }, async context => {
+  const { asks, laneRequest } = await fixture(context);
+  asks.openDatabase()!.exec("DROP TABLE harness_switches");
+  const read = { action: "read" }, ack = { action: "ack", ids: [randomUUID()] };
+  for (const operation of [read, ack]) {
+    const reply = await laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation });
+    assert.partialDeepStrictEqual(reply, { type: "agent.inbox.result", result: { kind: "error", code: "unavailable" } });
+  }
+});
 
 void test("a resumed director can read and post under a new Cairn ID on a previously bound session", { timeout }, async context => {
   const { request, memberFeed, failures, postResetNotice, hostInbox } = await fixture(context);

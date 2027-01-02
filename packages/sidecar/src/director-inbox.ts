@@ -18,9 +18,9 @@ import { checkNamedDirector, type DirectorRefusal } from "./named-director.ts";
 import { isCurrentLane, UNNAMED_CREW, type operatorAskDisposition } from "./operator-asks.ts";
 import { completionHeadline, type HostInboxNoticeKey, type QueuedReport, type ReportAttemptSource, type ReportSender } from "./router/report-prompts.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import type { AgentRoleRef, SenderIdentityStore } from "./sender-identity.ts";
+import { resolveSenderOnNode, type AgentRoleRef, type SenderIdentityStore } from "./sender-identity.ts";
 import { existingDatabaseUri } from "./sqlite-uri.ts";
-import type { harnessSuccessors } from "./harness-successors.ts";
+import { switchRefs, type harnessSuccessors } from "./harness-successors.ts";
 
 type AgentInboxResult = AgentInboxResultMessage["result"];
 type Operation = DirectorInboxRequestMessage["operation"];
@@ -42,6 +42,7 @@ type Options = {
   attempts?: ReportAttemptSource | undefined;
   now?: () => Date;
   inboxPredecessors?: ReturnType<typeof harnessSuccessors>["inboxPredecessors"];
+  replacementStatus?: ReturnType<typeof harnessSuccessors>["replacementStatus"];
 };
 
 export const DIRECTOR_MESSAGE_QUESTION_PREFIX = "Answer needed.\n";
@@ -1120,6 +1121,11 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     }
     const director = checkNamedDirector(context, paneId, options);
     if ("refused" in director) return directorRefusals[director.refused];
+    if (operation.action === "read" || operation.action === "ack") {
+      const status = paneReplacementStatus(node, paneId, options.feed.getRoster({ completedOnly: true }));
+      if (status === "replaced") return refuse("unauthorized", "Agent was replaced");
+      if (status === "unreadable") return refuse("unavailable", "Director inbox unavailable");
+    }
     const database = store();
     const keys = keysOf(database, director.ref);
     if (operation.action === "read") return readUnread(database, keys, now().toISOString(), error => { options.onError(error); });
@@ -1130,6 +1136,12 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     return inTransaction(database, () => updateEntry(database, operation, keys, { node, owner, paneId }, options, now));
   }
 
+  function paneReplacementStatus(node: string, paneId: string, roster: ReturnType<Options["feed"]["getRoster"]>) {
+    if (options.replacementStatus === undefined) return "current";
+    const pane = resolveSenderOnNode(roster, node, { kind: "pane", value: paneId });
+    return pane === undefined ? "unreadable" : options.replacementStatus(switchRefs(pane.groupable));
+  }
+
   function dispatchAgentInbox({ paneId, operation }: AgentInboxRequestMessage, context: RouterHandlerContext,
     onLegacyChange: () => void): AgentInboxResult {
     const node = context.laneNodeId;
@@ -1137,9 +1149,13 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     const roster = options.feed.getRoster({ completedOnly: true });
     const caller = options.identities.resolvePaneIdentity(node, paneId, roster);
     if (caller === undefined) return { kind: "error", code: "not-found" };
+    const alternate = options.identities.alternateRef(caller.ref, roster);
+    const status = paneReplacementStatus(node, paneId, roster);
+    if (status === "replaced") return { kind: "error", code: "unauthorized", detail: "Agent was replaced" };
+    if (status === "unreadable") return { kind: "error", code: "unavailable" };
     const database = store();
     return inTransaction(database, () => {
-      const keys = directorKeys(database, caller.ref, options.identities.alternateRef(caller.ref, roster), error => { options.onError(error); });
+      const keys = directorKeys(database, caller.ref, alternate, error => { options.onError(error); });
       const at = now().toISOString();
       return operation.action === "read" ? readAgentInbox(database, keys, operation, at, cursorKey, onLegacyChange)
         : acknowledgeAgentInbox(database, keys, operation.ids, at, onLegacyChange);
