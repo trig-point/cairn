@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 
+import { FLEET_RAIL_TOUCH_EXEMPT_REASON, TOUCH_EXEMPT_ATTRIBUTE } from "../../../shared/touchTargets.ts";
 import { RailRowMenu } from "./RailRowMenu.tsx";
 
 const meta = {
@@ -37,6 +38,11 @@ export const Open: Story = {
     </div>
   ),
   play: async ({ canvasElement }) => {
+    const touch = window.matchMedia("(pointer: coarse)").matches;
+    if (touch) {
+      const button = canvasElement.querySelector("[data-rail-row-menu-button]");
+      await expect(button?.getAttribute(TOUCH_EXEMPT_ATTRIBUTE)).toBe(FLEET_RAIL_TOUCH_EXEMPT_REASON);
+    }
     const row = canvasElement.querySelector("[data-rail-row]");
     if (row === null) {
       throw new Error("the story draws no rail row");
@@ -45,7 +51,6 @@ export const Open: Story = {
     row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 8, clientY: box.bottom }));
     await waitFor(() => expect(document.querySelector("[data-rail-row-menu] [role=menuitem]")).not.toBeNull());
     const menu = within(document.body);
-    const touch = window.matchMedia("(pointer: coarse)").matches;
     const disabled = menu.getByRole("menuitem", { name: touch ? "Remove from group The agent is in no group" : "Remove from group" });
     const submenu = menu.getByRole("menuitem", { name: touch ? "More No other actions are available for this agent right now" : "More" });
     await expect(disabled.getAttribute("title")).toBe(touch ? null : "The agent is in no group");
