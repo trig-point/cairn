@@ -144,6 +144,7 @@ export function useAgentRename(subject: RenameSubject | undefined): AgentRenameC
       return;
     }
     if (leaseKey !== undefined && leaseTransport.store.get(leaseKey).resumePending === true) {
+      renameTransport.store.begin(target, name);
       renameTransport.store.fail(target.occurrenceId, "machine-not-connected");
       return;
     }

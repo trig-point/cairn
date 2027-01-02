@@ -21,7 +21,7 @@ export function useFleetSnapshot(): UseQueryResult<FleetSnapshot, Error> {
     const snapshot = source.snapshot();
     if (snapshot.transport.state === "live" && sendTransport !== null) recordConnectionReadings({
       takeover: sendTransport.takeoverAvailable?.() === true, effortKeys: sendTransport.effortKeysAvailable?.() === true,
-      attachments: sendTransport.attachmentsNegotiated?.() === true, compact: sendTransport.compact?.available() === true,
+      attachments: sendTransport.attachmentsNegotiated?.() === true,
       commands: Object.fromEntries(snapshot.feeds.map((feed) => [feed.machine, sendTransport.sessionCommandsAvailable?.(feed.machine) === true])),
       host: snapshot.feeds.find((feed) => feed.isHost === true)?.machine });
     inputUnknownDismissalStore.prune(snapshot);
@@ -32,7 +32,7 @@ export function useFleetSnapshot(): UseQueryResult<FleetSnapshot, Error> {
     [dismissals],
   );
 
-  useEffect(() => source.subscribe(publishSnapshot), [publishSnapshot, source]);
+  useEffect(() => { publishSnapshot(); return source.subscribe(publishSnapshot); }, [publishSnapshot, source]);
 
   useEffect(() => {
     const timer = setInterval(() => {

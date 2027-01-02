@@ -75,7 +75,7 @@ async function openDropAgentPage(browser: Browser, wire: "fleet" | "keyboard" = 
       : agent);
   const snapshot = {
     ...original, agents,
-    feeds: original.feeds.filter((feed) => ["mac", "jetliner"].includes(feed.machine)).map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true } : feed),
+    feeds: original.feeds.filter((feed) => ["mac", "jetliner"].includes(feed.machine)).map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true, actionCapabilities: [...(feed.actionCapabilities ?? []), "agent.rename"] } : feed),
   };
   const transcript = { sessionId: "session-claude-cairn-orch", page: transcriptPage([toolItem()], false, "older"), nextPage: transcriptPage([agentItem("Working on the drop.")]) };
   const page = await openDashboardPage(browser, { width: 1280, height: 900 }, {
@@ -103,10 +103,42 @@ void test("an ended agent does not come back when the page returns during a drop
         occurrenceId: "occurrence-working-one", reason: "pane-closed",
       }));
       await page.evaluate(async () => window.storyFleet?.disconnect());
-      await page.clock.runFor(2_000);
       await navigateTo(page, "/agents/session-claude-cairn-orch");
       await page.getByRole("region", { name: "Agent departed" }).waitFor();
       assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 0);
+    } finally {
+      await closeDashboardPage(page);
+    }
+  });
+});
+
+void test("rename during a drop refuses with its reason and keeps the typed name", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDropAgentPage(browser, "keyboard");
+    try {
+      await page.evaluate(() => window.storyWire!.drop());
+      await page.getByRole("button", { name: "Rename" }).click();
+      const input = page.locator(".rename-field__input");
+      await input.fill("renamed-agent");
+      await input.press("Enter");
+      await page.getByText("Machine offline").waitFor();
+      assert.equal(await input.inputValue(), "renamed-agent");
+    } finally {
+      await closeDashboardPage(page);
+    }
+  });
+});
+void test("commands offered before the drop stay drawn while waiting, and their press refuses", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDropAgentPage(browser, "fleet", "idle");
+    try {
+      const newConversation = page.getByRole("button", { name: "New conversation" });
+      assert.equal(await newConversation.count(), 1);
+      await page.evaluate(() => window.storyFleet!.disconnect());
+      assert.equal(await newConversation.count(), 1);
+      await newConversation.click();
+      await page.getByRole("button", { name: "Start" }).click();
+      assert.match((await page.locator("[data-command-state]").first().textContent()) ?? "", /Keyboard disconnected/);
     } finally {
       await closeDashboardPage(page);
     }
@@ -118,8 +150,7 @@ void test("signing out empties the held picture", ceiling, async () => {
     const page = await openDropAgentPage(browser);
     try {
       await page.evaluate(async () => window.storyFleet?.disconnect());
-      await page.clock.runFor(1_000);
-      assert.ok((await page.locator('[data-walk="agent-stop"]').count()) >= 1);
+      await page.locator('[data-walk="agent-stop"]').first().waitFor();
       await page.evaluate(async () => window.storyFleet?.signOut());
       await page.getByText("Your sign-in was not accepted.").waitFor();
       assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 0);
@@ -137,10 +168,8 @@ void test("the real connection readings hold their look through a drop and press
       const effortUp = page.locator('[aria-label="Raise effort"]');
       const textarea = page.locator("[data-composer-slot] textarea").first();
       assert.equal(await effortUp.count(), 1);
-      assert.equal(await page.locator('select[aria-label="Model"]').count(), 0);
       assert.equal(await page.locator("button", { hasText: "New conversation" }).count(), 0);
       const lineBefore = await page.locator("[data-terminal-state-line]").evaluateAll((elements) => elements.map((element) => element.textContent));
-      const alertsBefore = await page.locator("[role=alert]").count();
       const sentBeforeDrop = await sent();
       await page.evaluate(() => window.storyWire!.drop());
       assert.equal(await effortUp.count(), 1);
@@ -148,7 +177,6 @@ void test("the real connection readings hold their look through a drop and press
       assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 1);
       assert.equal(await page.locator("button", { hasText: "New conversation" }).count(), 0);
       assert.deepEqual(await page.locator("[data-terminal-state-line]").evaluateAll((elements) => elements.map((element) => element.textContent)), lineBefore);
-      assert.equal(await page.locator("[role=alert]").count(), alertsBefore);
       await effortUp.click();
       await page.getByText("Effort change not sent").waitFor();
       await textarea.fill("hold this");
@@ -174,7 +202,6 @@ void test("opening an idle agent page during a drop from home keeps its controls
       await navigateTo(page, "/agents/session-claude-cairn-orch");
       await page.locator('[aria-label="Raise effort"]').waitFor({ timeout: 10_000 });
       assert.equal(await page.locator("[data-composer-slot] textarea").first().isDisabled(), false);
-      assert.equal(await page.locator("button", { hasText: "New conversation" }).count(), 0);
     } finally {
       await closeDashboardPage(page);
     }

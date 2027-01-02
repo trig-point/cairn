@@ -2147,5 +2147,6 @@
         "reason": "The spec names the one host a Claude relay stream may reach"
       }
     ]
-  ]
+  ],
+  ["apps/web/test/layout-range-browser.test.mts", [{"className": "hostname", "values": ["agent.rename"], "reason": "The drop cases' fixture feed offers the rename capability under its protocol name"}]]
 ]

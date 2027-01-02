@@ -375,16 +375,14 @@ function createAgentSurfaceProps({
   phase,
 }: AgentSurfacePropsInput): AgentSurfaceProps {
   const currentUser = leaseTransport.store.ownerId ?? "";
-  // While waiting the controls keep their look and the senders refuse; only finished disables them.
   const unavailableReason = phase === "finished" ? NOT_CONNECTED_NOTICE : undefined;
   const surfaceLeaseState = leaseForDisplay(phase, `${agent.machine}:${agent.sessionId}`, leaseState);
   const terminalLine = heldWhileWaiting(heldTerminalLines, phase, `${agent.machine}:${agent.sessionId}`, {
     frameState: terminalPane.frameState, protocolError: terminalProtocolError(agent.feed, terminalPane.protocolError), notConnected: terminalPane.notConnected });
   const connection = connectionForDisplay(phase, {
     takeover: sendTransport.takeoverAvailable?.() === true, effortKeys: sendTransport.effortKeysAvailable?.() === true,
-    attachments: sendTransport.attachmentsNegotiated?.() === true, compact: sendTransport.compact?.available() === true,
-    commands: { [agent.machine]: sendTransport.sessionCommandsAvailable?.(agent.machine) === true },
-    host: machineFeed.isHost === true ? agent.machine : undefined });
+    attachments: sendTransport.attachmentsNegotiated?.() === true,
+    commands: { [agent.machine]: sendTransport.sessionCommandsAvailable?.(agent.machine) === true } });
   return {
     ...killSurfaceForConfirmation(killControl, agent, leaseState, phase),
     nameHeading: agentNameHeading(agent, machineFeed),
