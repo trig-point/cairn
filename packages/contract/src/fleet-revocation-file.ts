@@ -122,8 +122,8 @@ function sameFile(before: BigIntStats, after: BigIntStats, ownership: Ownership)
     && before.dev === after.dev
     && before.ino === after.ino
     && before.size === after.size
-    && before.mtimeMs === after.mtimeMs
-    && before.ctimeMs === after.ctimeMs;
+    && before.mtimeNs === after.mtimeNs
+    && before.ctimeNs === after.ctimeNs;
 }
 
 function errorCode(error: unknown): string | undefined {

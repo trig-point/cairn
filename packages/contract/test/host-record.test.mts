@@ -528,3 +528,32 @@ void test("readOwnerOnlyText rejects a file replaced with an id differing only p
     syncBuiltinESMExports();
   }
 });
+
+void test("readOwnerOnlyText rejects a file whose mtime or ctime differs only below one millisecond", async (context) => {
+  const { recordPath, save } = await machine(context);
+  await save(recordPath, "secret");
+  const nativeLstat = fsPromises.lstat;
+  const nativeOpen = fsPromises.open;
+  const baseMs = 1_700_000_000_000n;
+  const baseNs = baseMs * 1_000_000n;
+  context.mock.method(fsPromises, "lstat", async (...args: Parameters<typeof nativeLstat>) => {
+    const info = await nativeLstat(...args);
+    if (args[0] !== recordPath) return info;
+    return Object.assign(info, { mtimeMs: baseMs, ctimeMs: baseMs, mtimeNs: baseNs, ctimeNs: baseNs });
+  });
+  context.mock.method(fsPromises, "open", async (...args: Parameters<typeof nativeOpen>) => {
+    const file = await nativeOpen(...args);
+    if (args[0] !== recordPath) return file;
+    const readStat = file.stat.bind(file);
+    file.stat = ((options?: Parameters<typeof file.stat>[0]) =>
+      readStat(options).then((info) => Object.assign(info, { mtimeMs: baseMs, ctimeMs: baseMs, mtimeNs: baseNs + 500_000n, ctimeNs: baseNs + 500_000n }))) as typeof file.stat;
+    return file;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await readOwnerOnlyText(recordPath), { kind: "unreadable" });
+  } finally {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
