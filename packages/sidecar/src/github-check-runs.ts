@@ -14,7 +14,7 @@ export type CheckConclusion = keyof typeof CHECK_VERDICTS;
 /** The fields both pull request readers select on a commit's `statusCheckRollup`. */
 export const CHECK_ROLLUP_FIELDS = `state contexts(first: 100) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename
   ... on CheckRun { databaseId name title status conclusion checkSuite { app { slug databaseId } workflowRun { databaseId runAttempt event workflow { id } } } }
-  ... on StatusContext { context state } } }`;
+  ... on StatusContext { context state avatarUrl creator { login avatarUrl } } } }`;
 
 export type HeadChecks =
   | Readonly<{ state: "none" | "unknown" }>
@@ -29,8 +29,15 @@ export type WorkflowRunRef = Readonly<{ id: number; attempt: number; workflow: n
  * A check run of the head commit; `run` only for one that a workflow made. `superseded`: GitHub no longer lists it
  * among the latest jobs of its run.
  */
-export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; answer: RequiredCheckAnswer; title?: string | null; conclusion?: CheckConclusion; run?: WorkflowRunRef; superseded?: boolean }>;
-export type CommitStatus = Readonly<{ name: string; answer: RequiredCheckAnswer }>;
+export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; appSlug?: string; answer: RequiredCheckAnswer; title?: string | null; conclusion?: CheckConclusion; run?: WorkflowRunRef; superseded?: boolean }>;
+/** `creator` is the login GitHub names as the status's writer. `creatorApp` is the integration id in that writer's avatar URL, present only for an app writer. */
+export type CommitStatus = Readonly<{ name: string; answer: RequiredCheckAnswer; creator?: string; creatorApp?: number }>;
+
+const integrationAppOf = (value: unknown): number | undefined => {
+  const id = typeof value === "string" ? /^https:\/\/avatars\.githubusercontent\.com\/in\/(\d+)(?:[?#]|$)/u.exec(value)?.[1] : undefined;
+  const parsed = id === undefined ? undefined : Number(id);
+  return parsed !== undefined && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+};
 
 const checkTitle = (value: unknown): Readonly<{ title?: string }> => typeof value === "string" ? { title: value } : {};
 /** External merge queues recognized from their head check run: present means a queue is active, running means in it. */
@@ -60,7 +67,11 @@ export function addContexts(nodes: readonly unknown[], runs: CommitCheckRun[], s
     if (context?.__typename === "StatusContext") {
       const answer = answerOf(context.state);
       if (answer === undefined || typeof context.context !== "string") return false;
-      statuses.push({ name: context.context, answer });
+      const creator = fields(context.creator);
+      const creatorApp = integrationAppOf(context.avatarUrl) ?? integrationAppOf(creator?.avatarUrl);
+      statuses.push({ name: context.context, answer,
+        ...(typeof creator?.login === "string" ? { creator: creator.login } : {}),
+        ...(creatorApp === undefined ? {} : { creatorApp }) });
       continue;
     }
     const answer = answerOf(context?.status === "COMPLETED" ? context.conclusion : context?.status);
@@ -70,7 +81,8 @@ export function addContexts(nodes: readonly unknown[], runs: CommitCheckRun[], s
     const made = fields(suite?.workflowRun);
     const run = made === undefined ? undefined : runRef(made.databaseId, made.runAttempt, fields(made.workflow)?.databaseId, made.event);
     if (made !== undefined && run === undefined) return false;
-    runs.push({ id: context.databaseId, name: context.name, app: typeof app === "number" ? app : null, answer, ...checkTitle(context.title), ...run === undefined ? {} : { run },
+    const slug = fields(suite?.app)?.slug;
+    runs.push({ id: context.databaseId, name: context.name, app: typeof app === "number" ? app : null, ...(typeof slug === "string" ? { appSlug: slug } : {}), answer, ...checkTitle(context.title), ...run === undefined ? {} : { run },
       ...(context.status === "COMPLETED" && { conclusion: context.conclusion as CheckConclusion }) });
   }
   return true;

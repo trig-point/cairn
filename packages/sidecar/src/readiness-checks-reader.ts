@@ -23,8 +23,8 @@ const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? valu
 const MAX_PAGES = 20;
 
 export const CONTEXTS = `totalCount pageInfo { hasNextPage endCursor } nodes { __typename
-  ... on CheckRun { databaseId name title status conclusion checkSuite { app { databaseId } workflowRun { databaseId runAttempt event workflow { databaseId } } } }
-  ... on StatusContext { context state } }`;
+  ... on CheckRun { databaseId name title status conclusion checkSuite { app { databaseId slug } workflowRun { databaseId runAttempt event workflow { databaseId } } } }
+  ... on StatusContext { context state avatarUrl creator { login avatarUrl } } }`;
 const QUERY = `query ReadinessChecks($owner: String!, $name: String!, $number: Int!, $head: String!, $after: String) {
   rateLimit { cost limit remaining resetAt }
   repository(owner: $owner, name: $name) {

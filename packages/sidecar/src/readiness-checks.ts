@@ -28,6 +28,19 @@ const worst = (answers: readonly JudgedCheck[]): RequiredCheckAnswer =>
 
 const groupOf = ({ app, run }: CommitCheckRun): string => JSON.stringify([app, run?.workflow, run?.event]);
 
+/** The slug GitHub gives each app id on this commit. An id GitHub names two ways proves neither. */
+const slugsOf = (runs: readonly CommitCheckRun[]): ReadonlyMap<number, string> => {
+  const slugs = new Map<number, string>();
+  const conflicted = new Set<number>();
+  for (const { app, appSlug } of runs) {
+    if (app === null || appSlug === undefined) continue;
+    if (slugs.get(app) !== undefined && slugs.get(app) !== appSlug) conflicted.add(app);
+    else slugs.set(app, appSlug);
+  }
+  for (const app of conflicted) slugs.delete(app);
+  return slugs;
+};
+
 /** The newest run of each workflow and event, by the key of the two. */
 const workflowKey = ({ workflow, event }: WorkflowRunRef): string => JSON.stringify([workflow, event]);
 
@@ -76,19 +89,22 @@ function judgeCheck(check: RequiredCheck, commit: CommitFacts, listed: Extract<C
   observe?: ObserveCheckRuns): JudgedCheck | undefined {
   const { name, app } = check;
   const named = (runs: readonly CommitCheckRun[]) => runs.filter((run) => run.name === name && (app === null || run.app === app));
-  // A status names no app, so under a rule that names one nobody can say who wrote it.
-  const ofStatus = (status: CommitStatus): JudgedCheck =>
-    app === null ? { name, app, answer: status.answer } : { name, app, answer: "not-read", reason: "status-writer-unknown" };
-  const reported = (answers: readonly RunAnswer[], statuses: readonly CommitStatus[]): JudgedCheck[] =>
+  // GitHub names a status's writer. Under a rule that names an app, the status counts only when that writer is proven to be the app: by the integration id in its avatar, or by its login matching the slug GitHub gives that app on this commit.
+  const ofStatus = (status: CommitStatus, slugs: ReadonlyMap<number, string>): JudgedCheck => {
+    const proven = app === null || status.creatorApp === app
+      || (app !== null && status.creator !== undefined && slugs.get(app) === status.creator);
+    return proven ? { name, app, answer: status.answer } : { name, app, answer: "not-read", reason: "status-writer-unknown" };
+  };
+  const reported = (answers: readonly RunAnswer[], statuses: readonly CommitStatus[], slugs: ReadonlyMap<number, string>): JudgedCheck[] =>
     [...answers.map(({ answer, checkRun, workflowRun }) => ({ name, app, answer, ...(checkRun === undefined ? {} : { checkRun }),
-      ...(workflowRun === undefined ? {} : { workflowRun }) })), ...statuses.filter((status) => status.name === name).map(ofStatus)];
+      ...(workflowRun === undefined ? {} : { workflowRun }) })), ...statuses.filter((status) => status.name === name).map((status) => ofStatus(status, slugs))];
   const headRuns = headAnswers(named(commit.runs), commit, listed);
   const mergeRuns = mergeAnswers(named(commit.mergeCommit.runs));
   observe?.(check, [...headRuns, ...mergeRuns].flatMap(({ checkRun, workflowRun, conclusion }) => checkRun === undefined ? [] : [
     { id: checkRun, ...(workflowRun === undefined ? {} : { workflow: workflowRun }), ...(conclusion === undefined ? {} : { conclusion }) },
   ]));
-  const head = reported(headRuns, commit.statuses);
-  const merge = reported(mergeRuns, commit.mergeCommit.statuses);
+  const head = reported(headRuns, commit.statuses, slugsOf(commit.runs));
+  const merge = reported(mergeRuns, commit.mergeCommit.statuses, slugsOf(commit.mergeCommit.runs));
   if (head.length === 0) {
     if (merge.length > 0) return { name, app, answer: "not-read", reason: "only-on-merge-commit" };
     return commit.mergeCommit.complete ? undefined : { name, app, answer: "not-read", reason: "merge-commit-incomplete" };
