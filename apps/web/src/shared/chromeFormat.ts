@@ -1,4 +1,5 @@
 import {
+  machineRevoked,
   machineUnavailableLabel,
   type MachineFeed,
   type MachineUnavailableState,
@@ -94,7 +95,7 @@ export function machineUnavailablePredicate(
  * helps. A restart cannot cure a version mismatch, so a mismatch names the side to upgrade instead.
  */
 export function machineRemedyInstruction(feed: MachineFeed): string | null {
-  if (feed.feed !== "unreachable" || feed.unavailable === "revoked") {
+  if (feed.feed !== "unreachable" || machineRevoked(feed)) {
     return null;
   }
   if (feed.unavailable === "version-mismatch") {

@@ -75,6 +75,7 @@ export function assertQueueDiff(root: string, base: string | undefined, paths: s
 }
 
 export const IGNORED_ROOT_DATA_FILES = ["scripts/lane-allowlist.json"];
+export const NON_WORKSPACE_APPS = ["apps/desktop-windows/"];
 export type WorkspacePackage = { name: string; directory: string; dependencies: string[] };
 export function selectPackages(paths: string[] | null, packages: WorkspacePackage[], push = false) {
   const all = packages.map((entry) => entry.name).sort();
@@ -87,7 +88,7 @@ export function selectPackages(paths: string[] | null, packages: WorkspacePackag
   if (codePaths.length === 0) return { mode: "affected", packages: [], reason: "docs-only" };
   const selected = new Set<string>();
   for (const path of codePaths) {
-    if (IGNORED_ROOT_DATA_FILES.includes(path)) continue;
+    if (IGNORED_ROOT_DATA_FILES.includes(path) || NON_WORKSPACE_APPS.some((prefix) => path.startsWith(prefix))) continue;
     const owner = [...packages].sort((left, right) => right.directory.length - left.directory.length).find((entry) => path.startsWith(`${entry.directory}/`));
     if (!owner || path.includes("fixture") || path.split("/").some((part) => /(?:config|tsconfig|toolchain)/u.test(part)) || path.endsWith("package.json")) return full();
     selected.add(owner.name);

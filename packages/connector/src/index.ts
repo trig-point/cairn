@@ -24,7 +24,8 @@ export {
   ClaudeSessionStatusReader,
   claudeSessionStatusReaderFor,
 } from "./claude-session-status.ts";
-export { resolveClaudeHome } from "./transcript/claude/mapping.ts";
+export { ClaudeTranscriptReader, resolveClaudeHome } from "./transcript/claude/mapping.ts";
+export { transcriptMask } from "./transcript/mask.ts";
 export { toolsReconnectedItemId } from "./transcript/indexed-paging.ts";
 export {
   DispatchRosterReader,

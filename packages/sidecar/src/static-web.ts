@@ -153,8 +153,8 @@ async function readContainedFile(root: string, file: string): Promise<Buffer | t
   try {
     const actual = await realpath(file);
     if (!insideRoot(root, actual)) return OUTSIDE_BUILD;
-    const openedStats = await handle.stat();
-    const pathStats = await lstat(actual);
+    const openedStats = await handle.stat({ bigint: true });
+    const pathStats = await lstat(actual, { bigint: true });
     // Recheck the opened inode so a replaced parent cannot turn a checked path into an outside read.
     if (!pathStats.isFile() || openedStats.dev !== pathStats.dev || openedStats.ino !== pathStats.ino) return OUTSIDE_BUILD;
     return await handle.readFile();

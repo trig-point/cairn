@@ -16,7 +16,7 @@ import { findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
-  boundedLine, clipText, inputSummaryOf, isRecord, kindName, recordedAtOf, sentIdProblems, stringField, type ClippedText,
+  boundedLine, clipText, inputSummaryOf, isRecord, kindName, recordedAtOf, sentIdProblems, stringField, withinTimeBound, type ClippedText,
 } from "../indexed-paging.ts";
 import type { MaskedText, OpenMask, TextMask } from "../mask.ts";
 import {
@@ -150,8 +150,8 @@ export class GeminiTranscriptReader extends JsonlTranscriptReader<ParsedRecord, 
 
   protected createIndex(): GeminiSessionIndex { return new GeminiSessionIndex(); }
 
-  protected parse(record: GeminiRawRecord, mask: TextMask): ParsedRecord {
-    return parseGeminiRecord(record, this.options.inlineClipBytes, mask);
+  protected parse(record: GeminiRawRecord, mask: TextMask, boundMs?: number): ParsedRecord {
+    return parseGeminiRecord(record, this.options.inlineClipBytes, mask, boundMs);
   }
 
   protected fullResultOf(raw: string, _itemId: string, mask: TextMask): Promise<MaskedText> {
@@ -192,7 +192,7 @@ export function geminiTranscriptReaderFromConfig(
   });
 }
 
-function parseGeminiRecord(rawRecord: GeminiRawRecord, clipBytes: number, mask: TextMask): ParsedRecord {
+function parseGeminiRecord(rawRecord: GeminiRawRecord, clipBytes: number, mask: TextMask, boundMs?: number): ParsedRecord {
   const digest = createHash("sha256").update(rawRecord.raw).digest("hex");
   const fallbackKey = `@${String(rawRecord.startOffset)}`;
   let value: unknown;
@@ -202,11 +202,15 @@ function parseGeminiRecord(rawRecord: GeminiRawRecord, clipBytes: number, mask: 
   if (!isRecord(value)) {
     return { startOffset: rawRecord.startOffset, digest, stepKey: fallbackKey, stepIndex: undefined, recordedAt: null, body: { kind: "none" }, drops: ["non-object"], sentIdProblems: [] };
   }
+  const recordedAt = recordedAtOf(value.created_at);
+  if (boundMs !== undefined && !withinTimeBound(recordedAt, boundMs)) {
+    return { startOffset: rawRecord.startOffset, digest, stepKey: fallbackKey, stepIndex: undefined, recordedAt: null, body: { kind: "none" }, drops: [], sentIdProblems: [] };
+  }
   const stepIndex = typeof value.step_index === "number" && Number.isSafeInteger(value.step_index) && value.step_index >= 0 ? value.step_index : undefined;
   const drops: string[] = [];
   const problems: string[] = [];
   const body = bodyOf(value, clipBytes, drops, problems, mask);
-  return { startOffset: rawRecord.startOffset, digest, stepKey: stepIndex === undefined ? fallbackKey : String(stepIndex), stepIndex, recordedAt: recordedAtOf(value.created_at), body, drops, sentIdProblems: problems };
+  return { startOffset: rawRecord.startOffset, digest, stepKey: stepIndex === undefined ? fallbackKey : String(stepIndex), stepIndex, recordedAt, body, drops, sentIdProblems: problems };
 }
 
 function bodyOf(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[], mask: TextMask): ParsedBody {

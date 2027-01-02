@@ -546,3 +546,30 @@ void test("agent inbox ack reports an unconfirmed result on a lost reply", { tim
   assert.equal(answer.stdout, "");
   assert.equal(host.received.filter(({ type }) => type === agentInboxRequestSchema.shape.type.value).length, 1);
 });
+
+void test("agent previous-conversation reads pages, prints reached end, and exits non-zero on refusals", { timeout }, async context => {
+  const host = await startFakePlane({ statuses: [], path: "/lane", previousConversationReplies: ({ requestId, cursor }) => [{
+    type: "agent.previous-conversation.result", requestId,
+    result: cursor === "no-predecessor" || cursor === "not-found" ? { kind: "error", code: cursor, detail: `Refused: ${cursor}` }
+      : cursor === "page-2" ? { kind: "page", items: [], cursor: "end", reachedEnd: true }
+      : { kind: "page", items: [
+        { kind: "you", itemId: "item-0", revision: 0, recordedAt: null, text: "From orch", clip: { clipped: false }, abandoned: false, sender: { kind: "orchestrator", relation: "your", name: "orch-1", machine: "box-a" } },
+        { kind: "you", itemId: "item-unv", revision: 0, recordedAt: null, text: "Raw prompt", clip: { clipped: false }, abandoned: false },
+        { kind: "divider", itemId: "item-div", revision: 0, recordedAt: null, reason: "tools-reconnected", sender: { kind: "orchestrator", relation: "your", name: "orch-1", machine: "box-a" } },
+        { kind: "agent", itemId: "item-1", revision: 0, recordedAt: null, text: "Earlier reply", clip: { clipped: false }, abandoned: false },
+      ], cursor: "page-2", reachedEnd: false },
+  }] });
+  context.after(host.close);
+  const { environment } = await member(context, "w1:p7", host.endpoint.url);
+  const first = await runBin(context, environment, ["agent", "previous-conversation"]);
+  assert.equal(first.code, 0, first.stderr);
+  assert.match(first.stdout, /\[your orchestrator: orch-1 on box-a\]\nFrom orch[\s\S]*\[unverified\]\nRaw prompt[\s\S]*--- tools-reconnected \(your orchestrator: orch-1 on box-a\) ---[\s\S]*Earlier reply[\s\S]*cairn agent previous-conversation --cursor=page-2/u);
+  const end = await runBin(context, environment, ["agent", "previous-conversation", "--cursor", "page-2"]);
+  assert.deepEqual([end.code, /End of previous conversation reached\./u.test(end.stdout)], [0, true]);
+  const asJson = await runBin(context, environment, ["agent", "previous-conversation", "--cursor", "page-2", "--json"]);
+  assert.deepEqual([asJson.code, JSON.parse(asJson.stdout)], [0, { kind: "page", items: [], cursor: "end", reachedEnd: true }]);
+  for (const [args, exit, pattern] of [[["--cursor", "no-predecessor"], 5, /\[no-predecessor\]/u], [["--cursor", "not-found"], 6, /\[not-found\]/u], [["extra"], 2, /\[invalid\]/u]] as const) {
+    const answer = await runBin(context, environment, ["agent", "previous-conversation", ...args]);
+    assert.deepEqual([answer.code, pattern.test(answer.stderr)], [exit, true], answer.stderr);
+  }
+});

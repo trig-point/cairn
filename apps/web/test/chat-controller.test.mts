@@ -4,6 +4,7 @@ import { parseServerMessage } from "@cairn/contract";
 
 import {
   createChatSessionController,
+  FIRST_READ_RETRY_DELAY_MS,
   TRANSCRIPT_READ_DEADLINE_MS,
   TRANSCRIPT_READ_FLOOR_MS,
   type ChatSessionController,
@@ -23,6 +24,7 @@ interface SentRead {
 function createHarness(intervalMs = 1_000) {
   const clock = new SteppedClock();
   const sent: SentRead[] = [];
+  const abandoned: string[] = [];
   const controller = createChatSessionController({
     nodeId: "orbit",
     sessionId: "session-a",
@@ -33,9 +35,9 @@ function createHarness(intervalMs = 1_000) {
       sent.push({ request, atMs: clock.now(), settle: onSettle });
       return `read-${String(sent.length)}`;
     },
-    abandonRead: () => undefined,
+    abandonRead: (requestId) => { abandoned.push(requestId); },
   });
-  return { clock, sent, controller };
+  return { clock, sent, abandoned, controller };
 }
 
 function message(itemId: string, revision = 1, kind: "you" | "agent" = "agent"): TranscriptItem {
@@ -418,4 +420,115 @@ void test("a chat read again from nothing forgets what was waiting", () => {
   harness.clock.advance(60_000);
   harness.sent.at(-1)?.settle({ kind: "refused", code: "transcript-refused", transcriptRefusal: "cursor-stale", message: "the session file changed" });
   assert.equal(harness.controller.getState().waiting, undefined);
+});
+
+void test("a lost first read is asked again after two seconds, the second answer wins, and a late first answer changes nothing", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  assert.equal(harness.sent.length, 1);
+  harness.clock.advance(FIRST_READ_RETRY_DELAY_MS - 1);
+  assert.equal(harness.sent.length, 1);
+  harness.clock.advance(1);
+  assert.equal(harness.sent.length, 2);
+  harness.clock.advance(TRANSCRIPT_READ_DEADLINE_MS - FIRST_READ_RETRY_DELAY_MS - 1);
+  assert.equal(harness.sent.length, 2, "at most one extra request is sent for the same page");
+  harness.sent[1]?.settle(page([message(sid(2))], "after-2"));
+  assert.deepEqual(harness.abandoned, ["read-1"], "losing first read is abandoned");
+  assert.equal(harness.controller.getState().status, "ready");
+  assert.deepEqual(itemIds(harness.controller), [sid(2)]);
+  harness.sent[0]?.settle(page([message(sid(9))], "after-9"));
+  assert.deepEqual(itemIds(harness.controller), [sid(2)], "a late first answer changes nothing");
+});
+
+void test("a slow first read sends at most one extra request, the first answer wins, and a late second answer changes nothing", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  harness.clock.advance(FIRST_READ_RETRY_DELAY_MS);
+  assert.equal(harness.sent.length, 2);
+  harness.sent[0]?.settle(page([message(sid(1))], "after-1"));
+  assert.deepEqual(harness.abandoned, ["read-2"], "losing hedge read is abandoned");
+  assert.equal(harness.controller.getState().status, "ready");
+  assert.deepEqual(itemIds(harness.controller), [sid(1)]);
+  harness.sent[1]?.settle(page([message(sid(9))], "after-9"));
+  assert.deepEqual(itemIds(harness.controller), [sid(1)], "a late second answer changes nothing");
+});
+
+void test("a too-soon refusal of the second first-read request does not end the first", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  harness.clock.advance(FIRST_READ_RETRY_DELAY_MS);
+  harness.sent[1]?.settle(TOO_SOON);
+  assert.equal(harness.controller.getState().status, "loading");
+  assert.equal(harness.controller.getState().connectionNote, null);
+  harness.sent[0]?.settle(page([message(sid(3))], "after-3"));
+  assert.equal(harness.controller.getState().status, "ready");
+  assert.deepEqual(itemIds(harness.controller), [sid(3)]);
+});
+
+void test("stopping a background opening read abandons it and opening an in-flight background read arms the hedge", () => {
+  const { clock, sent, abandoned, controller } = createHarness();
+  controller.setBackgroundIntervalMs(30_000);
+  assert.equal(sent.length, 1);
+  controller.setBackgroundIntervalMs(null);
+  assert.deepEqual(abandoned, ["read-1"], "pausing an unviewed background read cancels it");
+  controller.setBackgroundIntervalMs(30_000);
+  clock.advance(FIRST_READ_RETRY_DELAY_MS + 500);
+  assert.equal(sent.length, 2, "inactive background read sends no hedge");
+  controller.setActive(true);
+  clock.advance(0);
+  assert.equal(sent.length, 3, "opening an in-flight background read arms the hedge");
+});
+
+void test("reopening a chat whose poll has not reached the end reads the newest page and keeps old items until it lands", () => {
+  const harness = createHarness();
+  openWithHistory(harness);
+  harness.controller.setActive(false);
+  harness.clock.advance(60_000);
+  harness.controller.setActive(true);
+  harness.sent.at(-1)?.settle(page([message(sid(4))], "after-4", false));
+  harness.clock.advance(1_000);
+  assert.equal(harness.sent.at(-1)?.request.cursor, "after-4", "short absence keeps paging forward");
+  harness.controller.setActive(false);
+  harness.clock.advance(5 * 60 * 1_000);
+  harness.controller.setActive(true);
+  assert.equal(harness.sent.at(-1)?.request.cursor, "after-4");
+  harness.sent.at(-1)?.settle(page([message(sid(5))], "after-5", false));
+  assert.deepEqual(itemIds(harness.controller), [2, 3, 4, 5].map(sid), "poll page is shown before newest lands");
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  assert.deepEqual({ direction: harness.sent.at(-1)?.request.direction, cursor: harness.sent.at(-1)?.request.cursor }, { direction: "after", cursor: undefined });
+  harness.sent.at(-1)?.settle(page([message(sid(9)), message(sid(10))], "after-10", true));
+  assert.deepEqual(itemIds(harness.controller), [9, 10].map(sid));
+});
+
+void test("leaving an orchestrator chat during the first read clears the two-second timer", () => {
+  const harness = createHarness();
+  harness.controller.setBackgroundIntervalMs(30_000);
+  harness.controller.setActive(true);
+  assert.equal(harness.sent.length, 1);
+  assert.equal(harness.clock.pendingTasks, 2, "deadline and hedge timers scheduled");
+  harness.controller.setActive(false);
+  assert.equal(harness.clock.pendingTasks, 1, "only deadline timer remains after leaving");
+  harness.clock.advance(FIRST_READ_RETRY_DELAY_MS + 500);
+  assert.equal(harness.sent.length, 1, "no hedge fires after leaving the orchestrator chat");
+});
+
+void test("reopening after five minutes when the first page was empty jumps straight to the newest page", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  harness.sent.at(-1)?.settle(page([], "empty-after"));
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  harness.sent.at(-1)?.settle(page([message(sid(1))], "before-1", true));
+  harness.controller.setActive(false);
+  harness.clock.advance(5 * 60 * 1_000);
+  harness.controller.setActive(true);
+  assert.equal(harness.sent.at(-1)?.request.cursor, "empty-after");
+  harness.sent.at(-1)?.settle(page([message(sid(2))], "after-2", false));
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  assert.deepEqual(
+    { direction: harness.sent.at(-1)?.request.direction, cursor: harness.sent.at(-1)?.request.cursor },
+    { direction: "after", cursor: undefined },
+    "jumps straight to newest instead of reading backlog or rejoining",
+  );
+  harness.sent.at(-1)?.settle(page([message(sid(9))], "after-9", true));
+  assert.deepEqual(itemIds(harness.controller), [sid(9)]);
 });

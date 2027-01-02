@@ -203,7 +203,7 @@ function notBehind(): FleetSnapshot {
     : { ...feed, harness: { ...feed.harness, drift: { ...feed.harness.drift, cairn: current } } }) };
 }
 
-async function withFleet(body: (page: Page) => Promise<void>, { saved, readOnly, clock, snapshot = fleet(), route = "/settings", width = 1280 }: Load = {}): Promise<void> {
+async function withFleet(body: (page: Page) => Promise<void>, { saved, readOnly, clock, snapshot = fleet(), route = "/agents/new", width = 1280 }: Load = {}): Promise<void> {
   const page = await openDashboardPage(browser, { width, height: 800 }, { route, asks: 0, snapshot,
     ...(saved === undefined && clock !== true ? {} : { prepare: async (context) => {
       if (clock === true) await context.clock.install();
@@ -277,6 +277,9 @@ void test("a Mac with system services shows why and the command, on its line and
     await line(page).getByText("Needs the Mac password").waitFor();
     assert.equal(await line(page).getByRole("button", { name: "Update", exact: true }).count(), 0);
     await line(page).getByRole("button", { name: "Copy update command" }).waitFor();
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Machines & Fleet", exact: true }).click();
     await page.getByRole("tab", { name: NODE }).click();
     await page.getByRole("tabpanel").getByText("Needs the Mac password").waitFor();
   }));
@@ -338,6 +341,21 @@ void test("the home page shows each update's line on a desktop and on a phone", 
   assert.deepEqual([await homeLines(1280), await homeLines(390)], [1, 1]);
 });
 
+void test("a held update stays visible but cannot run until its machine reports", async () => {
+  const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { route: "/", asks: 0, snapshot: fleet(), wire: "fleet" });
+  try {
+    await listed(page, ran("ended"));
+    const button = page.getByRole("list", { name: "Machine updates" }).getByRole("button", { name: "Update", exact: true });
+    await button.waitFor(); assert.equal(await button.isEnabled(), true);
+    await page.evaluate(() => window.storyFleet!.disconnect());
+    assert.equal(await button.isVisible(), true); assert.equal(await button.isDisabled(), true);
+    await page.evaluate(() => window.storyFleet!.reconnect());
+    assert.equal(await button.isDisabled(), true);
+    await page.evaluate(({ nodeId, command, build }) => window.storyFleet!.receive({ type: "agent.feed.status", nodeId, status: "feed-available", actionCapabilities: ["terminal.run"], updateCommand: command, updateBuild: build }), { nodeId: NODE, command: COMMAND, build: WANTED });
+    assert.equal(await button.isEnabled(), true);
+  } finally { await closeDashboardPage(page); }
+});
+
 void test("a machine that is not behind keeps its line while it updates, and a list that cannot be read says so there", () =>
   withFleet(async (page) => {
     await listed(page, ran("running"));
@@ -386,7 +404,7 @@ void test("a failed line goes once the host has no update for that machine", () 
     assert.equal(await page.getByText("Update failed (code 7)").count(), 0);
   }));
 
-void test("an updated machine does not offer Check again", () =>
+void test("an updated machine offers Dismiss and stays hidden after dismissing", () =>
   withFleet(async (page) => {
     const current = notBehind();
     await page.evaluate((next) => window.storyFleet!.push(next), { ...current, feeds: current.feeds.map((feed) => {
@@ -399,7 +417,6 @@ void test("an updated machine does not offer Check again", () =>
     await line(page).getByText("Updating").waitFor();
     await listed(page, ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed" } }));
     await line(page).getByText("Updated to aaaaaaa").waitFor();
-    assert.equal(await line(page).getByRole("button", { name: "Check again" }).count(), 0);
     assert.equal(await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).count(), 1);
     await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).click();
     await line(page).waitFor({ state: "detached" });

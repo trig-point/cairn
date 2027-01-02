@@ -27,9 +27,9 @@ export type DispatchRosterReaderOptions = Readonly<{
 }>;
 
 type RosterFileIdentity = Readonly<{
-  inode: number;
-  size: number;
-  mtimeMs: number;
+  inode: bigint;
+  size: bigint;
+  mtimeNs: bigint;
 }>;
 
 export function parseDispatchRoster(
@@ -457,11 +457,11 @@ function isFileNotFound(error: unknown): boolean {
 }
 
 export function readRosterFileIdentity(path: string): RosterFileIdentity {
-  const fileStats = statSync(path);
+  const fileStats = statSync(path, { bigint: true });
   return {
     inode: fileStats.ino,
     size: fileStats.size,
-    mtimeMs: fileStats.mtimeMs,
+    mtimeNs: fileStats.mtimeNs,
   };
 }
 
@@ -472,7 +472,7 @@ export function matchesRosterFileIdentity(
   return previousIdentity !== undefined
     && currentIdentity.inode === previousIdentity.inode
     && currentIdentity.size === previousIdentity.size
-    && currentIdentity.mtimeMs === previousIdentity.mtimeMs;
+    && currentIdentity.mtimeNs === previousIdentity.mtimeNs;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

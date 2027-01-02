@@ -603,6 +603,56 @@ void test("An unknown mergeable wait honours the source timeout and leaves no ti
   assert.equal(world.deadlines.size, 0);
 });
 
+void test("merge check surfaces the still-reading reason when the models outlast the caller wait", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-read-pull-still-"));
+  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
+  context.after(async () => { lifts.close(); await rm(folder, { recursive: true, force: true }); });
+  const designEntered = Promise.withResolvers<void>();
+  const world = fixture(context, { omitLinear: true, lifts,
+    designDecision: ({ signal }) => {
+      designEntered.resolve();
+      return new Promise(resolve => signal.addEventListener("abort", () => resolve({ reasons: [{ kind: "design-decision-not-read", owner: "orchestrator",
+        missing: "Design decisions are still being read. Try again in 4 minutes", cause: "Design decisions are still being read. Try again in 4 minutes" }] }), { once: true }));
+    },
+    merge: { app: () => Promise.resolve(17), switchEnabled: () => true,
+      kept: () => ({ answer: "waits", ruleVersion: 4, factsAt: STORED_AT, reasons: [] }), decisionsHash: () => "hash" } });
+  const pending = world.reader(REPO, 1, undefined, undefined, HEAD);
+  await designEntered.promise;
+  world.advance(60_000);
+  const answer = await pending;
+  assert.equal(answer.kind, "reading");
+  assert.ok(answer.mergeCheck);
+  const reply = answer.mergeCheck.read();
+  assert.equal(reply.kind, "reading");
+  assert.match(JSON.stringify(reply.mayMerge.reasons), /still being read\. Try again in 4 minutes/u);
+  assert.doesNotMatch(JSON.stringify(reply.mayMerge.reasons), /Read timed out/u);
+});
+
+void test("merge check surfaces the comparison timeout when the comparison outlasts the caller wait", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-read-pull-compare-"));
+  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
+  context.after(async () => { lifts.close(); await rm(folder, { recursive: true, force: true }); });
+  const designEntered = Promise.withResolvers<void>();
+  const world = fixture(context, { omitLinear: true, lifts,
+    designDecision: ({ signal }) => {
+      designEntered.resolve();
+      return new Promise(resolve => signal.addEventListener("abort", () => resolve({ reasons: [{ kind: "design-decision-not-read", owner: "orchestrator",
+        missing: "Design decision comparison timed out", cause: "Design decision comparison timed out" }] }), { once: true }));
+    },
+    merge: { app: () => Promise.resolve(17), switchEnabled: () => true,
+      kept: () => ({ answer: "waits", ruleVersion: 4, factsAt: STORED_AT, reasons: [] }), decisionsHash: () => "hash" } });
+  const pending = world.reader(REPO, 1, undefined, undefined, HEAD);
+  await designEntered.promise;
+  world.advance(60_000);
+  const answer = await pending;
+  assert.equal(answer.kind, "reading");
+  assert.ok(answer.mergeCheck);
+  const reply = answer.mergeCheck.read();
+  assert.equal(reply.kind, "reading");
+  assert.match(JSON.stringify(reply.mayMerge.reasons), /Design decision comparison timed out/u);
+  assert.doesNotMatch(JSON.stringify(reply.mayMerge.reasons), /still being read/u);
+});
+
 void test("Fresh pull request reads apply active merge lifts only for the exact pull request, target branch and commit", async (context) => {
   const folder = await mkdtemp(join(tmpdir(), "cairn-read-pull-lifts-"));
   const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
@@ -706,7 +756,7 @@ void test("merge-check verifies live rules, plan capability, design decisions an
       : { laneNodeId: "member", laneAskOwner: "lane", laneCredentialCurrent: () => true, revoked: lane.signal };
     const pending = route.handle({ type: "tracked-work.pull-request.merge-check", repository: REPO, number: 1, headSha, requestId: "merge" },
       { ...access, send: (reply: { answer?: MergeCheckAnswer; code?: string }) => sent.resolve(reply.code === "unauthorized"
-        ? { kind: "not-read", reason: "unauthorized" } : mergeCheckAnswerSchema.parse(reply.answer)) } as Parameters<typeof route.handle>[1], 0);
+        ? { kind: "not-read", reason: "unauthorized" } : mergeCheckAnswerSchema.parse(reply.answer)) } as unknown as Parameters<typeof route.handle>[1], 0);
     if (overrides?.holdVerification) { await world.verified.promise; if (lane instanceof AbortController) lane.abort(); world.releaseVerification.resolve(); }
     await pending;
     return sent.promise;
@@ -725,7 +775,7 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   }
   const renamed = fixture(context);
   renamed.put(REVIEWS_SUBJECT, { role: "reviews" }, { pullRequests: [], tickets: [], links: [{ githubId: 42, first: REPO, present: "trig-point/new", names: [REPO, "trig-point/new"] }] });
-  const sources = { fleet: () => ({ roster: [{ message: { githubRepo: REPO } }], stamping: new Set(), notReporting: new Map() }) as ReturnType<Parameters<typeof allowsRepository>[1]["fleet"]>,
+  const sources = { fleet: () => ({ roster: [{ message: { githubRepo: REPO } }], stamping: new Set(), notReporting: new Map() }) as unknown as ReturnType<Parameters<typeof allowsRepository>[1]["fleet"]>,
     tracked: () => ({ store: () => renamed.store, connections: [] }) as unknown as TrackedWorkAccess };
   assert.deepEqual([allowsRepository(REPO, sources), allowsRepository(REPO, sources, true)], [true, false]);
   scope.known = true;

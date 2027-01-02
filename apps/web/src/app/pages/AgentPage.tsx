@@ -117,7 +117,7 @@ import { useStuckAgentActions } from "./useStuckAgentActions.ts";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";
 import { modelMenuName, modelSwitchCommand, modelSwitchTarget, supportedAgentKindFor } from "@cairn/contract";
 import { knownModelsForKind } from "../../features/spawn/launchOptions.ts";
-import { commandSender, compactControl, modelSwitchSender, type CommandActions } from "../../features/agent/commandRun.ts";
+import { commandSender, compactControl, modelSwitchSender, modelSwitchWay, type CommandActions } from "../../features/agent/commandRun.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
 import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
@@ -289,10 +289,16 @@ function commandActions(
 }
 
 function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseState: LeaseState, sendTransport: SendTransportContextValue): AgentSurfaceProps["modelSwitch"] {
-  const send = modelSwitchSender(agent, leaseState, sendTransport);
   const kind = supportedAgentKindFor(agent.agentKind ?? "");
   // A paid key is reached only under its own model names, which the agent's menu does not have.
-  if (send === undefined || kind === undefined || agent.paidKey !== undefined || agent.paidRecord !== undefined) return undefined;
+  if (kind === undefined || agent.paidKey !== undefined || agent.paidRecord !== undefined) return undefined;
+  if (modelSwitchWay(kind) === "restart") {
+    if (agent.geminiRoute === undefined) return { way: "restart", models: [], routeUnavailable: "Route unknown" };
+    const models = machineFeed.geminiRouteModels?.[agent.geminiRoute] ?? [];
+    return models.length === 0 ? { way: "restart", models: [], routeUnavailable: "Models unavailable" } : { way: "restart", models };
+  }
+  const send = modelSwitchSender(agent, leaseState, sendTransport);
+  if (send === undefined) return undefined;
   const models = knownModelsForKind(kind, machineFeed).filter((model) => modelMenuName(kind, model) !== undefined
     && modelSwitchTarget(modelSwitchCommand(model)) !== undefined);
   return models.length === 0 ? undefined : { send, models };

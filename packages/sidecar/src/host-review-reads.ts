@@ -4,6 +4,7 @@ import { storeFailureSchema } from "@cairn/contract/review-report";
 import { sourceSnapshotSchemas, type RefreshResult, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import { REVIEW_TOKENS_BATCH } from "./tracked-work-limits.ts";
 import { pullKey } from "./tracked-work-review-tokens.ts";
+import { withStallSection } from "./event-loop-watch.ts";
 
 /** The host's own reads of the review store, over the data host's connection. */
 export type HostReviewResult = ReviewHistoryResult | Readonly<{ outcome: "busy" }>;
@@ -14,6 +15,10 @@ const oneLine = (text: string): string => Array.from(text.replaceAll(/\s+/gu, " 
 
 /** The JSON a review store tool answered, or why there is none. A body that is not JSON is undefined. */
 export function reviewStoreAnswer(answer: HostReviewResult): Readonly<{ body: unknown }> | Readonly<{ reason: string }> {
+  return withStallSection("review-store-read", () => readReviewStoreAnswer(answer));
+}
+
+function readReviewStoreAnswer(answer: HostReviewResult): Readonly<{ body: unknown }> | Readonly<{ reason: string }> {
   if (answer.outcome !== "tool-result") return { reason: "reason" in answer ? answer.reason : answer.outcome };
   const [content] = answer.result.content;
   const text = typeof content?.text === "string" ? content.text : "";
@@ -30,7 +35,7 @@ export async function readReviews(read: HostReviewRead, asked: ReviewsInput, now
   const answer = reviewStoreAnswer(await read({ name: "host_reviews", arguments: asked }, signal));
   const readAt = now().toISOString();
   if ("reason" in answer) return { outcome: "failed", failure: answer.reason, readAt };
-  const snapshot = sourceSnapshotSchemas.reviews.safeParse(answer.body);
+  const snapshot = withStallSection("review-store-read", () => sourceSnapshotSchemas.reviews.safeParse(answer.body));
   return snapshot.success ? { outcome: "read", snapshot: snapshot.data, readAt, sourceChangedAt: null }
     : { outcome: "failed", failure: "the answer cannot be read", readAt };
 }
@@ -43,7 +48,7 @@ export async function readMergeReview(read: HostReviewRead, asked: MergeReviewsI
 export async function readMergeReviews(read: HostReviewRead, pullRequests: MergeReviewsInput["pullRequests"], signal: AbortSignal) {
   const answer = reviewStoreAnswer(await read({ name: "host_merge_reviews", arguments: { pullRequests } }, signal));
   if ("reason" in answer) return answer;
-  const parsed = mergeReviewsReply.safeParse(answer.body);
+  const parsed = withStallSection("review-store-read", () => mergeReviewsReply.safeParse(answer.body));
   if (!parsed.success || parsed.data.length !== pullRequests.length || !parsed.data.every((item, index) => {
     const asked = pullRequests[index]!;
     return item.repository === asked.repository && item.number === asked.number && item.head === asked.head && item.targetBranch === asked.targetBranch
@@ -66,7 +71,7 @@ type TokensSnapshot = SourceSnapshot<"review-tokens">;
 function tokensAnswer(answer: HostReviewResult): TokensSnapshot | string {
   const stored = reviewStoreAnswer(answer);
   if ("reason" in stored) return stored.reason;
-  const snapshot = sourceSnapshotSchemas["review-tokens"].safeParse((stored.body as { tokens?: unknown } | null | undefined)?.tokens);
+  const snapshot = withStallSection("review-store-read", () => sourceSnapshotSchemas["review-tokens"].safeParse((stored.body as { tokens?: unknown } | null | undefined)?.tokens));
   return snapshot.success ? snapshot.data : "the answer cannot be read";
 }
 

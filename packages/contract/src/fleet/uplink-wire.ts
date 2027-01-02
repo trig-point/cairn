@@ -77,6 +77,7 @@ import {
   herdrAgentKindFor,
   supportedAgentKindFor,
   type AgentCliPresence,
+  type GeminiRouteModels,
   type LaunchModels,
   type SupportedAgentKind,
 } from "../agent-kinds.ts";
@@ -538,7 +539,7 @@ export const UPLINK_REFUSAL_CODES = [
   "gemini-never-opened",
   "codex-signed-out",
   "gemini-signed-out",
-  // A Claude start in the home folder, whose trust Claude Code never saves, refused before Claude launches.
+  // A Claude start in the home folder or above it, or a Gemini start there without saved trust, refused before launch.
   "claude-home-folder",
   // A Codex start whose pane runs a different Codex than the release requires, refused before the launch write.
   "codex-version-mismatch",
@@ -1624,6 +1625,8 @@ type TranscriptReadActionPayload = Readonly<{
   cursor?: string;
   direction: TranscriptReadDirection;
   limit: number;
+  requireExisting?: boolean;
+  recordedAtOrBefore?: string;
 }>;
 
 /** One chunk of a clipped item's full output, starting at a byte offset into that output. */
@@ -2305,6 +2308,7 @@ export type ConnectorHelloFrame = Readonly<{
   grouping?: "qualified";
   /** The models this machine offers per agent kind; a kind it could not list is absent. */
   launchModels?: LaunchModels;
+  geminiRouteModels?: GeminiRouteModels;
   codexModelEfforts?: CodexModelEfforts;
   /** Protocol 26 reports installed Claude/Codex kinds only; no report means an installed lookup is unreadable. */
   agentCliPresence?: AgentCliPresence;
@@ -2459,6 +2463,7 @@ type ConnectorHeartbeatFrame = Readonly<{
   /** Read from a monotonic clock, so a system clock step cannot make one look late. */
   sentAtMilliseconds: number;
   launchModels?: LaunchModels;
+  geminiRouteModels?: GeminiRouteModels;
   /** Carried so a route that turns unusable reaches the sidecar without a reconnect. */
   launchRoutes?: LaunchRoutes;
   managedRoutes?: ManagedRoutes;
@@ -2477,6 +2482,7 @@ type ConnectorHeartbeatFrame = Readonly<{
   providerUsageProbe?: ProviderUsageProbe;
   resetAccountIds?: true;
   museCatalogWithdrawn?: true;
+  geminiRouteModelsWithdrawn?: true;
   corpusHelper?: CorpusHelperReading;
   gatewayHealth?: GatewayHealth;
   laneCredentials?: LaneCredentials;
@@ -2714,6 +2720,7 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   reviewCapacity?: ReviewCapacityWireSample;
   providerUsageProbe?: ProviderUsageProbe;
   museCatalogWithdrawn?: true;
+  geminiRouteModelsWithdrawn?: true;
   resetAccountIds?: true;
   corpusHelper?: CorpusHelperReading;
   gatewayHealth?: GatewayHealth;
@@ -3196,6 +3203,33 @@ function optionalLaunchModelsOf(
     onDropped?.(dropped);
   }
   return Object.keys(launchModels).length === 0 ? undefined : launchModels;
+}
+
+const GEMINI_ROUTE_KEYS = ["gateway", "own-login"] as const;
+
+function optionalGeminiRouteModelsOf(
+  record: Record<string, unknown>,
+  onDropped: LaunchModelsDroppedListener | undefined,
+): GeminiRouteModels | undefined {
+  const value = record.geminiRouteModels;
+  if (value === undefined) return undefined;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    onDropped?.(["geminiRouteModels: not an object"]);
+    return undefined;
+  }
+  const routes: { gateway?: readonly string[]; "own-login"?: readonly string[] } = {};
+  const dropped: string[] = [];
+  for (const [route, list] of Object.entries(value)) {
+    if (!GEMINI_ROUTE_KEYS.some((key) => key === route)) {
+      dropped.push(`geminiRouteModels.${route}: unknown route`);
+      continue;
+    }
+    const models = launchModelListOf(list);
+    if (typeof models === "string") dropped.push(`geminiRouteModels.${route}: ${models}`);
+    else routes[route as keyof GeminiRouteModels] = models;
+  }
+  if (dropped.length > 0) onDropped?.(dropped);
+  return Object.keys(routes).length === 0 ? undefined : routes;
 }
 
 /** Advisory like launchModels: an unreadable entry is dropped and reported, so its model counts as unknown. */
@@ -4232,12 +4266,19 @@ function parseTranscriptReadPayload(value: unknown): TranscriptReadActionPayload
   const context = "Uplink transcript.read payload";
   const payload = asRecord(value, context);
   const cursor = payload.cursor === undefined ? undefined : requiredString(payload, "cursor");
+  const requireExisting = optionalBoolean(payload, "requireExisting");
+  const recordedAtOrBefore = payload.recordedAtOrBefore === undefined ? undefined : requiredString(payload, "recordedAtOrBefore");
+  if (recordedAtOrBefore !== undefined && !Number.isFinite(Date.parse(recordedAtOrBefore))) {
+    throw new UplinkWireError(`${context} recordedAtOrBefore must be a valid timestamp`);
+  }
   return {
     sessionId: requiredString(payload, "sessionId"),
     vendor: oneOf(payload, "vendor", TRANSCRIPT_VENDORS, context),
     ...(cursor === undefined ? {} : { cursor }),
     direction: oneOf(payload, "direction", TRANSCRIPT_READ_DIRECTIONS, context),
     limit: requiredPositiveIntegerAtMost(payload, "limit", MAX_TRANSCRIPT_READ_LIMIT, context),
+    ...(requireExisting === undefined ? {} : { requireExisting }),
+    ...(recordedAtOrBefore === undefined ? {} : { recordedAtOrBefore }),
   };
 }
 
@@ -6448,6 +6489,14 @@ function machineNameHelloFields(record: Record<string, unknown>): Pick<Connector
   return { machineName: machineName.data, ...(record.machineNameIsDefault === true ? { machineNameIsDefault: true } : {}) };
 }
 
+function geminiRouteModelFields(
+  record: Record<string, unknown>,
+  onDropped: LaunchModelsDroppedListener | undefined,
+): { geminiRouteModels?: GeminiRouteModels } {
+  const geminiRouteModels = optionalGeminiRouteModelsOf(record, onDropped);
+  return geminiRouteModels === undefined ? {} : { geminiRouteModels };
+}
+
 function parseHelloFrame(
   record: Record<string, unknown>,
   options: ParseConnectorFrameOptions,
@@ -6469,6 +6518,7 @@ function parseHelloFrame(
   const claudeSessionStatus = optionalClaudeSessionStatusOf(record);
   const gatewayCa = droppableGatewayCaOf(record, options.onLaunchStatusDropped);
   const launchModels = optionalLaunchModelsOf(record, options.onLaunchModelsDropped);
+  const geminiRouteModels = geminiRouteModelFields(record, options.onLaunchModelsDropped);
   const codexModelEfforts = optionalCodexModelEffortsOf(record, options.onLaunchModelsDropped);
   const agentCliPresence = agentCliPresenceOf(record);
   const launchRoutes = optionalLaunchRoutesOf(record, options.onLaunchStatusDropped);
@@ -6510,6 +6560,7 @@ function parseHelloFrame(
     ...(gatewayCa === undefined ? {} : { gatewayCa }),
     ...roleReportField(record, options.onLaunchStatusDropped),
     ...(launchModels === undefined ? {} : { launchModels }),
+    ...geminiRouteModels,
     ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }),
     ...(agentCliPresence === undefined ? {} : { agentCliPresence }),
     ...(launchRoutes === undefined ? {} : { launchRoutes }),
@@ -6588,6 +6639,10 @@ function museCatalogWithdrawalField(value: unknown): { museCatalogWithdrawn?: tr
   return value === true ? { museCatalogWithdrawn: true } : {};
 }
 
+function geminiRouteModelsWithdrawalField(value: unknown): { geminiRouteModelsWithdrawn?: true } {
+  return value === true ? { geminiRouteModelsWithdrawn: true } : {};
+}
+
 function resetAccountIdsField(value: unknown): { resetAccountIds?: true } {
   return value === true ? { resetAccountIds: true } : {};
 }
@@ -6646,6 +6701,7 @@ function parseHeartbeatFrame(
   options: ParseConnectorFrameOptions,
 ): ConnectorHeartbeatFrame {
   const launchModels = launchModelFields(record, options.onLaunchModelsDropped);
+  const geminiRouteModels = geminiRouteModelFields(record, options.onLaunchModelsDropped);
   const agentCliPresence = agentCliPresenceOf(record);
   const launchRoutes = optionalLaunchRoutesOf(record, options.onLaunchStatusDropped);
   const launchEnvironment = optionalLaunchEnvironmentOf(record, options.onLaunchStatusDropped);
@@ -6670,10 +6726,12 @@ function parseHeartbeatFrame(
     ...heartbeatReviewFields(record, nonce, options.onLaunchStatusDropped),
     ...heartbeatUsageFields(record.providerUsageProbe),
     ...museCatalogWithdrawalField(record.museCatalogWithdrawn),
+    ...geminiRouteModelsWithdrawalField(record.geminiRouteModelsWithdrawn),
     ...resetAccountIdsField(record.resetAccountIds),
     nonce,
     sentAtMilliseconds: requiredNonNegativeInteger(record, "sentAtMilliseconds"),
     ...launchModels,
+    ...geminiRouteModels,
     ...(agentCliPresence === undefined ? {} : { agentCliPresence }),
     ...(launchRoutes === undefined ? {} : { launchRoutes }),
     ...managedRouteStatus(record, options.onLaunchStatusDropped),

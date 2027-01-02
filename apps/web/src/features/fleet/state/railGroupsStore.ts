@@ -1,3 +1,4 @@
+import { DisplayHold } from "../../../shared/fleet/displayHold.ts";
 import type { FleetRailGroupsRequestMessage, ServerMessage } from "@cairn/contract";
 import {
   applyRailGroupsAction,
@@ -32,7 +33,7 @@ export function railGroupsStatus(snapshot: RailGroupsSnapshot): keyof typeof RAI
 }
 
 export function railGroupsWritable(snapshot: RailGroupsSnapshot): boolean {
-  return snapshot.writable;
+  return snapshot.writable && snapshot.read.kind === "valid";
 }
 
 export function railGroupsDocument(snapshot: RailGroupsSnapshot): RailGroupsDocument | null {
@@ -52,6 +53,7 @@ type LegacyStorage = Pick<Storage, "getItem" | "removeItem">;
 const unavailable: RailGroupsSnapshot = { read: { kind: "unreadable" }, writable: false, notSaved: false };
 
 export class RailGroupsStore {
+  readonly display = new DisplayHold<RailGroupsSnapshot>();
   private snapshot = unavailable;
   private connected = false;
   private requestSequence = 0;
@@ -120,11 +122,13 @@ export class RailGroupsStore {
       this.needsReadback = false;
       if (legacyText !== undefined) this.clearImported(legacyText);
     }
-    this.publish({
+    const snapshot: RailGroupsSnapshot = {
       read: { kind: "valid", document: { version: 2, revision: 0, groups: message.groups } },
       writable: this.pending === undefined && !this.needsReadback,
       notSaved: this.needsReadback && this.snapshot.notSaved,
-    });
+    };
+    this.display.record({ ...snapshot, writable: false });
+    this.publish(snapshot);
     return true;
   }
 

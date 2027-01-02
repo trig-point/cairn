@@ -582,6 +582,10 @@ export async function buildConnector(
     readMuse: async (waitMs) => {
       const reach = await modelGateway?.probe("muse", waitMs);
       return reach?.reachable === true ? reach.models : undefined;
+    },
+    readGeminiGateway: async (waitMs) => {
+      const reach = await modelGateway?.probe("gemini", waitMs);
+      return reach?.reachable === true ? reach.models : undefined;
     } });
   const agentCliPresence = new AgentCliPresenceProbe({ ...probeOptions,
     ...(installed === undefined ? {} : { installedAgentKinds: installed }) });
@@ -963,6 +967,7 @@ export async function buildConnector(
     launchModels: () => launchModelProbe.current(),
     codexModelEfforts: () => launchModelProbe.codexEfforts(),
     readLaunchModels: () => launchModelProbe.reading(),
+    readGeminiRouteModels: () => launchModelProbe.geminiRouteModels(),
     museCatalogRead: () => launchModelProbe.museCatalogRead(),
     stopLaunchModels: () => launchModelProbe.stop(),
     agentCliPresence: () => agentCliPresence.current(),
@@ -1019,6 +1024,7 @@ export async function buildConnector(
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     defaultModel: defaultModelReader(connectorConfig.transcript, environment),
+    codexThreadHome: resolveCodexHome(connectorConfig.transcript.codexHome, environment, homedir()).path,
     transcript: {
       readers: {
         codex: new CodexTranscriptReader({

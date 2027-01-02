@@ -175,7 +175,7 @@ function openReadOnlyHistory(options: ReviewHistoryOptions) {
   }
   const verify = () => {
     const revision = verifySchema(database);
-    if (!sameFile(identity, statSync(path))) {
+    if (!sameFile(identity, statSync(path, { bigint: true }))) {
       throw new ReviewHistoryError("invalid-path", "Review history file changed during open");
     }
     return revision;

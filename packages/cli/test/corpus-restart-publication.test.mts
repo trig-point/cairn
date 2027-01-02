@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { link, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import fsPromises, { link, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { tryTakeRunLock } from "@cairn/host-service";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
-import { captureCorpusPublication } from "../src/corpus-restart-publication.ts";
+import { captureCorpusPublication, samePublication } from "../src/corpus-restart-publication.ts";
 
 const options = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 
@@ -42,4 +43,35 @@ void test("R4 a holder killed with SIGKILL releases the publication lock (red: a
   holder.kill("SIGKILL"); await closed;
   const reacquired = await tryTakeRunLock(lockPath);
   assert.equal(reacquired.kind, "held"); if (reacquired.kind === "held") reacquired.lock.release();
+});
+
+void test("publication keeps exact slot ids beyond MAX_SAFE_INTEGER and still matches rounded legacy numbers", async (context) => {
+  const firstId = 6917529027654773621n;
+  const secondId = 6917529027654773622n;
+  const root = await scratch(context), dist = join(root, "packages/mcp/dist");
+  await mkdir(dist, { recursive: true });
+  const bundle = "server-abcdef123-20261110T000000000Z.mjs", entry = join(dist, "server.mjs");
+  await writeFile(join(dist, bundle), "export {};\n");
+  await link(join(dist, bundle), entry);
+  const nativeLstat = fsPromises.lstat;
+  let slotReads = 0;
+  context.mock.method(fsPromises, "lstat", async (...args: Parameters<typeof nativeLstat>) => {
+    const info = await nativeLstat(...args);
+    if (args[0] !== root) return info;
+    slotReads += 1;
+    const inode = slotReads === 1 ? firstId : secondId;
+    return Object.assign(info, { ino: typeof info.ino === "bigint" ? inode : Number(inode) });
+  });
+  syncBuiltinESMExports();
+  try {
+    const first = await captureCorpusPublication(root);
+    const second = await captureCorpusPublication(root);
+    assert.equal(first.entryInode, firstId.toString());
+    assert.equal(second.entryInode, secondId.toString());
+    assert.equal(samePublication(first, second), false);
+    assert.equal(samePublication(first, { ...first, entryInode: Number(firstId) }), true);
+  } finally {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });

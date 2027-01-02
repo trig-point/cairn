@@ -55,7 +55,7 @@ type InspectedHistory = ReturnType<typeof inspectReviewHistory>;
 
 function inspectWritableHistory(options: ReviewHistoryOptions): InspectedHistory {
   const inspected = inspectReviewHistory(options);
-  requireWritableHistory(inspected.path, inspected.identity.mode);
+  requireWritableHistory(inspected.path, Number(inspected.identity.mode));
   return inspected;
 }
 

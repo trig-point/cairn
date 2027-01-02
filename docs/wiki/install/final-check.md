@@ -2,7 +2,7 @@
 
 [Install overview](../onboarding.md)
 
-Setup ends without starting any agents, so it can't tell you the fleet actually works. The final check does that. Run it on the host once every member has joined, in a terminal there:
+Setup ends without starting any agents, so it can't tell you the agents actually answer. Every form of `cairn setup check` (`cairn setup check`, `cairn setup check --machine-only`, and `cairn setup check --machine <node ID>`) starts the agents and waits for their answers. None of them says whether Cairn's services run. Run it on the host once every member has joined, in a terminal there:
 
 ```text
 cairn setup check

@@ -41,6 +41,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["agent list", ["Lists the agents visible to your role across your machines.", "agent-messages.md#listing-agents", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "The named director sees the fleet, an orchestrator sees its lanes and other orchestrators as summaries, and a lane sees itself." }]],
   ["agent inbox read", ["Reads a page of your agent inbox.", "agent-messages.md", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "An agent can use only its own inbox from its machine." }]],
   ["agent inbox ack", ["Acknowledges inbox entries by ID.", "agent-messages.md", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "An agent can use only its own inbox from its machine." }]],
+  ["agent previous-conversation", ["Reads a page of the saved conversation of the agent you took over from.", "agent-messages.md#reading-the-previous-conversation", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "Only the live recorded successor in its own pane can read its direct predecessor's conversation, and never an operator-only one." }]],
   ["agent send", ["Sends a message to another agent and reports its delivery status.", "agent-messages.md", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "A lane writes up its chain; an orchestrator writes to its agents, other orchestrators or the director. The named director writes to any other agent; repeat an ID from the same pane and machine." }]],
   ["director post", ["An orchestrator or director posts a decision, blocker, or result to the director's inbox.", "features.md#operator-asks-and-answers", ["director", "orchestrator"], "any", { kind: "restriction", text: "The agent needs a saved role; its machine's crew, if set, must match the crew of the director's machine." }]],
   ["director read", ["Shows the unread entries in the director's inbox.", "features.md#operator-asks-and-answers", ["director"], "any", { kind: "restriction", text: "Only the named director can use this command." }]],
@@ -58,7 +59,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["ruling scope", ["Changes which crews an active operator ruling applies to.", "architecture.md#the-sidecars-modules", ["anyone on this machine"], "any"]],
   ["ruling import", ["Imports existing operator ruling entries into the host's store, skipping identical ones.", "architecture.md#the-sidecars-modules", ["anyone on this machine"], "any"]],
   ["ask post", ["Posts a question for the operator to answer in the browser, and prints its link.", "features.md#operator-asks-and-answers", ["anyone on this machine"], "any", { kind: "restriction", text: "Reuse an ID only from the machine that posted it." }]],
-  ["ask get", ["Shows an ask's status and answer, or how the answer was delivered.", "features.md#operator-asks-and-answers", ["anyone on this machine"], "any", { kind: "restriction", text: "Use the posting machine, or any machine if the ask was posted on the host." }]],
+  ["ask get", ["Shows an ask's status and answer, or how the answer was delivered.", "features.md#operator-asks-and-answers", ["anyone on this machine"], "any", { kind: "restriction", text: "Any paired machine can read an ask; an answer that holds a key is returned only to the posting machine." }]],
   ["ask update", ["Replaces the body text of an ask.", "features.md#operator-asks-and-answers", ["anyone on this machine"], "any", { kind: "restriction", text: "Use the machine that posted it." }]],
   ["ask withdraw", ["Withdraws an ask.", "features.md#operator-asks-and-answers", ["anyone on this machine"], "any", { kind: "restriction", text: "Use the machine that posted it." }]],
   ["ask receipt", ["Shows this machine's own record of asks sent for a pane, without asking the host.", "features.md#running-an-asks-command", ["anyone on this machine"], "any"]],
@@ -182,7 +183,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
 /** Commands that take flags only, so a word behind one is not part of any command. */
 export const CAIRN_COMMANDS_WITHOUT_OPERANDS: ReadonlySet<string> = new Set([
   "usage", "paths", "uninstall", "install", "lane recent", "lane templates",
-  "lane canary", "lane parent", "agent report", "agent list", "agent inbox", "agent inbox read", "director read", "director status", "ruling list",
+  "lane canary", "lane parent", "agent report", "agent list", "agent inbox", "agent inbox read", "agent previous-conversation", "director read", "director status", "ruling list",
   "ruling add", "ruling clear", "ruling retire", "ruling scope", "ruling import", "decision list",
   "knowledge reads", "tracked-work list", "tracked-work review-tokens", "tracked-work clear-merge-observations", "corpus init", "mcp prepare",
   "mcp reset", "mcp install", "setup", "setup install", "setup connect", "setup agents",

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { styledCharacters } from "@cairn/contract";
 import {
   promptStandsInLine,
@@ -61,6 +62,29 @@ void test("a menu below a Claude composer with an effort badge takes precedence"
 });
 
 const RULE = "─".repeat(60);
+
+void test("strict Muse delivery permits only a proven tip or a bare prompt", () => {
+  const tip = sidecarPromptScreen("muse-1.5.5-mac-tip-ansi");
+  const draft = sidecarPromptScreen("muse-1.5.5-mac-draft-ansi");
+  const partial = sidecarPromptScreen("muse-1.5.5-mac-partial-ansi");
+  const [upper, composer, lower, footer] = tip.trimEnd().split(/\r?\n/u);
+  assert.ok(upper && composer && lower && footer);
+  const colors = [...composer.matchAll(/\[38;2;\d+;\d+;\d+m/gu)].map(([paint]) => `\u001b${paint}`);
+  const [markerColor, hintColor] = colors;
+  assert.ok(markerColor && hintColor && markerColor !== hintColor && lower.includes(hintColor));
+  const frame = (input: string) => [upper, input, lower, footer].join("\n");
+  const mixed = composer.replace(`${hintColor}T`, `${markerColor}T${hintColor}`);
+  const recolored = tip.replaceAll(hintColor, "\u001b[38;5;245m");
+  assert.deepEqual(Object.fromEntries(Object.entries({
+    tip, recolored, draft, partial, mixed: frame(mixed), multiline: frame(`${composer}\ncontinued`),
+    malformed: frame(`${composer}\u001b[38;2;`), plain: stripVTControlCharacters(tip), missing: "",
+    windowsEmpty: sidecarPromptScreen("muse-1.5.5-windows-empty-ansi"),
+    windowsDraft: sidecarPromptScreen("muse-1.5.5-windows-draft-ansi"),
+  }).map(([name, visible]) => [name, readStrictInputLine("muse", visible).state])), {
+    tip: "empty", recolored: "empty", draft: "unclear", partial: "unclear", mixed: "unclear", multiline: "unclear",
+    malformed: "unclear", plain: "unclear", missing: "unclear", windowsEmpty: "empty", windowsDraft: "unclear",
+  });
+});
 
 void test("terminal paint tracks reverse video and its resets around extended colors", () => {
   const characters = styledCharacters("\u001b[7mA\u001b[38;2;7;27;0mB\u001b[27mC\u001b[7mD\u001b[0mE");

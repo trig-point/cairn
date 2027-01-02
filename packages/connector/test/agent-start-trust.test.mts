@@ -43,7 +43,7 @@ function world(seed?: (call: SeedCall) => Promise<TrustSeedOutcome>, admitted?: 
   const diagnostics: Array<{ message: string; error: unknown }> = [];
   const link: ActionControlLink = { send: (text: string) => frames.push(text) };
   const executor = new ActionExecutor({
-    agentCliPresence: () => ({ claude: "present", codex: "present", muse: "present" }),
+    agentCliPresence: () => ({ claude: "present", codex: "present", gemini: "present", muse: "present" }),
     nodeId: NODE_ID,
     onDiagnostic: (message, error) => { diagnostics.push({ message, error }); },
     client,
@@ -143,4 +143,53 @@ void test("CAI-5717: a Claude start in the home folder is refused before Claude 
     assert.equal(parsed.reason?.code, code);
     assert.equal(harness.client.calls.length, 0, "Claude never launched");
   }
+});
+
+void test("a Gemini start in the home folder is refused before agy launches", async () => {
+  for (const [admitted, code] of [
+    [true, "claude-home-folder"],
+    [false, "launch-precondition-failed"],
+    [undefined, "launch-precondition-failed"],
+  ] as const) {
+    const harness = world(() => Promise.resolve("not-applicable"), admitted);
+    harness.executor.receive(
+      startRequest({ paneId: "pane-a", name: "agent-a", kind: "gemini", args: [], workingDirectory: "/home" }),
+      harness.link,
+    );
+    await settle(harness.frames, 1);
+
+    const parsed = JSON.parse(harness.frames[0] ?? "{}") as { outcome?: string; reason?: { code?: string } };
+    assert.equal(parsed.outcome, "refused", String(admitted));
+    assert.equal(parsed.reason?.code, code);
+    assert.equal(harness.client.calls.length, 0, "Gemini never launched");
+  }
+});
+
+void test("a Gemini start in a trusted home folder launches without a settings trust override", async () => {
+  const harness = world(() => Promise.resolve("already-trusted"), true);
+  harness.executor.receive(
+    startRequest({ paneId: "pane-a", name: "agent-a", kind: "gemini", args: [], workingDirectory: "/home" }),
+    harness.link,
+  );
+  await settle(harness.frames, 1);
+
+  const parsed = JSON.parse(harness.frames[0] ?? "{}") as { outcome?: string };
+  assert.equal(parsed.outcome, "ok");
+  assert.equal(replyResult(harness.frames).trustSeeded, "already-trusted");
+  assert.equal(harness.client.calls.length, 1);
+  const launchedArgs = harness.client.calls[0]?.args as readonly string[] | undefined;
+  assert.equal(launchedArgs?.includes("--settings") ?? false, false);
+});
+
+void test("a Gemini start without a working directory is not refused as the home folder", async () => {
+  const harness = world(() => Promise.resolve("not-applicable"), true);
+  harness.executor.receive(
+    startRequest({ paneId: "pane-a", name: "agent-a", kind: "gemini", args: [] }),
+    harness.link,
+  );
+  await settle(harness.frames, 1);
+
+  const parsed = JSON.parse(harness.frames[0] ?? "{}") as { outcome?: string };
+  assert.equal(parsed.outcome, "ok");
+  assert.equal(harness.client.calls.length, 1);
 });

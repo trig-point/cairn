@@ -209,9 +209,7 @@ export type DeliveryScreenReading =
 export type PromptLineState = "empty" | "held" | "unclear";
 
 export function readMuseScreen(screen: string): ReturnType<typeof readMusePrompt> {
-  const rows = screenLines(screen).map(row => stripVTControlCharacters(row).trim());
-  while (rows.at(-1) === "") rows.pop();
-  return readMusePrompt(rows);
+  return readMusePrompt(screen);
 }
 
 export function readAgentInputLine(kind: string | undefined, screen: string): InputLineReading {

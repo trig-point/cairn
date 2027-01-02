@@ -1,6 +1,7 @@
 import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { AskResult } from "@cairn/contract";
+import { useDisplayHold } from "../shared/fleet/displayHold.ts";
 import { useAskNotificationSetting } from "../features/settings/index.ts";
 import type { OperatorAskClient } from "../features/transport/index.ts";
 
@@ -13,6 +14,7 @@ type AskSession = {
   client?: OperatorAskClient | undefined; connection: number; count?: number | undefined; openAsks?: OpenAsks | undefined;
   /** Unread operator answers on the same read as the open asks; absent when that read failed. */
   unreadAnswers?: number | undefined;
+  display?: Readonly<{ openAsks: number; unreadAnswers: number }> | undefined;
   /** The first list page, newest open ask first. */
   asks?: readonly ListedAsk[] | undefined;
 };
@@ -27,9 +29,15 @@ export function useAskList(client: OperatorAskClient | undefined, connection: nu
     queryKey: [...askQueryKey(connection), "list", offset], enabled: connection !== 0 && client !== undefined,
     retry: false, refetchInterval: poll ? ASK_POLL_MILLISECONDS : false, refetchIntervalInBackground: pollWhileHidden,
     queryFn: async () => {
-      const result = await client?.request({ action: "list", offset });
-      if (result?.kind !== "list") throw new Error("Ask list unavailable");
-      return result;
+      try {
+        const result = await client?.request({ action: "list", offset });
+        if (result?.kind !== "list") throw new Error("Ask list unavailable");
+        if (offset === 0) client?.display.record({ openAsks: result.openCount, unreadAnswers: result.unreadAnswers ?? 0 });
+        return result;
+      } catch (error) {
+        if (offset === 0 && client?.connection() === connection) client.display.clear();
+        throw error;
+      }
     },
   });
 }
@@ -41,5 +49,7 @@ export function OperatorAskProvider({ client, children }: { client: OperatorAskC
   const openAsks: OpenAsks | undefined = client === undefined ? undefined
     : connection === 0 || list.isError ? "unavailable" : list.data?.openCount ?? "loading";
   const unreadAnswers = typeof openAsks === "number" ? list.data?.unreadAnswers : undefined;
-  return <AskContext.Provider value={{ client, connection, count: typeof openAsks === "number" ? openAsks : undefined, openAsks, unreadAnswers, asks: list.data?.asks }}>{children}</AskContext.Provider>;
+  const display = useDisplayHold(typeof openAsks === "number" ? { openAsks, unreadAnswers: unreadAnswers ?? 0 } : undefined, client?.display);
+  return <AskContext.Provider value={{ client, connection, count: typeof openAsks === "number" ? openAsks : undefined, openAsks, unreadAnswers,
+    ...(display.held ? { display: display.value } : {}), asks: list.data?.asks }}>{children}</AskContext.Provider>;
 }

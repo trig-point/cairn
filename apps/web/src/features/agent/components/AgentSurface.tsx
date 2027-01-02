@@ -95,13 +95,13 @@ import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
 import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentCommandControls } from "./AgentCommandControls.tsx";
-import { AgentModelControl } from "./AgentModelControl.tsx";
+import { AgentModelControl, type ModelSwitchOffer } from "./AgentModelControl.tsx";
 import { restartSubjectOf, useAgentRestart } from "../../restart/index.ts";
 import { commandDisabledReason, type CommandActions, type CompactControl } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
-import { InputLineNotice } from "./InputLineNotice.tsx";
-import { cancelSends } from "../canceledSends.ts";
+import { CanceledDraftsNotice, InputLineNotice } from "./InputLineNotice.tsx";
+import { cancelSends, discardCanceled, editCanceled } from "../canceledSends.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
@@ -510,7 +510,7 @@ interface AgentSurfaceBaseProps {
   onCommand?: CommandActions | undefined;
   compact?: CompactControl | undefined;
   /** Absent for a kind with no verified model switch. */
-  modelSwitch?: Readonly<{ send: CommandActions["send"]; models: readonly string[] }> | undefined;
+  modelSwitch?: ModelSwitchOffer | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
   /** False until the page has connected, when input cannot take control. Omitted means true. */
@@ -1180,8 +1180,10 @@ function PromptInput({
   });
   const cancelRef = useContext(CancelWaitingContext);
   const { setInputLine } = images;
+  const [canceled, setCanceled] = useState(draft.canceled);
   useLayoutEffect(() => {
-    draft.box = { write: setPrompt, notice: setSubmissionNotice, inputLine: setInputLine };
+    draft.box = { write: setPrompt, notice: setSubmissionNotice, inputLine: setInputLine, canceled: setCanceled };
+    setCanceled(draft.canceled);
     return () => { draft.box = undefined; };
   }, [draft, setInputLine]);
   useEffect(() => {
@@ -1334,6 +1336,12 @@ function PromptInput({
         onChange={setInputLine}
         terminal={boxHidden}
         region={terminalRegion}
+      />
+      <CanceledDraftsNotice
+        className="order-first basis-full"
+        canceled={canceled}
+        onEdit={(sendId) => void editCanceled(draft, sendId)}
+        onDiscard={(sendId) => discardCanceled(draft, sendId)}
       />
       <AttachImageButton
         visible={attachmentsAvailable}
@@ -1875,10 +1883,11 @@ interface SurfaceClasses {
 // last went to the composer or the terminal. Each class is written out whole, for Tailwind to find it.
 const GIVES_WAY = "in-[[data-agent-surface-layout=phone]:not([data-keys-kept]):has([data-soft-keyboard=open]):has([data-question-box])]:hidden";
 const EMPTY_GIVES_WAY = "not-has-[>:not(:empty)]:in-[[data-agent-surface-layout=phone]:not([data-keys-kept]):has([data-soft-keyboard=open]):has([data-question-box])]:hidden";
-const PHONE_NOTICES = "h-7 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:thin] pointer-coarse:h-[44px] [&>*]:shrink-0";
+const GROUP_WRAP = "has-[[data-switch-note]]:flex-wrap has-[[data-switch-note]]:overflow-visible has-[[data-switch-note]]:whitespace-normal [&>[data-switch-note]]:flex [&>[data-switch-note]]:w-full [&>[data-switch-note]]:min-w-0 [&>[data-switch-note]]:shrink [&>[data-switch-note]]:flex-wrap [&>[data-switch-note]]:items-center [&>[data-switch-note]]:gap-1 [&>[data-switch-note]]:overflow-visible [&>[data-switch-note]]:whitespace-normal";
+const PHONE_NOTICES = `h-7 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:thin] pointer-coarse:h-[44px] [&>*]:shrink-0 has-[[data-switch-note]]:h-auto has-[[data-switch-note]]:overflow-x-visible has-[[data-switch-note]]:py-1 pointer-coarse:has-[[data-switch-note]]:min-h-[44px] ${GROUP_WRAP}`;
 // The rest of the header's line, with room for "Send failed" kept free: a long notice is cut, and its tooltip has the full text.
 // The result of an action of the operator (data-outcome) comes first and is cut last, then Retry, then the rest.
-const WIDE_NOTICES = "min-w-[4.5rem] flex-1 basis-0 overflow-hidden px-1 [&>*]:min-h-0! [&>*]:min-w-0 [&>*]:shrink-[999] [&>*]:truncate"
+const WIDE_NOTICES = `min-w-[4.5rem] flex-1 basis-0 overflow-hidden px-1 [&>*]:min-h-0! [&>*]:min-w-0 [&>*]:shrink-[999] [&>*]:truncate has-[[data-switch-note]]:basis-full ${GROUP_WRAP}`
   + " [&>[data-outcome]]:order-first [&>[data-outcome]]:max-w-full [&>[data-outcome]]:shrink-0!"
   + " [&>[data-api-error-retry]]:order-[-1] [&>[data-api-error-retry]]:shrink!"
   + " [&>[data-terminal-not-connected]]:min-w-14! [&>[data-terminal-not-connected]]:shrink!";

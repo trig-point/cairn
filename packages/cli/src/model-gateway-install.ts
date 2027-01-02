@@ -16,9 +16,9 @@ import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } 
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
-import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
-import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
-import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH, CAIRN_CREATED_LABEL, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { IMAGE_ID, receiptPath, type ReceiptItem } from "@cairn/contract/install-receipt";
+import { markInstallReceipt, receiptSite, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
+import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH, CAIRN_CREATED_LABEL, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayMoveKind, gatewayMoveOpen, gatewayPartlyCheckedLine, earlierGatewayPinLine, geminiSettingWarning, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import { runDockerStream } from "./model-gateway-stream.ts";
 import type { FilterProof, ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, DockerArgumentPrivacy, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardAnswer, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
@@ -548,7 +548,8 @@ export async function installModelGateway(inputs: Readonly<{
     const clock = inputs.clock ?? admissionClock;
     const healthPolling = inputs.healthPolling ?? { now: () => clock.now(), wait: (milliseconds: number) => clock.wait(milliseconds, new AbortController().signal) };
     // Nothing may touch Docker beside an unfinished update.
-    const problem = openGatewayMove(inputs.record.modelGateway) ? GATEWAY_MOVE_OPEN : await installModelGatewayResources({ ...inputs, clock, healthPolling });
+    const open = openGatewayMove(inputs.record.modelGateway);
+    const problem = open !== undefined ? gatewayMoveOpen(open).message : await installModelGatewayResources({ ...inputs, clock, healthPolling });
     exitCode = problem === undefined ? 0 : 1;
     return problem;
   } catch (error) {
@@ -603,15 +604,77 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   } };
   if (inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "begin");
   await recordUnfinished(inputs, plan, preflight);
-  const problem = await provisionModelGatewayInstall(inputs, preflight);
+  const receiptGate = receiptEndGate(inputs.receipt);
+  await stageKeptMuseHelper(inputs, plan, preflight, () => receiptGate.hold());
+  const problem = await provisionModelGatewayInstall(inputs, preflight, () => receiptGate.hold());
   if (problem === undefined && inputs.record.modelGateway !== undefined) {
     inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
     await inputs.persist();
   }
   const removalProblem = problem ?? await removeDeselectedGemini(inputs, plan, removing);
-  if (removalProblem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
+  if (removalProblem === undefined) await receiptGate.end();
   if (removalProblem === undefined) (inputs.askForSignIn ? printSignInOutcome : printGatewaysRunning)(inputs, plan, preflight);
   return removalProblem;
+}
+
+function receiptEndGate(receipt: ReceiptSite | undefined) {
+  let pending = 1;
+  let closing = false;
+  let ended = false;
+  const finish = async (): Promise<void> => {
+    if (receipt === undefined || ended || pending > 0 || !closing) return;
+    ended = true;
+    await markInstallReceipt(receipt, "end");
+  };
+  return {
+    hold(): () => Promise<void> {
+      pending += 1;
+      let released = false;
+      return async () => {
+        if (released) return;
+        released = true;
+        pending -= 1;
+        await finish();
+      };
+    },
+    async end(): Promise<void> {
+      closing = true;
+      pending -= 1;
+      await finish();
+    },
+  };
+}
+
+async function stageKeptMuseHelper(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, preflight: ModelGatewayInstallPreflight,
+  holdReceipt: () => () => Promise<void>): Promise<void> {
+  if (!plan.balancers.includes("gemini") || preflight.plan.balancers.includes("gemini")) return;
+  // Keep fetching the optional Muse usage helper even when the Gemini container is left running.
+  const { stageMuseHelperImage } = await import("./cliproxy-install.ts");
+  stageMuseHelperImage(inputs.adapter, inputs.print, inputs.signal, holdReceipt());
+}
+
+const MUSE_IMAGE_WARNING = "Muse usage helper image is unavailable. Retry: cairn model-gateway login";
+
+/** Starts the optional Muse usage helper fetch for a host update that did not pass gateway flags. */
+export async function stageHostMuseHelper(inputs: Readonly<{ adapter: ModelGatewayDockerAdapter; record: InstallRecord; environment: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform; print: ((line: string) => void) | undefined; signal: AbortSignal | undefined }>): Promise<unknown> {
+  const { modelGateway } = inputs.record;
+  if (!modelGateway?.balancers?.includes("gemini") || openGatewayMove(modelGateway)) return undefined;
+  try {
+    if (await readGatewayMoveRefusal(inputs.environment) !== undefined || !await cliproxyDebugSafe()) return undefined;
+    const receipt = receiptPath(inputs.environment, inputs.platform) === undefined ? undefined : receiptSite(inputs.environment, inputs.platform, "model-gateway");
+    const adapter = receipt === undefined ? inputs.adapter : recordingDockerAdapter(inputs.adapter, receipt);
+    const { stageMuseHelperImage } = await import("./cliproxy-install.ts");
+    stageMuseHelperImage(adapter, inputs.print ?? (() => undefined), inputs.signal,
+      receipt === undefined ? undefined : () => markInstallReceipt(receipt, "end"));
+    return undefined;
+  } catch (error) {
+    // Keep the optional helper from failing a host update when setup before the pull throws.
+    if (inputs.signal?.aborted !== true) {
+      try { inputs.print?.(MUSE_IMAGE_WARNING); } catch (printError) { return { error, printError }; }
+    }
+    return { error };
+  }
 }
 
 /** The last step of every install and login, once this machine's connector is up. It prints a problem and never fails the run that called it. */
@@ -753,7 +816,8 @@ export async function inspectGatewayContainers(inputs: Readonly<{ adapter: Model
   const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, inputs.kinds);
   if (plan === undefined) return { state: "unknown", reason: "Model gateway settings are invalid." };
   const containers = selectedContainers(plan);
-  if (inputs.kinds.includes("claude") && openGatewayMove(inputs.record.modelGateway)) return { state: "unknown", reason: GATEWAY_MOVE_OPEN };
+  const open = openGatewayMove(inputs.record.modelGateway);
+  if (open !== undefined && inputs.kinds.includes(gatewayMoveKind(open))) return { state: "unknown", reason: gatewayMoveOpen(open).message };
   if (!containers.every((container) => findResource(inputs.record, "container", container.name) !== undefined)) return { state: "absent" };
   const clock = inputs.clock ?? admissionClock;
   try {
@@ -984,7 +1048,7 @@ async function checkCliproxyOwnership(inputs: GatewayPreflightInputs, plan: Mode
 }
 
 async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
-  preflight: ModelGatewayInstallPreflight): Promise<string | undefined> {
+  preflight: ModelGatewayInstallPreflight, holdReceipt: () => () => Promise<void>): Promise<string | undefined> {
   const { plan, existingContainers } = preflight;
   const initializeCaInContainerId = preflight.initializeCaInContainerId;
   if (initializeCaInContainerId !== undefined) {
@@ -1010,13 +1074,14 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
   if (codexContainer !== undefined) await recordFinished(inputs, "codex");
   if (!plan.balancers.includes("gemini")) return claude.signIn;
   const geminiProblem = await installWait(inputs, "checking CLIProxyAPI", inputs.clock ?? admissionClock,
-    endLine => provisionCliproxy(inputs, plan, existingContainers.get(plan.cliproxy.name), endLine));
+    endLine => provisionCliproxy(inputs, plan, existingContainers.get(plan.cliproxy.name), endLine, holdReceipt));
   if (geminiProblem === undefined) await recordFinished(inputs, "gemini");
   // Reported last, so it never hides a failure of another kind.
   return geminiProblem ?? claude.signIn;
 }
 
-async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void): Promise<string | undefined> {
+async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined,
+  endLine: () => void, holdReceipt: () => () => Promise<void>): Promise<string | undefined> {
   const { adapter, record, signal } = inputs;
   const target = plan.cliproxy;
   const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, refreshGeminiModels, retryCliproxyReadiness, stageMuseHelperImage } =
@@ -1032,7 +1097,7 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
     }
     await prepareCliproxyVolume(adapter, target, existing?.exists === true, signal);
     await ensureCliproxyHelperImage(adapter, signal);
-    stageMuseHelperImage(adapter, line => { endLine(); inputs.print(line); }, signal);
+    stageMuseHelperImage(adapter, line => { endLine(); inputs.print(line); }, signal, holdReceipt());
     const container = await ensureGatewayContainer(inputs, target, existing, plan.publicCaPath, endLine);
     if ("reason" in container) return container.reason;
     const clock = inputs.clock ?? admissionClock;
@@ -1052,9 +1117,9 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
       }
       readiness.throwIfAborted();
     }, true, signal);
-    await refreshGeminiModels(await openInstalledGeminiPool(adapter, record.modelGateway, signal, target.name), signal, () => {
+    await refreshGeminiModels(await openInstalledGeminiPool(adapter, record.modelGateway, signal, target.name), signal, label => {
       endLine();
-      inputs.print(`Gemini log limit could not be confirmed. Run again: ${inputs.rerunCommand}`);
+      inputs.print(geminiSettingWarning(label, inputs.rerunCommand));
     });
     return undefined;
   } catch (error) {
@@ -1746,6 +1811,8 @@ type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; codexGatewayImage: string | undefined; stateDirectory: string; record: InstallRecord;
   balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
+  /** When set, applies missing managed CLIProxyAPI number settings without restarting and reports failures here. */
+  onSettingFailure?: (label: string) => void;
 };
 
 export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
@@ -1756,7 +1823,8 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
   } };
   try {
     inputs.signal.throwIfAborted();
-    if (inputs.balancer === "claude" && openGatewayMove(inputs.record.modelGateway)) return { state: "conflicting", reason: GATEWAY_MOVE_OPEN };
+    const open = openGatewayMove(inputs.record.modelGateway);
+    if (open !== undefined && inputs.balancer === gatewayMoveKind(open)) return { state: "conflicting", reason: gatewayMoveOpen(open).message };
     const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, [inputs.balancer]);
     if (plan === undefined) return unavailable;
     if (inputs.record.modelGateway?.publicCaPath !== plan.publicCaPath) return { state: "conflicting", reason: "Gateway certificate path differs." };
@@ -1793,8 +1861,9 @@ async function inspectGeminiPool(inputs: GatewayInspectionInputs, adapter: Model
   const { cliproxyDiagnostic, openInstalledGeminiPool } = await import("./cliproxy-install.ts");
   const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
   try {
-    const signal = cliproxyDeadline(inputs.signal);
-    await (await openInstalledGeminiPool(adapter, inputs.record.modelGateway, signal, name)).list(signal);
+    const pool = await openInstalledGeminiPool(adapter, inputs.record.modelGateway, inputs.signal, name);
+    await pool.list(cliproxyDeadline(inputs.signal));
+    if (inputs.onSettingFailure !== undefined) await pool.applyNumberSettings(inputs.signal, inputs.onSettingFailure, true);
     return { state: "done-and-ours" };
   } catch (error) {
     inputs.signal.throwIfAborted();
@@ -1833,7 +1902,8 @@ type GatewayResourceCheckInputs = GatewayPreflightInputs & Pick<ModelGatewayReso
 
 /** The balancer install's own preflight, run without writing before a host that adds its own gateway writes anything (CAI-4404). */
 export async function checkModelGatewayResources(inputs: GatewayResourceCheckInputs): Promise<string | undefined> {
-  if (openGatewayMove(inputs.record.modelGateway)) return GATEWAY_MOVE_OPEN;
+  const open = openGatewayMove(inputs.record.modelGateway);
+  if (open !== undefined) return gatewayMoveOpen(open).message;
   const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, inputs.balancers ?? DEFAULT_MODEL_BALANCER_IDS, inputs.sidecarPort);
   if (plan === undefined) return "Model gateway settings are invalid.";
   const checked = { ...inputs, record: structuredClone(inputs.record) };
@@ -2510,7 +2580,8 @@ async function printBlockedEarlierPins(inputs: ModelGatewayResourceInputs, plan:
 export async function earlierGatewayPinLines(adapter: ModelGatewayDockerAdapter, record: InstallRecord, clock: AdmissionClock, caller?: AbortSignal): Promise<string[]> {
   const containers = (record.modelGateway?.resources ?? []).filter((entry) => entry.kind === "container");
   if (containers.length === 0) return [];
-  if (openGatewayMove(record.modelGateway)) return [GATEWAY_MOVE_OPEN];
+  const open = openGatewayMove(record.modelGateway);
+  if (open !== undefined) return [gatewayMoveOpen(open).message];
   await adapter.settleDocker?.(caller);
   const [read] = await Promise.allSettled([withinGatewayReadiness(clock, clock.now() + 5_000, async (signal) => {
     const found = new Set<string>();
@@ -2846,9 +2917,9 @@ async function runPinnedContainer(adapter: ModelGatewayDockerAdapter, plan: Cont
   return "reason" in result ? { reason: `Docker could not create container ${plan.name}.` } : result;
 }
 
-export function createContainerArguments(plan: ContainerPlan, autoRemove: boolean): readonly string[] {
+export function createContainerArguments(plan: ContainerPlan, autoRemove: boolean, createOnly = false): readonly string[] {
   return [
-    ...(plan.kind === "cliproxyapi" ? ["create"] : ["run", "--detach"]), ...(autoRemove ? ["--rm"] : []),
+    ...(createOnly || plan.kind === "cliproxyapi" ? ["create"] : ["run", "--detach"]), ...(autoRemove ? ["--rm"] : []),
     "--name", plan.name, "--label", CAIRN_CREATED_LABEL, "--restart", plan.restartPolicy, "--network", "bridge",
     ...(plan.kind === "cliproxyapi" ? ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "none"] : []),
     ...(plan.entrypoint === undefined ? [] : ["--entrypoint", plan.entrypoint]),

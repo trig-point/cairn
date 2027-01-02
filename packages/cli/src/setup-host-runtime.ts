@@ -21,7 +21,7 @@ import { requiredHostServices } from "./host-install-services.ts";
 import { checkHostReadiness } from "./host-install-readiness.ts";
 import { inspectGatewayContainers } from "./model-gateway-install.ts";
 import { checkLocalGatewayKey, checkSetupGateway, localSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
-import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH } from "./model-gateway-record.ts";
+import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH, createGeminiSettingWarner } from "./model-gateway-record.ts";
 import { prepareHostInstallConfig, runInstall } from "./install.ts";
 import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { HostInstallContext, HostInstallRequest } from "./install-types.ts";
@@ -349,10 +349,11 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
       if (keptGatewayDigest !== undefined) completedTakeover = request;
       keptGatewayDigest = undefined;
   };
+  const warnSetting = createGeminiSettingWarner(command, printInstall);
   const readGateway = async (request: HostInstallRequest, signal: AbortSignal): Promise<SetupCheck> => {
     if (keptGatewayDigest !== undefined) return { state: "absent" };
     const reading = await installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock,
-      () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal));
+      endLine => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal, warnSetting(endLine)));
     return reading.state === "absent" && isDeepStrictEqual(request, completedTakeover)
       ? conflict("The taken-over gateway is not ready. Check its container and retry setup.") : reading;
   };
