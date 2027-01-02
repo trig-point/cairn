@@ -21,3 +21,8 @@ export function formatTransportNotice(transport: FleetTransport): string | null 
   const reasonText = transport.reason === null ? "" : `: ${transport.reason}`;
   return `transport ${transport.state} since ${sinceText}${reasonText}`;
 }
+
+export function visibleTransportNotice(transport: FleetTransport): string | null {
+  if (transport.noticeDelay === "waiting" && formatHostUpdateNotice(transport) === null) return null;
+  return formatTransportNotice(transport);
+}

@@ -39,7 +39,12 @@ const refusedByConnector: Send = () => Promise.reject(Object.assign(new Error("t
 const brokeAfterSending: Send = validator => { validator.onWriteSent?.(); return Promise.reject(new Error("socket closed")); };
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-async function fixture(context: TestContext, enableOrchestrator = false) {
+async function fixture(context: TestContext, enableOrchestrator = false, options: Readonly<{
+  agents?: readonly ReturnType<typeof rawAgent>[];
+  initialDirector?: { readonly kind: "cairn" | "session"; readonly node: string; readonly value: string };
+  orchestratorRefs?: readonly { readonly kind: "cairn" | "session"; readonly node: string; readonly value: string }[];
+  busySessions?: (sessionId: string) => boolean;
+}> = {}) {
   const directory = await mkdtemp(join(tmpdir(), "director-wake-"));
   const source = new ScriptedFeedSource(node);
   const feed = new FeedConsumer([source], { heartbeatSilenceMs: timeout });
@@ -49,14 +54,16 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
     source.emit(agentList([rawAgent("orch", { agent_status: orch }), rawAgent("director", { agent_status: agentStatus }),
       rawAgent("other", { agent_status: other, ...(boundSuccessor ? { cairn_agent_id: cairnSuccessor.value, cairn_agent_id_status: "bound" } : {}) })]));
   };
-  status("idle");
+  if (options.agents === undefined) status("idle");
+  else source.emit(agentList([...options.agents]));
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
   const successors = harnessSuccessors(asks.openDatabase);
   asks.openDatabase()!.prepare("INSERT INTO director_designation VALUES (1, ?)")
-    .run(JSON.stringify({ ref: director, label: null, updatedAt: new Date(start).toISOString() }));
-  const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: asks.readDirectorDesignation });
-  identities.setRole(poster, "orchestrator");
-  identities.setRole(successor, "orchestrator");
+    .run(JSON.stringify({ ref: options.initialDirector ?? director, label: null, updatedAt: new Date(start).toISOString() }));
+  const counts = { roster: 0, orchestratorDirector: 0, savedRole: 0 };
+  const readDirector = () => { counts.orchestratorDirector += 1; return asks.readDirectorDesignation(); };
+  const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: readDirector });
+  for (const ref of options.orchestratorRefs ?? [poster, successor]) identities.setRole(ref, "orchestrator");
 
   let clock = start;
   const timers = new Set<{ at: number; callback: () => void }>();
@@ -86,12 +93,12 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   const orchestrator = { capable: true, supported: true, fault: false, discoveryFault: false, hidden: false, cairnRef: false,
     realDiscovery: false, changed: () => {}, checks: [] as unknown[] };
   let directorChanged: () => void = () => undefined;
-  function designate(ref: typeof director | typeof successor): void {
+  function designate(ref: { readonly kind: "cairn" | "session"; readonly node: string; readonly value: string }): void {
     asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?")
       .run(JSON.stringify({ ref, label: null, updatedAt: new Date(clock).toISOString() }));
     directorChanged();
   }
-  const typed: { at: number; text: string; options: Port[6] }[] = [];
+  const typed: { at: number; text: string; options: Port[6]; paneId: string }[] = [];
   const failures: unknown[] = [];
   const inboxPath = join(directory, "inbox.sqlite");
   function open() {
@@ -99,10 +106,10 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       leases: registry, occurrenceLocator: feed,
       locator: { locate: (nodeId, sessionId) => feed.locateSession(nodeId, sessionId) },
       port: {
-        submitPrompt: async (...[, , text, validator, late, , options]: Port) => {
+        submitPrompt: async (...[, paneId, text, validator, late, , options]: Port) => {
           assert.equal(validator.admit().kind, "ok");
           await port.send(validator, late);
-          typed.push({ at: clock - start, text, options });
+          typed.push({ at: clock - start, text, options, paneId });
         },
       } as Partial<DaemonInputPort> as DaemonInputPort,
       promptSender: {
@@ -124,9 +131,30 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
     const inbox = directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities, asks,
       inboxPredecessors: successors.inboxPredecessors,
       crewFor: () => undefined, now: () => new Date(clock), onError: error => { failures.push(error); } });
-    const discover = () => orchestratorWakeRecipients({ feed, director: asks.readDirectorDesignation,
-      machines: () => [node], savedRole: ref => identities.roleForRef(ref), hidden: () => false, inbox,
-      diagnostics: error => { failures.push(error); }, successor: successors.successor }, identities);
+    const countedFeed = {
+      getRoster: (rosterOptions?: { completedOnly?: boolean; screenOnly?: boolean }) => {
+        counts.roster += 1;
+        return feed.getRoster(rosterOptions).map(frame => ({ ...frame, message: { ...frame.message,
+          state: port.question ? "question" as const : frame.message.state,
+          agentKind: !orchestrator.supported && frame.message.paneId === "pane-orch" ? "other" : frame.message.agentKind,
+        } }));
+      },
+      getUnlistedAgents: () => feed.getUnlistedAgents(),
+      parentRosterUnread: (nodeId: string, agentId: string, unreadOptions?: { includeAway?: boolean }) => feed.parentRosterUnread(nodeId, agentId, unreadOptions),
+      absenceProvenFor: (nodeId: string) => feed.absenceProvenFor(nodeId),
+      locateOccurrence: (...args: Parameters<FeedConsumer["locateOccurrence"]>) => feed.locateOccurrence(...args),
+      rosterGenerationFor: (nodeId: string) => feed.rosterGenerationFor(nodeId),
+      subscribe: (listener: Parameters<FeedConsumer["subscribe"]>[0]) => feed.subscribe(listener),
+      onRosterComplete: (listener: Parameters<FeedConsumer["onRosterComplete"]>[0]) => feed.onRosterComplete(listener),
+    };
+    const discover = (roster?: ReturnType<FeedConsumer["getRoster"]>) => orchestratorWakeRecipients({
+      feed: countedFeed,
+      director: readDirector,
+      machines: () => [node],
+      savedRole: ref => { counts.savedRole += 1; return identities.roleForRef(ref, { explicitOnly: true }); },
+      hidden: () => false, inbox,
+      diagnostics: error => { failures.push(error); }, successor: successors.successor,
+    }, identities, roster);
     const wake = directorInboxWake({
       predecessors: successors.predecessors,
       ...(enableOrchestrator ? { orchestrators: {
@@ -134,9 +162,9 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
           if (orchestrator.fault) throw new Error("corrupt inbox");
           return inbox.hostInbox.openEntriesForWake(owner);
         } },
-        recipients: () => {
+        recipients: (roster?: ReturnType<FeedConsumer["getRoster"]>) => {
           if (orchestrator.discoveryFault) throw new Error("Recipient discovery failed");
-          if (orchestrator.realDiscovery) return discover();
+          if (orchestrator.realDiscovery) return discover(roster);
           return [poster, successor].flatMap(ref => {
             if (ref === poster && orchestrator.hidden) return [];
             const owner = ref === poster && orchestrator.cairnRef ? { ref: cairnPoster, provenAlias: poster } : { ref };
@@ -153,20 +181,17 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       } },
       asks: { onDirectorChange: listener => { directorChanged = listener; return () => undefined; },
         readDirectorDesignation: () => { wakeReads += 1; return asks.readDirectorDesignation(); } },
-      feed: {
-        getRoster: options => feed.getRoster(options).map(frame => ({ ...frame, message: { ...frame.message,
-          state: port.question ? "question" as const : frame.message.state,
-          agentKind: !orchestrator.supported && frame.message.paneId === "pane-orch" ? "other" : frame.message.agentKind,
-        } })),
-        locateOccurrence: (...args) => feed.locateOccurrence(...args), rosterGenerationFor: nodeId => feed.rosterGenerationFor(nodeId),
-        subscribe: listener => feed.subscribe(listener), onRosterComplete: listener => feed.onRosterComplete(listener),
+      feed: countedFeed,
+      director: (roster?: ReturnType<FeedConsumer["getRoster"]>) => {
+        wakeReads += 1;
+        return directorNoticeTarget(feed, asks.readDirectorDesignation(), roster);
       },
-      director: () => { wakeReads += 1; return directorNoticeTarget(feed, asks.readDirectorDesignation()); },
       authority: { holderOf: () => undefined, onFenceAcknowledged: () => () => undefined,
         controlReadiness: () => ({ leg: undefined, acknowledgedFence: 1, daemonGeneration: 1 }) },
       isConnected: () => port.connected, holdsOperatorView: () => false,
       leases: { claim: (...args) => { claims += 1; return registry.claim(...args); }, release: (...args) => registry.release(...args) },
       input: { handleClientMessage: input.handleClientMessage.bind(input), occupiedLine: (target, guard) => {
+        if (options.busySessions?.(target.sessionId) === true) return Promise.resolve("busy");
         const isReplacement = target.sessionId === "session-other" && orchestrator.realDiscovery;
         if (target.sessionId !== "session-orch" && !isReplacement) return input.occupiedLine(target, guard);
         orchestrator.checks.push(guard);
@@ -232,8 +257,9 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   };
   const postMessage = (input: Parameters<typeof instance.inbox.postMessage>[0]) => instance.inbox.postMessage(input);
   return { tryUrgent: (id: string) => instance.wake.tryUrgent(poster, id), tryDirectorUrgent: (id: string) => instance.wake.tryUrgent(director, id),
-    advance, status, port, typed, post, postMessage, read, request, stored, failures, inboxPath, orchestrator, mail, notice, readBox, host,
+    advance, status, port, typed, post, postMessage, read, request, stored, failures, inboxPath, orchestrator, mail, notice, readBox, host, counts,
     claims: () => claims, wakeReads: () => wakeReads, designate, switchOrchestrator, discover: () => instance.discover(),
+    triggerDirectorChange: () => { directorChanged(); },
     restart: () => { instance.close(); instance = open(); } };
 }
 
@@ -883,4 +909,39 @@ void test("urgent director entry wakes a throttled director at once, waits throu
   assert.ok(typed.at(-1)!.text.includes("Urgent operator waiting from cairn-report"));
   assert.ok(typed.at(-1)!.text.includes("automation name=cairn-report"));
   assert.ok(typed.at(-1)!.text.includes(`cairn director ack ${waitingId}`));
+});
+
+void test("one wake look builds the roster once across 50 agents and wakes a new director named between looks", { timeout }, async context => {
+  const firstDirector = { kind: "cairn" as const, node, value: "cairn-0" };
+  const secondDirector = { kind: "cairn" as const, node, value: "cairn-1" };
+  const orchestratorRefs = Array.from({ length: 10 }, (_, index) => ({ kind: "cairn" as const, node, value: `cairn-${index + 2}` }));
+  const agents = Array.from({ length: 50 }, (_, index) => {
+    const name = index === 0 ? "director" : index === 1 ? "other" : index === 2 ? "orch" : `orch-${index}`;
+    const kind = index < 2 ? "claude" : "codex";
+    const session = index === 0 ? "session-director" : index === 1 ? "session-other" : `session-orch-${index}`;
+    return rawAgent(name, {
+      terminal_id: `term-${index}`, pane_id: index === 2 ? "pane-orch" : `pane-${index}`, agent: kind, agent_status: "idle",
+      cairn_agent_id: `cairn-${index}`, cairn_agent_id_status: "bound",
+      agent_session: { source: `herdr:${kind}`, agent: kind, kind: "id", value: session },
+    });
+  });
+  const fake = await fixture(context, true, {
+    agents, initialDirector: firstDirector, orchestratorRefs, busySessions: sessionId => sessionId !== "session-other",
+  });
+  fake.orchestrator.realDiscovery = true;
+  for (const ref of orchestratorRefs) {
+    assert.equal(fake.host().send({ ref }, { id: randomUUID(), senderRef: firstDirector, text: "Check status", written: "test", question: false },
+      { box: "orchestrators", priority: "normal", senderName: "director", senderMachine: node }).kind, "committed");
+  }
+  await fake.advance(WAKE_INTERVAL_MS);
+  Object.assign(fake.counts, { roster: 0, orchestratorDirector: 0, savedRole: 0 });
+  fake.triggerDirectorChange();
+  await settle();
+  assert.equal(fake.counts.roster, 1, "one wake look builds the roster once across all recipients");
+  assert.equal(fake.counts.orchestratorDirector, 1, "one wake look reads the director designation once during orchestrator discovery");
+  assert.equal(fake.counts.savedRole, 90, "one wake look reads saved roles once per agent ref, not once per recipient");
+  fake.designate(secondDirector);
+  await fake.post("Pick");
+  await fake.advance(GATHER_MS);
+  assert.ok(fake.typed.some(prompt => prompt.paneId === "pane-1"), "the newly named director receives the wake");
 });

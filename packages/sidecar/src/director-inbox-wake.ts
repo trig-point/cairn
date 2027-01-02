@@ -25,9 +25,11 @@ const NOT_READ = "prompt written, not read";
 
 type Target = NonNullable<ReturnType<typeof directorNoticeTarget>>;
 
+type Roster = ReturnType<FeedConsumer["getRoster"]>;
+
 type OrchestratorWakeOptions = Readonly<{
   inbox: Pick<ReturnType<typeof hostInboxStorage>, "openEntriesForWake" | "setWakeProblem" | "urgentAttempt">;
-  recipients: () => readonly (HostInboxOwner & Readonly<{ target: () => Target | undefined }>)[];
+  recipients: (roster?: Roster) => readonly (HostInboxOwner & Readonly<{ target: (roster?: Roster) => Target | undefined }>)[];
   onChange: (listener: () => void) => () => void;
   requireIdleComposerFor: (nodeId: string) => boolean;
 }>;
@@ -41,7 +43,7 @@ export type DirectorInboxWakeOptions = Readonly<{
     onDirectorChange: (listener: () => void) => () => void;
   }>;
   /** The designated director's live pane, or undefined when there is none. */
-  director: () => Target | undefined;
+  director: (roster?: Roster) => Target | undefined;
   authority: Pick<MachineAuthorityRegistry, "holderOf" | "controlReadiness" | "onFenceAcknowledged">;
   isConnected: (nodeId: string) => boolean;
   holdsOperatorView: (ownerId: string) => boolean;
@@ -55,7 +57,7 @@ export type DirectorInboxWakeOptions = Readonly<{
   predecessors?: ReturnType<typeof harnessSuccessors>["predecessors"];
 }>;
 
-type Recipient = HostInboxOwner & Readonly<{ target: () => Target | undefined }> & (
+type Recipient = HostInboxOwner & Readonly<{ target: (roster?: Roster) => Target | undefined }> & (
   Readonly<{ kind: "director" }> | (Readonly<{ kind: "orchestrator" }> & Pick<OrchestratorWakeOptions, "inbox" | "requireIdleComposerFor">)
 );
 type UrgentMessage = Pick<Extract<HostInboxEntry, { kind: "message" }>, "id" | "senderName" | "senderMachine" | "senderRole" | "senderRelation" | "question" | "urgentAttempt">
@@ -90,14 +92,15 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
   let cancelDiscovery: (() => void) | undefined;
   const stopping = new AbortController();
 
-  function idleTarget(state: State) {
-    const target = state.active ? state.recipient.target() : undefined;
+  function idleTarget(state: State, rosterForPass?: () => Roster) {
+    const roster = rosterForPass === undefined ? undefined : rosterForPass();
+    const target = state.active ? state.recipient.target(roster) : undefined;
     if (target === undefined) return undefined;
     const { nodeId, occurrenceId } = target;
     if (!options.isConnected(nodeId) || options.feed.rosterGenerationFor(nodeId) === undefined
       || options.authority.controlReadiness(nodeId).acknowledgedFence === undefined) return undefined;
-    const row = options.feed.getRoster({ completedOnly: true })
-      .find(frame => frame.nodeId === nodeId && frame.message.occurrenceId === occurrenceId)?.message;
+    const list = roster ?? options.feed.getRoster({ completedOnly: true });
+    const row = list.find(frame => frame.nodeId === nodeId && frame.message.occurrenceId === occurrenceId)?.message;
     const status = options.feed.locateOccurrence(nodeId, occurrenceId)?.agentStatus;
     if (row === undefined || row.state === "question" || (status !== "idle" && status !== "done")) return undefined;
     return { ...target, agentKind: row.agentKind, terminalId: row.agentId };
@@ -240,18 +243,18 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     state.problem = problem;
   }
 
-  function look(state: State): void {
+  function look(state: State, rosterForPass?: () => Roster): void {
     if (closed || !state.active || state.sending) return;
     state.cancel();
     state.blockedOn = undefined;
-    try { evaluate(state); }
+    try { evaluate(state, rosterForPass); }
     catch (error: unknown) {
       options.diagnostics(new Error("Inbox wake failed", { cause: error }));
       state.cancel = timer(() => look(state), RETRY_MS);
     }
   }
 
-  function evaluate(state: State): void {
+  function evaluate(state: State, rosterForPass?: () => Roster): void {
     const entries = waiting(state);
     if (entries === undefined) state.cancel = timer(() => look(state), RETRY_MS);
     if (!entries?.length) return;
@@ -265,11 +268,12 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const urgent = entries.find(needsUrgent)?.urgent;
     const due = Math.min(sendAt(entries, state), urgent === undefined ? Infinity : state.urgentRetryAt);
     if (at >= due) {
-      if (idleTarget(state) !== undefined) {
-        void send(state, at >= state.urgentRetryAt ? urgent : undefined);
+      const target = idleTarget(state, rosterForPass);
+      if (target !== undefined) {
+        void send(state, at >= state.urgentRetryAt ? urgent : undefined, target);
         return;
       }
-      state.blockedOn = state.recipient.target()?.nodeId ?? state.recipient.ref.node;
+      state.blockedOn = state.recipient.target(rosterForPass?.())?.nodeId ?? state.recipient.ref.node;
     }
     const next = Math.min(...[due, notReadAt].filter(time => time > at));
     if (Number.isFinite(next)) state.cancel = timer(() => look(state), next - at);
@@ -284,10 +288,12 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       cancelDiscovery?.();
       cancelDiscovery = undefined;
       for (const state of states.values()) state.active = false;
+      let passRoster: Roster | undefined;
+      const rosterForPass = () => passRoster ??= options.feed.getRoster({ completedOnly: true });
       try {
         const ref = options.asks.readDirectorDesignation()?.ref;
         if (ref !== undefined) stateOf({ kind: "director", ref, target: options.director });
-        if (orchestrators !== undefined) for (const owner of orchestrators.recipients()) {
+        if (orchestrators !== undefined) for (const owner of orchestrators.recipients(rosterForPass())) {
           if (ref === undefined || ownerKey(ref) !== ownerKey(owner.ref)) stateOf({ ...orchestrators, ...owner, kind: "orchestrator" });
         }
       } catch (error: unknown) {
@@ -295,7 +301,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
         cancelDiscovery = timer(request, RETRY_MS);
       }
       for (const [key, state] of states) {
-        if (state.active) { look(state); continue; }
+        if (state.active) { look(state, rosterForPass); continue; }
         state.cancel();
         if (cancelDiscovery === undefined && state.recipient.kind === "orchestrator" && state.schedules.size === 0) states.delete(key);
       }
@@ -305,19 +311,23 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
   async function tryUrgent(ref: HostInboxOwner["ref"], id: string): Promise<UrgentPrompt> {
     if (closed) return "pending";
     const key = ownerKey(ref);
+    let passRoster: Roster | undefined;
+    const rosterForPass = () => passRoster ??= options.feed.getRoster({ completedOnly: true });
     const directorRef = options.asks.readDirectorDesignation()?.ref;
     const recipient: Recipient | undefined = directorRef !== undefined && ownerKey(directorRef) === key
       ? { kind: "director", ref: directorRef, target: options.director }
       : orchestrators === undefined ? undefined : (() => {
-        const owner = orchestrators.recipients().find(candidate => ownerKey(candidate.ref) === key
+        const owner = orchestrators.recipients(rosterForPass()).find(candidate => ownerKey(candidate.ref) === key
           || (candidate.provenAlias !== undefined && ownerKey(candidate.provenAlias) === key));
         return owner === undefined ? undefined : { ...orchestrators, ...owner, kind: "orchestrator" as const };
       })();
     if (recipient === undefined) return "pending";
     const state = stateOf(recipient);
-    if (state.sending || now() < state.urgentRetryAt || idleTarget(state) === undefined) return "pending";
+    if (state.sending || now() < state.urgentRetryAt) return "pending";
+    const target = idleTarget(state, rosterForPass);
+    if (target === undefined) return "pending";
     const urgent = waiting(state)?.find(entry => entry.id === id && needsUrgent(entry))?.urgent;
-    return urgent === undefined ? "pending" : await send(state, urgent);
+    return urgent === undefined ? "pending" : await send(state, urgent, target);
   }
 
   function promptFor(strict: boolean, urgent?: UrgentMessage) {
@@ -360,17 +370,17 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       return saved && saved.kind === "updated" && saved.changed;
     };
 
-  async function type(state: State, urgent: UrgentMessage | undefined): Promise<Outcome> {
-    const target = idleTarget(state);
+  async function type(state: State, urgent: UrgentMessage | undefined, initialTarget?: ReturnType<typeof idleTarget>): Promise<Outcome> {
+    const target = initialTarget ?? idleTarget(state);
     if (target === undefined) return { kind: "skipped" };
     const { nodeId, sessionId, occurrenceId } = target;
     const { recipient } = state;
     const strict = recipient.kind === "orchestrator";
-    const refusal = () => recipient.kind !== "orchestrator" ? undefined
+    const refusal = (currentTarget = idleTarget(state)) => recipient.kind !== "orchestrator" ? undefined
       : !recipient.requireIdleComposerFor(nodeId) ? "Connector cannot check the idle composer"
-      : supportedAgentKindFor(idleTarget(state)?.agentKind) === undefined ? "Agent does not support the idle composer check"
+      : supportedAgentKindFor(currentTarget?.agentKind) === undefined ? "Agent does not support the idle composer check"
       : undefined;
-    const unsupported = refusal();
+    const unsupported = refusal(target);
     if (unsupported !== undefined) return { kind: "refused", reason: unsupported };
     const limit = new AbortController();
     const expired = new Promise<"expired">(resolve => { limit.signal.addEventListener("abort", () => resolve("expired"), { once: true }); });
@@ -450,11 +460,11 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     }
   }
 
-  async function send(state: State, urgent: UrgentMessage | undefined): Promise<UrgentPrompt> {
+  async function send(state: State, urgent: UrgentMessage | undefined, initialTarget?: ReturnType<typeof idleTarget>): Promise<UrgentPrompt> {
     state.sending = true;
     const readsBefore = state.reads;
     let outcome: Outcome;
-    try { outcome = await type(state, urgent); }
+    try { outcome = await type(state, urgent, initialTarget); }
     catch (error: unknown) {
       options.diagnostics(new Error("Inbox wake failed", { cause: error }));
       outcome = { kind: "refused", reason: "the host failed while sending" };

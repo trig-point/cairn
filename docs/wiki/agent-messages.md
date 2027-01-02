@@ -10,6 +10,10 @@ Run `cairn agent list` or use `fleet_agents_read` to list the agents visible to 
 sees the fleet. An orchestrator sees its own lanes, directors, and summaries of other orchestrators.
 A lane sees itself. Cairn reports disconnected machines and facts it cannot determine.
 
+## Reading the previous conversation
+
+An agent that took over from another agent can read its direct predecessor's saved conversation, newest part first, with `cairn agent previous-conversation [--cursor <cursor>] [--json]` or the `previous_conversation_read` MCP tool. Neither takes a session, agent name or machine: the host checks the calling pane's live agent and reads only its immediate predecessor up to the handover. Operator-only conversations are refused, and every refusal exits non-zero with its reason. Pass the returned cursor to read older pages until the end is reached.
+
 ## Command
 
 Run it in the sending agent's own Herdr pane.

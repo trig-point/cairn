@@ -503,6 +503,14 @@ export function recordedAtOf(value: unknown): string | null {
   return Number.isFinite(time.getTime()) ? time.toISOString() : null;
 }
 
+export function parseTimeBound(recordedAtOrBefore: string | undefined): number | undefined {
+  if (recordedAtOrBefore === undefined) return undefined;
+  const boundMs = Date.parse(recordedAtOrBefore);
+  if (!Number.isFinite(boundMs)) throw new TranscriptReadRefusal("reader-unavailable", "the handover time bound is invalid");
+  return boundMs;
+}
+export const withinTimeBound = (recordedAt: string | null, boundMs: number): boolean => recordedAt !== null && Number.isFinite(Date.parse(recordedAt)) && Date.parse(recordedAt) <= boundMs;
+
 export function kindName(prefix: string, value: unknown): string {
   return typeof value === "string" && KIND_NAME_PATTERN.test(value) ? `${prefix}${value}` : `${prefix}malformed`;
 }

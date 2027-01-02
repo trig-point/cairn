@@ -524,27 +524,35 @@ function liveDestination(options: InboxRouting, agents: Row[], to: number): Agen
   return ref && { kind, ref };
 }
 
-export function orchestratorWakeRecipients(options: InboxRouting, identities: Pick<SenderIdentityStore, "alternateRef">) {
-  const readRoster = () => {
-    const roster = options.feed.getRoster({ completedOnly: true });
-    return { roster, agents: readRows(options, roster, options.diagnostics) };
+export function orchestratorWakeRecipients(options: InboxRouting, identities: Pick<SenderIdentityStore, "alternateRef">,
+  sharedRoster?: ReturnType<FeedConsumer["getRoster"]>) {
+  // Reuse director and successor lookups within one discovery pass so we do not query per agent.
+  const director = options.director();
+  const successor = options.successor?.snapshot?.() ?? options.successor;
+  const pass: InboxRouting = { ...options, director: () => director, ...(successor === undefined ? {} : { successor }) };
+  const readRoster = (incoming?: ReturnType<FeedConsumer["getRoster"]>) => {
+    const roster = incoming ?? options.feed.getRoster({ completedOnly: true });
+    return { roster, agents: readRows(pass, roster, options.diagnostics) };
   };
-  const { roster, agents } = readRoster();
+  const { roster, agents } = readRoster(sharedRoster);
   return agents.flatMap((agent, index) => {
-    const destination = liveDestination(options, agents, index);
+    const destination = liveDestination(pass, agents, index);
     if (typeof destination !== "object" || destination.kind !== "orchestrator") return [];
     const { ref } = destination;
-    if (options.successor?.(ref) !== undefined) return [];
+    if (successor?.(ref) !== undefined) return [];
     const reference = fleetParentRefFromWire(ref);
     if (resolveFleetParentRef(agents, reference) !== agent) return [];
     const provenAlias = identities.alternateRef(ref, roster);
-    return [{ ref, ...(provenAlias === undefined ? {} : { provenAlias }), target: () => {
-      if (options.successor?.(ref) !== undefined) return undefined;
-      const current = readRoster();
+    return [{ ref, ...(provenAlias === undefined ? {} : { provenAlias }), target: (currentRoster?: ReturnType<FeedConsumer["getRoster"]>) => {
+      const activeSuccessor = currentRoster === undefined ? options.successor : successor;
+      if (activeSuccessor?.(ref) !== undefined) return undefined;
+      const current = currentRoster === undefined ? readRoster()
+        : currentRoster === roster ? { roster, agents }
+        : readRoster(currentRoster);
       const live = resolveFleetParentRef(current.agents, reference);
       if (live === undefined) return undefined;
       const at = current.agents.indexOf(live);
-      const delivery = liveDestination(options, current.agents, at);
+      const delivery = liveDestination(currentRoster === undefined ? options : pass, current.agents, at);
       if (typeof delivery !== "object" || delivery.kind !== "orchestrator" || !sameRef(delivery.ref, ref)) return undefined;
       const { nodeId, message: { sessionId, occurrenceId } } = current.roster[at]!;
       return sessionId ? { nodeId, sessionId, occurrenceId } : undefined;
