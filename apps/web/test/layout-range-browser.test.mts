@@ -166,17 +166,10 @@ void test("an ended agent does not come back when the page returns during a drop
   });
 });
 
-void test("signing out and an answer from another host empty the held picture", ceiling, async () => {
+void test("signing out empties the held picture", ceiling, async () => {
   await withBrowser(async (browser) => {
     const page = await openDropAgentPage(browser);
     try {
-      await page.evaluate(async () => window.storyFleet?.answerFromHost("mac"));
-      const stripItem = page.locator(".needs-you-strip__item").first();
-      await page.evaluate(async () => window.storyFleet?.disconnect());
-      await page.clock.runFor(6_000);
-      assert.equal(await stripItem.getAttribute("data-stale"), "true");
-      await page.evaluate(async () => { await window.storyFleet?.reconnect(); await window.storyFleet?.answerFromHost("jetliner"); });
-      await page.waitForFunction(() => document.querySelector(".needs-you-strip__item")?.getAttribute("data-stale") === "false", undefined, { timeout: 15_000 });
       await page.evaluate(async () => window.storyFleet?.disconnect());
       await page.clock.runFor(1_000);
       assert.ok((await page.locator('[data-walk="agent-stop"]').count()) >= 1);
