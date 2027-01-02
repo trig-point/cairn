@@ -174,6 +174,8 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const bypass = subject?.bypass ?? false;
   const livePermissionMode = subject?.livePermissionMode;
   const codexSpeed = subject?.codexSpeed;
+  const model = subject?.model;
+  const effort = subject?.effort;
   const target = useMemo((): RestartTarget | undefined => (
     machine === undefined || agentId === undefined || occurrenceId === undefined
       ? undefined
@@ -193,9 +195,9 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     if (machine === undefined || agentId === undefined || record === undefined || (record.status !== "switching" && !awaitsRow(record))) {
       return;
     }
-    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass, startedRole, livePermissionMode, codexSpeed });
+    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass, startedRole, livePermissionMode, codexSpeed, model, effort });
     if (key !== undefined) claimAfterSwitch(leaseTransport, key);
-  }, [agentId, agentSwitch, away, bypass, codexSpeed, leaseTransport, livePermissionMode, machine, record, sessionId, startedRole, store]);
+  }, [agentId, agentSwitch, away, bypass, codexSpeed, effort, leaseTransport, livePermissionMode, machine, model, record, sessionId, startedRole, store]);
 
   const submit = useCallback((permissionMode: AgentPermissionMode, forRole?: AgentRole): void => {
     if (subject === undefined || target === undefined || leaseKey === undefined) {

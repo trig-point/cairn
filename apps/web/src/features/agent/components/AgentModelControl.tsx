@@ -3,10 +3,8 @@ import { createPortal } from "react-dom";
 
 import { modelSwitchCommand } from "@cairn/contract";
 import type { AgentRow } from "../../../shared/fleet/model.ts";
-import { SwitchNote } from "../../fleet/components/SwitchNote.tsx";
-import { isOpenSwitch, showsSwitch } from "../../fleet/switchWords.ts";
-import { useAgentRestart } from "../../restart/hooks/useRestartState.ts";
-import { restartSubjectOf } from "../../restart/state.ts";
+import { isOpenSwitch, showsSwitch, SwitchNote } from "../../fleet/index.ts";
+import { restartSubjectOf, useAgentRestart } from "../../restart/index.ts";
 import { splitGeminiModelPair, type CommandActions } from "../commandRun.ts";
 import { CommandReason } from "./AgentCommandControls.tsx";
 import { modelChangeReducer, reportedModel } from "./modelChange.ts";

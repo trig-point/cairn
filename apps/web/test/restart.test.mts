@@ -271,6 +271,63 @@ void test("a model restart sends agent.model.restart, shows refusals, and finish
   assert.equal(restartNotice(store.get(target)), "That model is not served here");
 });
 
+void test("a model restart with a lost answer stays unknown when the row has no switch", () => {
+  const store = new RestartStateStore();
+  const pair = { model: "gemini-4-neon", effort: "high" as const };
+  const key = { nodeId: target.nodeId, sessionId: SESSION_ID };
+  store.begin(target, "default", "gemini", "gem", key, undefined, undefined, pair);
+  store.markSending(target, "model-lost-1");
+  store.markConnectionLost();
+  assert.equal(store.settleSwitch(target, { sessionId: SESSION_ID, agentSwitch: undefined, away: undefined, bypass: false,
+    model: "gemini-3.8-flash", effort: undefined }), undefined);
+  assert.equal(store.get(target)?.status, "failed");
+  assert.equal(restartNotice(store.get(target)), "Restart outcome unknown");
+  // Reports the new model directly -> counts as done.
+  assert.deepEqual(store.settleSwitch(target, { sessionId: SESSION_ID, agentSwitch: undefined, away: undefined, bypass: false,
+    model: pair.model, effort: pair.effort }), key);
+  assert.equal(store.get(target)?.status, "restarted");
+});
+
+void test("a model restart with a lost answer finishes after the row shows the switch and it clears", () => {
+  const store = new RestartStateStore();
+  const pair = { model: "gemini-4-neon", effort: "high" as const };
+  const key = { nodeId: target.nodeId, sessionId: SESSION_ID };
+  const launch = { to: pair, from: { model: "gemini-3.8-flash", effort: null } };
+  const active = { id: "model-sw-lost", permissionMode: "default" as const, state: "starting" as const, launch };
+  store.begin(target, "default", "gemini", "gem", key, undefined, undefined, pair);
+  store.markSending(target, "model-lost-2");
+  store.markConnectionLost();
+  assert.equal(store.settleSwitch(target, { sessionId: SESSION_ID, agentSwitch: active, away: undefined, bypass: false,
+    model: "gemini-3.8-flash" }), undefined);
+  assert.equal(store.get(target)?.status, "switching");
+  assert.equal(store.get(target)?.shown, true);
+  assert.deepEqual(store.settleSwitch(target, { sessionId: SESSION_ID, agentSwitch: undefined, away: undefined, bypass: false,
+    model: "gemini-3.8-flash" }), key);
+  assert.equal(store.get(target)?.status, "restarted");
+});
+
+void test("a model restart keeps waiting when switching arrives before the row shows it, then times out", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const store = new RestartStateStore();
+  const pair = { model: "gemini-4-neon", effort: "high" as const };
+  const key = { nodeId: target.nodeId, sessionId: SESSION_ID };
+  store.begin(target, "default", "gemini", "gem", key, undefined, undefined, pair);
+  store.markSending(target, "model-early-1");
+  store.receive({
+    type: "agent.model.restart.result", requestId: "model-early-1", ...target,
+    model: pair.model, effort: pair.effort, outcome: "switching", sessionId: SESSION_ID, switchId: "model-sw-early",
+  });
+  assert.equal(store.settleSwitch(target, { sessionId: SESSION_ID, agentSwitch: undefined, away: undefined, bypass: false,
+    model: "gemini-3.8-flash" }), undefined);
+  assert.equal(store.get(target)?.status, "switching");
+  context.mock.timers.tick(14_999);
+  assert.equal(store.get(target)?.status, "switching");
+  context.mock.timers.tick(1);
+  assert.equal(store.get(target)?.status, "ended");
+  assert.equal(restartNotice(store.get(target)), "Model not switched");
+  assert.equal(store.begin(target, "default", "gemini", "gem", key, undefined, undefined, pair), true);
+});
+
 function recordForSwitch(status: "sending" | "switching") {
   const store = new RestartStateStore();
   store.begin(target, "bypass", "claude", "scratch-lane");
