@@ -1302,7 +1302,7 @@ void test("restart and disabled policy retain dispatched holds until ordered rec
     assert.throws(() => pool!.claim(relay, { ...caller, admissionPayload: relay }), /Start already pending/u);
     const other = { ...request, requestId: "other" };
     assert.throws(() => pool!.claim(other, caller), {
-      message: `Previous starts are unresolved: ${request.name} (${hold.id}). Close any open pane, then run cairn lane starts list --machine ${nodeId} and cairn lane starts clear <attempt-id> --machine ${nodeId}; if Cairn can't verify the pane or needs operator confirmation, use Stuck starts in Settings`,
+      message: `Unresolved starts on ${nodeId}: ${request.name} (${hold.id}). Close any open pane, then clear in Settings, Stuck starts (operator only). If ${nodeId} is offline, clear once it is back`,
     });
     observe(pool, 1, false);
     const outcome = { kind: "bound", pane: binding, start: "revoked" } as const;
@@ -1328,7 +1328,7 @@ void test("command-line starts without policy refuse only web-page starts listed
   });
   const occupancy = () => reading(pool, 0);
   const expectedRefusal = (name: string, id: string) =>
-    `Previous starts are unresolved: ${name} (${id}). Close any open pane, then run cairn lane starts list --machine ${nodeId} and cairn lane starts clear <attempt-id> --machine ${nodeId}; if Cairn can't verify the pane or needs operator confirmation, use Stuck starts in Settings`;
+    `Unresolved starts on ${nodeId}: ${name} (${id}). Close any open pane, then clear in Settings, Stuck starts (operator only). If ${nodeId} is offline, clear once it is back`;
   const other = { ...request, requestId: "cli-next" };
 
   pool = LaneReservations.open(path, policy, occupancy);
@@ -1401,7 +1401,7 @@ void test("refusal text matches clear answer for a start without a pane", async 
     return true;
   });
   assert.equal(refusalMessage,
-    `Previous starts are unresolved: pane-less (${noPane.id}). Close any open pane, then run cairn lane starts list --machine ${nodeId} and cairn lane starts clear <attempt-id> --machine ${nodeId}; if Cairn can't verify the pane or needs operator confirmation, use Stuck starts in Settings`);
+    `Unresolved starts on ${nodeId}: pane-less (${noPane.id}). Close any open pane, then clear in Settings, Stuck starts (operator only). If ${nodeId} is offline, clear once it is back`);
 
   const replies: ServerMessage[] = [];
   const lane: RouterHandlerContext = {
@@ -1427,7 +1427,7 @@ void test("refusal text matches clear answer for a start without a pane", async 
     startAttemptId: noPane.id, checkPane: true, confirmed: false }, lane);
   const cliReply = replies.pop();
   assert.partialDeepStrictEqual(cliReply, { type: "error", code: "operation-conflict", message: "Could not verify the pane" });
-  assert.match(refusalMessage, /can't verify the pane.*Stuck starts in Settings/u);
+  assert.match(refusalMessage, /Settings, Stuck starts \(operator only\)/u);
 
   await release.handle({ type: "agent.spawn.release", requestId: "settings-preview", nodeId,
     startAttemptId: noPane.id, checkPane: true, confirmed: false }, operator);
@@ -1485,7 +1485,7 @@ void test("answered start with sessionId null does not block without an agent li
   });
   assert.deepEqual(pool.listStuckStarts(nodeId).map(item => item.startAttemptId), [answered.id]);
   assert.throws(() => pool.claim(other, caller), {
-    message: `Previous starts are unresolved: ${request.name} (${answered.id}). Close any open pane, then run cairn lane starts list --machine ${nodeId} and cairn lane starts clear <attempt-id> --machine ${nodeId}; if Cairn can't verify the pane or needs operator confirmation, use Stuck starts in Settings`,
+    message: `Unresolved starts on ${nodeId}: ${request.name} (${answered.id}). Close any open pane, then clear in Settings, Stuck starts (operator only). If ${nodeId} is offline, clear once it is back`,
   });
 });
 

@@ -493,7 +493,7 @@ export class LaneReservations {
     if (blocking.length > 0) {
       const listed = blocking.map(row => `${row.request.name} (${row.id})`).join(", ");
       throw new ReservationRefused(
-        `Previous starts are unresolved: ${listed}. Close any open pane, then run cairn lane starts list --machine ${nodeId} and cairn lane starts clear <attempt-id> --machine ${nodeId}; if Cairn can't verify the pane or needs operator confirmation, use Stuck starts in Settings`,
+        `Unresolved starts on ${nodeId}: ${listed}. Close any open pane, then clear in Settings, Stuck starts (operator only). If ${nodeId} is offline, clear once it is back`,
       );
     }
   }
