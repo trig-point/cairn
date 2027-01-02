@@ -10,10 +10,11 @@ On the host, run:
 cairn setup check
 ```
 
-It checks each machine and agent kind, then asks you to check the web app.
+It starts each machine's agents and waits for their answers, then asks you to check the web app.
 [Final check](final-check.md) covers what to look for. To run just the machine checks,
 use `cairn setup check --machine-only`. To check one machine alone, use
-`cairn setup check --machine <node ID>`.
+`cairn setup check --machine <node ID>`. Every form starts the agents and waits for their
+answers, and none of them says whether Cairn's services run.
 
 For a quick browser check, open `https://<browser hostname>/healthz` in the browser you
 signed in with. It should show `"status":"ok"` and `"accessVerification":"on"`.
@@ -93,7 +94,8 @@ a terminal on that member, on Windows in PowerShell. A Mac whose services are st
 command too, and it asks for the Mac password. The buttons appear only when Cairn itself is
 behind. On Linux, update the member with the steps above. The same warning about the old Cairn folder applies.
 
-When it's done, run `cairn setup check` on the host. If setup stops partway, run it again;
+When it's done, run `cairn setup check` on the host to test the agents; every form starts them
+and waits for their answers, and none says whether Cairn's services run. If setup stops partway, run it again;
 don't restart services by hand first. If it stops because herdr would restart, which ends its
 panes, rerun with `--restart-herdr` once your agents can stop. [Upgrade recovery](troubleshooting.md#upgrade-recovery)
 covers the errors you might see, and [Rollback](reference.md#rollback) covers going back a version.
