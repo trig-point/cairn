@@ -1,4 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
+import { DisplayHold, useDisplayHold } from "./displayHold.ts";
 import type { TerminalListMessage, TerminalOpenMessage } from "@cairn/contract";
 import type { PaneRecentTransportContextValue } from "../../features/recent-history/index.ts";
 import type { MachineFeed } from "./model.ts";
@@ -36,4 +37,17 @@ export function useTerminalView(): TerminalView {
   const client = useTerminalClient();
   const view = client?.view ?? noView;
   return useSyncExternalStore(client?.subscribe ?? noSubscription, view, view);
+}
+
+const displayHolds = new WeakMap<TerminalClient, DisplayHold<NonNullable<TerminalView>>>();
+
+export function useTerminalDisplayView(): Readonly<{ value: TerminalView; held: boolean }> {
+  const client = useTerminalClient();
+  const view = useTerminalView();
+  let shared = client === undefined ? undefined : displayHolds.get(client);
+  if (client !== undefined && shared === undefined) {
+    shared = new DisplayHold<NonNullable<TerminalView>>();
+    displayHolds.set(client, shared);
+  }
+  return useDisplayHold(view, shared);
 }

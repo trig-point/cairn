@@ -2,24 +2,26 @@ import { UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { Link, useRouter } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 
-import { terminalName, useTerminalClient, useTerminalView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
+import { terminalName, useTerminalClient, useTerminalDisplayView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
 import type { MachineFeed } from "../types.js";
 
 const buttonClass = "button-quiet pointer-coarse:min-h-[44px] shrink-0 disabled:opacity-50";
 
 /** Storybook and static renders have no router, so the row degrades to a plain anchor there. */
-function TerminalLink({ id, children }: Readonly<{ id: string; children: React.ReactNode }>): React.JSX.Element {
+function TerminalLink({ id, held, children }: Readonly<{ id: string; held: boolean; children: React.ReactNode }>): React.JSX.Element {
   const router = useRouter({ warn: false }) as unknown;
   const className = "grid min-w-0 flex-1 pointer-coarse:min-h-[44px]";
+  if (held) return <span className={className}>{children}</span>;
   return router === null || router === undefined
     ? <a className={className} href={`/terminals/${id}`}>{children}</a>
     : <Link className={className} to="/terminals/$terminalId" params={{ terminalId: id }}>{children}</Link>;
 }
 
-function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
+function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, held, onAsk, onClose, onStop, onCancel }: Readonly<{
   terminal: Terminal;
   machineName: string;
   confirming: boolean;
+  held: boolean;
   problem: string | undefined;
   takeFocus?: boolean;
   onAsk: () => void;
@@ -35,21 +37,21 @@ function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, on
         <div key="confirm" className="flex flex-wrap items-center gap-2" role="group" aria-label={`Close ${name}`}
           onKeyDown={(event) => { if (event.key === "Escape") onCancel(); }}>
           <span className="min-w-0 flex-1 break-words">{`Close ${name}?`}</span>
-          <button type="button" className={buttonClass} onClick={onClose}>Close</button>
+          <button type="button" className={buttonClass} disabled={held} onClick={onClose}>Close</button>
           <button type="button" className={buttonClass} onClick={onCancel} autoFocus>Cancel</button>
         </div>
       ) : (
         // Separate keys, so no button is reused and autoFocus runs on both sides.
         <div key="row" className="flex items-center gap-2">
-          <TerminalLink id={terminal.id}>
+          <TerminalLink id={terminal.id} held={held}>
             <span className="truncate text-ink" title={terminal.folder}>{name}</span>
             <span className="truncate text-step--1 text-ink-3">{opening ? `${machineName} · opening` : machineName}</span>
           </TerminalLink>
-          <button type="button" className={buttonClass} disabled={opening} autoFocus={takeFocus} onClick={onAsk} aria-label={`Close ${name}`}>Close</button>
+          <button type="button" className={buttonClass} disabled={opening || held} autoFocus={takeFocus} onClick={onAsk} aria-label={`Close ${name}`}>Close</button>
         </div>
       )}
       {problem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{problem}</p>}
-      {problem === UPDATE_RUNNING_CLOSE ? <button type="button" className={`${buttonClass} justify-self-start`} onClick={onStop}>Stop update</button> : null}
+      {problem === UPDATE_RUNNING_CLOSE ? <button type="button" className={`${buttonClass} justify-self-start`} disabled={held} onClick={onStop}>Stop update</button> : null}
     </li>
   );
 }
@@ -57,16 +59,17 @@ function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, on
 /** The operator's plain terminals. They are not agents, so they have no agent row, state or agent page. */
 export function TerminalGroup({ feeds }: Readonly<{ feeds: readonly MachineFeed[] }>): React.JSX.Element | null {
   const client = useTerminalClient();
-  const view = useTerminalView();
+  const { value: view, held } = useTerminalDisplayView();
   if (client === undefined || view === undefined || (view.terminals.length === 0 && view.problem === undefined)) {
     return null;
   }
-  return <TerminalList client={client} view={view} feeds={feeds} />;
+  return <TerminalList client={client} view={view} feeds={feeds} held={held} />;
 }
 
 /** Holds what was asked of the rows, so it goes when they do. */
-function TerminalList({ client, view, feeds }: Readonly<{
+function TerminalList({ client, view, feeds, held }: Readonly<{
   client: TerminalClient;
+  held: boolean;
   view: NonNullable<TerminalView>;
   feeds: readonly MachineFeed[];
 }>): React.JSX.Element {
@@ -92,7 +95,7 @@ function TerminalList({ client, view, feeds }: Readonly<{
       <h2 className="m-0 text-step--1 font-semibold uppercase text-ink-3">Terminals</h2>
       <ul className="m-0 grid list-none gap-2 p-0">
         {view.terminals.map((terminal) => (
-          <TerminalRow key={terminal.id} terminal={terminal}
+          <TerminalRow key={terminal.id} terminal={terminal} held={held}
             machineName={feeds.find((feed) => feed.machine === terminal.nodeId)?.machineName ?? terminal.nodeId}
             confirming={confirming === terminal.id} problem={problems[terminal.id]}
             takeFocus={cancelled === terminal.id}

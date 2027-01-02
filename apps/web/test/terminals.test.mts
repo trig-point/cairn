@@ -217,7 +217,10 @@ interface PageWire {
   reconnect(): Promise<void>;
 }
 declare global {
-  interface Window { terminalWire: PageWire }
+  interface Window {
+    terminalWire: PageWire;
+    terminalGrace: { drop: () => Promise<void>; reconnect: (rows: unknown[]) => Promise<void> };
+  }
 }
 
 /** The real Spawn page over the real terminal transport, so a click and a lost reply are what a browser does. */
@@ -882,4 +885,61 @@ void test("the agent status popover separates the word and age from its reason",
   } finally {
     await page.close();
   }
+});
+
+void test("terminal rows stay visible and inactive through a short browser drop", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const page = await browser.newPage();
+  await page.clock.install();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`);
+  await page.evaluate(async ({ origin, row }) => {
+    const load = async <Module,>(path: string) => await import(`${origin}${path}`) as Module;
+    const { act, createElement, createRoot } = await load<{
+      act: (callback: () => void) => Promise<void>;
+      createElement: (type: unknown, props?: unknown, ...children: unknown[]) => ReactNode;
+      createRoot: (container: HTMLElement) => { render: (children: ReactNode) => void };
+    }>("/sign-out-shell-browser-harness.js");
+    const { LiveFleetSource } = await load<typeof import("../src/shared/fleet/liveSource.ts")>("/src/shared/fleet/liveSource.ts");
+    const { FleetSourceProvider } = await load<typeof import("../src/shared/fleet/source.ts")>("/src/shared/fleet/source.ts");
+    const { TerminalProvider } = await load<typeof import("../src/shared/fleet/terminals.ts")>("/src/shared/fleet/terminals.ts");
+    const { TerminalGroup } = await load<typeof import("../src/features/fleet/components/TerminalGroup.tsx")>("/src/features/fleet/components/TerminalGroup.tsx");
+    const { createTerminalTransport } = await load<typeof import("../src/features/transport/terminals.ts")>("/src/features/transport/terminals.ts");
+    const feeds = [{ machine: "mac", feed: "live" as const, since: null }];
+    const source = new LiveFleetSource({ initialSnapshot: { agents: [], feeds, departures: [], transport: { state: "live", since: null, reason: null } }, monotonicNow: () => Date.now() });
+    const sent: ClientMessage[] = [];
+    const transport = createTerminalTransport((text) => sent.push(JSON.parse(text) as ClientMessage) > 0);
+    transport.connect();
+    await act(() => createRoot(document.getElementById("root")!).render(createElement(FleetSourceProvider, { source },
+      createElement(TerminalProvider, { value: transport.client }, createElement(TerminalGroup, { feeds })))));
+    const reply = (rows: unknown[]) => {
+      const request = sent.findLast((message) => message.type === "terminal.list.subscribe");
+      if (request?.type !== "terminal.list.subscribe") throw new Error("Missing terminal list request");
+      transport.receive({ type: "terminal.list", requestId: request.requestId, terminals: rows } as never);
+    };
+    await act(() => reply([row]));
+    window.terminalGrace = {
+      drop: () => act(() => { transport.disconnect(); source.markTransportUnavailable(); }),
+      reconnect: (rows) => act(() => { source.beginTransportRecovery(); source.setTransportState("live"); transport.connect(); reply(rows); }),
+    };
+  }, { origin: sharedWebTestServerUrl(), row: ROW });
+  try {
+    const group = page.getByRole("region", { name: "Terminals" });
+    await group.waitFor();
+    await page.evaluate(() => window.terminalGrace.drop());
+    assert.equal(await group.count(), 1);
+    assert.equal(await group.getByRole("link").count(), 0);
+    assert.equal(await group.getByRole("button", { name: "Close build" }).isDisabled(), true);
+    await page.clock.runFor(1_000);
+    await page.evaluate(() => window.terminalGrace.reconnect([]));
+    assert.equal(await group.count(), 0);
+    await page.evaluate(() => window.terminalGrace.drop());
+    assert.equal(await group.count(), 0);
+    await page.clock.runFor(5_000);
+    assert.equal(await group.count(), 0);
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await group.waitFor();
+    await page.evaluate(() => window.terminalGrace.drop());
+    await page.clock.runFor(5_000);
+    assert.equal(await group.count(), 0);
+  } finally { await page.close(); }
 });
