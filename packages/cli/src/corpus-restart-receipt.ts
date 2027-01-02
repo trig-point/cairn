@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import type { PublicationFileId } from "./corpus-restart-publication.ts";
 import { corpusDaemonEndpoint, requireRestart, restartInteger, restartKeys, restartObject, restartResult, restartStrings, restartText, type RestartResult } from "./corpus-restart-validation.ts";
 
 export type CorpusRestartExit = 0 | 1 | 2 | 3 | 4;
@@ -10,7 +11,7 @@ type RestartIdentity = Readonly<{
 }>;
 type Publication = Readonly<{
   lockHeld: boolean; unchanged: boolean; releaseSlot: string; sourceSha: string; bundleName: string;
-  entryDevice: number; entryInode: number; bundleDigest: string;
+  entryDevice: PublicationFileId; entryInode: PublicationFileId; bundleDigest: string;
 }>;
 export type CorpusRestartEvidence = Readonly<{
   identity: RestartIdentity | null;
@@ -49,13 +50,15 @@ function readSelected(value: unknown): void {
     live: booleanField, state: restartText, finalizationError: stringField });
 }
 
+const decimalFileId: FieldCheck = value => restartInteger(value) || (typeof value === "string" && /^(?:0|[1-9]\d*)$/u.test(value));
+
 function readEvidence(value: Record<string, unknown>): CorpusRestartEvidence {
   if (value.identity !== null) shape(value.identity, { installIdentity: restartText, configPath: restartText, launchDigest: restartText,
     environmentRevision: restartText, namespace: restartText, endpoint: restartText, expectedBundle: restartText });
   if (value.daemon !== null) shape(value.daemon, { preexisted: booleanField, pid: candidate => restartInteger(candidate, 1),
     generation: restartText, unchanged: booleanField });
   if (value.publication !== null) shape(value.publication, { lockHeld: booleanField, unchanged: booleanField, releaseSlot: restartText,
-    sourceSha: restartText, bundleName: restartText, entryDevice: restartInteger, entryInode: restartInteger, bundleDigest: restartText });
+    sourceSha: restartText, bundleName: restartText, entryDevice: decimalFileId, entryInode: decimalFileId, bundleDigest: restartText });
   requireRestart(typeof value.censusComplete === "boolean" && Array.isArray(value.selected), "Missing census evidence");
   value.selected.forEach(readSelected);
   for (const field of identifierLists) {

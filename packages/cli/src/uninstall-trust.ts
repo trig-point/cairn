@@ -16,7 +16,7 @@ import { readOptionalText } from "./optional-text.ts";
 type TrustEntry = Extract<ReceiptEntry, { kind: "agent-trust" }>;
 
 /** A recorded change still in its file, with the identity its folder had when uninstall planned the edit. */
-export type TrustUndo = Readonly<{ entry: TrustEntry; folder: Readonly<{ dev: number; ino: number }> }>;
+export type TrustUndo = Readonly<{ entry: TrustEntry; folder: Readonly<{ dev: bigint; ino: bigint }> }>;
 
 type Edit = Readonly<{ text: string; done: string; remove?: true }> | Readonly<{ kept: string; problem: boolean }> | undefined;
 
@@ -42,7 +42,7 @@ export async function planTrust(entries: readonly ReceiptEntry[], home: string |
     const edit = text === undefined ? undefined : editFor(entry, text);
     if (edit === undefined) continue;
     if ("kept" in edit) { (edit.problem ? failures : named).push(edit.kept); continue; }
-    const folder = await lstat(dirname(entry.path));
+    const folder = await lstat(dirname(entry.path), { bigint: true });
     undos.push({ entry, folder: { dev: folder.dev, ino: folder.ino } });
   }
   return undos;
@@ -68,7 +68,12 @@ export async function undoTrust(undos: readonly TrustUndo[], home: string | unde
 }
 
 async function readUndoSource(entry: TrustEntry, expected: TrustUndo["folder"]): Promise<{ text: string | undefined } | { reason: string }> {
-  const current = await entryAt(dirname(entry.path));
+  let current;
+  try { current = await lstat(dirname(entry.path), { bigint: true }); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+  }
   if (current?.dev !== expected.dev || current.ino !== expected.ino) return { reason: "its folder was replaced after uninstall checked it" };
   try { return { text: await readOptionalText(entry.path) }; }
   catch { return { reason: "it could not be read" }; }
