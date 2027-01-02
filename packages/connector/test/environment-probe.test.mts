@@ -21,6 +21,7 @@ import {
   envProbeCommandLine,
   envProbeLabel,
   quoteForPosixShell,
+  recoverWorkspaceJournal,
   type EnvironmentProbeDaemon,
   type EnvironmentProbeOptions,
 } from "../src/environment-probe.ts";
@@ -254,6 +255,7 @@ function world(
   options: Readonly<{
     platform?: NodeJS.Platform; directory?: string; firstNonce?: number; helperPath?: string; probeCodex?: boolean;
     windowsHarness?: EnvironmentProbeOptions["windowsHarness"];
+    onAfterProbe?: EnvironmentProbeOptions["onAfterProbe"];
   }> = {},
 ): World {
   const directory = options.directory ?? mkdtempSync(join(tmpdir(), "cai2048-probe-"));
@@ -271,6 +273,7 @@ function world(
     ...(options.probeCodex === true ? { codexProbeDirectory: HOME } : {}),
     platform: options.platform ?? "darwin",
     ...(options.windowsHarness === undefined ? {} : { windowsHarness: options.windowsHarness }),
+    ...(options.onAfterProbe === undefined ? {} : { onAfterProbe: options.onAfterProbe }),
     onDiagnostic: (message) => diagnostics.push(message),
     clock: time.clock,
     timer: time.timer,
@@ -865,4 +868,217 @@ void test("an unrelated cairn-env-probe workspace and another instance's nonce s
   await settle(target.time, target.probe.runOnce(1));
   assert.deepEqual(target.herdr.workspaces, survivors);
   rmSync(directory, { recursive: true, force: true });
+});
+
+void test("recoverWorkspaceJournal recognizes a restarted test terminal when one id still fits and refuses foreign panes", async () => {
+  const closed: string[] = [];
+  const foreign: Array<readonly [string, string]> = [];
+  const diagnostics: string[] = [];
+  const workspaces = [
+    { workspace_id: "w-restarted", label: "cairn-agent-test-r1-a1b2c3", pane_count: 1 },
+    { workspace_id: "w-restored", label: "cairn-agent-test-r2-d4e5f6", pane_count: 1 },
+    { workspace_id: "w-preopen", label: "cairn-agent-test-r3-7890ab", pane_count: 1 },
+    { workspace_id: "w-swapped", label: "cairn-agent-test-r4-cdef12", pane_count: 1 },
+    { workspace_id: "w-two-panes", label: "cairn-agent-test-r5-345678", pane_count: 2 },
+    { workspace_id: "w-empty", label: "cairn-agent-test-r6-90abcd", pane_count: 0 },
+  ];
+  const panes = [
+    { workspace_id: "w-restarted", pane_id: "w-restarted:p1", terminal_id: "term-new-after-restart" },
+    { workspace_id: "w-restored", pane_id: "w-restored:p9", terminal_id: "term-restored-orig" },
+    // Test died before saving IDs; a person split the workspace and closed the original pane.
+    { workspace_id: "w-preopen", pane_id: "w-preopen:p2", terminal_id: "term-person-only" },
+    { workspace_id: "w-swapped", pane_id: "w-swapped:p9", terminal_id: "term-other" },
+    { workspace_id: "w-two-panes", pane_id: "w-two-panes:p1", terminal_id: "term-two-orig" },
+    { workspace_id: "w-two-panes", pane_id: "w-two-panes:p2", terminal_id: "term-person" },
+  ];
+  await recoverWorkspaceJournal({
+    records: [
+      { label: "cairn-agent-test-r1-a1b2c3", workspaceId: "w-restarted", paneId: "w-restarted:p1", terminalId: "term-before-restart", closeFailures: 0 },
+      { label: "cairn-agent-test-r2-d4e5f6", workspaceId: "w-restored", paneId: "w-restored:p1", terminalId: "term-restored-orig", closeFailures: 0 },
+      { label: "cairn-agent-test-r3-7890ab", closeFailures: 0 },
+      { label: "cairn-agent-test-r4-cdef12", workspaceId: "w-swapped", paneId: "w-swapped:p1", terminalId: "term-swapped-orig", closeFailures: 0 },
+      { label: "cairn-agent-test-r5-345678", workspaceId: "w-two-panes", paneId: "w-two-panes:p1", terminalId: "term-two-orig", closeFailures: 0 },
+      { label: "cairn-agent-test-r6-90abcd", workspaceId: "w-empty", paneId: "w-empty:p1", terminalId: "term-empty-orig", closeFailures: 0 },
+    ],
+    call: (method, params) => {
+      if (method === "workspace.list") {
+        return Promise.resolve({ workspaces });
+      }
+      if (method === "pane.list") {
+        return Promise.resolve({ panes });
+      }
+      if (method === "workspace.close") {
+        closed.push(String(params.workspace_id));
+        return Promise.resolve({ type: "ok" });
+      }
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+    checkForeignPanes: true,
+    onDiagnostic: (message) => {
+      diagnostics.push(message);
+    },
+    onDropped: () => undefined,
+    onClosed: () => undefined,
+    onCloseFailed: () => undefined,
+    onForeignPane: (record, workspaceId) => {
+      foreign.push([record.label, workspaceId]);
+    },
+    subject: "agent test journal",
+  });
+  assert.deepEqual(closed, ["w-restarted", "w-restored"]);
+  assert.deepEqual(foreign, [
+    ["cairn-agent-test-r3-7890ab", "w-preopen"],
+    ["cairn-agent-test-r4-cdef12", "w-swapped"],
+    ["cairn-agent-test-r5-345678", "w-two-panes"],
+    ["cairn-agent-test-r6-90abcd", "w-empty"],
+  ]);
+  assert.ok(diagnostics.some((line) => line.includes("w-preopen") && line.includes("no recorded pane or terminal id")));
+  // @ts-expect-error checkForeignPanes must be chosen explicitly by every caller.
+  const missingChoice: Parameters<typeof recoverWorkspaceJournal>[0] = {
+    records: [],
+    call: () => Promise.resolve({}),
+    onDiagnostic: () => undefined,
+    onDropped: () => undefined,
+    onClosed: () => undefined,
+    onCloseFailed: () => undefined,
+    subject: "agent test journal",
+  };
+  void missingChoice;
+});
+
+void test("recoverWorkspaceJournal reports a renamed workspace separately without closing or dropping it", async () => {
+  const closed: string[] = [];
+  const dropped: string[] = [];
+  const renamed: Array<readonly [string, string]> = [];
+  await recoverWorkspaceJournal({
+    records: [
+      { label: "cairn-agent-test-rename-1", workspaceId: "w-renamed", paneId: "w-renamed:p1", terminalId: "term-1", closeFailures: 0 },
+    ],
+    call: (method, params) => {
+      if (method === "workspace.list") {
+        return Promise.resolve({ workspaces: [{ workspace_id: "w-renamed", label: "person renamed this", pane_count: 1 }] });
+      }
+      if (method === "workspace.close") {
+        closed.push(String(params.workspace_id));
+        return Promise.resolve({ type: "ok" });
+      }
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+    checkForeignPanes: true,
+    onDiagnostic: () => undefined,
+    onDropped: (record) => {
+      dropped.push(record.label);
+    },
+    onRenamed: (record, workspaceId) => {
+      renamed.push([record.label, workspaceId]);
+    },
+    onClosed: () => undefined,
+    onCloseFailed: () => undefined,
+    subject: "agent test journal",
+  });
+  assert.deepEqual(closed, []);
+  assert.deepEqual(dropped, []);
+  assert.deepEqual(renamed, [["cairn-agent-test-rename-1", "w-renamed"]]);
+});
+
+void test("recoverWorkspaceJournal re-reads workspaces and panes directly before each close", async () => {
+  const calls: string[] = [];
+  const closed: string[] = [];
+  const foreign: string[] = [];
+  let secondPaneAdded = false;
+  await recoverWorkspaceJournal({
+    records: [
+      { label: "cairn-agent-test-first", workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1", closeFailures: 0 },
+      { label: "cairn-agent-test-second", workspaceId: "w2", paneId: "w2:p1", terminalId: "term-2", closeFailures: 0 },
+    ],
+    call: (method, params) => {
+      calls.push(method);
+      if (method === "workspace.list") {
+        return Promise.resolve({
+          workspaces: [
+            { workspace_id: "w1", label: "cairn-agent-test-first", pane_count: 1 },
+            { workspace_id: "w2", label: "cairn-agent-test-second", pane_count: secondPaneAdded ? 2 : 1 },
+          ],
+        });
+      }
+      if (method === "pane.list") {
+        return Promise.resolve({
+          panes: [
+            { workspace_id: "w1", pane_id: "w1:p1", terminal_id: "term-1" },
+            { workspace_id: "w2", pane_id: "w2:p1", terminal_id: "term-2" },
+            ...(secondPaneAdded ? [{ workspace_id: "w2", pane_id: "w2:p2", terminal_id: "term-person" }] : []),
+          ],
+        });
+      }
+      if (method === "workspace.close") {
+        const workspaceId = String(params.workspace_id);
+        closed.push(workspaceId);
+        if (workspaceId === "w1") {
+          secondPaneAdded = true;
+        }
+        return Promise.resolve({ type: "ok" });
+      }
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+    checkForeignPanes: true,
+    onDiagnostic: () => undefined,
+    onDropped: () => undefined,
+    onClosed: () => undefined,
+    onCloseFailed: () => undefined,
+    onForeignPane: (_record, workspaceId) => {
+      foreign.push(workspaceId);
+    },
+    subject: "agent test journal",
+  });
+  assert.deepEqual(closed, ["w1"]);
+  assert.deepEqual(foreign, ["w2"]);
+  assert.deepEqual(calls, [
+    "workspace.list",
+    "workspace.list",
+    "pane.list",
+    "workspace.close",
+    "workspace.list",
+    "pane.list",
+  ]);
+});
+
+void test("EnvironmentProbe runs onAfterProbe after the check with its own deadline and stops it on stop", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "cai8420-after-probe-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  let probeStatusAtSweepStart: string | undefined;
+  let sweepRemainingMs = 0;
+  let sweepStopped = false;
+  let sweepStartedResolve: (() => void) | undefined;
+  const sweepStarted = new Promise<void>((resolve) => {
+    sweepStartedResolve = resolve;
+  });
+  const target = world({
+    directory,
+    onAfterProbe: async (daemon, generation, deadline) => {
+      probeStatusAtSweepStart = target.probe.current().anthropicApiKey.status;
+      sweepRemainingMs = deadline.remainingMs();
+      sweepStartedResolve?.();
+      try {
+        await daemon.request("workspace.list", {}, "workspace_list", { deadline, expectedGeneration: generation });
+      } catch (error: unknown) {
+        sweepStopped = true;
+        throw error;
+      }
+    },
+  });
+  target.herdr.overrides.set("pane.read", () => {
+    target.time.advanceTo(10_000);
+    const typed = target.herdr.typedLines.at(-1) ?? "";
+    const nonce = /[a-f0-9]{32}/u.exec(typed)?.[0] ?? "";
+    return { type: "pane_read", read: { text: `% ${typed}\n${nonce}:present:${nonce}\n% `, truncated: false } };
+  });
+  target.herdr.overrides.set("workspace.list", () => new Promise(() => undefined));
+  await started(target);
+  await sweepStarted;
+  assert.equal(probeStatusAtSweepStart, "present");
+  assert.equal(sweepRemainingMs, ENV_PROBE_WORK_MILLISECONDS);
+  target.probe.stop();
+  await settle(target.time, target.probe.settled(), 10_001);
+  assert.equal(sweepStopped, true);
+  assert.deepEqual(target.diagnostics, []);
 });
