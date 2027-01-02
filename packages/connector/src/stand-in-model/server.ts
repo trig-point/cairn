@@ -49,50 +49,55 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
+function anthropicEntry(entry: unknown): AgentTestMessage[] {
+  const msg = entry as { role?: unknown; content?: unknown };
+  if (msg?.role === "assistant" && Array.isArray(msg.content)) {
+    const use = msg.content.find((part: { type?: unknown }) => part?.type === "tool_use") as { id?: string; name?: string } | undefined;
+    if (use?.id !== undefined) return [{ role: "assistant", content: null, tool_calls: [{ id: use.id, function: { name: use.name ?? "" } }] }];
+  }
+  if (msg?.role === "user" && Array.isArray(msg.content)) {
+    const results = (msg.content as { type?: unknown; tool_use_id?: unknown; content?: unknown }[])
+      .filter(part => part?.type === "tool_result" && typeof part.tool_use_id === "string")
+      .map(item => ({ role: "tool", tool_call_id: item.tool_use_id as string, content: item.content }));
+    if (results.length > 0) return results;
+  }
+  return typeof msg?.role === "string" ? [{ role: msg.role, content: msg.content }] : [];
+}
+
 function normalizeAnthropic(body: Record<string, unknown>): { messages: AgentTestMessage[]; tools: AgentTestTool[] } {
   const tools = (Array.isArray(body.tools) ? body.tools : []).flatMap(entry => {
     const name = (entry as { name?: unknown })?.name;
     return typeof name === "string" ? [{ function: { name } }] : [];
   });
-  const messages: AgentTestMessage[] = [];
-  for (const entry of Array.isArray(body.messages) ? body.messages : []) {
-    const msg = entry as { role?: unknown; content?: unknown };
-    if (msg?.role === "assistant" && Array.isArray(msg.content)) {
-      const use = msg.content.find((part: { type?: unknown }) => part?.type === "tool_use") as { id?: string; name?: string } | undefined;
-      if (use?.id !== undefined) { messages.push({ role: "assistant", content: null, tool_calls: [{ id: use.id, function: { name: use.name ?? "" } }] }); continue; }
-    }
-    if (msg?.role === "user" && Array.isArray(msg.content)) {
-      const results = msg.content.filter((part: { type?: unknown }) => part?.type === "tool_result") as { tool_use_id?: string; content?: unknown }[];
-      for (const item of results) if (typeof item.tool_use_id === "string") messages.push({ role: "tool", tool_call_id: item.tool_use_id, content: item.content });
-      if (results.length > 0) continue;
-    }
-    if (typeof msg?.role === "string") messages.push({ role: msg.role, content: msg.content });
+  return { messages: (Array.isArray(body.messages) ? body.messages : []).flatMap(anthropicEntry), tools };
+}
+
+function responsesTool(entry: unknown): AgentTestTool[] {
+  const tool = entry as { type?: unknown; name?: unknown; tools?: unknown };
+  if (tool?.type === "namespace" && typeof tool.name === "string" && Array.isArray(tool.tools)) {
+    return tool.tools.flatMap(inner => {
+      const name = (inner as { name?: unknown })?.name;
+      return typeof name === "string" ? [{ namespace: tool.name as string, function: { name } }] : [];
+    });
   }
-  return { messages, tools };
+  return typeof tool?.name === "string" ? [{ function: { name: tool.name } }] : [];
+}
+
+function responsesItem(entry: unknown): AgentTestMessage[] {
+  const item = entry as { type?: unknown; role?: unknown; content?: unknown; call_id?: unknown; name?: unknown; namespace?: unknown; output?: unknown };
+  if (item?.type === "function_call" && typeof item.call_id === "string" && typeof item.name === "string") {
+    const fullName = typeof item.namespace === "string" && !item.name.includes(".") ? `${item.namespace}.${item.name}` : item.name;
+    return [{ role: "assistant", content: null, tool_calls: [{ id: item.call_id, function: { name: fullName } }] }];
+  }
+  if (item?.type === "function_call_output" && typeof item.call_id === "string") {
+    return [{ role: "tool", tool_call_id: item.call_id, content: item.output }];
+  }
+  return typeof item?.role === "string" ? [{ role: item.role, content: item.content }] : [];
 }
 
 function normalizeResponses(body: Record<string, unknown>): { messages: AgentTestMessage[]; tools: AgentTestTool[] } {
-  const tools: AgentTestTool[] = [];
-  for (const entry of Array.isArray(body.tools) ? body.tools : []) {
-    const tool = entry as { type?: unknown; name?: unknown; tools?: unknown };
-    if (tool?.type === "namespace" && typeof tool.name === "string" && Array.isArray(tool.tools)) {
-      for (const inner of tool.tools) {
-        const name = (inner as { name?: unknown })?.name;
-        if (typeof name === "string") tools.push({ namespace: tool.name, function: { name } });
-      }
-    } else if (typeof tool?.name === "string") tools.push({ function: { name: tool.name } });
-  }
   const input = Array.isArray(body.input) ? body.input : typeof body.input === "string" ? [{ role: "user", content: body.input }] : [];
-  const messages: AgentTestMessage[] = [];
-  for (const entry of input) {
-    const item = entry as { type?: unknown; role?: unknown; content?: unknown; call_id?: unknown; name?: unknown; namespace?: unknown; output?: unknown };
-    if (item?.type === "function_call" && typeof item.call_id === "string" && typeof item.name === "string") {
-      messages.push({ role: "assistant", content: null, tool_calls: [{ id: item.call_id, function: { name: typeof item.namespace === "string" && !item.name.includes(".") ? `${item.namespace}.${item.name}` : item.name } }] });
-    } else if (item?.type === "function_call_output" && typeof item.call_id === "string") {
-      messages.push({ role: "tool", tool_call_id: item.call_id, content: item.output });
-    } else if (typeof item?.role === "string") messages.push({ role: item.role, content: item.content });
-  }
-  return { messages, tools };
+  return { messages: input.flatMap(responsesItem), tools: (Array.isArray(body.tools) ? body.tools : []).flatMap(responsesTool) };
 }
 
 function normalizeGemini(body: Record<string, unknown>): { messages: AgentTestMessage[]; tools: AgentTestTool[] } {
@@ -178,18 +183,10 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
     if ("toolCalls" in answer && answer.toolCalls.some(call => call.name !== "ToolSearch")) sawToolCall = true;
     if ("content" in answer && answer.content === options.passWord && messages.some(msg => msg.role === "tool")) passedTool = true;
   };
-  const server = createServer(async (req, res) => {
-    const pathname = URL.parse(req.url ?? "/", "http://127.0.0.1")?.pathname ?? "/";
-    if (req.method === "GET" && pathname === "/health") { writeJson(res, 200, { ok: true, toolCalled: sawToolCall, toolPassed: passedTool, requests: requestCount }); return; }
-    if (!matchesToken(req, expectedToken)) { writeJson(res, 401, { error: { message: "Invalid API key", type: "authentication_error" } }); return; }
-    if (req.method === "GET" && pathname === "/muse-code/models") { writeJson(res, 200, { data: [{ id: "muse-spark-1.1" }] }); return; }
-    if (pathname.startsWith("/muse-code/config")) { writeJson(res, 404, { error: { message: "Not found" } }); return; }
-    if (req.method === "GET" && pathname === "/v1/models") { writeJson(res, 200, { data: [{ id: "stand-in", object: "model" }] }); return; }
-    const body = await readJsonBody(req);
-    if (body === undefined) { writeJson(res, 400, { error: { message: "Invalid JSON body" } }); return; }
+  const sendModelReply = (res: ServerResponse, method: string, pathname: string, body: Record<string, unknown>): void => {
     requestCount += 1;
     const model = typeof body.model === "string" ? body.model : "stand-in";
-    if (req.method === "POST" && pathname === "/v1/messages") {
+    if (method === "POST" && pathname === "/v1/messages") {
       const { messages, tools } = normalizeAnthropic(body);
       const answer = fakeModelTestAnswer(messages, tools, serverName, toolName, options.passWord, "claude");
       record(messages, answer);
@@ -197,7 +194,7 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
       if (body.stream === true) writeSse(res, events); else writeJson(res, 200, payload);
       return;
     }
-    if (req.method === "POST" && pathname === "/v1/responses") {
+    if (method === "POST" && pathname === "/v1/responses") {
       const { messages, tools } = normalizeResponses(body);
       const answer = fakeModelTestAnswer(messages, tools, serverName, toolName, options.passWord, kind === "muse" || model.includes("muse") ? "muse" : "codex");
       record(messages, answer);
@@ -205,7 +202,7 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
       if (body.stream === true) writeSse(res, events); else writeJson(res, 200, response);
       return;
     }
-    if (req.method === "POST" && (pathname.includes(":generateContent") || pathname.includes(":streamGenerateContent"))) {
+    if (method === "POST" && (pathname.includes(":generateContent") || pathname.includes(":streamGenerateContent"))) {
       const { messages, tools } = normalizeGemini(body);
       const answer = fakeModelTestAnswer(messages, tools, serverName, toolName, options.passWord, "gemini");
       record(messages, answer);
@@ -217,6 +214,17 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
       return;
     }
     writeJson(res, 404, { error: { message: `Unknown path: ${pathname}` } });
+  };
+  const server = createServer(async (req, res) => {
+    const pathname = URL.parse(req.url ?? "/", "http://127.0.0.1")?.pathname ?? "/";
+    if (req.method === "GET" && pathname === "/health") { writeJson(res, 200, { ok: true, toolCalled: sawToolCall, toolPassed: passedTool, requests: requestCount }); return; }
+    if (!matchesToken(req, expectedToken)) { writeJson(res, 401, { error: { message: "Invalid API key", type: "authentication_error" } }); return; }
+    if (req.method === "GET" && pathname === "/muse-code/models") { writeJson(res, 200, { data: [{ id: "muse-spark-1.1" }] }); return; }
+    if (pathname.startsWith("/muse-code/config")) { writeJson(res, 404, { error: { message: "Not found" } }); return; }
+    if (req.method === "GET" && pathname === "/v1/models") { writeJson(res, 200, { data: [{ id: "stand-in", object: "model" }] }); return; }
+    const body = await readJsonBody(req);
+    if (body === undefined) { writeJson(res, 400, { error: { message: "Invalid JSON body" } }); return; }
+    sendModelReply(res, req.method ?? "GET", pathname, body);
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
