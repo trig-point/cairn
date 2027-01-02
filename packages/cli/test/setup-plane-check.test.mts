@@ -32,7 +32,7 @@ const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/
 const SOCKET = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 function status(nodeId: string, overrides: Partial<AgentFeedStatusMessage> = {}): AgentFeedStatusMessage {
   return { type: "agent.feed.status", nodeId, status: "feed-available", agentCliPresence: { claude: "present", codex: "present" },
-    launchModels: { claude: ["claude-haiku-5-5"], codex: ["gpt-6-luna"], gemini: ["gemini-3.8-flash"] }, ...overrides };
+    launchModels: { claude: ["claude-haiku-5-5"], codex: ["gpt-6-luna"], gemini: ["gemini-4-hydrogen"] }, ...overrides };
 }
 const gemini = (route: NonNullable<NonNullable<AgentFeedStatusMessage["launchRoutes"]>["gemini"]>) => ({ launchRoutes: { gemini: route } });
 const GEMINI_GATEWAY = gemini({ route: "configured", label: "Gemini gateway" });

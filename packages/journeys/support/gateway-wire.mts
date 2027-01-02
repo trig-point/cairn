@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { machineSubprotocols } from "@cairn/contract/fleet";
-import { CHECK_AGENT_MODELS, checkAgentModelAvailability, SIDECAR_AUTH_SUBPROTOCOL, type ClientMessage, type ServerMessage as Message } from "@cairn/contract";
+import { CHECK_AGENT_MODELS, checkAgentModelAvailability, checkModelUnavailableMessage, SIDECAR_AUTH_SUBPROTOCOL, type ClientMessage, type ServerMessage as Message } from "@cairn/contract";
 import WebSocket from "ws";
 import type { PlaneClient } from "./client.mts";
 import { gatewayPrompt, gatewayReply, type GatewayKind } from "./gateway-request.mts";
@@ -48,7 +48,7 @@ export function gatewayLane(client: Pick<PlaneClient, "send" | "wait" | "signal"
     async request() {
       const status = client.messages.findLast(message => message.type === "agent.feed.status" && message.nodeId === nodeId);
       const availability = checkAgentModelAvailability(kind, status?.type === "agent.feed.status" ? status.launchModels : undefined);
-      if (availability === "unavailable") throw new Error(`check-model-unavailable: ${CHECK_AGENT_MODELS[kind].model} is not available.`);
+      if (availability === "unavailable") throw new Error(`check-model-unavailable: ${checkModelUnavailableMessage(kind, nodeId)}`);
       client.send({ type: "agent.spawn", requestId, nodeId, name: gatewayLaneName(marker), kind, workingDirectory, parentAgentId: null, ...CHECK_AGENT_MODELS[kind] });
       spawnSent = true;
       const spawned = await client.wait(answer(requestId), "Gateway member lane did not start");

@@ -62,7 +62,7 @@ const rejectedRows: [string, Partial<SpawnSmokeFacts>][] = [
 
 void test("Windows start checks pin each cheap model and reject other pins", async context => {
   const base = ["--target", target, "--machine", "win-test", "--expect-computer-name", "WIN-TEST-1"];
-  for (const [kind, model] of [["claude", "claude-haiku-5-5"], ["codex", "gpt-6-luna"], ["gemini", "gemini-3.8-flash"]] as const) {
+  for (const [kind, model] of [["claude", "claude-haiku-5-5"], ["codex", "gpt-6-luna"], ["gemini", "gemini-4-hydrogen"]] as const) {
     await context.test(kind, () => {
       const parsed = readSmokeArgs([...base, "--kind", kind]);
       assert.deepEqual([parsed.model, parsed.effort], [model, "low"]);

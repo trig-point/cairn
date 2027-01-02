@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import * as agentContract from "../src/index.ts";
 
 import {
+  CHECK_AGENT_MODELS,
   SUPPORTED_AGENT_KINDS,
   agentCliExecutableFor,
   checkAgentModelAvailability,
+  checkModelUnavailableMessage,
   agentKindReportForPeer,
   agentStateSchema,
   herdrAgentKindFor,
@@ -15,15 +16,28 @@ import {
 import { CONNECTOR_PROTOCOL_VERSION, UplinkWireError, parseConnectorFrame, parseSidecarFrame, rawFeedEventForPeer } from "../src/fleet.ts";
 
 void test("agent checks have one model and lowest effort for each setup kind", () => {
-  assert.deepEqual((agentContract as Record<string, unknown>).CHECK_AGENT_MODELS, {
+  assert.deepEqual(CHECK_AGENT_MODELS, {
     claude: { model: "claude-haiku-5-5", effort: "low" },
     codex: { model: "gpt-6-luna", effort: "low" },
-    gemini: { model: "gemini-3.8-flash", effort: "low" },
+    gemini: { model: "gemini-4-hydrogen", effort: "low" },
   });
+  assert.equal(checkModelUnavailableMessage("claude", "m1"), "claude-haiku-5-5 is not available on m1. Update claude on m1, then restart Cairn there.");
+  assert.equal(checkModelUnavailableMessage("codex", "m1"), "gpt-6-luna is not available on m1. Update codex on m1, then restart Cairn there.");
+  assert.equal(checkModelUnavailableMessage("gemini", "m1"), "gemini-4-hydrogen is not available on m1. Update agy on m1, then restart Cairn there.");
 });
 
-void test("the Gemini check accepts the machine's suffixed Flash offer", () => {
-  assert.equal(checkAgentModelAvailability("gemini", { gemini: ["gemini-3.8-flash-low"] }), "available");
+void test("the Gemini check accepts the agy 1.6.7 model list and rejects a list without Hydrogen at low", () => {
+  const agy167Models = [
+    "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-neon-medium", "gemini-4-neon-low",
+    "gemini-4-carbon-medium", "gemini-4-carbon-high", "gemini-4-carbon-low",
+    "gemini-helium-high", "gemini-helium-xhigh", "gemini-helium-medium", "gemini-helium-low",
+    "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low",
+    "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator",
+    "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high",
+    "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high",
+  ];
+  assert.equal(checkAgentModelAvailability("gemini", { gemini: agy167Models }), "available");
+  assert.equal(checkAgentModelAvailability("gemini", { gemini: ["gemini-4-hydrogen-high", "gemini-3.8-flash-low"] }), "unavailable");
 });
 
 void test("an absent check model report stays unknown", () => {

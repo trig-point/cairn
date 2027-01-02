@@ -57,6 +57,7 @@ export {
   BUILT_IN_LAUNCH_MODELS,
   CHECK_AGENT_MODELS,
   checkAgentModelAvailability,
+  checkModelUnavailableMessage,
   CLAUDE_MODEL_ALIASES,
   DIRECT_START_KINDS,
   SETUP_AGENT_KINDS,

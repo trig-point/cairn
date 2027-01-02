@@ -69,7 +69,8 @@ void test("gateway checks pin a cheap model and refuse an unavailable one", asyn
         send(request) { sent.push(request); throw new Error("fixture stopped"); },
         wait() { return Promise.reject(new Error("unexpected wait")); },
       }, owner.nodeId, kind, "/fixture", "marker");
-      await assert.rejects(lane.request(), offered === undefined || offered.includes(model) ? /fixture stopped/u : /check-model-unavailable/u);
+      await assert.rejects(lane.request(), offered === undefined || offered.includes(model) ? /fixture stopped/u
+        : new RegExp(`check-model-unavailable: ${model} is not available on ${owner.nodeId}\\. Update ${kind} on ${owner.nodeId}, then restart Cairn there\\.`));
       const spawn = sent.find(message => message.type === "agent.spawn");
       if (offered === undefined || offered.includes(model)) assert.deepEqual([spawn?.model, spawn?.effort], [model, "low"]);
       else assert.equal(spawn, undefined);

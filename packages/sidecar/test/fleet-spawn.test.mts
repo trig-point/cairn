@@ -2159,7 +2159,7 @@ for (const [kind, herdrKind, resumeSessionId] of [["gemini", "agy", undefined], 
 }
 
 void test("setup router accepts only the check model and effort for each kind", async context => {
-  for (const [kind, herdrKind, model] of [["claude", "claude", "claude-haiku-5-5"], ["codex", "codex", "gpt-6-luna"], ["gemini", "agy", "gemini-3.8-flash"]] as const) {
+  for (const [kind, herdrKind, model] of [["claude", "claude", "claude-haiku-5-5"], ["codex", "codex", "gpt-6-luna"], ["gemini", "agy", "gemini-4-hydrogen"]] as const) {
     for (const [scenario, settings, accepted] of [
       ["selected", { model, effort: "low" as const }, true],
       ["wrong model", { model: "another-model", effort: "low" as const }, false],
