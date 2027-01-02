@@ -1,5 +1,6 @@
 import {fileSymlinkSkip, linkDirectory} from "../../../test-support/symlink.mts";
 const fileSymlinkSuffix = fileSymlinkSkip ? ` (${fileSymlinkSkip})` : "";
+import type {BigIntStats, Stats} from "node:fs";
 import {lstat, mkdir, mkdtemp, rm, symlink, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
@@ -567,5 +568,27 @@ describe("loadTopics coverage", () => {
 		} as unknown as CorpusCoverageFailure;
 
 		expect(isTopicCoverageFailureForSlug(unrecognizedFailure, root, "home")).toBe(true);
+	});
+
+	it("reports a root replaced with an id differing only past MAX_SAFE_INTEGER during topic scan", async () => {
+		const firstId = 6917529027654773621n;
+		const secondId = 6917529027654773622n;
+		await rm(join(root, "_topics"), {recursive: true, force: true});
+		let rootReads = 0;
+		vi.mocked(stat).mockImplementation((async (...args: Parameters<typeof nativeFs.stat>) => {
+			const info = await nativeFs.stat(...args);
+			if (args[0] !== root) return info;
+			rootReads += 1;
+			const inode = rootReads === 1 ? firstId : secondId;
+			return Object.assign(info, {ino: typeof info.ino === "bigint" ? inode : Number(inode)}) as Stats | BigIntStats;
+		}) as typeof stat);
+		try {
+			const result = await loadTopics(root);
+			expect(result.coverageFailures).toEqual([
+				expect.objectContaining({path: root, operation: "readdir", reason: "corpus root changed during topic scan"}),
+			]);
+		} finally {
+			vi.mocked(stat).mockImplementation(nativeFs.stat);
+		}
 	});
 });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import fsPromises, { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -151,6 +152,45 @@ void test("a web build named through the release link is served from the sidecar
     assert.equal(page.status, 200);
     assert.match(await page.text(), /own release/u);
   } finally {
+    await closeTestSidecar(handle);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+void test("static web refuses a file whose inode differs only past MAX_SAFE_INTEGER between open and recheck", async (context) => {
+  const firstId = 6917529027654773621n;
+  const secondId = 6917529027654773622n;
+  const root = await mkdtemp(join(tmpdir(), "cai-8523-web-"));
+  const dist = join(root, "dist");
+  const assetPath = join(dist, "assets", "app.js");
+  await mkdir(join(dist, "assets"), { recursive: true });
+  await writeFile(join(dist, "index.html"), "<!doctype html><title>cairn web</title>");
+  await writeFile(assetPath, "export const ready = true;");
+  const realAssetPath = await fsPromises.realpath(assetPath);
+  const nativeLstat = fsPromises.lstat;
+  const nativeOpen = fsPromises.open;
+  const handle = await startTestSidecar({ ...sidecarConfig(), webBuildDirectory: dist });
+  context.mock.method(fsPromises, "open", async (...args: Parameters<typeof nativeOpen>) => {
+    const file = await nativeOpen(...args);
+    if (args[0] !== realAssetPath) return file;
+    const readStat = file.stat.bind(file);
+    file.stat = ((options?: Parameters<typeof file.stat>[0]) =>
+      readStat(options).then((info) => Object.assign(info, { ino: typeof info.ino === "bigint" ? firstId : Number(firstId) }))) as typeof file.stat;
+    return file;
+  });
+  context.mock.method(fsPromises, "lstat", async (...args: Parameters<typeof nativeLstat>) => {
+    const info = await nativeLstat(...args);
+    if (args[0] !== realAssetPath) return info;
+    return Object.assign(info, { ino: typeof info.ino === "bigint" ? secondId : Number(secondId) });
+  });
+  syncBuiltinESMExports();
+  try {
+    const response = await fetch(`http://127.0.0.1:${String(handle.address.port)}/assets/app.js`);
+    assert.equal(response.status, 403);
+    assert.doesNotMatch(await response.text(), /export const ready/u);
+  } finally {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
     await closeTestSidecar(handle);
     await rm(root, { recursive: true, force: true });
   }

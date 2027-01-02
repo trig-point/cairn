@@ -20,7 +20,7 @@
  */
 import {CORPUS_WRITE_LOCK_BUSY_TIMEOUT_MS} from "@cairn/core";
 import {createHash, randomBytes} from "node:crypto";
-import {constants, type Stats} from "node:fs";
+import {constants, type BigIntStats} from "node:fs";
 import {lstat, link, mkdir, realpath, open, rename, unlink} from "node:fs/promises";
 import {dirname, join, resolve, sep} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
@@ -145,7 +145,7 @@ export async function publishToLive(
 	if (!isInside(liveRoot, parentReal)) {
 		throw new WriteError("ESCAPES_ROOT", "resolved parent escapes the AIDB root");
 	}
-	const parentBefore = await lstat(parent);
+	const parentBefore = await lstat(parent, {bigint: true});
 
 	const tempPath = join(parent, `.${randomBytes(8).toString("hex")}.tmp`);
 	let bytesWritten: number;
@@ -170,7 +170,7 @@ export async function publishToLive(
 		bytesWritten = Buffer.byteLength(content, "utf8");
 
 		const checkParent = async () => {
-			const parentAfter: Stats = await lstat(parent);
+			const parentAfter: BigIntStats = await lstat(parent, {bigint: true});
 			if (parentAfter.ino !== parentBefore.ino || parentAfter.dev !== parentBefore.dev) {
 				throw new WriteError("ESCAPES_ROOT", "parent directory changed during write (possible swap)");
 			}
