@@ -498,7 +498,7 @@ void test("a failed screen read is logged with its machine and cause", async con
   assert.deepEqual(live.errors, Array(2).fill("Start-up screen not read on lanes: pane-read-unavailable"));
 });
 
-void test("no client can answer, change, withdraw or take over a start-up ask", async context => {
+void test("no client can answer, change or take over a start-up ask, and only the operator can dismiss it", async context => {
   const live = await world(context);
   live.list(stuck());
   await live.pass(120_000);
@@ -526,6 +526,61 @@ void test("no client can answer, change, withdraw or take over a start-up ask", 
   assert.equal(read.type, "operator.ask.result");
   assert.equal(storedOwner(), owner);
   assert.equal((await live.detail(id)).status, "open");
+  const dismissed = await live.request({ action: "withdraw", id }, OPERATOR);
+  assert.ok(dismissed.type === "operator.ask.result" && dismissed.result.kind === "detail"
+    && dismissed.result.ask.status === "withdrawn", JSON.stringify(dismissed));
+});
+
+void test("an answer typed in the terminal closes the card while the feed stays silent", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const id = live.open()[0]!.id;
+  live.show(CLAUDE_EMPTY_PROMPT_SCREEN);
+  await live.pass(5_000);
+  assert.equal(live.open().length, 0);
+  assert.equal((await live.detail(id)).status, "withdrawn");
+});
+
+void test("a different question right after rewords the same card", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const id = live.open()[0]!.id;
+  live.show(`${SECRET}\nMake auto mode your default permission mode?\n❯ Yes, set auto mode as my default permission mode`);
+  await live.pass(5_000);
+  assert.deepEqual(live.open().map(ask => ask.id), [id]);
+  assert.equal((await live.detail(id)).body, "Asking about auto mode");
+});
+
+void test("a screen that cannot be read does not close the card", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  assert.equal(live.open().length, 1);
+  live.show(new Error("pane-read-unavailable"));
+  await live.pass(15_000);
+  assert.equal(live.open().length, 1);
+  assert.ok(live.errors.includes("Start-up screen not read on lanes: pane-read-unavailable"));
+});
+
+void test("a dismissed card stays gone while its question waits and returns for a new one", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const first = live.open()[0]!.id;
+  const dismissed = await live.request({ action: "withdraw", id: first }, OPERATOR);
+  assert.ok(dismissed.type === "operator.ask.result" && dismissed.result.kind === "detail"
+    && dismissed.result.ask.status === "withdrawn", JSON.stringify(dismissed));
+  await live.pass(5_000);
+  assert.equal(live.open().length, 0);
+  await live.pass(10_000);
+  assert.equal(live.open().length, 0);
+  live.show(`${SECRET}\nMake auto mode your default permission mode?\n❯ Yes, set auto mode as my default permission mode`);
+  await live.pass(5_000);
+  assert.equal(live.open().length, 1);
+  assert.notEqual(live.open()[0]!.id, first);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking about auto mode");
 });
 
 void test("a withdrawal that failed is made at the next list, though the agent asks a question by then", async context => {

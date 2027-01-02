@@ -658,7 +658,9 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     const owner = context.laneAskOwner;
     const current = () => !closed && (machine === undefined || isCurrentLane(context));
     const send = (result: OperatorAskResultMessage["result"]) => context.send({ type: "operator.ask.result", requestId, result });
-    const failure = askRequestFailure(operation, context, operator, current);
+    // The operator may dismiss a start-up card; every other change to one stays refused in prepareAsk.
+    const startupWithdraw = operation.action === "withdraw" && operator && isStartupAsk(store(), operation.id);
+    const failure = askRequestFailure(operation, context, operator, current, startupWithdraw);
     if (failure !== undefined) return fail(failure.code, failure.message);
     let verified: AskAccess["verified"];
     if (operation.action === "post" && (operation.reviewRound !== undefined || operation.reviewAnswers !== undefined)) {
@@ -895,10 +897,11 @@ type AskFailure = Pick<ErrorMessage, "code" | "message">;
 type AskOutcome = { ask: StoredAsk; changed: boolean; attachments?: EncodedPromptAttachment[] } | AskFailure;
 type StoredAskOperation = Exclude<AskOperation, { action: "list" | "list-decisions" } | AnswerOperation | DirectorOperation>;
 
-function askRequestFailure(operation: AskOperation, { laneNodeId }: RouterHandlerContext, operator: boolean, current: () => boolean): AskFailure | undefined {
+function askRequestFailure(operation: AskOperation, { laneNodeId }: RouterHandlerContext, operator: boolean, current: () => boolean,
+  startupWithdraw = false): AskFailure | undefined {
   const member = laneNodeId !== undefined;
   const operatorOnly = ["list", "list-decisions", "answer", "retry"].includes(operation.action);
-  const allowed = operation.action === "get" ? operator || member : operatorOnly ? operator : member;
+  const allowed = operation.action === "get" ? operator || member : operatorOnly ? operator : member || startupWithdraw;
   return allowed && current() ? undefined : { code: "unauthorized", message: "Ask access denied" };
 }
 
@@ -973,6 +976,11 @@ function changeStartupAsk(db: DatabaseSync, id: string,
     if (ask.startup === undefined || ask.status !== "open") return;
     saveAsk(db, { ...ask, ...change(ask.startup), updatedAt: nextAskUpdate(ask.updatedAt) }, row.position, "open");
   });
+}
+
+function isStartupAsk(db: DatabaseSync, id: string): boolean {
+  const row = db.prepare("SELECT record FROM asks WHERE id = ?").get(id);
+  return row !== undefined && readAsk(row.record).startup !== undefined;
 }
 
 function hasAsk(db: DatabaseSync, id: string): boolean {
@@ -1088,7 +1096,9 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
   if (existing !== undefined && !access.operator && !hostRead && (existing.machine !== access.machine || access.owner === undefined)) {
     return { code: "not-found", message: "Ask not found" };
   }
-  if (existing?.startup !== undefined && operation.action !== "get") {
+  // Dismissing closes the card without answering; the signed-in operator is the only client allowed to.
+  if (existing?.startup !== undefined && operation.action !== "get"
+    && !(operation.action === "withdraw" && access.operator && access.signedIn === true)) {
     return { code: "validation-failed", message: "Answer in the agent's terminal" };
   }
   if (existing?.pressNotice === true && operation.action !== "get" && access.signedIn !== true) {
