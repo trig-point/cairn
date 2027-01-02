@@ -999,14 +999,19 @@ void test("a message Claude took back out of its queue is a canceled item; other
   });
 });
 
-void test("requireExisting refuses a missing Claude session file with not-found instead of an empty page", async () => {
-  await withSession({}, async ({ reader }) => {
+void test("requireExisting refuses missing or deleted Claude files with not-found and recordedAtOrBefore bounds before masking", async () => {
+  const masked: string[] = [];
+  await withSession({}, async ({ claudeHome, write, sessionPath }) => {
+    const reader = new ClaudeTranscriptReader({ claudeHome, inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES, onDiagnostic: () => undefined, openMask: () => (text) => { masked.push(text); return transcriptMask([])()(text); } });
     const empty = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal });
     assert.deepEqual([empty.entries, empty.reachedEnd], [[], true]);
-    await assert.rejects(
-      reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal, requireExisting: true }),
-      (error: unknown) => error instanceof TranscriptReadRefusal && error.code === "not-found",
-    );
+    await assert.rejects(reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal, requireExisting: true }), (error: unknown) => error instanceof TranscriptReadRefusal && error.code === "not-found");
+    const [before, untimed, after] = chain([await prompt("pre-handover"), await prompt("no-timestamp"), await prompt("post-handover-secret")]);
+    await write([{ ...before!, timestamp: "2026-06-01T11:59:00.000Z" }, { ...untimed!, timestamp: undefined }, { ...after!, timestamp: "2026-06-01T12:05:00.000Z" }]);
+    const bounded = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal, requireExisting: true, recordedAtOrBefore: "2026-06-01T12:00:00.000Z" });
+    assert.deepEqual([bounded.entries.map((entry) => entry.item.kind === "you" ? entry.item.text : ""), bounded.reachedEnd, masked], [["pre-handover"], true, ["pre-handover"]]);
+    await rm(sessionPath);
+    await assert.rejects(reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, cursor: bounded.cursor, signal, requireExisting: true }), (error: unknown) => error instanceof TranscriptReadRefusal && error.code === "not-found");
   });
 });
 

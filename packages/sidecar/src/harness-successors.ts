@@ -22,6 +22,7 @@ type Predecessor = Identity & Readonly<{
 type SwitchRecord = Readonly<{
   predecessor: Predecessor;
   children: readonly StableRef[];
+  handedOverAt?: string;
 }>;
 
 export const HARNESS_SWITCH_SCHEMA = `CREATE TABLE IF NOT EXISTS harness_switches (
@@ -53,10 +54,13 @@ function sessionPairOf(identity: Identity): readonly [vendor: SupportedAgentKind
 
 const sessionOf = (identity: Identity): string => sessionPairOf(identity)[1];
 
-export type DirectPredecessorResult =
-  | Readonly<{ kind: "none" }>
-  | Readonly<{ kind: "unreadable" }>
-  | Readonly<{ kind: "found"; nodeId: string; vendor: SupportedAgentKind; sessionId: string; agentId: string; operatorOnly: boolean }>;
+export type DirectPredecessorResult = Readonly<{ kind: "none" } | { kind: "unreadable" }
+  | { kind: "found"; nodeId: string; vendor: SupportedAgentKind; sessionId: string; agentId: string; operatorOnly: boolean; handedOverAt: string }>;
+const UTC_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
+const validUtcIso = (value: unknown): value is string => typeof value === "string" && UTC_ISO.test(value)
+  && Number.isFinite(Date.parse(value)) && new Date(Date.parse(value)).toISOString().slice(0, 19) === value.slice(0, 19);
+const matchesSuccessor = (successor: Identity, keys: readonly string[]): boolean => keys.includes(refKey(successor.ref))
+  || ((successor.ref.kind === "session" || !keys.some(key => key.includes("::cairn:"))) && keys.includes(refKey(successor.sessionRef)));
 
 const empty: readonly SavedLink[] = [];
 const cache = new WeakMap<DatabaseSync, { version: StatementSync; read: StatementSync; stamp?: string; snapshot?: string; rows: readonly SavedLink[] }>();
@@ -80,12 +84,12 @@ function chain(rows: readonly SavedLink[], start: SavedLink): SavedLink[] | unde
 function load(records: ReturnType<StatementSync["all"]>, report: (error: Error) => void): SavedLink[] {
   const rows = records.flatMap(row => {
     try {
-      const { predecessor, children } = JSON.parse(String(row.record)) as SwitchRecord;
+      const { predecessor, children, handedOverAt } = JSON.parse(String(row.record)) as SwitchRecord;
       const successor = row.successor_link === null ? null : JSON.parse(String(row.successor_link)) as Identity;
       sessionOf(predecessor);
       if (!Array.isArray(children) || !children.every(validRef)) throw new Error("Invalid switch children");
       if (successor !== null) sessionOf(successor);
-      return [{ id: String(row.id), predecessor, children, successor }];
+      return [{ id: String(row.id), predecessor, children, ...(handedOverAt === undefined ? {} : { handedOverAt }), successor }];
     } catch (cause) { report(new Error(`Skipped harness switch ${String(row.id)}`, { cause })); return []; }
   });
   return rows.filter(row => {
@@ -143,7 +147,7 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     const rows = links();
     return rows.flatMap(({ predecessor }) => {
       const successor = follow(rows, predecessor.ref);
-      return successor !== undefined && keys.includes(refKey(successor.ref)) ? [[predecessor.ref, predecessor.sessionRef]] : [];
+      return successor !== undefined && matchesSuccessor(successor, keys) ? [[predecessor.ref, predecessor.sessionRef]] : [];
     });
   }
 
@@ -160,14 +164,12 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     directPredecessor: (references: readonly StableRef[]): DirectPredecessorResult => {
       const rows = readLinks();
       if (rows === undefined) return { kind: "unreadable" };
-      const keys = references.map(refKey);
-      const matched = rows.filter(row => row.successor !== null && keys.some(key => owns(row.successor!, key)));
+      const matched = rows.filter(row => row.successor !== null && matchesSuccessor(row.successor, references.map(refKey)));
       if (matched.length === 0) return { kind: "none" };
-      if (matched.length > 1 || typeof matched[0]!.predecessor.operatorOnly !== "boolean") return { kind: "unreadable" };
-      const { predecessor } = matched[0]!;
-      const [vendor, sessionId] = sessionPairOf(predecessor);
-      return { kind: "found", nodeId: predecessor.sessionRef.node, vendor, sessionId,
-        agentId: typeof predecessor.agentId === "string" ? predecessor.agentId : "", operatorOnly: predecessor.operatorOnly };
+      const found = matched[0]!;
+      if (matched.length > 1 || typeof found.predecessor.operatorOnly !== "boolean" || !validUtcIso(found.handedOverAt)) return { kind: "unreadable" };
+      const [vendor, sessionId] = sessionPairOf(found.predecessor);
+      return { kind: "found", nodeId: found.predecessor.sessionRef.node, vendor, sessionId, agentId: typeof found.predecessor.agentId === "string" ? found.predecessor.agentId : "", operatorOnly: found.predecessor.operatorOnly, handedOverAt: found.handedOverAt };
     },
   };
 }

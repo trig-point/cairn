@@ -552,21 +552,23 @@ void test("agent previous-conversation reads pages, prints reached end, and exit
     type: "agent.previous-conversation.result", requestId,
     result: cursor === "no-predecessor" || cursor === "not-found" ? { kind: "error", code: cursor, detail: `Refused: ${cursor}` }
       : cursor === "page-2" ? { kind: "page", items: [], cursor: "end", reachedEnd: true }
-      : { kind: "page", items: [{ kind: "agent", itemId: "item-1", revision: 0, recordedAt: null, text: "Earlier reply", clip: { clipped: false }, abandoned: false }], cursor: "page-2", reachedEnd: false },
+      : { kind: "page", items: [
+        { kind: "you", itemId: "item-0", revision: 0, recordedAt: null, text: "From orch", clip: { clipped: false }, abandoned: false, sender: { kind: "orchestrator", relation: "your", name: "orch-1", machine: "box-a" } },
+        { kind: "you", itemId: "item-op", revision: 0, recordedAt: null, text: "From op", clip: { clipped: false }, abandoned: false, sender: { kind: "operator", via: "web" } },
+        { kind: "agent", itemId: "item-1", revision: 0, recordedAt: null, text: "Earlier reply", clip: { clipped: false }, abandoned: false },
+      ], cursor: "page-2", reachedEnd: false },
   }] });
   context.after(host.close);
   const { environment } = await member(context, "w1:p7", host.endpoint.url);
   const first = await runBin(context, environment, ["agent", "previous-conversation"]);
   assert.equal(first.code, 0, first.stderr);
-  assert.match(first.stdout, /Earlier reply[\s\S]*cairn agent previous-conversation --cursor=page-2/u);
+  assert.match(first.stdout, /\[your orchestrator: orch-1 on box-a\]\nFrom orch[\s\S]*\[operator\]\nFrom op[\s\S]*Earlier reply[\s\S]*cairn agent previous-conversation --cursor=page-2/u);
   const end = await runBin(context, environment, ["agent", "previous-conversation", "--cursor", "page-2"]);
-  assert.equal(end.code, 0, end.stderr);
-  assert.match(end.stdout, /End of previous conversation reached\./u);
+  assert.deepEqual([end.code, /End of previous conversation reached\./u.test(end.stdout)], [0, true]);
   const asJson = await runBin(context, environment, ["agent", "previous-conversation", "--cursor", "page-2", "--json"]);
   assert.deepEqual([asJson.code, JSON.parse(asJson.stdout)], [0, { kind: "page", items: [], cursor: "end", reachedEnd: true }]);
   for (const [args, exit, pattern] of [[["--cursor", "no-predecessor"], 5, /\[no-predecessor\]/u], [["--cursor", "not-found"], 6, /\[not-found\]/u], [["extra"], 2, /\[invalid\]/u]] as const) {
     const answer = await runBin(context, environment, ["agent", "previous-conversation", ...args]);
-    assert.equal(answer.code, exit, answer.stderr);
-    assert.match(answer.stderr, pattern);
+    assert.deepEqual([answer.code, pattern.test(answer.stderr)], [exit, true], answer.stderr);
   }
 });

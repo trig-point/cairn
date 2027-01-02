@@ -2692,11 +2692,8 @@ async function composeStartedSidecar(
         feed: consumer, identities: senderIdentity, directPredecessor: successors.directPredecessor, reader: transcripts.reader, diagnostics,
         isHiddenNow: (nodeId, sessionId, agentId) => {
           const rows = terminalRecord.rows(nodeId);
-          if (rows === undefined) return undefined;
-          return (agentId.length > 0 && rows.some(row => row.terminalId === agentId))
-            || consumer.getRoster().some(entry => entry.nodeId === nodeId && (entry.message.sessionId === sessionId
-              || (agentId.length > 0 && entry.message.agentId === agentId)) && paneProtection.hidesPane(nodeId, entry.message.paneId, entry.message.agentId))
-            || transcripts.reader.hidesDeparted(nodeId, sessionId);
+          return rows === undefined ? undefined : (agentId.length > 0 && rows.some(row => row.terminalId === agentId))
+            || consumer.getRoster().some(entry => entry.nodeId === nodeId && (entry.message.sessionId === sessionId || (agentId.length > 0 && entry.message.agentId === agentId)) && paneProtection.hidesPane(nodeId, entry.message.paneId, entry.message.agentId));
         },
       }),
       "workflow-change.request": workflowChanges,
