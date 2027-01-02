@@ -20,7 +20,6 @@ export interface AgentNameHeadingProps {
   readonly displayName: string;
   readonly currentName: string | undefined;
   readonly canRename: boolean;
-  /** While the phase is not live, saving a rename refuses instead of starting. */
   readonly held?: boolean | undefined;
 }
 

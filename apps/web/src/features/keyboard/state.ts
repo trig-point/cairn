@@ -125,7 +125,6 @@ export class KeyboardStateStore {
    * it; the operator typing to that agent again does.
    */
   public markInputDropped(key: KeyboardSessionKey, reason: string): void {
-    // A later dropped press never replaces an unconfirmed Stop.
     if (this.droppedInput.get(keyboardStateKey(key))?.reason === STOP_UNCONFIRMED_NOTICE) return;
     this.unconfirmedStops.delete(keyboardStateKey(key));
     this.droppedInput.set(keyboardStateKey(key), { kind: "refused", at: this.now(), reason });

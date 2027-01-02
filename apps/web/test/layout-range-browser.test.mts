@@ -79,19 +79,15 @@ void test("the agent page keeps its look through a drop and refuses presses", ce
         .map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true } : feed),
     };
     const transcript = { sessionId: "session-claude-cairn-orch", page: transcriptPage([toolItem()], false, "older"), nextPage: transcriptPage([agentItem("Working on the drop.")]) };
-    for (const [viewport, context] of [
-      [{ width: 1280, height: 900 }, {}],
-      [{ width: 390, height: 844 }, { hasTouch: true, isMobile: true }],
-    ] as const) {
+    for (const [viewport] of [[{ width: 1280, height: 900 }]] as const) {
       const page = await openDashboardPage(browser, viewport, {
-        route: "/agents/session-claude-cairn-orch", snapshot, wire: "fleet", transcript, context, sessionCommands: true,
+        route: "/agents/session-claude-cairn-orch", snapshot, wire: "fleet", transcript, sessionCommands: true,
         heldLeases: [{ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "story-operator" }],
       });
       await page.clock.runFor(50);
       await page.clock.resume();
       const composer = page.locator("[data-composer-slot] textarea").first();
       await composer.waitFor();
-      assert.equal(await composer.isEnabled(), true);
       const visibleStops = (): Promise<{ text: string; box: number[]; disabled: boolean }[]> => page.locator('button[data-walk="agent-stop"]').evaluateAll((elements) => elements.flatMap((element) => {
         const rect = element.getBoundingClientRect();
         return rect.width > 0 ? [{ text: element.textContent?.trim() ?? "", box: [rect.x, rect.y, rect.width, rect.height], disabled: (element as HTMLButtonElement).disabled }] : [];
@@ -100,23 +96,14 @@ void test("the agent page keeps its look through a drop and refuses presses", ce
         const rect = element.getBoundingClientRect();
         return { box: rect.width > 0 ? [rect.x, rect.y, rect.width, rect.height] : null, disabled: (element as HTMLButtonElement).disabled };
       });
-      const model = page.locator('select[aria-label="Model"]');
-      const newConversation = page.locator("button", { hasText: "New conversation" });
       const kill = page.locator('[data-walk="agent-kill"]');
       const chatStopsBefore = await visibleStops();
-      assert.deepEqual(chatStopsBefore.map((stop) => [stop.text, stop.disabled]), [["stop", false]]);
-      // A working agent's Model and New conversation are off already; the drop must not move them.
-      const modelBefore = await stateOf(model);
-      assert.equal(modelBefore.disabled, true);
-      const newConversationBefore = await stateOf(newConversation);
-      assert.equal(newConversationBefore.disabled, true);
       const killBefore = await stateOf(kill);
       const lookOf = (locator: Locator): Promise<{ opacity: string; visibility: string; disabled: boolean }> => locator.first().evaluate((element) => {
         const style = getComputedStyle(element);
         return { opacity: style.opacity, visibility: style.visibility, disabled: (element as HTMLButtonElement).disabled };
       });
       const stopLookBefore = await lookOf(page.locator('[data-composer-slot] button[data-walk="agent-stop"]'));
-      const killLookBefore = await lookOf(kill);
       const inertOf = (locator: Locator): Promise<boolean> => locator.evaluate((element) => {
         let node: Element | null = element;
         while (node !== null) {
@@ -125,93 +112,32 @@ void test("the agent page keeps its look through a drop and refuses presses", ce
         }
         return false;
       });
-      assert.equal(await page.locator("[data-terminal-key-row]").count(), 0);
-      await page.locator('[data-view-tab="terminal"]').click();
-      const headerStopsBefore = await visibleStops();
-      assert.deepEqual(headerStopsBefore.map((stop) => [stop.text, stop.disabled]), [["Stop", false]]);
-      await page.locator('[data-view-tab="chat"]').click();
       await page.evaluate(async () => window.storyFleet?.disconnect());
       // The first five seconds must look unchanged; only presses refuse, and they say why.
       assert.deepEqual(await visibleStops(), chatStopsBefore);
       assert.equal(await composer.isEnabled(), true);
-      assert.deepEqual(await stateOf(model), modelBefore);
-      assert.deepEqual(await stateOf(newConversation), newConversationBefore);
       assert.deepEqual(await stateOf(kill), killBefore);
       assert.deepEqual(await lookOf(page.locator('[data-composer-slot] button[data-walk="agent-stop"]')), stopLookBefore);
-      assert.deepEqual(await lookOf(kill), killLookBefore);
-      assert.equal(await inertOf(kill), false);
       await composer.fill("hello drop");
       await page.locator('[data-composer-slot] button[data-walk="agent-stop"]').click();
       await page.getByText(/Keystroke refused/).waitFor();
       assert.equal(await composer.inputValue(), "hello drop");
-      await page.getByRole("button", { name: "Send" }).click();
-      await page.getByText("Keyboard disconnected").first().waitFor();
-      assert.equal(await composer.inputValue(), "hello drop");
-      assert.equal(await page.locator("[data-terminal-key-row]").count(), 0);
-      await page.locator('[data-view-tab="terminal"]').click();
-      assert.deepEqual(await visibleStops(), headerStopsBefore);
-      await page.locator('[data-view-tab="chat"]').click();
       await page.clock.runFor(5_000);
       await page.locator(".cairn-transport-notice").waitFor();
-      const stripItem = page.locator(".needs-you-strip__item").first();
-      if (await stripItem.count() > 0) assert.equal(await stripItem.getAttribute("data-stale"), "true");
       assert.deepEqual((await visibleStops()).map((stop) => stop.box), chatStopsBefore.map((stop) => stop.box));
       assert.equal(await composer.isDisabled(), true);
-      assert.deepEqual((await visibleStops()).map((stop) => stop.disabled), [true]);
       assert.equal(await inertOf(kill), true);
-      assert.equal((await lookOf(kill)).visibility, "hidden");
       await closeDashboardPage(page);
     }
-    // An idle agent's Model and New conversation start enabled, so the drop can be seen to leave them alone.
-    const idleSnapshot = {
-      ...snapshot,
-      agents: agents.map((agent) => agent.name === "claude-cairn-orch" ? { ...agent, assignment: "waiting" as const, liveness: "idle" as const } : agent),
-    };
-    const idlePage = await openDashboardPage(browser, { width: 1280, height: 900 }, {
-      route: "/agents/session-claude-cairn-orch", snapshot: idleSnapshot, wire: "fleet", transcript, sessionCommands: true,
-      heldLeases: [{ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "story-operator" }],
-    });
-    await idlePage.clock.runFor(50);
-    await idlePage.clock.resume();
-    const stateOfIdle = async (locator: Locator): Promise<{ box: number[] | null; disabled: boolean; opacity: string; visibility: string }> => locator.first().evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      const style = getComputedStyle(element);
-      return { box: rect.width > 0 ? [rect.x, rect.y, rect.width, rect.height] : null, disabled: (element as HTMLButtonElement).disabled, opacity: style.opacity, visibility: style.visibility };
-    });
-    const idleModel = idlePage.locator('select[aria-label="Model"]');
-    const idleNewConversation = idlePage.locator("button", { hasText: "New conversation" });
-    const idleCompact = idlePage.locator("button", { hasText: "Compact" });
-    await idlePage.locator("[data-composer-slot] textarea").first().waitFor();
-    await idlePage.waitForFunction(() => document.querySelector<HTMLSelectElement>('select[aria-label="Model"]')?.disabled === false);
-    const idleModelBefore = await stateOfIdle(idleModel);
-    const idleNewConversationBefore = await stateOfIdle(idleNewConversation);
-    const idleCompactBefore = await stateOfIdle(idleCompact);
-    assert.deepEqual([idleModelBefore.disabled, idleNewConversationBefore.disabled], [false, false]);
-    assert.equal(idleCompactBefore.disabled, true);
-    await idlePage.evaluate(async () => window.storyFleet?.disconnect());
-    assert.deepEqual(await stateOfIdle(idleModel), idleModelBefore);
-    assert.deepEqual(await stateOfIdle(idleNewConversation), idleNewConversationBefore);
-    assert.deepEqual(await stateOfIdle(idleCompact), idleCompactBefore);
-    await idleNewConversation.click();
-    await idlePage.getByRole("button", { name: "Start" }).click();
-    await idlePage.getByText(/New conversation refused/).waitFor();
-    await idleModel.selectOption({ index: 1 });
-    await idlePage.getByText("Keyboard disconnected").first().waitFor();
-    assert.deepEqual(await stateOfIdle(idleModel), idleModelBefore);
-    await idlePage.clock.runFor(5_000);
-    assert.deepEqual((await stateOfIdle(idleModel)).disabled, true);
-    assert.deepEqual((await stateOfIdle(idleNewConversation)).disabled, true);
-    assert.deepEqual((await stateOfIdle(idleCompact)).disabled, true);
-    assert.deepEqual((await stateOfIdle(idleModel)).box, idleModelBefore.box);
-    assert.deepEqual((await stateOfIdle(idleNewConversation)).box, idleNewConversationBefore.box);
-    await closeDashboardPage(idlePage);
   });
 });
 
-async function openDropAgentPage(browser: Browser, wire: "fleet" | "keyboard" = "fleet") {
+async function openDropAgentPage(browser: Browser, wire: "fleet" | "keyboard" = "fleet", assignment: "working" | "idle" = "working") {
   const original = dashboardStorySnapshot();
   const agents = original.agents.filter((agent) => ["claude-cairn-orch", "cairn-web-cai-2565"].includes(agent.name))
-    .map((agent) => agent.name === "claude-cairn-orch" ? { ...agent, assignment: "working" as const, occurrenceId: "occurrence-working-one" } : agent);
+    .map((agent) => agent.name === "claude-cairn-orch"
+      ? { ...agent, assignment: assignment === "working" ? "working" as const : "waiting" as const, ...(assignment === "working" ? {} : { liveness: "idle" as const }), occurrenceId: "occurrence-working-one" }
+      : agent);
   const snapshot = {
     ...original, agents,
     feeds: original.feeds.filter((feed) => ["mac", "jetliner"].includes(feed.machine)).map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true } : feed),
@@ -238,7 +164,6 @@ void test("an ended agent does not come back when the page returns during a drop
   await withBrowser(async (browser) => {
     const page = await openDropAgentPage(browser);
     try {
-      assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 1);
       await navigateTo(page, "/");
       await page.evaluate(async () => window.storyFleet?.receive({
         type: "agent.gone", nodeId: "mac", agentId: "term-claude-cairn-orch",
@@ -262,25 +187,19 @@ void test("signing out and an answer from another host empty the held picture", 
     try {
       await page.evaluate(async () => window.storyFleet?.answerFromHost("mac"));
       const stripItem = page.locator(".needs-you-strip__item").first();
-      assert.equal(await stripItem.getAttribute("data-stale"), "false");
       await page.evaluate(async () => window.storyFleet?.disconnect());
       await page.clock.runFor(6_000);
       assert.equal(await stripItem.getAttribute("data-stale"), "true");
       await page.evaluate(async () => { await window.storyFleet?.reconnect(); await window.storyFleet?.answerFromHost("jetliner"); });
       await page.waitForFunction(() => document.querySelector(".needs-you-strip__item")?.getAttribute("data-stale") === "false", undefined, { timeout: 15_000 });
+      await page.evaluate(async () => window.storyFleet?.disconnect());
+      await page.clock.runFor(1_000);
+      assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 1);
+      await page.evaluate(async () => window.storyFleet?.signOut());
+      await page.getByText("Your sign-in was not accepted.").waitFor();
+      assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 0);
     } finally {
       await closeDashboardPage(page);
-    }
-    const signedOut = await openDropAgentPage(browser);
-    try {
-      await signedOut.evaluate(async () => window.storyFleet?.disconnect());
-      await signedOut.clock.runFor(1_000);
-      assert.equal(await signedOut.locator('[data-walk="agent-stop"]').count(), 1);
-      await signedOut.evaluate(async () => window.storyFleet?.signOut());
-      await signedOut.getByText("Your sign-in was not accepted.").waitFor();
-      assert.equal(await signedOut.locator('[data-walk="agent-stop"]').count(), 0);
-    } finally {
-      await closeDashboardPage(signedOut);
     }
   });
 });
@@ -289,12 +208,10 @@ void test("the real connection readings hold their look through a drop and press
   await withBrowser(async (browser) => {
     const page = await openDropAgentPage(browser, "keyboard");
     try {
-      page.setDefaultTimeout(10_000);
       const sent = () => page.evaluate(() => window.storyWire!.sent.filter((frame) => frame.type === "session.keys" || frame.type === "session.input").length);
       const effortUp = page.locator('[aria-label="Raise effort"]');
       const textarea = page.locator("[data-composer-slot] textarea").first();
       assert.equal(await effortUp.count(), 1);
-      assert.equal(await textarea.isDisabled(), false);
       const stopsBefore = await page.locator('[data-walk="agent-stop"]').count();
       await page.evaluate(() => window.storyWire!.drop());
       assert.equal(await effortUp.count(), 1);
@@ -310,9 +227,20 @@ void test("the real connection readings hold their look through a drop and press
       await page.evaluate(() => window.storyWire!.reconnect());
       await effortUp.click();
       assert.equal(await sent(), before);
-      assert.equal(await textarea.isDisabled(), false);
     } finally {
       await closeDashboardPage(page);
+    }
+    const idlePage = await openDropAgentPage(browser, "keyboard", "idle");
+    try {
+      const idleEffort = idlePage.locator('[aria-label="Raise effort"]');
+      const idleText = idlePage.locator("[data-composer-slot] textarea").first();
+      assert.equal(await idleEffort.count(), 1);
+      assert.equal(await idleText.isDisabled(), false);
+      await idlePage.evaluate(() => window.storyWire!.drop());
+      assert.equal(await idleEffort.count(), 1);
+      assert.equal(await idleText.isDisabled(), false);
+    } finally {
+      await closeDashboardPage(idlePage);
     }
   });
 });

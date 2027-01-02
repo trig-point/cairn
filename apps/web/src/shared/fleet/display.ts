@@ -40,15 +40,8 @@ export function paneActPhase(snapshot: FleetSnapshot | undefined, agent: AgentRo
   return target.feed === "live" ? actPhaseFor(snapshot, target.machine) : "finished";
 }
 
-/**
- * The connection's own readings the page draws with. While waiting they keep their last live
- * values, so a socket close changes nothing the person sees; finished reads the live ones.
- */
-export interface HeldConnection {
-  readonly takeover: boolean;
-  readonly effortKeys: boolean;
-  readonly attachments: boolean;
-}
+/** The connection's own readings the page draws with; last live values while waiting. */
+export type HeldConnection = { takeover: boolean; effortKeys: boolean; attachments: boolean };
 
 let heldConnection: HeldConnection | undefined;
 
@@ -57,13 +50,11 @@ export function connectionForDisplay(phase: ActPhase, live: HeldConnection): Hel
   return phase === "waiting" && heldConnection !== undefined ? heldConnection : live;
 }
 
-/** The last live value for a key while waiting; the live value otherwise. */
 export function heldWhileWaiting<T>(held: Map<string, T>, phase: ActPhase, key: string, live: T): T {
   if (phase === "live") held.set(key, live);
   return phase === "waiting" ? held.get(key) ?? live : live;
 }
 
-/** Builds a sender only in the live phase, so no sender can be had without the phase. */
 export function senderForPhase<T>(phase: ActPhase, make: () => T, refuse: T): T {
   return phase === "live" ? make() : refuse;
 }

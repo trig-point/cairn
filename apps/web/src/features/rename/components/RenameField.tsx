@@ -15,7 +15,6 @@ export interface RenameFieldProps {
   /** Unsaved text to reopen with, in place of the current name. */
   readonly initialDraft?: string | undefined;
   readonly onDraftChange?: ((draft: string) => void) | undefined;
-  /** While the phase is not live, saving refuses instead of starting. */
   readonly held?: boolean | undefined;
 }
 

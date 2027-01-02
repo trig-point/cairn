@@ -526,7 +526,6 @@ interface AgentSurfaceBaseProps {
   controlsUnavailableReason?: string | undefined;
   /** Drawn but inert while the host is not answering, so Kill keeps its place and cannot be pressed. */
   controlsHeld?: boolean | undefined;
-  /** True while the phase is not live: drawn controls refuse their presses with a line. */
   sendHeld?: boolean | undefined;
   killAvailable?: boolean | undefined;
   /** A kill in flight from elsewhere or a refusal, in plain words; busy keeps Kill disabled. */

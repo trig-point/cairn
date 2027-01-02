@@ -278,7 +278,6 @@ function terminalProtocolError(
     : { line: formatMachineFailure("transport-failed").line, details: `Agent feed is ${feedState}.` };
 }
 
-/** The last live lease reading per session, drawn while waiting. */
 const heldLeaseStates = new Map<string, LeaseState>();
 
 /** A session command refused in the page's own words while the host is not answering. */
@@ -375,10 +374,8 @@ function createAgentSurfaceProps({
   const unavailableReason = phase === "finished" ? NOT_CONNECTED_NOTICE : undefined;
   const surfaceLeaseState = heldWhileWaiting(heldLeaseStates, phase, `${agent.machine}:${agent.sessionId}`, leaseState);
   const connection = connectionForDisplay(phase, {
-    takeover: sendTransport.takeoverAvailable?.() === true,
-    effortKeys: sendTransport.effortKeysAvailable?.() === true,
-    attachments: sendTransport.attachmentsNegotiated?.() === true,
-  });
+    takeover: sendTransport.takeoverAvailable?.() === true, effortKeys: sendTransport.effortKeysAvailable?.() === true,
+    attachments: sendTransport.attachmentsNegotiated?.() === true });
   return {
     ...killSurfaceForConfirmation(killControl, agent, leaseState, phase),
     nameHeading: agentNameHeading(agent, machineFeed, phase !== "live"),
