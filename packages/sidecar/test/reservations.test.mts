@@ -1301,7 +1301,9 @@ void test("restart and disabled policy retain dispatched holds until ordered rec
     assert.equal(pool.charge(nodeId), 1);
     assert.throws(() => pool!.claim(relay, { ...caller, admissionPayload: relay }), /Start already pending/u);
     const other = { ...request, requestId: "other" };
-    assert.throws(() => pool!.claim(other, caller), { message: `Previous starts are unresolved: ${hold.id}` });
+    assert.throws(() => pool!.claim(other, caller), {
+      message: `Previous starts are unresolved: ${request.name} (${hold.id}). Run cairn lane starts list --machine ${nodeId}, then cairn lane starts clear <attempt-id> --machine ${nodeId}`,
+    });
     observe(pool, 1, false);
     const outcome = { kind: "bound", pane: binding, start: "revoked" } as const;
     await pool.recover(() => Promise.resolve({ outcome }));
@@ -1314,6 +1316,69 @@ void test("restart and disabled policy retain dispatched holds until ordered rec
     pool?.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+void test("command-line starts without policy refuse only web-page starts listed as stuck", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "lane-reservations-stuck-"));
+  const path = join(directory, "pool.sqlite");
+  let pool: LaneReservations | undefined;
+  context.after(async () => {
+    pool?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const occupancy = () => reading(pool, 0);
+  const expectedRefusal = (name: string, id: string) =>
+    `Previous starts are unresolved: ${name} (${id}). Run cairn lane starts list --machine ${nodeId}, then cairn lane starts clear <attempt-id> --machine ${nodeId}`;
+  const other = { ...request, requestId: "cli-next" };
+
+  pool = LaneReservations.open(path, policy, occupancy);
+  const confirmed = beginStart(pool, "web-confirmed", { resumeSessionId: "session", cairnAgentId: "identity" });
+  confirmed.finish();
+  observe(pool, 1, true);
+  assert.equal(pool.credits(nodeId).has(confirmed.id), true);
+  pool.close();
+
+  pool = LaneReservations.open(path, undefined, occupancy);
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+  assert.equal(pool.claim(other, caller), undefined, "confirmed start with no agent list must not block");
+  assert.equal(pool.charge(nodeId), 1, "hidden confirmed start still counts toward capacity");
+
+  pool.observe(nodeId, {
+    position: { sessionId: "feed-after-reconnect", sequence: 1 },
+    agents: [],
+    panes: new Set([binding.paneId]),
+    deferred: new Set([binding.terminalId]),
+  });
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+  assert.equal(pool.claim(other, caller), undefined, "confirmed start deferred after reconnect must not block");
+  assert.equal(pool.charge(nodeId), 1, "deferred confirmed start still counts toward capacity");
+
+  pool.observe(nodeId, {
+    position: { sessionId: "feed-after-reconnect", sequence: 2 },
+    agents: [],
+    panes: new Set([binding.paneId]),
+    deferred: undefined,
+  });
+  assert.deepEqual(pool.listStuckStarts(nodeId).map(item => item.startAttemptId), [confirmed.id]);
+  assert.throws(() => pool.claim(other, caller), { message: expectedRefusal(request.name, confirmed.id) });
+
+  pool.endInventory(nodeId);
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+  assert.equal(pool.claim(other, caller), undefined);
+
+  const activeClaim = pool.claim({ ...request, requestId: "web-active", name: "active-lane" }, caller, true);
+  assert.ok(activeClaim && "reserve" in activeClaim);
+  const activeHold = activeClaim.reserve(nodeId, { label: "Own login", revision: "a".repeat(64) });
+  activeHold.beforeCreate();
+  activeHold.bind(binding);
+  activeHold.beforeStart(start);
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+  assert.equal(pool.claim(other, caller), undefined, "in-flight start is not stuck and must not block");
+  assert.equal(pool.charge(nodeId), 2);
+
+  activeHold.finish();
+  assert.deepEqual(pool.listStuckStarts(nodeId).map(item => item.startAttemptId), [activeHold.id]);
+  assert.throws(() => pool.claim(other, caller), { message: expectedRefusal("active-lane", activeHold.id) });
 });
 
 void test("live charges agree with the admission model after each transition", () => {

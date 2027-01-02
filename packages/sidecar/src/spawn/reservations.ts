@@ -489,8 +489,13 @@ export class LaneReservations {
 
   private checkUnmanagedStartWithoutPolicy(nodeId: string | undefined): void {
     if (nodeId === undefined) throw new ReservationRefused("Lane placement disabled");
-    const blocking = this.unrepresentedAttemptIds(nodeId, this.credits(nodeId), true);
-    if (blocking.length > 0) throw new ReservationRefused(`Previous starts are unresolved: ${blocking.join(", ")}`);
+    const blocking = this.stuckReservationRows(nodeId).filter(row => row.ticketOnly !== true);
+    if (blocking.length > 0) {
+      const listed = blocking.map(row => `${row.request.name} (${row.id})`).join(", ");
+      throw new ReservationRefused(
+        `Previous starts are unresolved: ${listed}. Run cairn lane starts list --machine ${nodeId}, then cairn lane starts clear <attempt-id> --machine ${nodeId}`,
+      );
+    }
   }
 
   public claim(request: Request, requester: AdmissionCaller): Claim | { reply: AgentSpawnedMessage } | undefined;
@@ -889,11 +894,11 @@ export class LaneReservations {
     return loadAllows ? { kind: "spare", lanes: limit - charged } : { kind: "load" };
   }
 
-  private unrepresentedAttemptIds(nodeId: string, visible: ReadonlySet<string> | ReadonlyMap<string, string>, ignoreTicketOnly = false): string[] {
+  private unrepresentedAttemptIds(nodeId: string, visible: ReadonlySet<string>): string[] {
     const attemptIds: string[] = [];
     for (const requestId of this.#charged.get(nodeId) ?? []) {
       const row = this.#rows.get(requestId)!;
-      if (!(ignoreTicketOnly && row.ticketOnly === true) && !visible.has(row.id)) attemptIds.push(row.id);
+      if (!visible.has(row.id)) attemptIds.push(row.id);
     }
     return attemptIds;
   }
@@ -1374,14 +1379,19 @@ export class LaneReservations {
     return candidates;
   }
 
+  private stuckReservationRows(nodeId: string): Row[] {
+    const visible = this.credits(nodeId);
+    const stuck: Row[] = [];
+    for (const key of this.#charged.get(nodeId) ?? []) {
+      const row = this.#rows.get(key)!;
+      if (!visible.has(row.id) && this.canReleaseRow(key, row)) stuck.push(row);
+    }
+    return stuck;
+  }
+
   public listStuckStarts(nodeId: string): AgentSpawnStuckListedMessage["starts"] {
     this.requireStorage();
-    const visible = this.credits(nodeId);
-    const reservations = [...this.#charged.get(nodeId) ?? []].flatMap((key) => {
-      const row = this.#rows.get(key)!;
-      if (visible.has(row.id) || !this.canReleaseRow(key, row)) return [];
-      return [this.listedStart(row)];
-    });
+    const reservations = this.stuckReservationRows(nodeId).map(row => this.listedStart(row));
     for (const row of this.#rows.values()) {
       if (row.request.nodeId === nodeId && row.paneGone !== undefined && Date.now() - Date.parse(row.paneGone.at) < SETTLED_LISTED_MS) {
         reservations.push({ ...this.listedStart(row), settled: true });
