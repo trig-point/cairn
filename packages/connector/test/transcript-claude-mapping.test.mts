@@ -46,7 +46,7 @@ type SessionOptions = Readonly<{
   replyFrameBytes?: number;
   /** No start: the session's process is not known. */
   unknownStart?: true;
-  processStart?: () => number | undefined;
+  processStart?: () => number | undefined | Promise<number | undefined>;
 }>;
 
 async function withSession(options: SessionOptions, run: (session: Session) => Promise<void>): Promise<void> {
@@ -1088,5 +1088,140 @@ void test("a start that cannot be read for one read builds nothing anew, and onl
       looks.push([(await reader.readQueue(SESSION_ID))?.waiting.length, builds()]);
     }
     assert.deepEqual(looks, [[1, 1], [undefined, 1], [1, 1], [1, 2]]);
+  });
+});
+
+function trackedFs(
+  onRead?: (position: number | null) => Promise<void> | void,
+): Readonly<{ fileSystem: ClaudeFileSystem; positions: number[] }> {
+  const positions: number[] = [];
+  const fileSystem = {
+    readdir,
+    lstat,
+    open: async (filePath: string) => {
+      const handle = await open(filePath, "r");
+      return {
+        stat: () => handle.stat({ bigint: true }),
+        close: () => handle.close(),
+        read: async (buffer: Buffer, offset: number, length: number, position: number | null) => {
+          if (position !== null) positions.push(position);
+          await onRead?.(position);
+          return await handle.read(buffer, offset, length, position);
+        },
+      };
+    },
+  } as unknown as ClaudeFileSystem;
+  return { fileSystem, positions };
+}
+
+async function paddedTurns(count: number, tag: string): Promise<JsonRecord[]> {
+  const pad = "x".repeat(8_000);
+  const turns: JsonRecord[] = [];
+  for (let turn = 0; turn < count; turn += 1) {
+    const suffix = turn < 10 ? ` ${pad}` : "";
+    turns.push(await prompt(`turn ${turn}`), await reply(`answer ${turn}${suffix}`, `msg_${tag}_${turn}`));
+  }
+  return turns;
+}
+
+void test("stepped full indexing shares one build, isolates aborts and live reads, handles changes and rejects stale digests", async () => {
+  const scenarios = ["shared-abort-and-append", "replace-mid-build", "stale-cursor-digest", "older-start-ends-last"] as const;
+  for (const scenario of scenarios) {
+    const hitPause = Promise.withResolvers<void>();
+    const waitGate = Promise.withResolvers<void>();
+    let paused = false;
+    const tracked = trackedFs(async (position) => {
+      if (position === 0 && scenario !== "stale-cursor-digest" && scenario !== "older-start-ends-last" && !paused) {
+        paused = true;
+        hitPause.resolve();
+        await waitGate.promise;
+      }
+    });
+    const starts: Array<Promise<number | undefined> | number | undefined> = [waitGate.promise.then(() => 100), 200, 100];
+    const processStart = () => (scenario === "older-start-ends-last" ? starts.shift() : 200);
+    await withSession({ fileSystem: tracked.fileSystem, recordPageLimit: 4, processStart }, async (session) => {
+      const turns = await paddedTurns(14, scenario);
+      turns.push({ type: "permission-mode", permissionMode: "bypassPermissions", timestamp: "2026-12-27T09:55:00.000Z" });
+      const initial = chain(turns);
+      await session.write(initial);
+      if (scenario === "stale-cursor-digest") {
+        const first = await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal });
+        const parts = first.cursor.split(".");
+        parts[6] = "f".repeat(32);
+        await assert.rejects(
+          session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, cursor: parts.join("."), signal }),
+          { code: "cursor-stale" },
+        );
+        return;
+      }
+      if (scenario === "older-start-ends-last") {
+        const queued = { type: "queue-operation", operation: "enqueue", timestamp: new Date(150).toISOString(), sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` };
+        await session.append([queued]);
+        const older = session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal });
+        await session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal });
+        waitGate.resolve();
+        await older;
+        const queue = await session.reader.readQueue(SESSION_ID);
+        assert.deepEqual([queue?.waiting.length, session.diagnostics.filter((line) => line.includes(": indexed ")).length], [0, 1]);
+        return;
+      }
+      const firstBuild = session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal });
+      await hitPause.promise;
+      if (scenario === "shared-abort-and-append") {
+        const aborting = new AbortController();
+        let joined = false;
+        const addAbort = aborting.signal.addEventListener.bind(aborting.signal);
+        aborting.signal.addEventListener = (...args: Parameters<AbortSignal["addEventListener"]>) => {
+          joined = true;
+          addAbort(...args);
+        };
+        const abortedWaiter = session.reader.read({ sessionId: SESSION_ID, direction: "before", limit: 4, signal: aborting.signal });
+        await Promise.resolve();
+        assert.equal(joined, true);
+        aborting.abort(new Error("caller gave up"));
+        await assert.rejects(abortedWaiter, /caller gave up/u);
+        const secondWaiter = session.reader.read({ sessionId: SESSION_ID, direction: "after", limit: 4, signal });
+        assert.equal(tracked.positions.filter((pos) => pos === 0).length, 1);
+        const live = await session.reader.readLive(SESSION_ID);
+        assert.equal(live.permissionMode, "bypass");
+        const tailUuid = (initial.at(-2) as JsonRecord).uuid as string;
+        await session.append(chain([await prompt("added during build"), await reply("live reply", "msg_live")], tailUuid));
+        waitGate.resolve();
+        const [firstPage, secondPage] = await Promise.all([firstBuild, secondWaiter]);
+        assert.equal(session.diagnostics.filter((line) => line.includes(": indexed ")).length, 1);
+        assert.deepEqual(
+          summary(secondPage.entries.slice(-2).map((entry) => entry.item)),
+          ["you:added during build", "agent:live reply"],
+        );
+        assert.deepEqual(
+          [...firstPage.entries].reverse().map((entry) => entry.item),
+          secondPage.entries.map((entry) => entry.item),
+        );
+        return;
+      }
+      const replacement = `${session.sessionPath}.new`;
+      await writeFile(replacement, `${JSON.stringify(chain([await prompt("replaced session")])[0])}\n`);
+      await rename(replacement, session.sessionPath);
+      waitGate.resolve();
+      const replaced = await firstBuild;
+      assert.deepEqual(summary(replaced.entries.map((entry) => entry.item)), ["you:replaced session"]);
+    });
+  }
+});
+
+void test("bounded and normal reads of one conversation stay separate in either order", async () => {
+  await withSession({}, async ({ reader, write }) => {
+    const [early, late] = chain([await prompt("before-handover"), await prompt("after-handover")]);
+    await write([
+      { ...early!, timestamp: "2026-06-01T11:59:00.000Z" },
+      { ...late!, timestamp: "2026-06-01T12:05:00.000Z" },
+    ]);
+    const bound = "2026-06-01T12:00:00.000Z";
+    const boundedFirst = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal, recordedAtOrBefore: bound });
+    assert.deepEqual([summary(boundedFirst.entries.map((entry) => entry.item)), reader.heldSessions], [["you:before-handover"], 0]);
+    const normalAfter = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal });
+    assert.deepEqual(summary(normalAfter.entries.map((entry) => entry.item)), ["you:after-handover", "you:before-handover"]);
+    const boundedSecond = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal, recordedAtOrBefore: bound });
+    assert.deepEqual(summary(boundedSecond.entries.map((entry) => entry.item)), ["you:before-handover"]);
   });
 });
