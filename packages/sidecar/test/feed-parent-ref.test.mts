@@ -337,3 +337,83 @@ void test("another Muse's swap leaves a Muse agent its occurrence on the host", 
     consumer.close();
   }
 });
+
+void test("a 50-agent pass reads harness switches once and sees a second connection's change on the next pass", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "harness-batch-"));
+  const path = join(folder, "asks.sqlite");
+  const database = openAsks(path);
+  context.after(async () => {
+    database.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  const identity = (ref: typeof firstParent) => ({
+    ref,
+    name: ref.value,
+    agentId: `term-${ref.value}`,
+    sessionRef: { kind: "session" as const, node: ref.node, value: JSON.stringify(["codex", `session-${ref.value}`]) },
+  });
+  const writeSwitch = (conn: ReturnType<typeof openAsks>, to: typeof secondParent) => {
+    const predecessor = { ...identity(firstParent), folder, role: "orchestrator", roleSetter: "operator", parent: null, ticket: null, operatorOnly: false };
+    conn.prepare(`INSERT INTO harness_switches VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET successor_link = excluded.successor_link`)
+      .run(firstParent.value, fleetParentRefKey(fleetParentRefFromWire(firstParent)), JSON.stringify({ predecessor, children: [] }), JSON.stringify(identity(to)));
+  };
+  writeSwitch(database, secondParent);
+
+  let versionReads = 0;
+  const originalPrepare = database.prepare.bind(database);
+  database.prepare = (sql: string) => {
+    const statement = originalPrepare(sql);
+    if (sql.includes("pragma_data_version")) {
+      const originalGet = statement.get.bind(statement);
+      statement.get = (...args: Parameters<typeof originalGet>) => {
+        versionReads += 1;
+        return originalGet(...args);
+      };
+    }
+    return statement;
+  };
+
+  const agents = Array.from({ length: 50 }, (_, index) => snapshot({
+    terminal_id: `term-lane-${index}`,
+    pane_id: `w1:p${index + 1}`,
+    name: `lane-${index}`,
+    agent_session: { source: "herdr", agent: "codex", kind: "id", value: `session-lane-${index}` },
+    ...asParent(firstParent),
+  }));
+
+  const source = new ScriptedSource(CHILD_NODE);
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 200, successor: harnessSuccessors(() => database).successor });
+  context.after(() => { consumer.close(); });
+  source.open();
+
+  versionReads = 0;
+  source.emit({ event: "agent.list", agents });
+  assert.equal(versionReads, 1, "agent.list over 50 agents checks harness switches once");
+
+  versionReads = 0;
+  const firstRoster = consumer.getRoster();
+  assert.equal(firstRoster.length, 50);
+  assert.equal(versionReads, 1, "getRoster over 50 agents checks harness switches once");
+  assert.ok(firstRoster.every(entry => fleetParentRefKey(fleetParentRefFromWire(entry.message.parentRef!)) === fleetParentRefKey(fleetParentRefFromWire(secondParent))));
+
+  versionReads = 0;
+  consumer.restateSuccessorParents();
+  assert.equal(versionReads, 1, "restateSuccessorParents over 50 agents checks harness switches once");
+
+  versionReads = 0;
+  const mapped = consumer.agentsOn(CHILD_NODE);
+  assert.equal(mapped.size, 50);
+  assert.equal(versionReads, 1, "agentsOn over 50 agents checks harness switches once");
+
+  const secondConnection = openAsks(path);
+  try {
+    writeSwitch(secondConnection, lastParent);
+  } finally {
+    secondConnection.close();
+  }
+
+  versionReads = 0;
+  const secondRoster = consumer.getRoster();
+  assert.equal(versionReads, 1, "second pass still checks harness switches once");
+  assert.ok(secondRoster.every(entry => fleetParentRefKey(fleetParentRefFromWire(entry.message.parentRef!)) === fleetParentRefKey(fleetParentRefFromWire(lastParent))));
+});

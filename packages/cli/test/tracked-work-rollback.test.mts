@@ -57,7 +57,7 @@ async function fixture(context: TestContext) {
 
 void test("the restore exclusion list contains only the approved refresh entries", () => {
   assert.deepEqual(Object.keys(TRACKED_WORK_REFRESH_EXCLUSIONS).sort(), [
-    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "mirrors", "notice_hours", "observations", "outside_tickets", "ready_waits", "refresh_counter", "required_checks", "ticket_move_workflows", "ticket_moves", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
+    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "mirrors", "notice_hours", "observations", "outside_tickets", "pr_check_episodes", "pr_check_wakes", "ready_waits", "refresh_counter", "required_checks", "ticket_move_workflows", "ticket_moves", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
   ]);
 });
 
@@ -67,7 +67,10 @@ for (const version of [21, 22]) {
     const migrated = TrackedWorkStore.open(storePath);
     assert.equal(migrated.kind, "opened");
     migrated.store.close();
-    if (version === 21) withDatabase(storePath, (database) => database.exec("DROP TABLE ticket_moves; DROP TABLE ticket_move_workflows; PRAGMA user_version = 21"));
+    withDatabase(storePath, (database) => {
+      database.exec("DROP TABLE pr_check_episodes; DROP TABLE pr_check_wakes; PRAGMA user_version = 22");
+      if (version === 21) database.exec("DROP TABLE ticket_moves; DROP TABLE ticket_move_workflows; PRAGMA user_version = 21");
+    });
     const backup = await run("backup", folder);
     assert.equal(backup.code, 0);
     assert.match(backup.lines[0]!, new RegExp(`version ${version},`, "u"));
@@ -102,9 +105,9 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
   // The previous release accepts only a version 1 store.
   const previousReleaseOpens = () => withDatabase(storePath, (database) => assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 1));
-  assert.throws(previousReleaseOpens, /22 !== 1/u);
+  assert.throws(previousReleaseOpens, /23 !== 1/u);
   assert.deepEqual(await run("restore", folder), { code: 0, lines: [
-    `Restored tracked-work: version 22 replaced by version 1, sha256 ${hashes[0]}`,
+    `Restored tracked-work: version 23 replaced by version 1, sha256 ${hashes[0]}`,
     `Restored operator-asks: version 0 replaced by version 0, sha256 ${hashes[1]}`,
   ] });
   previousReleaseOpens();

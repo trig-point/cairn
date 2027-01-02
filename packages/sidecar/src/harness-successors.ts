@@ -38,6 +38,8 @@ const refKey = (ref: FleetParentRefWire) => fleetParentRefKey(fleetParentRefFrom
 type LookupRef = FleetParentRefWire | { kind: "legacy-session"; node: string; value: string };
 type SavedLink = SwitchRecord & { id: string; successor: Identity | null };
 type Snapshot = Readonly<{ rows: readonly SavedLink[]; complete: boolean }>;
+type ChildRefs = StableRef | readonly StableRef[];
+type SuccessorLookup = (reference: LookupRef, child?: ChildRefs) => Identity | undefined;
 
 export function switchRefs(agent: Parameters<typeof stableAgentRef>[0]): StableRef[] {
   const primary = stableAgentRef(agent);
@@ -137,7 +139,7 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
   };
   const links = (): readonly SavedLink[] => readLinks()?.rows ?? [];
 
-  function matches(rows: readonly SavedLink[], ref: LookupRef, child: StableRef | readonly StableRef[] = []): SavedLink[] {
+  function matches(rows: readonly SavedLink[], ref: LookupRef, child: ChildRefs = []): SavedLink[] {
     if (ref.kind === "legacy-session") return rows.filter(({ predecessor }) => predecessor.ref.node === ref.node && sessionOf(predecessor) === ref.value);
     const key = refKey(ref);
     const childKeys = ("kind" in child ? [child] : child).map(refKey);
@@ -151,7 +153,7 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
       && candidates.every(candidate => path.includes(candidate)))?.at(-1)?.successor ?? undefined;
   }
 
-  function successorFor(rows: readonly SavedLink[], ref: LookupRef, child?: StableRef | readonly StableRef[]): Identity | undefined {
+  function successorFor(rows: readonly SavedLink[], ref: LookupRef, child?: ChildRefs): Identity | undefined {
     return follow(rows, matches(rows, ref, child).filter(row => row.successor !== null));
   }
 
@@ -164,14 +166,34 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     });
   }
 
-  return {
-    successor: (reference: LookupRef, child?: StableRef | readonly StableRef[]) => successorFor(links(), reference, child),
-    replacementStatus(this: void, references: readonly StableRef[]): "current" | "replaced" | "unreadable" {
-      const snapshot = readLinks();
-      const keys = references.map(refKey);
-      if (snapshot?.rows.some(({ predecessor, successor }) => successor !== null && keys.some(key => owns(predecessor, key)))) return "replaced";
-      return snapshot?.complete === true ? "current" : "unreadable";
+  const successor = Object.assign(
+    (reference: LookupRef, child?: ChildRefs) => successorFor(links(), reference, child),
+    {
+      snapshot: () => {
+        let rows: readonly SavedLink[] | undefined;
+        return (reference: LookupRef, child?: ChildRefs) => successorFor(rows ??= links(), reference, child);
+      },
     },
+  );
+
+  function statusFor(snapshot: Snapshot | undefined, references: readonly StableRef[]): "current" | "replaced" | "unreadable" {
+    const keys = references.map(refKey);
+    if (snapshot?.rows.some(row => row.successor !== null && keys.some(key => owns(row.predecessor, key)))) return "replaced";
+    return snapshot?.complete === true ? "current" : "unreadable";
+  }
+
+  return {
+    successor,
+    readSuccessor(reference: LookupRef, child?: ChildRefs) {
+      const snapshot = readLinks();
+      return { value: snapshot === undefined ? undefined : successorFor(snapshot.rows, reference, child), failed: snapshot?.complete !== true };
+    },
+    replacementStatus: Object.assign((references: readonly StableRef[]) => statusFor(readLinks(), references), {
+      snapshot: () => {
+        const snapshot = readLinks();
+        return (references: readonly StableRef[]) => statusFor(snapshot, references);
+      },
+    }),
     pending(reference: LookupRef) {
       const rows = links(), current = successorFor(rows, reference);
       return (current === undefined ? matches(rows, reference)
@@ -195,4 +217,6 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
   };
 }
 
-export type HarnessSuccessor = ReturnType<typeof harnessSuccessors>["successor"];
+export type HarnessSuccessor = SuccessorLookup & Readonly<{
+  snapshot?: () => SuccessorLookup;
+}>;

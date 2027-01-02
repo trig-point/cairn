@@ -12,7 +12,7 @@ export type PageTakeover = Readonly<{ isLive(): boolean; claim: LeaseTakeover }>
 type ParentRef = ReturnType<typeof fleetParentRefToWire> | null;
 type Options = RenameHandlerOptions & Readonly<{ roster: () => readonly ParentAgentRecord[]; successor?: HarnessSuccessor;
   rawParent: (nodeId: string, agentId: string) => ParentRef | undefined;
-  replacementStatus: ReturnType<typeof harnessSuccessors>["replacementStatus"] }>;
+  replacementStatus: ReturnType<ReturnType<typeof harnessSuccessors>["replacementStatus"]["snapshot"]> }>;
 type Selection = Readonly<{ parent: AgentParentLink | null }> | Readonly<{ refusal: Outcome }>;
 type Ready = Readonly<{ reply: ServerMessage }> | Readonly<{ dispatched: AuthorityOutcome<"agent.parent.set"> }>;
 type Pending = Readonly<{ nodeId: string; agentId: string; occurrenceId: string; sessionId: string | undefined; parent: AgentParentLink | null;
@@ -39,17 +39,18 @@ export class AgentParentHandler {
   }
 
   private roster(roster: readonly ParentAgentRecord[]): readonly ParentAgentRecord[] {
+    const successor = this.options.successor?.snapshot?.() ?? this.options.successor;
     for (const [key, pending] of this.pending) {
       const current = this.options.feed.lookupKillTarget(pending.nodeId, pending.agentId);
       const agent = roster.find((candidate) => candidate.nodeId === pending.nodeId && candidate.agentId === pending.agentId);
       const observed = agent?.parentRef === undefined ? null : fleetParentRefToWire(agent.parentRef);
       // An old matching snapshot cannot confirm a write that might never have committed.
       const written = pending.parent?.ref ?? null;
-      const expected = this.effectiveRef(written);
+      const expected = this.effectiveRef(written, successor);
       const raw = this.options.rawParent(pending.nodeId, pending.agentId);
       const rawConfirms = raw !== undefined && sameRef(raw, written) && (!pending.uncertain
         || (pending.rawBefore !== undefined && !sameRef(raw, pending.rawBefore)));
-      const projectedConfirms = sameRef(observed, expected) && (!pending.uncertain || !sameRef(expected, this.effectiveRef(pending.before)));
+      const projectedConfirms = sameRef(observed, expected) && (!pending.uncertain || !sameRef(expected, this.effectiveRef(pending.before, successor)));
       if (current?.occurrenceId !== pending.occurrenceId || current.sessionId !== pending.sessionId
         || (agent !== undefined && (rawConfirms || projectedConfirms))) this.pending.delete(key);
     }
@@ -57,15 +58,15 @@ export class AgentParentHandler {
       const pending = this.pending.get(agentKey(agent.nodeId, agent.agentId));
       if (pending === undefined) return agent;
       const updated = { ...agent };
-      const ref = this.effectiveRef(pending.parent?.ref ?? null);
+      const ref = this.effectiveRef(pending.parent?.ref ?? null, successor);
       if (ref === null) delete updated.parentRef;
       else updated.parentRef = fleetParentRefFromWire(ref);
       return updated;
     });
   }
 
-  private effectiveRef(ref: Pending["before"]): Pending["before"] {
-    return ref === null ? null : this.options.successor?.(ref)?.ref ?? ref;
+  private effectiveRef(ref: ParentRef, successor: HarnessSuccessor | undefined): ParentRef {
+    return ref === null ? null : successor?.(ref)?.ref ?? ref;
   }
 
   private selection(message: AgentParentSetMessage, roster: readonly ParentAgentRecord[]): Selection {

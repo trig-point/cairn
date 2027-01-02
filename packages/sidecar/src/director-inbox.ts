@@ -1119,15 +1119,16 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         .run(refKey(poster.ref), keys[0], JSON.stringify(snapshot));
       return { kind: "status-saved" };
     }
-    const director = checkNamedDirector(context, paneId, options);
+    const roster = options.feed.getRoster({ completedOnly: true });
+    const director = checkNamedDirector(context, paneId, { ...options, feed: { getRoster: () => roster } });
     if ("refused" in director) return directorRefusals[director.refused];
     if (operation.action === "read" || operation.action === "ack") {
-      const status = paneReplacementStatus(node, paneId, options.feed.getRoster({ completedOnly: true }));
+      const status = paneReplacementStatus(node, paneId, roster);
       if (status === "replaced") return refuse("unauthorized", "Agent was replaced");
       if (status === "unreadable") return refuse("unavailable", "Director inbox unavailable");
     }
     const database = store();
-    const keys = keysOf(database, director.ref);
+    const keys = directorKeys(database, director.ref, options.identities.alternateRef(director.ref, roster), options.onError);
     if (operation.action === "read") return readUnread(database, keys, now().toISOString(), error => { options.onError(error); });
     if (operation.action === "status-read") {
       const rows = database.prepare(`SELECT record FROM snapshots WHERE ${inKeys} ORDER BY sender`).all(JSON.stringify(keys));
