@@ -1,21 +1,18 @@
 /** Closed list of host work sections so no prompt text, person name, key, or query value can enter a record. */
-export const STALL_SECTIONS = [
-  "board-pass",
-  "agent-list",
-  "agent-db-read",
-  "backup",
-  "review-store-read",
-] as const;
-
-export type StallSection = (typeof STALL_SECTIONS)[number];
-export type RecordedStallSection = StallSection | "unnamed";
-export type StallCause = "busy" | "not running";
+export type StallSection =
+  | "board-pass"
+  | "agent-list"
+  | "agent-db-read"
+  | "backup"
+  | "review-store-read";
+type RecordedStallSection = StallSection | "unnamed";
+type StallCause = "busy" | "not running";
 
 export const UNNAMED_SECTION = "unnamed";
 export const EVENT_LOOP_LAG_THRESHOLD_MS = 2_000;
-export const EVENT_LOOP_WATCH_INTERVAL_MS = 500;
+const EVENT_LOOP_WATCH_INTERVAL_MS = 500;
 export const EVENT_LOOP_RATE_LIMIT_MS = 60_000;
-export const EVENT_LOOP_BUSY_CPU_RATIO = 0.25;
+const EVENT_LOOP_BUSY_CPU_RATIO = 0.25;
 
 export type EventLoopClock = Readonly<{
   now(): number;
