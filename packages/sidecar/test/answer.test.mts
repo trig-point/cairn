@@ -1873,3 +1873,36 @@ void test("answering the folder trust dialog moves to the chosen row and presses
   assert.equal((await handler.handleClientMessage(message)).type, "question.answer.accepted");
   assert.deepEqual(port.writes, [["keys", ["Down", "Enter"]]]);
 });
+
+const CLAUDE_WRAPPED_APPROVAL_ANSI = readFixture("claude-2.1.358-approval-wrapped-ansi.txt");
+const CLAUDE_WRAPPED_APPROVAL_SECOND = CLAUDE_WRAPPED_APPROVAL_ANSI
+  .replace("\u001b[38;2;177;185;249m❯ \u001b[0m\u001b[38;2;168;168;168m1. \u001b[0m\u001b[38;2;177;185;249mYes", "  \u001b[0m\u001b[38;2;168;168;168m1. \u001b[0mYes")
+  .replace("   \u001b[0m\u001b[38;2;168;168;168m2. ", " \u001b[0m\u001b[38;2;177;185;249m❯ \u001b[0m\u001b[38;2;168;168;168m2. ");
+
+void test("a wrapped bold line indented under a numbered choice belongs to that choice", async () => {
+  const wrappedOptions = [
+    "Yes",
+    "Yes, and don't ask again for git push * and gh pr * commands in /private/tmp/cr74w-cWXDTK/one-computer/repository",
+    "Yes, and switch to auto mode · auto mode handles these prompts for you",
+    "No",
+  ];
+  const rows = [
+    { name: "first selected, second wrapped bold", screen: CLAUDE_WRAPPED_APPROVAL_ANSI, kind: "approval",
+      options: wrappedOptions, selectedOptionIndex: 0, answer: "Yes", keys: ["Enter"] },
+    { name: "wrapped bold choice itself selected", screen: CLAUDE_WRAPPED_APPROVAL_SECOND, kind: "approval",
+      options: wrappedOptions, selectedOptionIndex: 1, answer: "Yes", keys: ["Up", "Enter"] },
+    { name: "unnumbered choices read as before", screen: FOLDER_TRUST, kind: "question",
+      options: ["No, exit", "Yes, I trust this folder"], selectedOptionIndex: 0, answer: "Yes, I trust this folder", keys: ["Down", "Enter"] },
+  ] as const;
+  for (const row of rows) {
+    const parsed = parseInteraction(row.screen, "claude");
+    assert.equal(parsed?.kind, row.kind, row.name);
+    assert.deepEqual(parsed?.options, row.options, row.name);
+    assert.equal(parsed?.selectedOptionIndex, row.selectedOptionIndex, row.name);
+    const port = new MenuPort(row.screen, [CLAUDE_IDLE_FIXTURE]);
+    const handler = steppedHandler(port);
+    const message = answerMessageFor(handler, row.screen, { answer: row.answer });
+    assert.equal((await handler.handleClientMessage(message)).type, "question.answer.accepted", row.name);
+    assert.deepEqual(port.writes, [["keys", row.keys]], row.name);
+  }
+});

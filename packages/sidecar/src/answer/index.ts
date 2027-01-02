@@ -630,6 +630,12 @@ function isIndentedUnder(line: RenderedLine, option: ParsedOption | undefined): 
   return textColumn !== undefined && textColumn > 0 && line.plain.slice(0, textColumn).trim().length === 0;
 }
 
+/** A row belonging to the option above: either a deeper numbered row or an unnumbered line indented under it (even if bold). */
+function isOptionContinuationLine(line: RenderedLine, option: ParsedOption, previousOption: ParsedOption | undefined): boolean {
+  return isDeeperNumberedRow(option, previousOption)
+    || (option.number === undefined && isIndentedUnder(line, previousOption));
+}
+
 function parseQuestionOptions(
   lines: readonly RenderedLine[],
   questionLineIndex: number,
@@ -646,7 +652,7 @@ function parseQuestionOptions(
       continue;
     }
     const parsedOption = parseOptionLine(line, lineIndex);
-    if (parsedOption !== undefined && !isDeeperNumberedRow(parsedOption, parsedOptions.at(-1))) {
+    if (parsedOption !== undefined && !isOptionContinuationLine(line, parsedOption, parsedOptions.at(-1))) {
       parsedOptions.push(parsedOption);
       continue;
     }
@@ -742,7 +748,7 @@ function parseClaudeBorderedMenuOptions(
       return parsedOptions.length === 0 || !hasOnlyBlankRowsAfterFooter ? undefined : parsedOptions;
     }
     const parsedOption = parseOptionLine(line, lineIndex);
-    if (parsedOption !== undefined && !isDeeperNumberedRow(parsedOption, parsedOptions.at(-1))) {
+    if (parsedOption !== undefined && !isOptionContinuationLine(line, parsedOption, parsedOptions.at(-1))) {
       if (parsedOption.number === undefined) {
         return undefined;
       }
