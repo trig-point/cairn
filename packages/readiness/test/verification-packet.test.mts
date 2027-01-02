@@ -97,7 +97,7 @@ void test("round-trips real_run proofs for github, command and exception within 
   };
   const missingOutputCommand: VerificationPayload = {
     ...commandProof, hostFacts: { kind: "real_run", source: {
-      kind: "command", machine: "m1", argv: ["node", "check.mjs"], exitCode: 0,
+      kind: "command", machine: "m1", argv: ["node", "check.mjs"], expectedText: "ok", exitCode: 0,
       outputMissingReason: "empty", system: "darwin", homeSet: false, ghSignedIn: true,
     } },
   };
@@ -147,8 +147,10 @@ void test("refuses invalid real_run subjects, exception passes, missing command 
     { ...realRunBase, outcome: "inconclusive", inconclusiveReasons: ["evidence-missing"], hostFacts: { kind: "real_run", source: exceptionSource } },
     { ...commandProof, scope: { ...realRunBase.scope, notProven: [] } },
     { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, argv: [] } } },
+    { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, expectedText: "" } } },
+    { ...commandProof, hostFacts: { kind: "real_run", source: { kind: "command", machine: "m1", argv: ["node"], exitCode: 0, outputTail: "ok", system: "darwin", homeSet: true, ghSignedIn: false } } },
     { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, outputMissingReason: "empty" } } },
-    { ...commandProof, hostFacts: { kind: "real_run", source: { kind: "command", machine: "m1", argv: ["node"], exitCode: 0, system: "darwin", homeSet: true, ghSignedIn: false } } },
+    { ...commandProof, hostFacts: { kind: "real_run", source: { kind: "command", machine: "m1", argv: ["node"], expectedText: "ok", exitCode: 0, system: "darwin", homeSet: true, ghSignedIn: false } } },
     { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, outputTail: fakeKey } } },
     { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, expectedText: fakeKey } } },
     { ...commandProof, hostFacts: { kind: "real_run", source: { ...commandSource, argv: ["node", fakeKey] } } },

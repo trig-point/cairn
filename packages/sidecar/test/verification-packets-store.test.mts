@@ -199,19 +199,24 @@ void test("reads the newest real_run per stepKey across heads and renamed reposi
       kind: "exception", who: "mike", role: "operator", reason: "other pr",
     }, "inconclusive", 99), identities, clock).accepted);
     clock = "2026-01-02T00:00:00.000Z";
-    const githubFail = realRunPayload("way-back", "org/new", "head-2", {
+    const githubPassLater = realRunPayload("way-back", "org/new", "head-2", {
       kind: "github", workflowRepository: "org/ops", workflowFile: ".github/workflows/way-back.yml",
       runId: 101, attempt: 1, job: "way-back", step: "Run", testedCommit: "head-2", changesWorkflow: false,
+    }, "pass");
+    const githubFail = realRunPayload("way-back", "org/new", "head-3", {
+      kind: "github", workflowRepository: "org/ops", workflowFile: ".github/workflows/way-back.yml",
+      runId: 102, attempt: 1, job: "way-back", step: "Run", testedCommit: "head-3", changesWorkflow: false,
     }, "fail");
+    assert.ok(store.append(githubPassLater, identities, clock).accepted);
     assert.ok(store.append(githubFail, identities, clock).accepted);
   } finally { store.close(); }
   const reopened = new VerificationPacketsStore(state, () => clock);
   try {
     const found = reopened.readRealRuns(12, ["Org/Old", "Org/New"]);
-    assert.deepEqual(found.map(entry => entry.accepted ? [entry.payload.stepKey, entry.payload.outcome, entry.payload.subject.repository, entry.payload.subject.headSha] : entry.nonEvidence.state), [
+    assert.deepEqual(found.map(entry => entry.accepted ? [entry.payload.stepKey, entry.payload.outcome, entry.payload.subject.repository, entry.headSha] : entry.nonEvidence.state), [
       ["cli-smoke", "pass", "org/old", "head-1"],
       ["release-gate", "inconclusive", "org/old", "head-1"],
-      ["way-back", "fail", "org/new", "head-2"],
+      ["way-back", "fail", "org/new", "head-3"],
     ]);
     clock = "2026-02-02T00:00:00.000Z";
     assert.deepEqual(reopened.readRealRuns(12, ["org/old", "org/new"]).map(entry => entry.accepted ? "accepted" : entry.nonEvidence.state),

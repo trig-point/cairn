@@ -28,6 +28,9 @@ const MOST_RECENT = "ORDER BY recorded_at DESC, rowid DESC";
 
 type Row = Record<string, SQLOutputValue>;
 type Reading = ReturnType<typeof verifyVerificationPacket>;
+export type RealRunReading =
+  | (Extract<Reading, { accepted: true }> & Readonly<{ headSha: string }>)
+  | Extract<Reading, { accepted: false }>;
 type Identities = Parameters<typeof mintVerificationPacket>[1]["identities"];
 
 function subjectKey(subject: VerificationSubject) {
@@ -41,7 +44,7 @@ function rowSubject(row: Row): VerificationSubject | undefined {
   return { repository: row.repository, pullNumber: row.pull_number, headSha: row.head_sha, baseTip: row.base_tip };
 }
 
-function rejected(nonEvidence: NonEvidence): Reading {
+function rejected(nonEvidence: NonEvidence): Extract<Reading, { accepted: false }> {
   return { accepted: false, nonEvidence };
 }
 
@@ -145,7 +148,7 @@ export class VerificationPacketsStore {
     }
   }
 
-  readRealRuns(pullNumber: number, repositories: readonly string[]): readonly Reading[] {
+  readRealRuns(pullNumber: number, repositories: readonly string[]): readonly RealRunReading[] {
     try {
       return this.#transaction(() => {
         checkSchema(this.#database);
@@ -158,12 +161,13 @@ export class VerificationPacketsStore {
           FROM verification_packets
           WHERE step_kind = 'real_run' AND pull_number = ? AND lower(repository) IN (${placeholders}))
           WHERE position = 1 ORDER BY step_key`).all(pullNumber, ...names);
-        return rows.map(row => {
+        return rows.map((row): RealRunReading => {
           const subject = rowSubject(row);
           if (subject === undefined) {
             return rejected(malformed(String(row.packet_digest), "field-type", "Verification packet row subject is invalid"));
           }
-          return readRow(row, subject, now);
+          const verified = readRow(row, subject, now);
+          return verified.accepted ? { ...verified, headSha: verified.payload.subject.headSha } : verified;
         });
       }, "BEGIN");
     } catch (error) {

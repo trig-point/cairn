@@ -29,7 +29,7 @@ export type VerificationSubject = Readonly<{
 export type RealRunSource =
   | Readonly<{ kind: "github"; workflowRepository: string; workflowFile: string; runId: number; attempt: number;
       job?: string; step?: string; testedCommit: string; changesWorkflow: boolean }>
-  | Readonly<{ kind: "command"; machine: string; argv: readonly string[]; expectedText?: string; exitCode: number;
+  | Readonly<{ kind: "command"; machine: string; argv: readonly string[]; expectedText: string; exitCode: number;
       outputTail?: string; outputMissingReason?: string; system: string; homeSet: boolean; ghSignedIn: boolean }>
   | Readonly<{ kind: "exception"; who: string; role: string; reason: string }>;
 type HostFacts =
@@ -115,8 +115,8 @@ const schema: JTDSchemaType<VerificationPayload> = {
           optionalProperties: { job: text, step: text },
         },
         command: {
-          properties: { machine: text, argv: texts, exitCode: number, system: text, homeSet: flag, ghSignedIn: flag },
-          optionalProperties: { expectedText: text, outputTail: text, outputMissingReason: text },
+          properties: { machine: text, argv: texts, expectedText: text, exitCode: number, system: text, homeSet: flag, ghSignedIn: flag },
+          optionalProperties: { outputTail: text, outputMissingReason: text },
         },
         exception: { properties: { who: text, role: text, reason: text } },
       } } } },
