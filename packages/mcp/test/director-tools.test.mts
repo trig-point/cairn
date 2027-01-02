@@ -816,9 +816,10 @@ void test("the may-start read returns the host's answer as JSON, asks again once
 	const tooSoon = {type: "error", code: "too-soon", message: "detail"};
 	const unreachable = {kind: "not-read", reason: "Cannot reach the host"};
 	const waits = {kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it"};
+	const ticketFacts = {key: "CAI-1", project: null, stateType: "unstarted", labels: [{name: "standard", group: "Complexity"}], labelsIncomplete: false, blockers: [{key: "CAI-9", stateType: "started"}], blockersIncomplete: true};
 	const ready = {type: "tracked-work.may-start.result", answer: {kind: "ready"}};
 	for (const [replies, options, asked, answer] of [
-		[[{type: "tracked-work.may-start.result", answer: waits}], {}, 1, waits],
+		[[{type: "tracked-work.may-start.result", answer: waits, ticketFacts}], {}, 1, {...waits, ticketFacts}],
 		[[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}], {}, 1, {kind: "not-read", reason: "Update Cairn on the host"}],
 		[[tooSoon, ready], {}, 2, {kind: "ready"}],
 		[[tooSoon, tooSoon, ready], {}, 2, {kind: "not-read", reason: "Host is busy"}],

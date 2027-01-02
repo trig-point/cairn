@@ -97,6 +97,7 @@ function CorpusProvenance({ nodeId, relativePath, readerAvailable = true }: Corp
         data-walk="corpus-settings-nav"
         className="text-step--1 text-ink-2 underline decoration-border-strong underline-offset-4 hover:text-accent"
         to="/settings"
+        hash="safety-access"
       >
         settings
       </Link>

@@ -3,7 +3,7 @@ import { compare } from "bcryptjs";
 import { parse } from "yaml";
 import { GATEWAY_KEY_PLACEHOLDER_PREFIX } from "@cairn/contract/fleet";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
-import { CLIPROXY_LOGS_PATH, CLIPROXY_LOG_LIMIT_KEY, CLIPROXY_LOG_LIMIT_PATH, CLIPROXY_PANEL_PATH, CliproxyReadError, assertCliproxyDebugSafe, cliproxyHttpReadFailure, createCliproxyManagement, validCliproxyManagementSecret, cliproxyDeadline, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
+import { CLIPROXY_LOGS_PATH, CLIPROXY_LOG_LIMIT_KEY, CLIPROXY_LOG_LIMIT_PATH, CLIPROXY_PANEL_PATH, CLIPROXY_SERVER_PATH, CLIPROXY_SHUTDOWN_TIMEOUT_KEY, CLIPROXY_SHUTDOWN_TIMEOUT_PATH, CliproxyReadError, assertCliproxyDebugSafe, cliproxyHttpReadFailure, createCliproxyManagement, validCliproxyManagementSecret, cliproxyDeadline, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
 import { inspectInstalledGemini } from "./cliproxy-record.ts";
 import { createCliproxyClientKeys } from "./cliproxy-client-keys.ts";
 
@@ -22,42 +22,116 @@ export const STOPPED = "CLIProxyAPI container is stopped.";
 export const CLIPROXY_LOG_LIMIT_MB = 12;
 export const LOG_LIMIT_UNCONFIRMED = "CLIProxyAPI did not confirm the log limit.";
 export const BAD_LOG_SETTINGS = "Invalid CLIProxyAPI log settings response.";
+// CLIProxyAPI stops itself after 30 seconds regardless of the setting, reserving up to 5 seconds for usage records.
+export const CLIPROXY_OWN_STOP_SECONDS = 30;
+export const CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS = CLIPROXY_OWN_STOP_SECONDS - 5;
+export const SHUTDOWN_TIMEOUT_UNCONFIRMED = "CLIProxyAPI did not confirm the shutdown timeout.";
+export const BAD_SERVER_SETTINGS = "Invalid CLIProxyAPI server settings response.";
 
-function readLogLimit(body: string): number | undefined {
-  let logs: unknown;
-  try { logs = JSON.parse(body) as unknown; }
+export type CliproxyNumberSetting = Readonly<{
+  label: string;
+  sectionPath: typeof CLIPROXY_LOGS_PATH | typeof CLIPROXY_SERVER_PATH;
+  settingPath: typeof CLIPROXY_LOG_LIMIT_PATH | typeof CLIPROXY_SHUTDOWN_TIMEOUT_PATH;
+  key: typeof CLIPROXY_LOG_LIMIT_KEY | typeof CLIPROXY_SHUTDOWN_TIMEOUT_KEY;
+  defaultValue: number;
+  applyOnHealthy: boolean;
+  keep: (value: number) => boolean;
+  unconfirmed: string;
+  badResponse: string;
+}>;
+
+const LOG_LIMIT_SETTING: CliproxyNumberSetting = {
+  label: "log limit",
+  sectionPath: CLIPROXY_LOGS_PATH,
+  settingPath: CLIPROXY_LOG_LIMIT_PATH,
+  key: CLIPROXY_LOG_LIMIT_KEY,
+  defaultValue: CLIPROXY_LOG_LIMIT_MB,
+  applyOnHealthy: false,
+  keep: value => value !== 0,
+  unconfirmed: LOG_LIMIT_UNCONFIRMED,
+  badResponse: BAD_LOG_SETTINGS,
+};
+
+const SHUTDOWN_TIMEOUT_SETTING: CliproxyNumberSetting = {
+  label: "shutdown timeout",
+  sectionPath: CLIPROXY_SERVER_PATH,
+  settingPath: CLIPROXY_SHUTDOWN_TIMEOUT_PATH,
+  key: CLIPROXY_SHUTDOWN_TIMEOUT_KEY,
+  defaultValue: CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS,
+  applyOnHealthy: true,
+  keep: value => value > 0,
+  unconfirmed: SHUTDOWN_TIMEOUT_UNCONFIRMED,
+  badResponse: BAD_SERVER_SETTINGS,
+};
+
+// Every managed numeric CLIProxyAPI setting joins here so setup, provisioning, and diagnostics share one list.
+export const CLIPROXY_NUMBER_SETTINGS: readonly CliproxyNumberSetting[] = [
+  LOG_LIMIT_SETTING,
+  SHUTDOWN_TIMEOUT_SETTING,
+];
+
+function readNumberSetting(body: string, key: CliproxyNumberSetting["key"], badResponse: string): number | undefined {
+  let section: unknown;
+  try { section = JSON.parse(body) as unknown; }
   catch (error) {
-    if (error instanceof SyntaxError) throw new CliproxyReadError(BAD_LOG_SETTINGS, "malformed-response");
+    if (error instanceof SyntaxError) throw new CliproxyReadError(badResponse, "malformed-response");
     throw error;
   }
-  if (typeof logs !== "object" || logs === null || Array.isArray(logs)) {
-    throw new CliproxyReadError(BAD_LOG_SETTINGS, "malformed-response");
+  if (typeof section !== "object" || section === null || Array.isArray(section)) {
+    throw new CliproxyReadError(badResponse, "malformed-response");
   }
-  const limit = (logs as Record<string, unknown>)[CLIPROXY_LOG_LIMIT_KEY];
-  if (limit === undefined || (typeof limit === "number" && Number.isFinite(limit))) return limit;
-  throw new CliproxyReadError(BAD_LOG_SETTINGS, "malformed-response");
+  const value = (section as Record<string, unknown>)[key];
+  if (value === undefined || (typeof value === "number" && Number.isFinite(value))) return value;
+  throw new CliproxyReadError(badResponse, "malformed-response");
 }
 
-export async function applyCliproxyLogLimit(manage: CliproxyManagement, signal?: AbortSignal): Promise<void> {
+async function applyCliproxyNumberSetting(
+  manage: CliproxyManagement, setting: CliproxyNumberSetting, signal?: AbortSignal,
+): Promise<void> {
   let unanswered: unknown;
   for (let attempt = 1; ; attempt += 1) {
-    const read = await manage({ method: "GET", path: CLIPROXY_LOGS_PATH }, signal);
-    if (read.status !== 200) throw new CliproxyReadError(LOG_LIMIT_UNCONFIRMED, cliproxyHttpReadFailure(read.status));
-    if (read.etag === undefined) throw new CliproxyReadError(BAD_LOG_SETTINGS, "missing-etag");
-    const limit = readLogLimit(read.body);
-    if (limit !== undefined && limit !== 0) return;
-    if (attempt > 2) throw new Error(LOG_LIMIT_UNCONFIRMED, { cause: unanswered });
+    const read = await manage({ method: "GET", path: setting.sectionPath }, signal);
+    if (read.status !== 200) throw new CliproxyReadError(setting.unconfirmed, cliproxyHttpReadFailure(read.status));
+    if (read.etag === undefined) throw new CliproxyReadError(setting.badResponse, "missing-etag");
+    const current = readNumberSetting(read.body, setting.key, setting.badResponse);
+    if (current !== undefined && setting.keep(current)) return;
+    if (attempt > 2) throw new Error(setting.unconfirmed, { cause: unanswered });
     let status: number | undefined;
     try {
-      ({ status } = await manage({ method: "PUT", path: CLIPROXY_LOG_LIMIT_PATH, ifMatch: read.etag, body: CLIPROXY_LOG_LIMIT_MB }, signal));
+      ({ status } = await manage({ method: "PUT", path: setting.settingPath, ifMatch: read.etag, body: setting.defaultValue }, signal));
     } catch (error) {
       unanswered = error;
       signal?.throwIfAborted();
     }
     if (status !== undefined && status !== 200 && status !== 409 && status !== 412) {
-      throw new CliproxyReadError(LOG_LIMIT_UNCONFIRMED, cliproxyHttpReadFailure(status));
+      throw new CliproxyReadError(setting.unconfirmed, cliproxyHttpReadFailure(status));
     }
   }
+}
+
+export function applyCliproxyLogLimit(manage: CliproxyManagement, signal?: AbortSignal): Promise<void> {
+  return applyCliproxyNumberSetting(manage, LOG_LIMIT_SETTING, signal);
+}
+
+export function applyCliproxyShutdownTimeout(manage: CliproxyManagement, signal?: AbortSignal): Promise<void> {
+  return applyCliproxyNumberSetting(manage, SHUTDOWN_TIMEOUT_SETTING, signal);
+}
+
+export async function applyCliproxyNumberSettings(
+  manage: CliproxyManagement, signal?: AbortSignal, onFailure?: (setting: CliproxyNumberSetting) => void,
+  healthyOnly = false,
+): Promise<void> {
+  const settings = healthyOnly ? CLIPROXY_NUMBER_SETTINGS.filter(setting => setting.applyOnHealthy) : CLIPROXY_NUMBER_SETTINGS;
+  for (const setting of settings) {
+    try {
+      await applyCliproxyNumberSetting(manage, setting, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (onFailure === undefined) throw error;
+      onFailure(setting);
+    }
+  }
+  signal?.throwIfAborted();
 }
 
 const PAGE_SETTINGS = "management page";

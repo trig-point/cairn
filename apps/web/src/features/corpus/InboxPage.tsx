@@ -65,7 +65,7 @@ export function InboxPage(): React.JSX.Element {
         <Link data-walk="inbox-corpus-nav" className={stripLinkClassName} to="/corpus" search={rememberedCorpusSearch}>
           corpus
         </Link>
-        <Link data-walk="inbox-settings-nav" className={stripLinkClassName} to="/settings">
+        <Link data-walk="inbox-settings-nav" className={stripLinkClassName} to="/settings" hash="safety-access">
           settings
         </Link>
         <span data-walk="inbox-machine-badge" className="font-mono">

@@ -1024,6 +1024,7 @@ export async function buildConnector(
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     defaultModel: defaultModelReader(connectorConfig.transcript, environment),
+    codexThreadHome: resolveCodexHome(connectorConfig.transcript.codexHome, environment, homedir()).path,
     transcript: {
       readers: {
         codex: new CodexTranscriptReader({

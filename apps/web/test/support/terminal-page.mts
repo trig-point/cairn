@@ -2,7 +2,7 @@ import type { Page } from "playwright";
 import { JOIN_REQUESTS_CAPABILITY, PROTOCOL_VERSION_MIN, type TerminalListMessage } from "@cairn/contract";
 
 import type { FleetSnapshot, MachineFeed } from "../../src/shared/fleet/model.ts";
-import { browser } from "./launched-browser.mts";
+import { openCachedPage } from "./launched-browser.mts";
 import { sharedWebTestServerUrl } from "./shared-web-test-server.mts";
 
 export const ROW = { id: "one", nodeId: "mac", folder: "/work/build", label: "build", openedAt: 1, state: "open",
@@ -46,9 +46,9 @@ declare global {
 export async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
   { path = "/terminals/one", touch = false, failDisplay = false, viewport = { width: 390, height: 844 }, fontSize, agentKind, agentFeed = {}, away = false, leaseOwner = "operator" }:
     Readonly<{ path?: string; touch?: boolean; failDisplay?: boolean; viewport?: { width: number; height: number }; fontSize?: number; agentKind?: "claude" | "codex"; agentFeed?: Partial<MachineFeed>; away?: boolean; leaseOwner?: string }> = {}): Promise<Page> {
-  const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
+  const page = await openCachedPage({ touch, ...(touch ? { viewport } : {}) });
   if (failDisplay) {
-    await page.addInitScript(() => {
+    await page.evaluate(() => {
       const append = Object.getOwnPropertyDescriptor(Node.prototype, "appendChild")?.value as typeof Node.prototype.appendChild;
       Node.prototype.appendChild = function <Child extends Node>(child: Child): Child {
         if (child instanceof Element && child.classList.contains("xterm")) throw new Error("Terminal display unavailable");
@@ -56,9 +56,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       };
     });
   }
-  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-  if (fontSize !== undefined) await page.addInitScript((size) => localStorage.setItem("cairn.terminal.font-size", String(size)), fontSize);
-  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  if (fontSize !== undefined) await page.evaluate((size) => localStorage.setItem("cairn.terminal.font-size", String(size)), fontSize);
   await page.evaluate(async ({ origin, feedFields, path, touch, agentKind, agentFeed, away, joinVersion, joinCapability, leaseOwner }) => {
     const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
     const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{

@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 
 import { useOptionalAuth } from "../../../app/auth.ts";
 import { NeedsWebAddress } from "../../../shared/components/NeedsWebAddress.tsx";
@@ -33,6 +33,7 @@ export interface FleetSettingsSectionProps {
   readonly view: FleetSettingsView;
   /** The machine shown first; falls back to the fleet defaults when absent or null. */
   readonly initialScope?: string | null;
+  readonly onScopeChange?: ((machineLabel: string | null) => void) | undefined;
 }
 
 function StateLabel({ text }: { readonly text: string }): React.JSX.Element {
@@ -432,11 +433,19 @@ function MachineNameForm({ machine, saveName }: {
 export function FleetSettingsSection({
   view,
   initialScope = null,
+  onScopeChange,
 }: FleetSettingsSectionProps): React.JSX.Element {
   const auth = useOptionalAuth();
   const saveName = useContext(MachineNameSaveContext);
   const [scope, setScope] = useState<string | null>(initialScope);
   const selectedMachine = view.machines.find((machine) => machine.machine === scope) ?? null;
+  const selectedLabel = selectedMachine === null ? null : (selectedMachine.machineName ?? selectedMachine.machine);
+  useEffect(() => { onScopeChange?.(selectedLabel); }, [onScopeChange, selectedLabel]);
+  const selectScope = (next: string | null): void => {
+    setScope(next);
+    const machine = view.machines.find((entry) => entry.machine === next);
+    onScopeChange?.(machine === undefined ? null : (machine.machineName ?? machine.machine));
+  };
   const sourceLabel = defaultsSourceLabel(view.defaultsSource);
   const scopeOptions = [
     { value: null, label: "Fleet defaults", pinned: false },
@@ -473,7 +482,7 @@ export function FleetSettingsSection({
               role="tab"
               title={option.value ?? undefined}
               type="button"
-              onClick={() => setScope(option.value)}
+              onClick={() => selectScope(option.value)}
             >
               <span className={`min-w-0 truncate ${option.value === null ? "" : "font-mono"}`}>
                 {option.label}
@@ -494,7 +503,7 @@ export function FleetSettingsSection({
         )}
         <h3 className="m-0 text-step-0 font-semibold">Models</h3>
         {selectedMachine === null
-          ? <FleetDefaultsScope view={view} onSelectMachine={setScope} />
+          ? <FleetDefaultsScope view={view} onSelectMachine={selectScope} />
           : <MachineScope machine={selectedMachine} view={view} />}
       </div>
     </section>

@@ -87,3 +87,11 @@ void test("a restart for the role reads as a restart, not as a switch of permiss
   assert.equal(switchReading(saved({ state: "closed", reason: "not-stopped", forRole: true }))?.line, "Not restarted: the agent did not stop");
   assert.equal(switchReading(saved({ state: "stopped", forRole: true }), { running: true })?.line, "Running, not restarted");
 });
+
+void test("a model switch names its model instead of a permission mode", () => {
+  const launch = { to: { model: "gemini-4-neon", effort: "high" as const }, from: { model: "gemini-3.8-flash", effort: null } };
+  assert.equal(switchReading(saved({ state: "waiting", launch }))?.line, "Switching to gemini-4-neon");
+  assert.equal(switchReading(saved({ state: "starting", launch: { ...launch, next: "from" } }))?.line, "Switching to gemini-3.8-flash");
+  assert.equal(switchReading(saved({ state: "closed", reason: "other-model", launch }))?.line, "Not switched: running another model");
+  assert.deepEqual(switchReading(saved({ state: "stopped", launch }), { running: false }), { line: "Did not come back", start: true });
+});
