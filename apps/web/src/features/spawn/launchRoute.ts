@@ -2,6 +2,7 @@ import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import {
   LAUNCH_ENVIRONMENT_STALE_AFTER_MILLISECONDS,
   SUPPORTED_AGENT_KINDS,
+  isGrokAccount,
   type SupportedAgentKind,
 } from "@cairn/contract";
 import { startRefusalDisplay, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
@@ -172,5 +173,7 @@ export function offeredLaunchRoute(offer: SpawnRouteOffer, machineFeed: MachineF
     refusal: null,
   };
   return offer.paidKey === undefined ? view
-    : { ...view, billing: { value: `Paid key: ${offer.paidKey}`, detail: "Bills to this key in Settings." } };
+    : isGrokAccount(offer.paidKey)
+      ? { ...view, billing: { value: "Grok account", detail: "Grok sends your conversation to xAI." } }
+      : { ...view, billing: { value: `Paid key: ${offer.paidKey}`, detail: "Bills to this key in Settings." } };
 }

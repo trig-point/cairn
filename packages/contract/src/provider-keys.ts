@@ -46,18 +46,21 @@ export const GROK_MODELS = {
     levels: ["low", "medium", "high", "xhigh"],
     defaultLevel: "high",
     autoCompactTokenLimit: 180_000,
+    answeredOnRealAccount: true,
   },
   "grok-5-beta": {
     contextWindow: 576_000,
     levels: ["low", "medium", "high", "max"],
     defaultLevel: "medium",
     autoCompactTokenLimit: 240_000,
+    answeredOnRealAccount: false,
   },
 } as const satisfies Readonly<Record<string, Readonly<{
   contextWindow: number;
   levels: readonly AgentEffortLevel[];
   defaultLevel: AgentEffortLevel;
   autoCompactTokenLimit: number;
+  answeredOnRealAccount: boolean;
 }>>>;
 
 export type GrokModelId = keyof typeof GROK_MODELS;

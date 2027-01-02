@@ -191,3 +191,4 @@
 - 2027-01-01 | 10.13 | dependency | split | The move waits for engine IDs to stay with their own machines.
 - 2027-01-01 | 10.25 | out-of-order | split | The image trial, transfer and cleanup can be verified independently while the default step registry is empty.
 - 2027-01-01 | 16.6 | added | split | Runs Codex agents on the Grok account with Grok model limits and disabled tools.
+- 2027-01-01 | 16.7 | added | split | Start form offers ready Grok account and served Grok models with their own levels, untried notice and xAI copy.

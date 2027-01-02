@@ -653,6 +653,8 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 16.6 A Codex agent runs on the Grok account with Grok's own limits, and goes on with it at resume and restart (CAI-8198)
 
+- [x] 16.7 The start form offers Grok models on the Grok account while it is ready, marks untried models, and keeps Grok starts operator-only (CAI-8202)
+
 ## Tasks that left the plan
 
 Their numbers are not used again.
@@ -865,7 +867,8 @@ Their numbers are not used again.
     { "task": "16.3", "ticket": "CAI-8220", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "16.4", "ticket": "CAI-8225", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "16.5", "ticket": "CAI-8201", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "16.6", "ticket": "CAI-8198", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "16.6", "ticket": "CAI-8198", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "16.7", "ticket": "CAI-8202", "noPr": null, "dependsOn": ["16.6"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

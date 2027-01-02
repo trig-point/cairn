@@ -6,6 +6,7 @@ import { createServer, request as send } from "node:http";
 import { test, type TestContext } from "node:test";
 import { PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH } from "@cairn/contract";
 import { createProviderAccountsDispatch, createProviderAccountsHandler } from "../src/provider-accounts.ts";
+import { createGrokModelsDispatch, createGrokModelsHandler, GROK_MODELS_PATH } from "../src/paid-codex-model.ts";
 import { createProviderEndpointsDispatch, createProviderEndpointsHandler } from "../src/provider-endpoints.ts";
 
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -549,4 +550,53 @@ void test("a damaged host record never reads as reached, and writes stay refused
   assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["unread"] });
   assert.deepEqual(await keys({ balancer: "codex", op: "remove", name: "work" }, () => true), { status: "unavailable", reason: "moving" });
   assert.deepEqual(sent, []);
+});
+
+void test("the Grok models route requires an operator and lists only served models while the account is active", async (context) => {
+  const answers = new Map<string, "served" | "not-served" | "unreadable">([["grok-4.7", "served"], ["grok-5-beta", "not-served"]]);
+  let accountReply: unknown = { status: "grok", handle: "h".repeat(43), accountState: "active" };
+  let capabilities: readonly string[] = ["agent.paid-model.read"];
+  let relay: { gatewayNodeId: string; balancers: string[] } | undefined = { gatewayNodeId: "gateway-node", balancers: ["gemini"] };
+  const asked: unknown[] = [];
+  const run = () => createGrokModelsDispatch({
+    relay: relay as never,
+    listGrok: () => Promise.resolve(accountReply as never),
+    readPaidModel: (_nodeId, payload) => {
+      asked.push(payload);
+      return Promise.resolve({ answer: answers.get(payload.model ?? "") ?? "not-served", route: { label: "paid-grok", revision: "a".repeat(64) } });
+    },
+    uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
+    onDiagnostic: () => undefined,
+  })(() => true);
+  relay = undefined;
+  assert.deepEqual(await run(), { status: "unavailable", reason: "not-configured" });
+  relay = { gatewayNodeId: "gateway-node", balancers: ["gemini"] };
+  accountReply = { status: "grok", handle: "h".repeat(43), accountState: "grok-not-claimed" };
+  assert.deepEqual(await run(), { status: "unavailable", reason: "not-ready" });
+  assert.deepEqual(asked, []);
+  accountReply = { status: "grok", handle: "h".repeat(43), accountState: "active" };
+  capabilities = [];
+  assert.deepEqual(await run(), { status: "unavailable", reason: "unreachable" });
+  capabilities = ["balancer.accounts"];
+  assert.deepEqual(await run(), { status: "unavailable", reason: "unsupported" });
+  capabilities = ["agent.paid-model.read"];
+  assert.deepEqual(await run(), { status: "available", models: ["grok-4.7"] });
+  assert.deepEqual(asked, [{ name: "grok", model: "grok-4.7" }, { name: "grok", model: "grok-5-beta" }]);
+  answers.set("grok-5-beta", "served");
+  assert.deepEqual(await run(), { status: "available", models: ["grok-4.7", "grok-5-beta"] });
+  answers.set("grok-4.7", "unreadable");
+  assert.deepEqual(await run(), { status: "available", models: ["grok-5-beta"] });
+  answers.set("grok-5-beta", "unreadable");
+  assert.deepEqual(await run(), { status: "unavailable", reason: "read-failed" });
+  answers.set("grok-4.7", "served");
+  answers.set("grok-5-beta", "not-served");
+  const { replies, call } = await route(context, operator(), () => undefined, [], (cfg, _dispatch, verifier) =>
+    createGrokModelsHandler(cfg, () => run(), verifier), GROK_MODELS_PATH);
+  assert.equal(await call({ origin }, "GET", "{}"), 403);
+  assert.equal(await call({ origin: "https://localhost:9443" }, "POST", "{}"), 403);
+  assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", "{}"), 403);
+  assert.equal(await call({ origin }, "POST", "{}"), 200);
+  assert.deepEqual(JSON.parse(replies.at(-1)!), { status: "available", models: ["grok-4.7"] });
+  relay = { gatewayNodeId: "gateway-node", balancers: ["claude"] };
+  assert.deepEqual(await run(), { status: "unavailable", reason: "not-configured" });
 });
