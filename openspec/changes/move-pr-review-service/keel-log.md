@@ -90,3 +90,13 @@
 - 2026-12-29 | 23.1, 23.2, 23.3 | added | operator | The operator wants review, approach and crucible models chosen in Settings.
 - 2026-12-31 | 23.4, 23.5 | added | split | Split 23.1 into three pull requests under the 600-line ceiling after the director cleared the design-check wait.
 - 2026-12-31 | 23.2, 23.3 | dependency | split | Parts 2 and 3 now wait on 23.5 so all three Part 1 pull requests land first.
+- 2027-01-01 | 21.7 | added | bug | A port listed twice stopped reviews. The ticket closes for that one defect; the cause of five earlier CI failures is unverified.
+- 2027-01-01 | 23.6, 23.7, 23.13, 23.14 | added | split | The third part was too big for one pull request.
+- 2027-01-01 | 23.8 | added | missed | A stored reviewer ID could change its meaning with the setting.
+- 2027-01-01 | 23.9, 23.10, 23.11, 23.12 | added | split | The change of the review launch was over the 600-line limit; the order is the order they landed in.
+- 2027-01-01 | 23.3 | dependency | split | It now waits for 23.7 and 23.12.
+- 2027-01-01 | 24.1, 24.4, 24.5, 24.6, 24.7, 24.8 | added | operator | The operator wants Grok 5 as a reviewer.
+- 2027-01-01 | 24.2, 24.3 | added | split | A review may not ask a model of the company that wrote the change; the first part prepares the data.
+- 2027-01-01 | 25.1, 25.2, 25.3, 25.4, 25.5 | added | operator | No first review before the change ran once for real. The approach check split it into five.
+- 2027-01-01 | 26.1 | added | bug | The host was busy for about 10 seconds in every 70.
+- 2027-01-01 | 11.10 | added | other | It waits for CAI-6030. The reason is in waitsFor.
