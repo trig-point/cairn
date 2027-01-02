@@ -974,7 +974,7 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const key = "fake-credential-for-reset-tests";
   const repair = () => { writeFileSync(keyPath, key, { mode: 0o600 }); chmodSync(keyPath, 0o600); };
   repair();
-  const state = { now: start, posts: () => postPage([]), allow: true, used: 70, secondUsed: undefined as number | undefined, refreshHours: 8, interrupt: false,
+  const state = { now: start, posts: () => postPage([]), allow: true, used: 70, secondUsed: undefined as number | undefined, refreshHours: 8, interrupt: false, measuredAt: undefined as number | undefined,
     watch: null as string | null, scheduledFor: undefined as string | undefined, landed: null as string | null, siLanded: null as string | null,
     siReadable: true, landedAt: undefined as number | undefined, keys: 0, keyDelay: 0, codex: true, gemini: true };
   const requests: URL[] = [];
@@ -992,7 +992,7 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
       } }),
       accounts: () => ({ presence: { codex: state.codex, gemini: state.gemini, claude: true }, codexWeeks: [], samples: {
         codex: [
-          { id: "account", used: state.used, measuredAt: state.now, refreshAt: state.now + state.refreshHours * postsHour },
+          { id: "account", used: state.used, measuredAt: state.measuredAt ?? state.now, refreshAt: state.now + state.refreshHours * postsHour },
           ...(state.secondUsed === undefined ? [] : [{ id: "second", used: state.secondUsed, measuredAt: state.now,
             refreshAt: state.now + state.refreshHours * postsHour }]),
         ],
@@ -1394,7 +1394,7 @@ void test("an undelivered matching post appears only in the account drop notice"
 });
 
 void test("a later account line does not raise a previously sent announcement again", async context => {
-  const { state, notices, deliveries, openNews } = await resetPostsFixture(context);
+  const { state, notices, deliveries, inspect, openNews } = await resetPostsFixture(context);
   state.secondUsed = 60;
   const postId = idAt(state.now + postsHour);
   state.posts = () => postPage([postRow(postId)]);
@@ -1407,12 +1407,19 @@ void test("a later account line does not raise a previously sent announcement ag
   assert.equal(deliveries.at(-1)?.update, "announced");
   state.now += postsHour;
   state.used = 0;
+  state.measuredAt = state.now - postsHour;
+  const [key] = notices.keys();
+  inspect(`UPDATE reset_incidents SET state = json_set(state, '$.drops', json_array(json_object(
+    'id','account','before',70,'after',0,'since',${state.now - postsHour},'measured',${state.now})))
+    WHERE key = '${key}' RETURNING key`);
   await news.poll();
   assert.equal(deliveries.at(-1)?.update, "drop");
   assert.match([...notices.values()][0] ?? "", /^Codex looks like a reset\./u);
   news.close();
   state.now += postsHour;
+  state.used = 70;
   state.secondUsed = 0;
+  state.measuredAt = undefined;
   await openNews().poll();
   assert.equal(deliveries.at(-1)?.update, true);
   assert.equal(notices.size, 1);
@@ -1482,6 +1489,119 @@ void test("a drop after an interrupted mention uses the pending inbox key", asyn
   await restarted.poll();
   assert.deepEqual([...notices.keys()], [key]);
   assert.match(notices.get(key!) ?? "", /Account 1: 70% to 0%/u);
+});
+
+void test("a sent landing stays the only notice after a 49-hour sample gap", async context => {
+  const { state, notices, deliveries, openNews } = await resetPostsFixture(context);
+  const news = openNews();
+  state.refreshHours = 72;
+  await news.poll();
+  state.now += postsHour;
+  state.landedAt = state.now;
+  state.landed = idAt(state.now);
+  await news.poll();
+  state.now += postsHour;
+  state.measuredAt = state.landedAt;
+  await news.poll();
+  assert.equal(notices.size, 1);
+  state.now += 49 * postsHour;
+  state.measuredAt = undefined;
+  state.used = 0;
+  await news.poll();
+  state.now += postsHour;
+  state.measuredAt = state.landedAt;
+  await news.poll();
+  assert.equal(deliveries.length, 1);
+});
+
+void test("a drop after a sent landing adds account lines without reopening it", async context => {
+  const { state, notices, deliveries, openNews } = await resetPostsFixture(context);
+  const news = openNews();
+  await news.poll();
+  state.now += postsHour;
+  state.landedAt = state.now;
+  state.landed = idAt(state.now);
+  await news.poll();
+  state.now += postsHour;
+  state.measuredAt = state.landedAt;
+  await news.poll();
+  const [key] = notices.keys();
+  assert.ok(key);
+  state.measuredAt = undefined;
+  state.used = 0;
+  state.now += postsHour;
+  await news.poll();
+  assert.deepEqual([...notices.keys()], [key]);
+  assert.match(notices.get(key) ?? "", /Account 1: 70% to 0%/u);
+  assert.equal(deliveries.at(-1)?.update, true);
+});
+
+void test("identical landing text still records the stronger report", async context => {
+  const { state, notices, deliveries, inspect, openNews } = await resetPostsFixture(context);
+  const news = openNews();
+  await news.poll();
+  state.now += postsHour;
+  state.watch = idAt(state.now);
+  state.posts = () => postPage([postRow(state.watch!)]);
+  await news.poll();
+  const [key] = notices.keys();
+  assert.ok(key);
+  state.now += postsHour;
+  state.landed = state.watch;
+  state.landedAt = state.now;
+  // Model a saved announcement whose rendered text already matches the landing.
+  inspect(`UPDATE reset_incidents SET state = json_set(state, '$.delivered.text',
+    'Codex reset reported.' || char(10) || 'https://x.com/thsottiaux/status/${state.watch}' ||
+    char(10) || 'Data from WhenAIReset: https://whenaireset.com/')
+    WHERE key = '${key}' RETURNING key`);
+  state.posts = () => postPage([postRow(state.watch!)]);
+  await news.poll();
+  assert.equal(deliveries.length, 1);
+  assert.equal(inspect(`SELECT json_extract(state, '$.strongestSent') AS strength FROM reset_incidents
+    WHERE key = '${key}'`)[0]?.strength, 3);
+  state.used = 0;
+  state.now += postsHour;
+  await news.poll();
+  assert.equal(deliveries.at(-1)?.update, true);
+});
+
+void test("an unsent mention with a separate landing survives a matching drop", async context => {
+  const { state, notices, inspect, openNews } = await resetPostsFixture(context);
+  const news = openNews();
+  await news.poll();
+  state.now += postsHour;
+  const postId = idAt(state.now);
+  state.posts = () => postPage([postRow(postId)]);
+  state.allow = false;
+  await news.poll();
+  state.measuredAt = state.now + postsHour;
+  state.now += postsHour * 1.5;
+  state.used = 0;
+  state.landed = postId;
+  state.landedAt = state.now;
+  state.allow = true;
+  await news.poll();
+  assert.ok(inspect("SELECT key FROM reset_incidents").some(row => row.key === `codex:posted:post:${postId}`));
+  assert.ok(![...notices.values()].some(text => text.startsWith("Codex reset landed.")));
+});
+
+void test("a mention read during recovery survives a pending unlisted notice", async context => {
+  const { state, notices, openNews } = await resetPostsFixture(context);
+  const first = openNews();
+  await first.poll();
+  state.now += postsHour;
+  state.used = 0;
+  await first.poll();
+  state.now += postsHour;
+  state.interrupt = true;
+  await first.poll();
+  assert.match([...notices.values()][0] ?? "", /no site reports it/u);
+  first.close();
+  state.now += postsHour;
+  state.interrupt = false;
+  state.posts = () => postPage([postRow(idAt(state.now))]);
+  await openNews().poll();
+  assert.ok([...notices.values()].some(text => text.includes("@thsottiaux mentioned a reset.")));
 });
 
 void test("SocialData does not take a landed report from its account drop", async context => {

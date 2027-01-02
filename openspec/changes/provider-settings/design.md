@@ -135,7 +135,7 @@ The host reads the configured private key before claiming the hourly search. It 
 
 Usage and the existing director answer show optional SocialData status. Task 12.29 adds neutral notices for reset words in the author’s own text. A notice joins an announced or landed tracker report with the same post number and product. Banked resets keep their own claim notice. Existing account-drop matches take precedence.
 
-A stronger report updates the same inbox entry and makes it unread again. A date added to an existing announcement updates the text without reopening it. For an unsent drop, a mention from the same product matches from ten minutes before the previous sample to two hours after the measured drop. An undelivered mention appears only in the drop notice. When a mention is the only corroboration, the notice says the account change looks like a reset and includes the post and account lines.
+A delivery makes the same inbox entry unread only when it exceeds the strongest delivery already sent: mention 1, announcement 2, landing or measured drop 3. A date added to an existing announcement updates the text without reopening it. For an unsent drop, a mention from the same product matches from ten minutes before the previous sample to two hours after the measured drop. An undelivered mention appears only in the drop notice. When a mention is the only corroboration, the notice says the account change looks like a reset and includes the post and account lines.
 
 ## Open decisions
 
