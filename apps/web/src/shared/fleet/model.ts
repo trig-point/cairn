@@ -6,6 +6,7 @@ import type {
   CorpusHelperReading,
   FleetParentRef,
   FleetJoinRequestsMessage,
+  GeminiRouteModels,
   LaunchModels,
   CodexModelEfforts,
   SupportedAgentKind,
@@ -304,6 +305,8 @@ export interface MachineFeed {
   bypass?: "allowed" | "not-allowed";
   /** Absent until this machine's connector reports; a kind it could not list is absent too. */
   launchModels?: LaunchModels;
+  /** Gemini models per route; a route whose list could not be read is absent, never empty. */
+  geminiRouteModels?: GeminiRouteModels;
   codexModelEfforts?: CodexModelEfforts;
   agentCliPresence?: NonNullable<AgentFeedStatusMessage["agentCliPresence"]>;
   /** Each CLI's route as the machine reported it; absent if the machine has not reported one (CAI-2049). */

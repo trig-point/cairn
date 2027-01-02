@@ -11,6 +11,7 @@ import {
   agentCliExecutableFor,
   geminiEffortsInModelName,
   type AgentCliPresence,
+  type GeminiRouteModels,
   type LaunchRoute,
   type SetupAgentKind,
   type SupportedAgentKind,
@@ -709,11 +710,16 @@ export class LaunchModelProbe {
   readonly #agyProblem: (problem: string | undefined) => void;
   readonly #museProblem: (problem: string | undefined) => void;
   readonly #readMuse: ((waitMs: number) => Promise<readonly string[] | undefined>) | undefined;
+  readonly #readGeminiGateway: ((waitMs: number) => Promise<readonly string[] | undefined>) | undefined;
   readonly #geminiOffersHelium: (() => boolean) | undefined;
   #muse: readonly string[] | undefined;
   #museRead = false;
   #museInFlight: Promise<void> | undefined;
   #museTimeout: unknown;
+  #geminiGateway: readonly string[] | undefined;
+  #geminiGatewayInFlight: Promise<void> | undefined;
+  #geminiGatewayTimeout: unknown;
+  readonly #geminiGatewayProblem: (problem: string | undefined) => void;
   #stopped = false;
 
   public constructor(options: {
@@ -723,6 +729,8 @@ export class LaunchModelProbe {
     nowMs?: () => number;
     /** The gateway's Muse models; undefined while this machine's gateway serves none. */
     readMuse?: (waitMs: number) => Promise<readonly string[] | undefined>;
+    /** The gateway's Gemini models; undefined while this machine's gateway serves none. */
+    readGeminiGateway?: (waitMs: number) => Promise<readonly string[] | undefined>;
     /** Whether new Gemini starts use the gateway, which is required for Helium. */
     geminiOffersHelium?: () => boolean;
     onDiagnostic: (message: string) => void;
@@ -730,11 +738,13 @@ export class LaunchModelProbe {
     this.#onDiagnostic = options.onDiagnostic;
     this.#agyProblem = oncePerProblem(options.onDiagnostic);
     this.#museProblem = oncePerProblem(options.onDiagnostic);
+    this.#geminiGatewayProblem = oncePerProblem(options.onDiagnostic);
     this.#agyTimer = options.agyRefreshTimer ?? agyRefreshTimer;
     this.#nowMs = options.nowMs ?? (() => performance.now());
     this.#runCodex = options.runCodex ?? codexCatalogRunner({ onDiagnostic: options.onDiagnostic });
     this.#runAgy = options.agy === undefined ? undefined : agyCatalogRunner({ ...options.agy, onDiagnostic: options.onDiagnostic });
     this.#readMuse = options.readMuse;
+    this.#readGeminiGateway = options.readGeminiGateway;
     this.#geminiOffersHelium = options.geminiOffersHelium;
   }
 
@@ -756,6 +766,7 @@ export class LaunchModelProbe {
   public reading(): LaunchModels {
     // Asked from here, not at startup: the gateway opens after the connector is built.
     void this.#refreshMuse();
+    void this.#refreshGeminiGateway();
     const gemini = this.#gemini === undefined ? undefined
       : this.#geminiOffersHelium?.() === true
         ? gatewayGeminiModels(this.#gemini)
@@ -765,6 +776,18 @@ export class LaunchModelProbe {
       ...(this.#codex === undefined ? {} : { codex: this.#codex }),
       ...(gemini === undefined ? {} : { gemini }),
       ...(this.#muse === undefined ? {} : { muse: this.#muse }),
+    };
+  }
+
+  /** The Gemini models of each route whose list could be read; absent never means empty. */
+  public geminiRouteModels(): GeminiRouteModels | undefined {
+    void this.#refreshGeminiGateway();
+    const gateway = this.#geminiGateway !== undefined && this.#geminiGateway.length > 0 ? this.#geminiGateway : undefined;
+    const ownLogin = this.#gemini !== undefined && this.#gemini.length > 0 ? this.#gemini : undefined;
+    if (gateway === undefined && ownLogin === undefined) return undefined;
+    return {
+      ...(gateway === undefined ? {} : { gateway }),
+      ...(ownLogin === undefined ? {} : { "own-login": ownLogin }),
     };
   }
 
@@ -786,13 +809,41 @@ export class LaunchModelProbe {
     this.#inFlight ??= this.#probe().finally(() => {
       this.#inFlight = undefined;
     });
-    await Promise.all([this.#inFlight, this.#refreshAgy()]);
+    await Promise.all([this.#inFlight, this.#refreshAgy(), this.#refreshGeminiGateway()]);
   }
 
   public stop(): void {
     this.#stopped = true;
     if (this.#agyTimeout !== undefined) this.#agyTimer.clearTimeout(this.#agyTimeout);
     if (this.#museTimeout !== undefined) this.#agyTimer.clearTimeout(this.#museTimeout);
+    if (this.#geminiGatewayTimeout !== undefined) this.#agyTimer.clearTimeout(this.#geminiGatewayTimeout);
+  }
+
+  #refreshGeminiGateway(): Promise<void> | undefined {
+    const read = this.#readGeminiGateway;
+    if (this.#stopped || read === undefined || this.#geminiGatewayTimeout !== undefined || this.#geminiGatewayInFlight !== undefined) {
+      return this.#geminiGatewayInFlight;
+    }
+    let problem: string | undefined;
+    this.#geminiGatewayInFlight = read(CODEX_CATALOG_DEADLINE_MS)
+      .catch((error: unknown) => {
+        problem = `Gemini gateway models unavailable (${error instanceof Error ? error.message : String(error)}); gateway list absent`;
+        return undefined;
+      })
+      .then((models) => {
+        this.#geminiGatewayInFlight = undefined;
+        if (this.#stopped) return;
+        this.#geminiGatewayProblem(problem);
+        const list = models !== undefined && models.length > 0
+          ? models.includes(GEMINI_HELIUM_MODEL)
+            ? [GEMINI_HELIUM_MODEL, ...models.filter((model) => model !== GEMINI_HELIUM_MODEL)]
+            : [...models]
+          : undefined;
+        this.#geminiGateway = list;
+        this.#geminiGatewayTimeout = this.#agyTimer.setTimeout(() => { this.#geminiGatewayTimeout = undefined; },
+          list === undefined ? MUSE_RETRY_MS : AGY_REFRESH_MS);
+      });
+    return this.#geminiGatewayInFlight;
   }
 
   #refreshMuse(): Promise<void> | undefined {

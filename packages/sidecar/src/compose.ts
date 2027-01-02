@@ -1749,6 +1749,7 @@ async function composeStartedSidecar(
     actionCapabilitiesFor: (nodeId: string) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
     corpusApprovalEpochFor,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
+    geminiRouteModelsFor: (nodeId: string) => uplink?.geminiRouteModelsFor(nodeId),
     codexModelEffortsFor: (nodeId: string) => uplink?.codexModelEffortsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId: string) => uplink?.guardedStopFor(nodeId) === true,

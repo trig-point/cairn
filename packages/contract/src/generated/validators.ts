@@ -3797,6 +3797,10 @@ export const agentFeedStatusSchema = zod.object({
     "muse": zod.array(zod.string().min(1)).min(1).optional(),
     "gemini": zod.array(zod.string().min(1)).min(1).optional(),
   }).strip().optional(),
+  "geminiRouteModels": zod.object({
+    "gateway": zod.array(zod.string().min(1)).min(1).optional(),
+    "own-login": zod.array(zod.string().min(1)).min(1).optional(),
+  }).strip().optional(),
   "codexModelEfforts": zod.array(zod.object({
     "model": zod.string().min(1),
     "efforts": zod.array(zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal"])).min(1),
@@ -4269,7 +4273,7 @@ export const agentStateSchema = zod.object({
       "message": zod.string(),
     }).strip().optional(),
   }).strip().optional(),
-  "geminiRoute": zod.enum(["gateway"]).optional(),
+  "geminiRoute": zod.enum(["gateway", "own-login"]).optional(),
   "paidKey": zod.string().min(1).optional(),
   "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
   "ticket": zod.discriminatedUnion("status", [zod.object({

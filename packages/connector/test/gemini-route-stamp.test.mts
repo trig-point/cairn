@@ -54,7 +54,7 @@ void test("a recorded conversation decides its own route, whatever the pane held
   assert.deepEqual(marks(store, [
     { pane_id: "pane-a", terminal_id: gateway.terminalId, conversation: "own-session" },
     { pane_id: "pane-c", terminal_id: "terminal-new", conversation: "gateway-session" },
-  ]), [undefined, "gateway"]);
+  ]), ["own-login", "gateway"]);
 });
 
 void test("a listed conversation no record knows is not marked by its terminal's gateway start", async (context) => {
@@ -67,7 +67,32 @@ void test("a listed conversation no record knows is not marked by its terminal's
 void test("unreadable lane records leave the list unmarked and are reported", () => {
   const reported: string[] = [];
   const list = { event: "agent.list", agents: [{ agent: "agy", pane_id: "pane-a", terminal_id: "terminal-a" }] } as unknown as RawFeedEvent;
-  const unreadable: GeminiLaneRecords = { runsOnGeminiGateway: () => { throw new Error("locked"); } };
+  const unreadable: GeminiLaneRecords = {
+    hasStartRecords: () => true,
+    runsOnGeminiGateway: () => { throw new Error("locked"); },
+    geminiConversationRoute: () => { throw new Error("locked"); },
+    geminiFolderDecides: () => { throw new Error("locked"); },
+  };
   assert.equal(stampGeminiRoute(list, unreadable, (message) => reported.push(message)), list);
   assert.deepEqual(reported, ["Gemini lane routes could not be read."]);
+  const preset = { event: "agent.list", agents: [{ agent: "agy", pane_id: "pane-a", terminal_id: "terminal-a", gemini_route: "own-login" }] } as unknown as RawFeedEvent;
+  const stripped = stampGeminiRoute(preset, unreadable, (message) => reported.push(message));
+  assert.ok(stripped.event === "agent.list");
+  assert.equal("gemini_route" in stripped.agents[0]!, false);
+});
+
+void test("missing records leave gemini_route absent instead of own-login", () => {
+  const list = { event: "agent.list", agents: [{ agent: "agy", pane_id: "pane-a", terminal_id: "terminal-a",
+    agent_session: session("unknown-session"), gemini_route: "own-login" }] } as unknown as RawFeedEvent;
+  const empty: GeminiLaneRecords = {
+    hasStartRecords: () => false,
+    runsOnGeminiGateway: () => { throw new Error("should not read"); },
+    geminiConversationRoute: () => { throw new Error("should not read"); },
+    geminiFolderDecides: () => { throw new Error("should not read"); },
+  };
+  for (const records of [undefined, empty]) {
+    const stamped = stampGeminiRoute(list, records, () => assert.fail("no diagnostic"));
+    assert.ok(stamped.event === "agent.list");
+    assert.equal("gemini_route" in stamped.agents[0]!, false);
+  }
 });

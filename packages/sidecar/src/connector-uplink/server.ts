@@ -35,6 +35,7 @@ import {
   agentKindReportForPeer,
   agentKindForPeer,
   type AgentCliPresence,
+  type GeminiRouteModels,
   type LaunchEnvironment,
   type LaunchModels,
   type CodexModelEfforts,
@@ -468,6 +469,7 @@ type AdmittedLeg = {
   /** True when the hello offered resume; a connector without it would start a new conversation. */
   resume: boolean;
   launchModels: LaunchModels | undefined;
+  geminiRouteModels?: GeminiRouteModels | undefined;
   codexModelEfforts?: CodexModelEfforts | undefined;
   agentCliPresence: AgentCliPresence | undefined;
   /** From the hello, then refreshed by every heartbeat that carries a readable value. */
@@ -1338,6 +1340,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg?.launchModels;
   }
 
+  public geminiRouteModelsFor(nodeId: string): GeminiRouteModels | undefined {
+    return this.connections.get(nodeId)?.leg?.geminiRouteModels;
+  }
+
   public codexModelEffortsFor(nodeId: string): CodexModelEfforts | undefined {
     return this.connections.get(nodeId)?.leg?.codexModelEfforts;
   }
@@ -1843,6 +1849,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.bypass = frame.bypass;
     leg.resume = frame.resume === true;
     leg.launchModels = agentKindReportForPeer(frame.launchModels, leg.geminiKind === true);
+    leg.geminiRouteModels = frame.geminiRouteModels;
     leg.codexModelEfforts = frame.codexModelEfforts;
     leg.agentCliPresence = agentKindReportForPeer(frame.agentCliPresence, leg.geminiKind === true);
     leg.launchRoutes = agentKindReportForPeer(frame.launchRoutes, leg.geminiKind === true);
@@ -2759,8 +2766,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       delete merged.muse;
     }
     const models = Object.keys(merged).length === 0 ? undefined : merged;
-    if (isDeepStrictEqual(previous, models)) return false;
+    const previousRoutes = leg.geminiRouteModels;
+    const nextRoutes = frame.geminiRouteModels ?? (frame.geminiRouteModelsWithdrawn === true ? undefined : previousRoutes);
+    if (isDeepStrictEqual(previous, models) && isDeepStrictEqual(previousRoutes, nextRoutes)) return false;
     leg.launchModels = models;
+    leg.geminiRouteModels = nextRoutes;
     return true;
   }
 
