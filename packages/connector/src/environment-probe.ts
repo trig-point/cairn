@@ -194,11 +194,11 @@ function recoveryVerdict(
 }
 
 /**
- * Ours: exactly one pane, exact recorded label (checked by recoveryVerdict), and at least one of
- * paneId/terminalId fits; pre-open records with no recorded IDs rely on exact label and one pane.
+ * Ours: exactly one pane, exact recorded label (checked by recoveryVerdict), and at least one
+ * recorded paneId or terminalId fits; a record without pane/terminal IDs never closes a workspace.
  */
 function isOwnedJournalWorkspace(
-  record: Pick<WorkspaceJournalRecord, "workspaceId" | "paneId" | "terminalId">,
+  record: Pick<WorkspaceJournalRecord, "paneId" | "terminalId">,
   panes: readonly ListedJournalPane[],
   paneCount?: number,
 ): boolean {
@@ -209,10 +209,6 @@ function isOwnedJournalWorkspace(
   if (onlyPane === undefined) {
     return false;
   }
-  const hasRecordedIds = record.workspaceId !== undefined || record.paneId !== undefined || record.terminalId !== undefined;
-  if (!hasRecordedIds) {
-    return true;
-  }
   const paneMatches = record.paneId !== undefined && onlyPane.paneId === record.paneId;
   const terminalMatches = record.terminalId !== undefined && onlyPane.terminalId === record.terminalId;
   return paneMatches || terminalMatches;
@@ -221,7 +217,7 @@ function isOwnedJournalWorkspace(
 export type WorkspaceJournalRecoveryOptions<TRecord extends WorkspaceJournalRecord> = Readonly<{
   records: readonly TRecord[];
   call: (method: string, params: Readonly<Record<string, unknown>>, expectedResultType: string) => Promise<Readonly<Record<string, unknown>>>;
-  checkForeignPanes?: boolean;
+  checkForeignPanes: boolean;
   isStopped?: (error: unknown) => boolean;
   onDiagnostic: (message: string, error?: unknown) => void;
   onDropped: (record: TRecord) => void;
@@ -314,6 +310,9 @@ async function confirmOwnedBeforeClose<TRecord extends WorkspaceJournalRecord>(
   }
   const workspacePanes = freshPanes.filter((pane) => pane.workspaceId === freshVerdict.workspaceId);
   if (!isOwnedJournalWorkspace(record, workspacePanes, freshVerdict.paneCount)) {
+    if (record.paneId === undefined && record.terminalId === undefined) {
+      options.onDiagnostic(`${options.subject}: workspace ${freshVerdict.workspaceId} (${record.label}) has no recorded pane or terminal id; left open`);
+    }
     options.onForeignPane?.(record, freshVerdict.workspaceId);
     return undefined;
   }
@@ -342,7 +341,7 @@ export async function recoverWorkspaceJournal<TRecord extends WorkspaceJournalRe
     if (handleNonCloseVerdict(verdict, record, options) || verdict.kind !== "close") {
       continue;
     }
-    const targetWorkspaceId = options.checkForeignPanes === true
+    const targetWorkspaceId = options.checkForeignPanes
       ? await confirmOwnedBeforeClose(record, options)
       : verdict.workspaceId;
     if (targetWorkspaceId === undefined) {
@@ -832,6 +831,7 @@ export class EnvironmentProbe {
     await recoverWorkspaceJournal({
       records: this.load().map((record) => ({ ...record, label: envProbeLabel(record.nonce) })),
       call: (method, params, expected) => this.call(method, params, expected, generation, work),
+      checkForeignPanes: false,
       onDiagnostic: (message) => {
         this.options.onDiagnostic(message);
       },

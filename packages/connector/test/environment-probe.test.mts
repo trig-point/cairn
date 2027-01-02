@@ -873,6 +873,7 @@ void test("an unrelated cairn-env-probe workspace and another instance's nonce s
 void test("recoverWorkspaceJournal recognizes a restarted test terminal when one id still fits and refuses foreign panes", async () => {
   const closed: string[] = [];
   const foreign: Array<readonly [string, string]> = [];
+  const diagnostics: string[] = [];
   const workspaces = [
     { workspace_id: "w-restarted", label: "cairn-agent-test-r1-a1b2c3", pane_count: 1 },
     { workspace_id: "w-restored", label: "cairn-agent-test-r2-d4e5f6", pane_count: 1 },
@@ -884,7 +885,8 @@ void test("recoverWorkspaceJournal recognizes a restarted test terminal when one
   const panes = [
     { workspace_id: "w-restarted", pane_id: "w-restarted:p1", terminal_id: "term-new-after-restart" },
     { workspace_id: "w-restored", pane_id: "w-restored:p9", terminal_id: "term-restored-orig" },
-    { workspace_id: "w-preopen", pane_id: "w-preopen:p1", terminal_id: "term-preopen" },
+    // Test died before saving IDs; a person split the workspace and closed the original pane.
+    { workspace_id: "w-preopen", pane_id: "w-preopen:p2", terminal_id: "term-person-only" },
     { workspace_id: "w-swapped", pane_id: "w-swapped:p9", terminal_id: "term-other" },
     { workspace_id: "w-two-panes", pane_id: "w-two-panes:p1", terminal_id: "term-two-orig" },
     { workspace_id: "w-two-panes", pane_id: "w-two-panes:p2", terminal_id: "term-person" },
@@ -912,7 +914,9 @@ void test("recoverWorkspaceJournal recognizes a restarted test terminal when one
       return Promise.reject(new Error(`unexpected ${method}`));
     },
     checkForeignPanes: true,
-    onDiagnostic: () => undefined,
+    onDiagnostic: (message) => {
+      diagnostics.push(message);
+    },
     onDropped: () => undefined,
     onClosed: () => undefined,
     onCloseFailed: () => undefined,
@@ -921,12 +925,25 @@ void test("recoverWorkspaceJournal recognizes a restarted test terminal when one
     },
     subject: "agent test journal",
   });
-  assert.deepEqual(closed, ["w-restarted", "w-restored", "w-preopen"]);
+  assert.deepEqual(closed, ["w-restarted", "w-restored"]);
   assert.deepEqual(foreign, [
+    ["cairn-agent-test-r3-7890ab", "w-preopen"],
     ["cairn-agent-test-r4-cdef12", "w-swapped"],
     ["cairn-agent-test-r5-345678", "w-two-panes"],
     ["cairn-agent-test-r6-90abcd", "w-empty"],
   ]);
+  assert.ok(diagnostics.some((line) => line.includes("w-preopen") && line.includes("no recorded pane or terminal id")));
+  // @ts-expect-error checkForeignPanes must be chosen explicitly by every caller.
+  const missingChoice: Parameters<typeof recoverWorkspaceJournal>[0] = {
+    records: [],
+    call: () => Promise.resolve({}),
+    onDiagnostic: () => undefined,
+    onDropped: () => undefined,
+    onClosed: () => undefined,
+    onCloseFailed: () => undefined,
+    subject: "agent test journal",
+  };
+  void missingChoice;
 });
 
 void test("recoverWorkspaceJournal reports a renamed workspace separately without closing or dropping it", async () => {
