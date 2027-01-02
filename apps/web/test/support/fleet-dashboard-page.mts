@@ -111,6 +111,8 @@ export type StoryAskFeed = number | "unreadable";
 /** The page's ask feed, so a test can post or answer asks between polls. */
 export interface StoryAsks {
   readonly set: (feed: StoryAskFeed) => void;
+  /** Sets the asks that the next list request returns. */
+  readonly list: (asks: NonNullable<DashboardPageOptions["listedAsks"]>) => void;
   /** Drops the ask feed's connection, as a lost socket does. */
   readonly disconnect: () => void;
   /** Drops the updates' connection and makes a new one, which asks for the list again. */
@@ -179,7 +181,7 @@ export interface DashboardPageOptions {
   /** Asks the ask transport returns by id. Needs `asks`. */
   readonly askDetails?: readonly OperatorAsk[];
   /** Asks the list request returns. Needs `asks`. */
-  readonly listedAsks?: readonly OperatorAsk[];
+  readonly listedAsks?: Readonly<Extract<AskResult, { kind: "list" }>["asks"]>;
   /** Mounts the definition and ticket sources the app mounts around every page. */
   readonly hovers?: boolean;
   /** Mounts the real role transport, connected, with its requests on `window.storyRoles`. */
@@ -502,6 +504,7 @@ export async function openDashboardPage(
       let reads: "answer" | "hold" | "fail" = "answer";
       let unanswered = 0;
       const held: { requestId: string; operation: AskOperation }[] = [];
+      let listed = listedAsks;
       const unreadAnswers = () => stored.filter(answer => answer.readAt === null).length;
       const answerResult = (operation: AskOperation): AskResult | undefined => {
         if (operation.action === "list-answers") {
@@ -539,14 +542,14 @@ export async function openDashboardPage(
               ? { type: "error", requestId, code: "validation-failed", message: answerRefusal }
               : answerReply !== undefined ? { type: "operator.ask.result", requestId, result: answerReply }
               : served === "unreadable" ? { type: "error", requestId, code: "internal", message: "Ask store unreadable" }
-                : { type: "operator.ask.result", requestId, result: { kind: "list", asks: [...listedAsks], openCount: served, nextOffset: null, unreadAnswers: unreadAnswers() } });
+                : { type: "operator.ask.result", requestId, result: { kind: "list", asks: [...listed], openCount: served, nextOffset: null, unreadAnswers: unreadAnswers() } });
           });
         });
         return true;
       });
       const fail = (requestId: string) => { bridge.receive({ type: "error", requestId, code: "internal", message: "Ask store unreadable" }); };
       bridge.connect();
-      window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, connect: () => { bridge.connect(); },
+      window.storyAsks = { set: (next) => { feed = next; }, list: (next) => { listed = next; }, disconnect: () => { bridge.disconnect(); }, connect: () => { bridge.connect(); },
         reconnectUpdates: () => harness.act(() => { updateBridge?.disconnect(); updateBridge?.connect(); }), answered: () => answered,
         replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); },
         sent, refuseAnswers: message => { answerRefusal = message; }, unanswered: () => unanswered,

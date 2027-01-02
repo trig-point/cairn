@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ParentContext, ParentStateStore, type ParentTransport } from "../features/parent/index.ts";
 import { transportReporter, useLiveFleetSource, type FleetHealthReader, type OperatorAskClient, type PublishApprovalControl, type TrackedWorkReader, type UsageReader } from "../features/transport/index.ts";
+import { AskNotifier } from "./ask-notifications.tsx";
 import { OperatorAskProvider } from "./operator-asks.tsx";
 import { AgentRestartsProvider, StuckStartsProvider } from "../features/fleet/index.ts";
 import type { AgentRestartsClient } from "../shared/fleet/agent-restarts.ts";
@@ -784,6 +785,7 @@ function AppContent({
                               <Toaster position="top-center" />
                               <ChatTranscriptPrefetch />
                               <OperatorAskProvider client={operatorAsks}>
+                                <AskNotifier router={router} />
                                 <TerminalProvider value={terminals}>
                                 <MachineUpdateProvider value={machineUpdates}>
                                 <AgentRolesContext.Provider value={agentRoles}>
