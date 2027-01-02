@@ -782,8 +782,11 @@ export class LaunchModelProbe {
   /** The Gemini models of each route whose list could be read; absent never means empty. */
   public geminiRouteModels(): GeminiRouteModels | undefined {
     void this.#refreshGeminiGateway();
-    const gateway = this.#geminiGateway !== undefined && this.#geminiGateway.length > 0 ? this.#geminiGateway : undefined;
     const ownLogin = this.#gemini !== undefined && this.#gemini.length > 0 ? this.#gemini : undefined;
+    const filteredGateway = this.#geminiGateway === undefined ? undefined
+      : ownLogin === undefined ? this.#geminiGateway
+        : this.#geminiGateway.filter((model) => gatewayGeminiModelListed(model, ownLogin));
+    const gateway = filteredGateway !== undefined && filteredGateway.length > 0 ? filteredGateway : undefined;
     if (gateway === undefined && ownLogin === undefined) return undefined;
     return {
       ...(gateway === undefined ? {} : { gateway }),
