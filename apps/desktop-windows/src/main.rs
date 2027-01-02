@@ -93,10 +93,10 @@ fn icon_with_dot(color: [u8; 3]) -> tauri::Result<Image<'static>> {
     let (width, height) = (base.width() as i32, base.height() as i32);
     let mut pixels = base.rgba().to_vec();
     let (radius, center_x, center_y) = (width * 7 / 32, width - width / 4, height - height / 4);
-    for y in 0..height {
-        for x in 0..width {
-            let distance = (x - center_x).pow(2) + (y - center_y).pow(2);
-            let at = ((y * width + x) * 4) as usize;
+    for row in 0..height {
+        for column in 0..width {
+            let distance = (column - center_x).pow(2) + (row - center_y).pow(2);
+            let at = ((row * width + column) * 4) as usize;
             if distance <= radius.pow(2) { pixels[at..at + 4].copy_from_slice(&[color[0], color[1], color[2], 255]); } else if distance <= (radius + 1).pow(2) { pixels[at..at + 4].copy_from_slice(&[20, 20, 20, 255]); }
         }
     }
