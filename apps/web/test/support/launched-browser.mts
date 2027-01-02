@@ -34,18 +34,42 @@ export async function openCachedPage(
   const page = await context.newPage();
   await page.setViewportSize(options.viewport ?? (touch ? { width: 390, height: 844 } : { width: 1280, height: 720 }));
   await page.goto(`${sharedWebTestServerUrl()}${WEB_TEST_BLANK_PAGE_PATH}`, { waitUntil: "load" });
-  await page.evaluate(async () => {
+  const databaseNames = await page.evaluate(async () => {
     localStorage.clear();
     sessionStorage.clear();
-    if (typeof indexedDB !== "undefined" && typeof indexedDB.databases === "function") {
-      const databases = await indexedDB.databases();
-      await Promise.all(databases.map(({ name }) => name === undefined || name === "" ? Promise.resolve() : new Promise<void>((resolve, reject) => {
-        const request = indexedDB.deleteDatabase(name);
-        request.onsuccess = () => resolve();
-        request.onerror = () => reject(new Error(`Failed to delete IndexedDB database ${name}`, { cause: request.error }));
-        request.onblocked = () => reject(new Error(`Blocked deleting IndexedDB database ${name}`));
-      })));
+    if (typeof indexedDB === "undefined" || typeof indexedDB.databases !== "function") return [];
+    const names = (await indexedDB.databases()).map(({ name }) => name).filter((name): name is string => name !== undefined && name !== "");
+    if (names.length === 0) return [];
+    const status = new Map<string, string>();
+    (window as unknown as { __cairnDbDeletes?: Map<string, string> }).__cairnDbDeletes = status;
+    for (const name of names) {
+      status.set(name, "pending");
+      const request = indexedDB.deleteDatabase(name);
+      request.onsuccess = () => { status.set(name, "done"); };
+      request.onerror = () => { status.set(name, `error:${request.error?.message ?? "unknown"}`); };
+      request.onblocked = () => { status.set(name, "blocked"); };
     }
+    return names;
   });
+  if (databaseNames.length > 0) {
+    try {
+      await page.waitForFunction((names) => {
+        const status = (window as unknown as { __cairnDbDeletes?: Map<string, string> }).__cairnDbDeletes;
+        return names.every((name) => status?.get(name) !== "pending" && status?.get(name) !== "blocked");
+      }, databaseNames, { timeout: WEB_TEST_HANG_CEILING_MS });
+    } catch (error) {
+      const stuck = await page.evaluate((names) => {
+        const status = (window as unknown as { __cairnDbDeletes?: Map<string, string> }).__cairnDbDeletes;
+        return names.filter((name) => status?.get(name) === "pending" || status?.get(name) === "blocked");
+      }, databaseNames);
+      throw new Error(`Timed out deleting IndexedDB databases: ${stuck.join(", ")}`, { cause: error });
+    }
+    const failed = await page.evaluate((names) => {
+      const status = (window as unknown as { __cairnDbDeletes?: Map<string, string> }).__cairnDbDeletes;
+      delete (window as unknown as { __cairnDbDeletes?: Map<string, string> }).__cairnDbDeletes;
+      return names.filter((name) => status?.get(name) !== "done").map((name) => `${name} (${status?.get(name) ?? "unknown"})`);
+    }, databaseNames);
+    if (failed.length > 0) throw new Error(`Failed to delete IndexedDB databases: ${failed.join(", ")}`);
+  }
   return page;
 }
