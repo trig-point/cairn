@@ -99,7 +99,10 @@ function PublishApprovalSettings({ control, waiting }: {
   }[reading.kind];
   return (
     <section className="grid gap-3 border border-border-strong p-5 sm:p-7">
-      <h2 className="m-0 text-step-1 font-semibold">Agent documents</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="m-0 text-step-1 font-semibold">Agent documents</h2>
+        <ScopeBadge scope="Host" />
+      </div>
       <label className="flex min-h-12 pointer-coarse:min-h-[max(44px,3rem)] items-center gap-3 text-ink has-[:disabled]:text-ink-2">
         <input
           ref={approvalSwitch}
@@ -137,25 +140,37 @@ function PublishApprovalSettings({ control, waiting }: {
 }
 
 function ScopeBadge({ scope }: { readonly scope: SettingScope }): React.JSX.Element {
-  const tone = scope === "Fleet-wide"
-    ? "border-accent bg-surface text-accent"
-    : scope === "This browser"
-      ? "border-border-strong bg-bg-sunk text-ink-2"
-      : "border-border-strong bg-surface text-ink-2";
+  const tone = scope === "Fleet-wide" ? "border-accent bg-surface text-accent"
+    : scope === "This browser" ? "border-border-strong bg-bg-sunk text-ink-2" : "border-border-strong bg-surface text-ink-2";
   return <span className={`inline-flex shrink-0 items-center rounded-token border px-2 py-0.5 text-step--1 font-medium ${tone}`} data-scope-badge={scope}>{scope}</span>;
 }
 
-function CategorySlot({ active, id, children }: { readonly active: SettingsCategoryId; readonly id: SettingsCategoryId; readonly children: React.ReactNode }): React.ReactNode {
-  return active === id ? children : null;
+function ScopedBlock({ scope, children }: { readonly scope: SettingScope; readonly children: React.ReactNode }): React.JSX.Element {
+  return <div className="grid gap-2 [&:not(:has(section))]:hidden"><div className="flex justify-end"><ScopeBadge scope={scope} /></div>{children}</div>;
+}
+
+function CategorySlot({ active, id, children }: { readonly active: SettingsCategoryId; readonly id: SettingsCategoryId; readonly children: React.ReactNode }): React.JSX.Element {
+  const shown = active === id;
+  return (
+    <div aria-hidden={shown ? undefined : true} className={shown ? "grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6 sm:gap-8" : "hidden"}
+      data-settings-panel={id} hidden={!shown} inert={!shown}>
+      {children}
+    </div>
+  );
 }
 
 function SettingsCategoryNav({ activeCategory, onSelectCategory, variant, versionFooter }: {
   readonly activeCategory: SettingsCategoryId; readonly onSelectCategory: (id: SettingsCategoryId) => void;
   readonly variant: "rail" | "phone"; readonly versionFooter?: React.JSX.Element | undefined;
 }): React.JSX.Element {
+  const navRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (variant !== "phone") return;
+    navRef.current?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeCategory, variant]);
   const itemClass = variant === "rail" ? "settings-rail__item" : "settings-phone-nav__pill";
   const nav = (
-    <nav aria-label="Settings categories" className={variant === "rail" ? "settings-rail__list" : "settings-phone-nav"}
+    <nav ref={navRef} aria-label="Settings categories" className={variant === "rail" ? "settings-rail__list" : "settings-phone-nav"}
       data-settings-phone-nav={variant === "phone" ? "" : undefined}>
       {SETTINGS_CATEGORIES.map((category) => (
         <button key={category.id} aria-current={activeCategory === category.id ? "page" : undefined}
@@ -164,9 +179,7 @@ function SettingsCategoryNav({ activeCategory, onSelectCategory, variant, versio
       ))}
     </nav>
   );
-  return variant === "phone" ? nav : (
-    <div className="settings-rail" data-settings-rail="">{nav}<div className="settings-rail__footer">{versionFooter}</div></div>
-  );
+  return variant === "phone" ? nav : <div className="settings-rail" data-settings-rail="">{nav}<div className="settings-rail__footer">{versionFooter}</div></div>;
 }
 
 function UnavailableStartStopsSection(): React.JSX.Element {
@@ -179,6 +192,8 @@ function UnavailableStartStopsSection(): React.JSX.Element {
 }
 
 function MachinesFleetPanel({ isLocalHost, fleetSettings }: { readonly isLocalHost: boolean; readonly fleetSettings: FleetSettingsView | undefined }): React.JSX.Element {
+  const [selectedMachine, setSelectedMachine] = useState<string | null>(null);
+  const fleetScope: SettingScope = selectedMachine === null ? "Fleet-wide" : `Machine: ${selectedMachine}`;
   return (
     <>
       {isLocalHost ? (
@@ -191,8 +206,7 @@ function MachinesFleetPanel({ isLocalHost, fleetSettings }: { readonly isLocalHo
         </section>
       ) : null}
       {fleetSettings === undefined ? (isLocalHost ? null : <p className="m-0 text-step--1 text-ink-2" role="status">Fleet settings are loading.</p>)
-        : isLocalHost ? <div className="grid gap-2"><div className="flex justify-end"><ScopeBadge scope="Fleet-wide" /></div><FleetSettingsSection view={fleetSettings} /></div>
-        : <FleetSettingsSection view={fleetSettings} />}
+        : <ScopedBlock scope={fleetScope}><FleetSettingsSection view={fleetSettings} onScopeChange={setSelectedMachine} /></ScopedBlock>}
     </>
   );
 }
@@ -268,7 +282,6 @@ export function SettingsPageContent({
   const phoneNavVisible = showPhoneNav ?? layoutRange === "phone";
   const category = SETTINGS_CATEGORIES.find((entry) => entry.id === activeCategory) ?? SETTINGS_CATEGORIES[0]!;
   const isLocalHost = auth?.hostMode === "local";
-  const headerScope: SettingScope | undefined = activeCategory === "machines-fleet" ? (isLocalHost ? undefined : "Fleet-wide") : category.scope;
   return (
     <div className="min-h-full min-w-0 bg-bg px-5 py-8 text-ink sm:px-8 sm:py-10">
       <div className="mx-auto grid w-full max-w-4xl min-w-0 grid-cols-[minmax(0,1fr)] gap-6 sm:gap-8">
@@ -278,7 +291,7 @@ export function SettingsPageContent({
             <h1 className="m-0 text-step-3 font-semibold tracking-tight">Settings</h1>
             <p className="m-0 text-step-0 font-medium text-ink-2" data-settings-category-title="">{category.label}</p>
           </div>
-          {headerScope === undefined ? null : <ScopeBadge scope={headerScope} />}
+          {category.scope === undefined ? null : <ScopeBadge scope={category.scope} />}
         </header>
         <CategorySlot active={activeCategory} id="appearance">
         <section className="grid grid-cols-[minmax(0,1fr)] gap-6 border border-border-strong p-5 sm:p-7">
@@ -406,9 +419,9 @@ export function SettingsPageContent({
         </CategorySlot>
         <CategorySlot active={activeCategory} id="safety-access">
           <PublishApprovalSettings control={publishApproval} waiting={waitingDocuments} />
-          {startStops ?? <UnavailableStartStopsSection />}
-          <LocalSignInsSection />
-          {stuckStarts}
+          <ScopedBlock scope="Host">{startStops ?? <UnavailableStartStopsSection />}</ScopedBlock>
+          <ScopedBlock scope="Host"><LocalSignInsSection /></ScopedBlock>
+          <ScopedBlock scope="Fleet-wide">{stuckStarts}</ScopedBlock>
         </CategorySlot>
         {versionFooter}
       </div>
@@ -444,10 +457,6 @@ export function SettingsPage(): React.JSX.Element {
     const target = categoryForHash(routerHash);
     if (target !== undefined) setActiveCategory(target);
   }, [routerHash]);
-
-  useEffect(() => {
-    if (hasGitHubReturn && routerHash === "") setActiveCategory("github-linear");
-  }, [hasGitHubReturn, routerHash]);
 
   useEffect(() => {
     const onHashChange = (): void => {
@@ -486,7 +495,7 @@ export function SettingsPage(): React.JSX.Element {
       publishApproval={publishApproval}
       waitingDocuments={<WaitingDocuments />}
       fleetSettings={fleetSettings ?? (auth?.hostMode === "local" ? fleetSettingsView(feeds) : undefined)}
-      stuckStarts={<StuckStarts machines={feeds} atAddress={activeHash === STUCK_STARTS_SECTION_ID} />}
+      stuckStarts={<StuckStarts machines={feeds} atAddress={activeHash === STUCK_STARTS_SECTION_ID && activeCategory === "safety-access"} />}
       githubAccess={<GitHubAccessSection />}
       githubApps={<GitHubAppsSection />}
       linearAccess={<LinearAccessSection />}

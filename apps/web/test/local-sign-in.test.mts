@@ -471,20 +471,13 @@ void test("local settings show web address requirements and keep model and crede
   await menu(tab).waitFor();
   await tab.goto(`${ORIGIN}/settings`);
   await tab.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-  const categoryChecks = [
-    ["Machines & Fleet", ["Phone", "Fleet settings"]],
-    ["Providers", ["Providers"]],
-    ["GitHub & Linear", ["Linear access", "GitHub access"]],
-  ] as const;
-  for (const [category, names] of categoryChecks) {
+  for (const [category, name] of [["Machines & Fleet", "Phone"], ["Machines & Fleet", "Fleet settings"], ["Providers", "Providers"], ["GitHub & Linear", "Linear access"], ["GitHub & Linear", "GitHub access"]] as const) {
     await tab.getByRole("button", { name: category, exact: true }).click();
-    for (const name of names) {
-      const section = tab.getByRole("region", { name, exact: true });
-      assert.ok(await section.getByText("Needs a web address", { exact: true }).isVisible(), name);
-      assert.ok(await section.getByText("cairn setup connect", { exact: true }).isVisible(), name);
-      assert.match((await section.getByRole("link", { name: "Add a web address" }).getAttribute("href")) ?? "",
-        /docs\/wiki\/install\/day-two\.md#add-a-web-address$/u, name);
-    }
+    const section = tab.getByRole("region", { name, exact: true });
+    assert.ok(await section.getByText("Needs a web address", { exact: true }).isVisible(), name);
+    assert.ok(await section.getByText("cairn setup connect", { exact: true }).isVisible(), name);
+    assert.match((await section.getByRole("link", { name: "Add a web address" }).getAttribute("href")) ?? "",
+      /docs\/wiki\/install\/day-two\.md#add-a-web-address$/u, name);
   }
   await tab.getByRole("button", { name: "Providers", exact: true }).click();
   const providers = tab.getByRole("region", { name: "Providers", exact: true });
@@ -721,7 +714,8 @@ void test("a sign-in created while the page was closed survives a newer cairn op
   await first.goto(`${ORIGIN}/signin#code=one-time`);
   await menu(first).click();
   await first.getByRole("menuitem", { name: "Settings" }).click();
-  await first.getByText("This browser").waitFor();
+  await first.getByRole("button", { name: "Safety & Access", exact: true }).click();
+  await first.getByRole("region", { name: "Local sign-ins" }).getByText("This browser").waitFor();
   await first.close();
   list.push(
     { ownerId: "unseen", browser: "Firefox on Linux", createdAt: 2_000, usedAt: 2_000 },
@@ -731,7 +725,8 @@ void test("a sign-in created while the page was closed survives a newer cairn op
   await reopened.goto(`${ORIGIN}/signin#code=second`);
   await menu(reopened).click();
   await reopened.getByRole("menuitem", { name: "Settings" }).click();
-  await reopened.getByText("This browser").waitFor();
+  await reopened.getByRole("button", { name: "Safety & Access", exact: true }).click();
+  await reopened.getByRole("region", { name: "Local sign-ins" }).getByText("This browser").waitFor();
   assert.equal(await reopened.getByRole("complementary", { name: "New local sign-ins" }).getByText("New sign-in · Firefox on Linux").isVisible(), true);
 });
 

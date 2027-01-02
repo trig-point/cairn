@@ -22,14 +22,9 @@ export default meta;
 
 type Story = StoryObj<typeof meta>;
 
-function renderSettings(
-  interval: ChatRefreshInterval,
-  storageAvailable = true,
-  initialCategory?: "appearance" | "display-chat",
-): React.JSX.Element {
+function renderSettings(interval: ChatRefreshInterval, storageAvailable = true): React.JSX.Element {
   return (
     <SettingsPageContent
-      initialCategory={initialCategory}
       interval={interval}
       storageAvailable={storageAvailable}
       onIntervalChange={() => undefined}
@@ -39,10 +34,6 @@ function renderSettings(
 
 export const Default: Story = {
   render: () => renderSettings(DEFAULT_CHAT_REFRESH_INTERVAL_MS),
-};
-
-export const FullPage: Story = {
-  render: () => createPageStory("/settings", "allLive"),
 };
 
 export const ThemeDark: Story = {
@@ -57,13 +48,12 @@ export const ThemeDark: Story = {
 };
 
 export const TwoSeconds: Story = {
-  render: () => renderSettings(2_000, true, "display-chat"),
+  render: () => renderSettings(2_000),
 };
 
 export const ZoomChosen: Story = {
   render: () => (
     <SettingsPageContent
-      initialCategory="display-chat"
       interval={DEFAULT_CHAT_REFRESH_INTERVAL_MS}
       storageAvailable
       onIntervalChange={() => undefined}
@@ -74,13 +64,12 @@ export const ZoomChosen: Story = {
 };
 
 export const StorageUnavailable: Story = {
-  render: () => renderSettings(DEFAULT_CHAT_REFRESH_INTERVAL_MS, false, "display-chat"),
+  render: () => renderSettings(DEFAULT_CHAT_REFRESH_INTERVAL_MS, false),
 };
 
 export const WithFleetSettings: Story = {
   render: () => (
     <SettingsPageContent
-      initialCategory="machines-fleet"
       fleetSettings={fleetSettingsView(
         [
           { machine: "mac", fleetDefaultsSource: { state: "ready", version: "2026-10-04.1" } },
@@ -114,7 +103,6 @@ function renderApproval(reading: PublishApprovalReading, waiting?: string): Reac
     save: () => undefined, refresh: () => undefined };
   const page = () => (
     <SettingsPageContent
-      initialCategory="safety-access"
       interval={DEFAULT_CHAT_REFRESH_INTERVAL_MS}
       storageAvailable
       onIntervalChange={() => undefined}

@@ -4,13 +4,9 @@ export type SettingsCategoryId =
   | "appearance" | "display-chat" | "models" | "providers"
   | "github-linear" | "external-apps" | "machines-fleet" | "safety-access";
 
-export type SettingScope = "This browser" | "Fleet-wide" | "Host";
+export type SettingScope = "This browser" | "Fleet-wide" | "Host" | `Machine: ${string}`;
 
-export interface SettingsCategory {
-  readonly id: SettingsCategoryId;
-  readonly label: string;
-  readonly scope?: SettingScope;
-}
+export interface SettingsCategory { readonly id: SettingsCategoryId; readonly label: string; readonly scope?: SettingScope }
 
 export const DEFAULT_SETTINGS_CATEGORY: SettingsCategoryId = "appearance";
 
@@ -22,29 +18,22 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   { id: "github-linear", label: "GitHub & Linear", scope: "Host" },
   { id: "external-apps", label: "External Apps", scope: "Host" },
   { id: "machines-fleet", label: "Machines & Fleet" },
-  { id: "safety-access", label: "Safety & Access", scope: "Host" },
+  { id: "safety-access", label: "Safety & Access" },
 ] as const;
 
 export const SETTINGS_ANCHOR_TO_CATEGORY = {
-  [GITHUB_ACCESS_SECTION_ID]: "github-linear",
-  [LINEAR_ACCESS_SECTION_ID]: "github-linear",
-  "github-apps": "github-linear",
-  "external-apps": "external-apps",
-  models: "models",
-  [STUCK_STARTS_SECTION_ID]: "safety-access",
+  [GITHUB_ACCESS_SECTION_ID]: "github-linear", [LINEAR_ACCESS_SECTION_ID]: "github-linear",
+  "github-apps": "github-linear", "external-apps": "external-apps", models: "models", [STUCK_STARTS_SECTION_ID]: "safety-access",
 } as const satisfies Record<string, SettingsCategoryId>;
 
 export const normalizeSettingsHash = (hash: string): string => hash.replace(/^#/u, "");
 
-export function categoryForHash(hash: string): SettingsCategoryId | undefined {
+export const categoryForHash = (hash: string): SettingsCategoryId | undefined => {
   const key = normalizeSettingsHash(hash);
-  return Object.hasOwn(SETTINGS_ANCHOR_TO_CATEGORY, key)
-    ? SETTINGS_ANCHOR_TO_CATEGORY[key as keyof typeof SETTINGS_ANCHOR_TO_CATEGORY]
-    : undefined;
-}
+  return Object.hasOwn(SETTINGS_ANCHOR_TO_CATEGORY, key) ? SETTINGS_ANCHOR_TO_CATEGORY[key as keyof typeof SETTINGS_ANCHOR_TO_CATEGORY] : undefined;
+};
 
-export const searchHasGitHubAppCode = (searchStr: string): boolean =>
-  searchStr !== "" && new URLSearchParams(searchStr).has("code");
+export const searchHasGitHubAppCode = (searchStr: string): boolean => searchStr !== "" && new URLSearchParams(searchStr).has("code");
 
 export const resolveInitialSettingsCategory = (hash: string, hasGitHubAppReturn: boolean): SettingsCategoryId =>
   categoryForHash(hash) ?? (hasGitHubAppReturn ? "github-linear" : DEFAULT_SETTINGS_CATEGORY);
