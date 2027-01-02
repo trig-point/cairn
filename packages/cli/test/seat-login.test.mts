@@ -300,20 +300,14 @@ void test("no seat opens a gateway route while this machine's connector says the
 });
 
 function createSteppedRetryClock() {
-  let instant = 0, nextId = 0, silentReady = 0;
-  let wake = Promise.withResolvers<void>();
+  let instant = 0, nextId = 0, silentReady = 0, wake = Promise.withResolvers<void>();
   const ping = (): void => { wake.resolve(); wake = Promise.withResolvers<void>(); };
   const timers = new Map<number, Readonly<{ at: number; duration: number; fire: () => void }>>();
-  const clock: RetryClock = {
-    now: () => instant,
-    wait: (milliseconds, signal) => signal.aborted ? Promise.resolve() : new Promise((resolve) => {
-      const timerId = ++nextId;
-      const fire = (): void => { timers.delete(timerId); signal.removeEventListener("abort", fire); resolve(); };
-      signal.addEventListener("abort", fire, { once: true });
-      timers.set(timerId, { at: instant + milliseconds, duration: milliseconds, fire });
-      ping();
-    }),
-  };
+  const clock: RetryClock = { now: () => instant, wait: (milliseconds, signal) => signal.aborted ? Promise.resolve() : new Promise((resolve) => {
+    const timerId = ++nextId;
+    const fire = (): void => { timers.delete(timerId); signal.removeEventListener("abort", fire); resolve(); };
+    signal.addEventListener("abort", fire, { once: true }); timers.set(timerId, { at: instant + milliseconds, duration: milliseconds, fire }); ping();
+  }) };
   const stepUntil = async (done: () => boolean): Promise<void> => {
     while (!done()) {
       let earliest: Readonly<{ at: number; duration: number; fire: () => void }> | undefined;
@@ -323,9 +317,7 @@ function createSteppedRetryClock() {
       }
       if (earliest === undefined) { await wake.promise; continue; }
       if (earliest.duration === 5_000) silentReady -= 1;
-      instant = earliest.at;
-      earliest.fire();
-      await new Promise((resolve) => setImmediate(resolve));
+      instant = earliest.at; earliest.fire(); await new Promise((resolve) => setImmediate(resolve));
     }
   };
   return { clock, onSilent: () => { silentReady += 1; ping(); }, stepUntil, now: () => instant, wake: ping };

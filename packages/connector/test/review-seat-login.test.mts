@@ -35,20 +35,14 @@ void test("a Gemini model on the generic gateway has neither a route nor a setup
 });
 
 function createSteppedRetryClock() {
-  let instant = 0, nextId = 0, silentReady = 0;
-  let wake = Promise.withResolvers<void>();
+  let instant = 0, nextId = 0, silentReady = 0, wake = Promise.withResolvers<void>();
   const ping = (): void => { wake.resolve(); wake = Promise.withResolvers<void>(); };
   const timers = new Map<number, Readonly<{ at: number; duration: number; fire: () => void }>>();
-  const clock: RetryClock = {
-    now: () => instant,
-    wait: (milliseconds, signal) => signal.aborted ? Promise.resolve() : new Promise((resolve) => {
-      const timerId = ++nextId;
-      const fire = (): void => { timers.delete(timerId); signal.removeEventListener("abort", fire); resolve(); };
-      signal.addEventListener("abort", fire, { once: true });
-      timers.set(timerId, { at: instant + milliseconds, duration: milliseconds, fire });
-      ping();
-    }),
-  };
+  const clock: RetryClock = { now: () => instant, wait: (milliseconds, signal) => signal.aborted ? Promise.resolve() : new Promise((resolve) => {
+    const timerId = ++nextId;
+    const fire = (): void => { timers.delete(timerId); signal.removeEventListener("abort", fire); resolve(); };
+    signal.addEventListener("abort", fire, { once: true }); timers.set(timerId, { at: instant + milliseconds, duration: milliseconds, fire }); ping();
+  }) };
   const stepUntil = async (done: () => boolean): Promise<void> => {
     while (!done()) {
       let earliest: Readonly<{ at: number; duration: number; fire: () => void }> | undefined;
@@ -58,8 +52,7 @@ function createSteppedRetryClock() {
       }
       if (earliest === undefined) { await wake.promise; continue; }
       if (earliest.duration >= 5_000) silentReady -= 1;
-      instant = earliest.at; earliest.fire();
-      await new Promise((resolve) => setImmediate(resolve));
+      instant = earliest.at; earliest.fire(); await new Promise((resolve) => setImmediate(resolve));
     }
   };
   return { clock, onSilent: () => { silentReady += 1; ping(); }, stepUntil, now: () => instant, pending: () => timers.size, wake: ping };
@@ -69,8 +62,7 @@ async function startScriptedPort(context: TestContext, handler: (socket: Socket,
   let attempts = 0;
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
-    sockets.add(socket); socket.on("error", () => undefined).once("close", () => sockets.delete(socket));
-    handler(socket, ++attempts);
+    sockets.add(socket); socket.on("error", () => undefined).once("close", () => sockets.delete(socket)); handler(socket, ++attempts);
   });
   context.after(() => { for (const socket of sockets) socket.destroy(); server.close(); });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -82,9 +74,7 @@ void test("openSeatLogins retries no-answer for about three minutes across Claud
   const scratch = mkdtempSync(join(tmpdir(), "cairn-seat-retry-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
   const keyPath = join(scratch, "client-key"), caPath = join(scratch, "ca.pem");
-  writeFileSync(keyPath, "fixture-key\n", { mode: 0o600 });
-  writeFileSync(caPath, "-----BEGIN CERTIFICATE-----\n", { mode: 0o644 });
-
+  writeFileSync(keyPath, "fixture-key\n", { mode: 0o600 }); writeFileSync(caPath, "-----BEGIN CERTIFICATE-----\n", { mode: 0o644 });
   let mode: "recover" | "silent" | "refuse-4xx" = "recover";
   let noteSilent = (): void => {};
   const respond = (status4xx: string, status200: string, resetWhenDown = false) => (socket: Socket, attempt: number) => socket.once("data", () => {
@@ -96,35 +86,25 @@ void test("openSeatLogins retries no-answer for about three minutes across Claud
   const claudeServer = await startScriptedPort(context, respond("407 Proxy Authentication Required", "200 Connection Established"));
   const codexServer = await startScriptedPort(context, respond("403 Forbidden", "200 OK\r\nContent-Length: 0", true));
   const geminiServer = await startScriptedPort(context, respond("404 Not Found", "200 OK\r\nContent-Length: 0"));
-  const connector = {
-    paths: { stateRoot: join(scratch, "state") }, uplink: { credentialPath: join(scratch, "missing-credential.json") },
+  const connector = { paths: { stateRoot: join(scratch, "state") }, uplink: { credentialPath: join(scratch, "missing-credential.json") },
     modelGateway: { mode: "client" as const, relayUrl: "wss://127.0.0.1", clientKeyPath: keyPath,
-      claude: { port: claudeServer.port, caCertPath: caPath }, codex: { port: codexServer.port }, gemini: { port: geminiServer.port } },
-  } as unknown as NonNullable<CairnConfig["connector"]>;
-  const login: SeatLogin = { kind: "pool", connector, gemini: connector };
-  const seats = [{ kind: "sonnet" }, { kind: "codex" }, { kind: "neon" }];
-
+      claude: { port: claudeServer.port, caCertPath: caPath }, codex: { port: codexServer.port }, gemini: { port: geminiServer.port } } } as unknown as NonNullable<CairnConfig["connector"]>;
+  const login: SeatLogin = { kind: "pool", connector, gemini: connector }, seats = [{ kind: "sonnet" }, { kind: "codex" }, { kind: "neon" }];
   for (const [gateway, seat, server, key] of [
     ["Claude", seats[0]!, claudeServer, "claudeRoute"], ["Codex", seats[1]!, codexServer, "codexRoute"], ["Gemini", seats[2]!, geminiServer, "geminiRoute"],
   ] as const) {
-    const stepped = createSteppedRetryClock(); noteSilent = stepped.onSilent;
-    const waits: number[] = [];
+    const stepped = createSteppedRetryClock(), waits: number[] = []; noteSilent = stepped.onSilent;
     const opening = openSeatLogins(login, [seat], context.signal, { clock: stepped.clock, onWait: (event) => { if (event.gateway === gateway) waits.push(event.elapsedMs); } });
-    let done = false;
-    const resultPromise = opening.for(seat).finally(() => { done = true; stepped.wake(); });
+    let done = false; const resultPromise = opening.for(seat).finally(() => { done = true; stepped.wake(); });
     await stepped.stepUntil(() => done);
     assert.ok((await resultPromise)[key], gateway); await opening.release();
     assert.deepEqual([server.attempts(), waits.length >= 3], [4, true], gateway);
   }
-
   mode = "refuse-4xx"; claudeServer.reset(); codexServer.reset(); geminiServer.reset();
-  const refusalClock = createSteppedRetryClock();
-  const refusing = openSeatLogins(login, seats, context.signal, { clock: refusalClock.clock });
-  const refused = await Promise.all(seats.map((seat) => refusing.for(seat)));
-  await refusing.release();
+  const refusalClock = createSteppedRetryClock(), refusing = openSeatLogins(login, seats, context.signal, { clock: refusalClock.clock });
+  const refused = await Promise.all(seats.map((seat) => refusing.for(seat))); await refusing.release();
   assert.deepEqual([claudeServer.attempts(), codexServer.attempts(), geminiServer.attempts(), refusalClock.now()], [1, 1, 1, 0]);
   assert.deepEqual(refused.map((entry) => entry.refusal), ["The gateway answered HTTP 407", "The Codex gateway answered HTTP 403", "The Gemini gateway answered HTTP 404"]);
-
   mode = "silent";
   const dead = createServer(); dead.listen(0, "127.0.0.1"); await once(dead, "listening");
   const deadPort = (dead.address() as AddressInfo).port; dead.close(); await once(dead, "close");
@@ -135,17 +115,14 @@ void test("openSeatLogins retries no-answer for about three minutes across Claud
   ] as const) {
     const budgetClock = createSteppedRetryClock(); noteSilent = budgetClock.onSilent;
     const permanent = openSeatLogins(targetLogin, [{ kind: "sonnet" }], context.signal, { clock: budgetClock.clock });
-    let permanentDone = false;
-    const permanentPromise = permanent.for({ kind: "sonnet" }).finally(() => { permanentDone = true; budgetClock.wake(); });
+    let permanentDone = false; const permanentPromise = permanent.for({ kind: "sonnet" }).finally(() => { permanentDone = true; budgetClock.wake(); });
     await budgetClock.stepUntil(() => permanentDone);
     assert.equal((await permanentPromise).refusal, expectedRefusal); await permanent.release();
     assert.ok(budgetClock.now() >= 180_000 && budgetClock.now() <= 190_000);
   }
-
   const abort = new AbortController(), abortClock = createSteppedRetryClock(); noteSilent = abortClock.onSilent;
   const aborting = openSeatLogins(login, [{ kind: "sonnet" }], abort.signal, { clock: abortClock.clock });
-  let abortedDone = false;
-  const abortPromise = aborting.for({ kind: "sonnet" }).finally(() => { abortedDone = true; abortClock.wake(); });
+  let abortedDone = false; const abortPromise = aborting.for({ kind: "sonnet" }).finally(() => { abortedDone = true; abortClock.wake(); });
   await abortClock.stepUntil(() => abortClock.now() >= 5_000);
   assert.equal(abortedDone, false); abort.abort();
   assert.equal((await abortPromise).refusal, "The round stopped before the gateway answered");

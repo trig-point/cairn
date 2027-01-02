@@ -3731,8 +3731,8 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 24,
-      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runPullRequestPanel; nameRecordCommand in runPullRequestPanel; openSeatLogins in runReservedPanel; pickPanel in planAutomatic; planAutomatic in preparePanelRequest; preparePanelRequest in runPanel; prepareStart in preparePanelRequest; printCompanies in runPullRequestPanel; readCompaniesNow in printCompanies (4); readRiskAnswer in pickPanel; recordFindings in runReviewPanelCommand; recordNoPanel in planAutomatic; runPanel in runCalibrationPanel; runPanel in runPullRequestPanel; runPanel in runReviewPanelCommand; runPullRequestPanel in runReviewPanelCommand; runReservedApproach in run; runReservedPanel in run; sendPanelRun in recordNoPanel; storeSavedRun in runReviewPanelCommand"
+      "count": 25,
+      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runPullRequestPanel; nameRecordCommand in runPullRequestPanel; openSeatLogins in startReviewLogins; pickPanel in planAutomatic; planAutomatic in preparePanelRequest; preparePanelRequest in runPanel; prepareStart in preparePanelRequest; printCompanies in runPullRequestPanel; readCompaniesNow in printCompanies (4); readRiskAnswer in pickPanel; recordFindings in runReviewPanelCommand; recordNoPanel in planAutomatic; runPanel in runCalibrationPanel; runPanel in runPullRequestPanel; runPanel in runReviewPanelCommand; runPullRequestPanel in runReviewPanelCommand; runReservedApproach in run; runReservedPanel in run; sendPanelRun in recordNoPanel; startReviewLogins in runReservedPanel; storeSavedRun in runReviewPanelCommand"
     },
     "packages/cli/src/review-panel/record-findings.ts": {
       "count": 7,

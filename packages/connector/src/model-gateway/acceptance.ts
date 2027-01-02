@@ -88,7 +88,7 @@ const catalogVerdict = async (probe: Promise<CatalogReply>): Promise<KeyVerdict>
 /** codex-lb's model catalog behind its key gate; it answers from its own registry, not upstream. */
 export const codexLbVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS, signal?: AbortSignal): Promise<KeyVerdict> =>
   catalogVerdict(codexLbProbe(port, key, timeoutMilliseconds, signal));
-export const geminiVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS, signal?: AbortSignal): Promise<KeyVerdict> =>
+const geminiVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS, signal?: AbortSignal): Promise<KeyVerdict> =>
   catalogVerdict(geminiProbe(port, key, timeoutMilliseconds, signal));
 
 const catalogProbe = (path: string, port: number, key: string, timeoutMilliseconds: number,
