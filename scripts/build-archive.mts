@@ -25,6 +25,7 @@ const WEB_REVISION_PATH = `apps/web/dist/${SOURCE_REVISION_FILE_NAME}`;
 export const REQUIRED_FILES = [
   ".nvmrc", "pnpm-lock.yaml", "pnpm-workspace.yaml", SOURCE_REVISION_INPUT_FILE_NAME, BOOTSTRAP_URL_FILE_NAME, BUILD_CAPABILITIES_FILE, "node_modules/.modules.yaml", WEB_REVISION_PATH,
   ...HOST_INSTALL_BUILT_FILES, "packages/notify/dist/bin.js", "packages/critic-harness/dist/credential-owner.mjs",
+  "packages/connector/dist/stand-in-model.mjs",
   ...runnerFiles().map(({ name }) => `${RUNNER_DIRECTORY}/${name}`),
   `${CORPUS_ONNX}/darwin/arm64/onnxruntime_binding.node`, `${CORPUS_ONNX}/win32/x64/onnxruntime_binding.node`,
   "node_modules/@anush008/tokenizers-darwin-universal/tokenizers.darwin-universal.node",
