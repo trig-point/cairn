@@ -389,28 +389,6 @@
       ]
     },
     {
-      "id": "stand-in-model",
-      "kind": "program",
-      "name": "Fake model",
-      "technology": "Node.js single-file bundle",
-      "description": "Loopback fake model that answers Claude without an account.",
-      "details": "Built into packages/connector/dist/stand-in-model.mjs with esbuild, this program listens on 127.0.0.1 and a free port with a per-run token and stops when its parent exits or closes its input. It answers Anthropic requests, ignores zero-tool side requests, and emits the run's pass word only after the newest question's index_status call returns engine: and docs: lines.",
-      "parent": "cairn",
-      "libraries": [
-        "@cairn/contract"
-      ],
-      "pointers": [
-        {
-          "path": "packages/connector/src/stand-in-model/bin.ts",
-          "symbol": "async function main("
-        },
-        {
-          "path": "packages/connector/src/stand-in-model/server.ts",
-          "symbol": "export async function startFakeModelServer("
-        }
-      ]
-    },
-    {
       "id": "movement",
       "kind": "program",
       "name": "cairn-move",
@@ -3366,19 +3344,6 @@
       ]
     },
     {
-      "id": "fake-model-answers-clis",
-      "from": "stand-in-model",
-      "to": "agent-clis",
-      "kind": "http",
-      "label": "Answers agent checks over loopback",
-      "pointers": [
-        {
-          "path": "packages/connector/src/stand-in-model/server.ts",
-          "symbol": "export async function startFakeModelServer("
-        }
-      ]
-    },
-    {
       "id": "relay-reads-state",
       "from": "model-relay",
       "to": "fleet-state",
@@ -3534,12 +3499,6 @@
           "boxes": [
             "cli",
             "critic-harness"
-          ]
-        },
-        {
-          "name": "Agent testing",
-          "boxes": [
-            "stand-in-model"
           ]
         },
         {
