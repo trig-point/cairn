@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
+import type { RetryClock } from "@cairn/contract/connect-retry";
+import { panelRunInput, type PanelRunWrite } from "@cairn/contract/review-history-tools";
+import { countReview } from "@cairn/review-store";
 import { deriveLaneStartKey, startSpawnRelayListener } from "@cairn/connector";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
@@ -11,8 +16,9 @@ import { calibrationPanelIdentity, runReviewPanelCommand } from "../src/review-p
 import { openSeatLogins, readSeatLogin, repairSeats, runReviewSeat, seatNotSetUp, type SeatLogin } from "@cairn/connector/review-seat-login";
 import { type PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
 import { preparationGateFor } from "../src/review-panel/windows-gate.ts";
-import { echoingCodex, fixtureHost, modelHost, posix, requestSandbox } from "./support/review-panel-fixtures.mts";
+import { echoingCodex, fixtureHost, gitIn, modelHost, poolClaude, posix, requestSandbox } from "./support/review-panel-fixtures.mts";
 import { poolFixture, refusedConnection, geminiGateway } from "./support/review-panel-fixtures.mts";
+import type { PanelSend } from "../src/review-request.ts";
 
 void test("The shared text-only seat passes the task and uses the Windows preparation gate", posix, async context => {
   const { scratch } = requestSandbox(context);
@@ -92,10 +98,8 @@ void test("Claude seats take the login the config picks, and the pool listener c
   const withCodex = "sonnet,conventions,codex-gpt-6.2-sol";
   const claudeStates = (seats: unknown[][]) => seats.slice(-2).filter(seat => seat[1] === "pool").map(([state, , reason]) => [state, reason]);
   const reviewed = [["reviewed", undefined], ["reviewed", undefined]];
-  // The gateway answers the pool check only once the Codex review runs: a Codex seat that waited for the check never would.
-  state.onProbe = answer => { void state.codexStarted.promise.then(answer); };
-  assert.deepEqual(claudeStates((await run("codex-does-not-wait", undefined, withCodex)).seats), reviewed);
-  state.onProbe = undefined;
+  // Test contract corrected because: ready reviewers now wait while a silent gateway leaves enough reviewers in doubt (CAI-8423).
+  assert.deepEqual(claudeStates((await run("codex-with-pool", undefined, withCodex)).seats), reviewed);
 
   assert.equal(state.catalogReads, 1);
   assert.match(readFileSync(join(bin, "codex-routes"), "utf8"), /base_url='http:\/\/127\.0\.0\.1:\d+\/backend-api\/codex'/u);
@@ -111,21 +115,23 @@ void test("Claude seats take the login the config picks, and the pool listener c
   config.connector!.reviewSeatsUsePool = true;
   configure("on", JSON.stringify(config));
 
+  // Test contract corrected because: refusing one gateway stops the round before ready reviewers spend time when too few remain (CAI-8423).
   state.catalogStatus = "401 Unauthorized";
-  rmSync(join(bin, "codex-reviews"));
+  rmSync(join(bin, "codex-reviews"), { force: true });
   const codexRefused = await run("codex-refused", undefined, withCodex);
   assert.deepEqual(codexRefused.seats[0], ["unavailable", "pool", "The Codex gateway refused this machine's key"]);
-  assert.deepEqual(claudeStates(codexRefused.seats), reviewed);
+  assert.deepEqual(claudeStates(codexRefused.seats).map(([state]) => state), ["unavailable", "unavailable"]);
   assert.equal(existsSync(join(bin, "codex-reviews")), false);
+  assert.equal(existsSync(join(bin, "launches")), false);
   state.catalogStatus = "200 OK";
   state.status = "407 Proxy Authentication Required";
   const claudeRefused = await run("claude-refused", undefined, withCodex);
   assert.deepEqual(claudeStates(claudeRefused.seats).map(([state]) => state), ["unavailable", "unavailable"]);
-  assert.equal(existsSync(join(bin, "codex-reviews")), true);
+  assert.equal(existsSync(join(bin, "codex-reviews")), false);
   state.status = "200 Connection Established";
 
   state.codexStarted = Promise.withResolvers<void>();
-  rmSync(join(bin, "codex-reviews"));
+  rmSync(join(bin, "codex-reviews"), { force: true });
   rmSync(join(bin, "port"));
   writeFileSync(join(bin, "needs-listener"), "");
   assert.deepEqual(claudeStates((await run("codex-shares-loop", undefined, withCodex)).seats), reviewed);
@@ -291,4 +297,110 @@ void test("no seat opens a gateway route while this machine's connector says the
   const logins = openSeatLogins({ kind: "pool", connector, gemini: connector }, seats, context.signal);
   context.after(() => logins.release());
   for (const seat of seats) assert.deepEqual(await logins.for(seat), { refusal: "Gateways are moving" });
+});
+
+function createSteppedRetryClock() {
+  let instant = 0, nextId = 0, silentReady = 0;
+  let wake = Promise.withResolvers<void>();
+  const ping = (): void => { wake.resolve(); wake = Promise.withResolvers<void>(); };
+  const timers = new Map<number, Readonly<{ at: number; duration: number; fire: () => void }>>();
+  const clock: RetryClock = {
+    now: () => instant,
+    wait: (milliseconds, signal) => signal.aborted ? Promise.resolve() : new Promise((resolve) => {
+      const timerId = ++nextId;
+      const fire = (): void => { timers.delete(timerId); signal.removeEventListener("abort", fire); resolve(); };
+      signal.addEventListener("abort", fire, { once: true });
+      timers.set(timerId, { at: instant + milliseconds, duration: milliseconds, fire });
+      ping();
+    }),
+  };
+  const stepUntil = async (done: () => boolean): Promise<void> => {
+    while (!done()) {
+      let earliest: Readonly<{ at: number; duration: number; fire: () => void }> | undefined;
+      for (const entry of timers.values()) {
+        if (entry.duration === 5_000 && silentReady === 0) continue;
+        if (earliest === undefined || entry.at < earliest.at) earliest = entry;
+      }
+      if (earliest === undefined) { await wake.promise; continue; }
+      if (earliest.duration === 5_000) silentReady -= 1;
+      instant = earliest.at;
+      earliest.fire();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  return { clock, onSilent: () => { silentReady += 1; ping(); }, stepUntil, now: () => instant, wake: ping };
+}
+
+async function runSteppedPoolPanel(context: Parameters<typeof poolFixture>[0], id: string, include: string,
+  setup: (fixture: Awaited<ReturnType<typeof poolFixture>>, stepped: ReturnType<typeof createSteppedRetryClock>) => Promise<void> | void) {
+  const fixture = await poolFixture(context);
+  gitIn(fixture.repo, ["config", "remote.fixture.url", "http://127.0.0.1:1/cairn-github/Owner/Repo"]);
+  writeFileSync(join(fixture.bin, "claude"), poolClaude.replace("at run time.", "at run time.\\nVERDICT: SHIP"), { mode: 0o700 });
+  fixture.config.connector!.reviewSeatsUsePool = true;
+  const stepped = createSteppedRetryClock();
+  await setup(fixture, stepped);
+  fixture.configure(id, JSON.stringify(fixture.config));
+  const stderr: string[] = [], output: string[] = [], sent: Array<{ arguments: PanelRunWrite }> = [];
+  context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { stderr.push(String(chunk)); return true; });
+  let finished = false;
+  const promise = runReviewPanelCommand(
+    ["--prompt-file", fixture.prompt, "--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture", "--include", include],
+    (line) => output.push(line),
+    { openAdmission: () => ReviewAdmission.open(fixture.directory, fixtureHost()),
+      sendPanelRun: ((operation) => { sent.push(operation as never); return Promise.resolve({ kind: "stored" as const }); }) as PanelSend,
+      isRunStored: () => Promise.resolve(true), readCompanies: () => Promise.resolve({ state: "several" }), gatewayRetry: { clock: stepped.clock } },
+  ).finally(() => { finished = true; stepped.wake(); });
+  await stepped.stepUntil(() => finished);
+  return { fixture, stepped, exitCode: await promise, stderr: stderr.join(""), envelope: JSON.parse(output[0]!) as PanelEnvelope, sent };
+}
+
+void test("a gateway that answers on the second try holds ready reviewers, shows wait progress, and runs the round", posix, async (context) => {
+  let probes = 0, codexStartedEarly = false;
+  const { fixture, exitCode, stderr, envelope } = await runSteppedPoolPanel(context, "retry-recover-1", "sonnet,conventions,codex-gpt-6.2-sol",
+    ({ bin, state }, stepped) => {
+      state.onProbe = (answer) => {
+        probes += 1;
+        if (existsSync(join(bin, "codex-reviews"))) codexStartedEarly = true;
+        if (probes >= 2) answer(); else stepped.onSilent();
+      };
+    });
+  assert.deepEqual([exitCode, probes, codexStartedEarly, existsSync(join(fixture.bin, "codex-reviews"))], [0, 2, false, true], stderr);
+  assert.match(stderr, /waiting for Claude gateway.*\d+s elapsed/u);
+  assert.equal(envelope.seats.filter((seat) => seat.outcome.status === "reviewed").length, 2);
+});
+
+void test("two of three gateways silent stops before the ready reviewer starts, names both missing reviewers, and stores no-result", posix, async (context) => {
+  const { fixture, stepped, exitCode, stderr, envelope, sent } = await runSteppedPoolPanel(context, "retry-exhaust-1", "sonnet,codex-gpt-6.2-sol,neon-agy",
+    async ({ bin, config, state }, steppedClock) => {
+      writeFileSync(join(bin, "agy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      const geminiSockets = new Set<Socket>();
+      const silentGemini = createServer((socket) => {
+        geminiSockets.add(socket); socket.on("error", () => undefined).once("close", () => geminiSockets.delete(socket));
+        socket.once("data", () => steppedClock.onSilent());
+      });
+      context.after(() => { for (const socket of geminiSockets) socket.destroy(); silentGemini.close(); });
+      silentGemini.listen(0, "127.0.0.1"); await once(silentGemini, "listening");
+      config.connector!.modelGateway!.gemini = { port: (silentGemini.address() as AddressInfo).port };
+      state.onProbe = () => steppedClock.onSilent();
+    });
+  assert.equal(exitCode, 2);
+  assert.ok(stepped.now() >= 180_000, `expected ~180s retry window, got ${stepped.now()}ms`);
+  assert.deepEqual([existsSync(join(fixture.bin, "codex-reviews")), existsSync(join(fixture.bin, "launches")), envelope.panelStatus, envelope.verdictSeatCount],
+    [false, false, "failed", 0]);
+  const byId = new Map(envelope.seats.map((seat) => [seat.id, seat.outcome]));
+  assert.deepEqual(["sonnet", "neon-agy", "codex-gpt-6.2-sol"].map((id) => byId.get(id)?.status), ["unavailable", "unavailable", "unavailable"]);
+  assert.deepEqual(["sonnet", "neon-agy"].map((id) => "reason" in byId.get(id)! ? byId.get(id)!.reason : ""),
+    ["The gateway gave no answer in time", "The Gemini gateway gave no usable answer on its configured port"]);
+  assert.match(stderr, /waiting for .*Claude.*Gemini.* gateway.*\d+s elapsed/u);
+  assert.match(stderr, /sonnet: The gateway gave no answer in time/u);
+  assert.match(stderr, /neon-agy: The Gemini gateway gave no usable answer on its configured port/u);
+  const stored = panelRunInput.parse(sent[0]!.arguments);
+  assert.deepEqual([sent.length, stored.complete, stored.stopCode], [1, false, "failed"]);
+  assert.equal(countReview({
+    runs: [{ machine: "m1", runId: stored.runId, commit: stored.commit, targetBranch: stored.targetBranch, mergeBase: stored.mergeBase,
+      receivedAt: stored.setUpAt!, changedFiles: stored.changedFiles, filesNotInPatch: stored.filesNotInPatch, cleanBefore: stored.cleanBefore,
+      cleanAfter: stored.cleanAfter, seats: stored.seats }],
+    others: [], rounds: [], setUp: [{ machine: "m1", at: stored.setUpAt!, receivedAt: stored.setUpAt!, enabledOnly: true, reviewers: stored.setUp! }],
+    required: [], at: stored.setUpAt!,
+  }).result, "no-result");
 });

@@ -24,7 +24,8 @@ import type { RelayClock } from "@cairn/model-relay";
 import { codexPaidProviderSettings, codexProviderSettings } from "./codex-default.ts";
 import { readGatewayRefusal } from "./record-gate.ts";
 import { openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
-import { codexLbVerdict, geminiVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
+import type { RetryClock } from "@cairn/contract/connect-retry";
+import { codexLbProbe, geminiProbe, teamClaudeTunnel, type CatalogReply, type TunnelReply } from "./acceptance.ts";
 
 /** Just above the hook's own deadline: Claude stops the prompt of a hook it had to end. */
 const PAID_HOOK_TIMEOUT_SECONDS = PAID_HOOK_WAIT_MILLISECONDS / 1000 + 1;
@@ -35,13 +36,15 @@ const PROXY_VARIABLES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy"
 /** The state-root folder where standalone Claude profile launches keep their files. */
 export const PROFILE_LAUNCH_FOLDER = "claude-profile-launch";
 
+export type ReviewRouteRefusal = Readonly<{ refusal: string; retryable?: true }>;
+
 /** One Claude review round's way through the pool: the seats' environment, or why there is none. */
 export type ReviewClaudeRoute =
   | Readonly<{ env: Readonly<Record<string, string>>; release: () => void }>
-  | Readonly<{ refusal: string }>;
+  | ReviewRouteRefusal;
 
 export type ReviewClaudeRouteOptions = Readonly<{
-  platform?: NodeJS.Platform; signal?: AbortSignal; timeoutMs?: number; windowsPrivacy?: WindowsPrivacy;
+  platform?: NodeJS.Platform; signal?: AbortSignal; timeoutMs?: number; clock?: RetryClock; windowsPrivacy?: WindowsPrivacy;
   environment?: NodeJS.ProcessEnv;
   /** The connector's live gate, which knows a stop that couldn't be written. */
   held?: () => string | undefined;
@@ -50,15 +53,15 @@ export type ReviewClaudeRouteOptions = Readonly<{
 /** One Codex review seat's way to the pool: its launch flags, or why there is none. */
 export type ReviewCodexRoute =
   | Readonly<{ route: CodexGatewayRoute; release: () => void }>
-  | Readonly<{ refusal: string }>;
+  | ReviewRouteRefusal;
 
 /** One Gemini review seat's way to the pool: agy's environment, or why there is none. */
 export type ReviewGeminiRoute =
   | Readonly<{ env: Readonly<Record<string, string>>; release: () => void }>
-  | Readonly<{ refusal: string }>;
+  | ReviewRouteRefusal;
 
 /** The Gemini gateway and the key it accepted, for a seat that calls it directly; or why there is none. */
-export type ReviewGeminiKey = Readonly<{ port: number; key: string }> | Readonly<{ refusal: string }>;
+export type ReviewGeminiKey = Readonly<{ port: number; key: string }> | ReviewRouteRefusal;
 
 const UNSAFE_REVIEW_KEY = "The pool route is unusable: gateway-key-unsafe";
 export const CODEX_ROUTE_STOPPED = "The round stopped before the Codex gateway answered";
@@ -578,10 +581,9 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const target = this.codexReviewTarget();
     if ("refusal" in target) return target;
     // Asked of the gateway itself: the seat's own listener answers 403 outside the seat's path. No model request is made.
-    const verdict = await codexLbVerdict(target.upstreamPort, target.key, options.timeoutMs, options.signal);
+    const reply = await codexLbProbe(target.upstreamPort, target.key, options.timeoutMs, options.signal, options.clock);
     if (options.signal?.aborted) return { refusal: CODEX_ROUTE_STOPPED };
-    if (verdict === "rejected") return { refusal: "The Codex gateway refused this machine's key" };
-    if (verdict !== "accepted") return { refusal: "The Codex gateway gave no usable answer on its configured port" };
+    if (typeof reply !== "number" || reply < 200 || reply >= 300) return catalogRefusal("Codex", reply, CODEX_ROUTE_STOPPED);
     return await this.openCodexReviewListener(target.upstreamPort);
   }
 
@@ -605,10 +607,9 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     }
     const key = this.ingressKey();
     if (key === undefined) return { refusal: UNSAFE_REVIEW_KEY };
-    const verdict = await geminiVerdict(upstreamPort, key, options.timeoutMs, options.signal);
+    const reply = await geminiProbe(upstreamPort, key, options.timeoutMs, options.signal, options.clock);
     if (options.signal?.aborted) return { refusal: CLAUDE_ROUTE_STOPPED };
-    if (verdict === "rejected") return { refusal: "The Gemini gateway refused this machine's key" };
-    if (verdict !== "accepted") return { refusal: "The Gemini gateway gave no usable answer on its configured port" };
+    if (typeof reply !== "number" || reply < 200 || reply >= 300) return catalogRefusal("Gemini", reply, CLAUDE_ROUTE_STOPPED);
     // The seat calls the port itself, so this is the last step that can refuse it.
     const held = await this.gatewayOptions.held?.();
     return held === undefined ? { port: upstreamPort, key } : { refusal: held };
@@ -646,10 +647,14 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     catch (error: unknown) { return { refusal: listenerRefusal(error) }; }
     const { env } = this.claudeSettings(ingress.port);
     // A bound port proves nothing: only an accepted tunnel does. No model request is made.
-    const reply = await teamClaudeTunnel(ingress.port, env.ANTHROPIC_AUTH_TOKEN, options.timeoutMs, options.signal);
+    const reply = await teamClaudeTunnel(ingress.port, env.ANTHROPIC_AUTH_TOKEN, options.timeoutMs, options.signal, options.clock);
     if (reply === 200) return { env, release: ingress.close };
     ingress.close();
-    return { refusal: unreachable ? "This machine's gateway listener is not reachable" : tunnelRefusal(reply) };
+    if (reply === "aborted" || options.signal?.aborted) return { refusal: CLAUDE_ROUTE_STOPPED };
+    if (unreachable) return { refusal: "This machine's gateway listener is not reachable", retryable: true };
+    return reply === "timeout" || reply === "closed"
+      ? { refusal: tunnelRefusal(reply), retryable: true }
+      : { refusal: tunnelRefusal(reply) };
   }
 
   /** A review route judges the file before it reads the key in it. */
@@ -818,6 +823,18 @@ function tunnelRefusal(reply: TunnelReply): string {
   if (reply === "timeout") return "The gateway gave no answer in time";
   if (reply === "aborted") return CLAUDE_ROUTE_STOPPED;
   return reply === "closed" ? "The gateway closed the connection without answering" : `The gateway answered HTTP ${String(reply)}`;
+}
+
+function catalogRefusal(name: "Codex" | "Gemini", reply: CatalogReply, stopped: string): ReviewRouteRefusal {
+  if (reply === "aborted") return { refusal: stopped };
+  if (reply === "timeout" || reply === "closed" || reply === "unreachable") {
+    return { refusal: `The ${name} gateway gave no usable answer on its configured port`, retryable: true };
+  }
+  if (reply === 401) return { refusal: `The ${name} gateway refused this machine's key` };
+  if (typeof reply === "number" && reply >= 400 && reply < 500) {
+    return { refusal: `The ${name} gateway answered HTTP ${String(reply)}` };
+  }
+  return { refusal: `The ${name} gateway gave no usable answer on its configured port` };
 }
 
 function carriesKey(env: Readonly<Record<string, unknown>> | undefined): boolean {

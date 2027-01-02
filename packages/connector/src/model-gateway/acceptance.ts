@@ -1,6 +1,7 @@
 import { request } from "node:http";
 import { connect } from "node:net";
 import type { ModelBalancerId } from "@cairn/contract/config";
+import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { transportDebugEnabled } from "@cairn/host-service";
 
 /** "rejected" only for the balancer's own auth refusal; a probe that could not tell is "unknown". */
@@ -35,24 +36,31 @@ export function keylessBalancerHead(balancer: ModelBalancerId): string {
 /** The HTTP status a CONNECT got, or why it got none. */
 export type TunnelReply = number | "timeout" | "closed" | "aborted";
 
+/** The HTTP status a catalog GET got, or why it got none. */
+export type CatalogReply = TunnelReply | "unreachable" | "transport-debug";
+
 /** A CONNECT through TeamClaude with the key. The tunnel is destroyed before any TLS byte, so nothing reaches an upstream. */
 export const teamClaudeTunnel = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
-  signal?: AbortSignal): Promise<TunnelReply> => new Promise((settle) => {
+  signal?: AbortSignal, clock: RetryClock = systemRetryClock): Promise<TunnelReply> => new Promise((settle) => {
   if (signal?.aborted) return settle("aborted");
   const socket = connect({ host: "127.0.0.1", port });
+  const waiting = new AbortController();
   let reply = "";
-  const abort = () => finish("aborted");
+  let settled = false;
   const finish = (result: TunnelReply): void => {
+    if (settled) return;
+    settled = true;
+    waiting.abort();
     signal?.removeEventListener("abort", abort);
     socket.destroy();
     settle(result);
   };
+  const abort = (): void => finish("aborted");
   signal?.addEventListener("abort", abort, { once: true });
-  socket.setTimeout(timeoutMilliseconds, () => finish("timeout"));
+  // Timeouts run through RetryClock so stepped-clock tests exercise silent ports without real waits.
+  void clock.wait(Math.floor(timeoutMilliseconds), waiting.signal).then(() => { if (!waiting.signal.aborted) finish("timeout"); });
   socket.on("error", () => finish("closed"));
-  socket.on("connect", () => {
-    socket.write(teamClaudeConnectHead(TEAMCLAUDE_PROBE_TARGET, key));
-  });
+  socket.on("connect", () => { socket.write(teamClaudeConnectHead(TEAMCLAUDE_PROBE_TARGET, key)); });
   socket.on("data", (chunk: Buffer) => {
     reply += chunk.toString("latin1");
     const lineEnd = reply.indexOf("\r\n");
@@ -67,30 +75,51 @@ export const teamClaudeVerdict = async (port: number, key: string, timeoutMillis
   return typeof reply === "number" ? verdictOf(String(reply), 407) : "unknown";
 };
 
+/** codex-lb and Gemini catalog probes preserving HTTP status vs no-answer causes for start retries. */
+export const codexLbProbe = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
+  signal?: AbortSignal, clock?: RetryClock): Promise<CatalogReply> => catalogProbe(CODEX_LB_CATALOG_PATH, port, key, timeoutMilliseconds, signal, clock);
+export const geminiProbe = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
+  signal?: AbortSignal, clock?: RetryClock): Promise<CatalogReply> => catalogProbe(GEMINI_CATALOG_PATH, port, key, timeoutMilliseconds, signal, clock);
+
+const catalogVerdict = async (probe: Promise<CatalogReply>): Promise<KeyVerdict> => {
+  const reply = await probe;
+  return typeof reply === "number" ? verdictOf(String(reply), 401) : "unknown";
+};
 /** codex-lb's model catalog behind its key gate; it answers from its own registry, not upstream. */
-export const codexLbVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
-  signal?: AbortSignal): Promise<KeyVerdict> => catalogVerdict(CODEX_LB_CATALOG_PATH, port, key, timeoutMilliseconds, signal);
+export const codexLbVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS, signal?: AbortSignal): Promise<KeyVerdict> =>
+  catalogVerdict(codexLbProbe(port, key, timeoutMilliseconds, signal));
+export const geminiVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS, signal?: AbortSignal): Promise<KeyVerdict> =>
+  catalogVerdict(geminiProbe(port, key, timeoutMilliseconds, signal));
 
-export const geminiVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
-  signal?: AbortSignal): Promise<KeyVerdict> => catalogVerdict("/v1beta/models", port, key, timeoutMilliseconds, signal);
-
-const catalogVerdict = (path: string, port: number, key: string, timeoutMilliseconds: number,
-  signal?: AbortSignal): Promise<KeyVerdict> => new Promise((settle) => {
-  if (transportDebugEnabled()) { settle("unknown"); return; }
-  const deadline = AbortSignal.timeout(Math.floor(timeoutMilliseconds));
-  const probe = request({
-    host: "127.0.0.1",
-    port,
-    path,
-    method: "GET",
-    agent: false,
-    headers: { authorization: `Bearer ${key}` },
-    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-  }, (response) => {
+const catalogProbe = (path: string, port: number, key: string, timeoutMilliseconds: number,
+  signal?: AbortSignal, clock: RetryClock = systemRetryClock): Promise<CatalogReply> => new Promise((settle) => {
+  if (signal?.aborted) { settle("aborted"); return; }
+  if (transportDebugEnabled()) { settle("transport-debug"); return; }
+  const waiting = new AbortController();
+  let settled = false;
+  let timedOut = false;
+  const finish = (result: CatalogReply): void => {
+    if (settled) return;
+    settled = true;
+    waiting.abort();
+    signal?.removeEventListener("abort", abort);
+    settle(result);
+  };
+  const abort = (): void => { probe.destroy(); finish("aborted"); };
+  const probe = request({ host: "127.0.0.1", port, path, method: "GET", agent: false, headers: { authorization: `Bearer ${key}` } }, (response) => {
     response.resume();
-    settle(verdictOf(response.statusCode?.toString(), 401));
+    finish(response.statusCode ?? 0);
   });
-  probe.on("error", () => settle("unknown"));
+  signal?.addEventListener("abort", abort, { once: true });
+  void clock.wait(Math.floor(timeoutMilliseconds), waiting.signal).then(() => {
+    if (waiting.signal.aborted) return;
+    timedOut = true;
+    probe.destroy();
+    finish("timeout");
+  });
+  probe.on("error", (error: NodeJS.ErrnoException) => {
+    finish(signal?.aborted ? "aborted" : timedOut ? "timeout" : error.code === "ECONNREFUSED" ? "unreachable" : "closed");
+  });
   probe.end();
 });
 

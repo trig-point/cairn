@@ -1,4 +1,5 @@
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
+import { retryConnect, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -7,7 +8,8 @@ import { approachLauncher, launchApproachSeat, createCredentialDirectory, creden
   type SeatProviderRoute, type SeatTask } from "@cairn/critic-harness";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
 import { askGatewaysMoving } from "./gateway-move.ts";
-import { openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "./model-gateway/launch-route.ts";
+import { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute,
+  type ReviewClaudeRouteOptions, type ReviewRouteRefusal } from "./model-gateway/launch-route.ts";
 
 export { repairSeats } from "@cairn/critic-harness";
 
@@ -174,6 +176,19 @@ export function readSeatLogin(seats: readonly Readonly<{ kind: string }>[], conf
   return signsIn && connector?.reviewSeatsUsePool === true ? { kind: "pool", connector, ...gemini, ...gateway } : { kind: "own", ...gemini, ...gateway };
 }
 
+/** Matches rate-limit-retry.ts MAX_TOTAL_WAIT_MS so start retries share the 3-minute allowance. */
+export const GATEWAY_START_RETRY_BUDGET_MS = 180_000;
+
+export type SeatLoginGateway = "Claude" | "Codex" | "Gemini";
+
+export type SeatLoginOptions = Readonly<{
+  clock?: RetryClock;
+  retryBudgetMs?: number;
+  probeTimeoutMs?: number;
+  /** Called before each retry wait while a gateway has not answered yet. */
+  onWait?: (event: Readonly<{ gateway: SeatLoginGateway; cause: string; elapsedMs: number }>) => void;
+}>;
+
 export type SeatLoginRoute = Readonly<{ refusal?: string; cannotRunHere?: true; claudeRoute?: ClaudeGatewayRoute; codexRoute?: CodexGatewayRoute;
   geminiRoute?: GeminiGatewayRoute;
   /** The approach seat's Gemini gateway, its key in a private file that lasts as long as the round. */
@@ -181,17 +196,35 @@ export type SeatLoginRoute = Readonly<{ refusal?: string; cannotRunHere?: true; 
 export type SeatLogins = Readonly<{
   /** True while the round owns a listener, which nothing may then stall by blocking the event loop. */
   listens: boolean;
+  /** True when this seat's login waits on a gateway route rather than resolving immediately. */
+  waitsFor(seat: Readonly<{ kind: string }>): boolean;
   for(seat: Readonly<{ kind: string }>): Promise<SeatLoginRoute>;
   release(): Promise<void>;
 }>;
 
-async function openGeminiSeatRoute(connector: NonNullable<CairnConfig["connector"]>, signal: AbortSignal) {
+async function openWithRetry<TRoute extends Readonly<{ release: () => void }> | Readonly<{ port: number; key: string }>>(
+  gateway: SeatLoginGateway, stoppedRefusal: string, signal: AbortSignal, options: SeatLoginOptions,
+  openOnce: (attemptOptions: ReviewClaudeRouteOptions) => Promise<TRoute | ReviewRouteRefusal>,
+): Promise<TRoute | Readonly<{ refusal: string }>> {
+  const clock = options.clock ?? systemRetryClock;
+  const result = await retryConnect(
+    () => openOnce({ signal, clock, ...(options.probeTimeoutMs === undefined ? {} : { timeoutMs: options.probeTimeoutMs }) }),
+    (outcome) => ("refusal" in outcome && outcome.retryable === true ? outcome.refusal : undefined),
+    { clock, signal, budgetMilliseconds: options.retryBudgetMs ?? GATEWAY_START_RETRY_BUDGET_MS,
+      onRetry: (cause, elapsedMs) => options.onWait?.({ gateway, cause, elapsedMs }) },
+  );
+  return signal.aborted && "refusal" in result ? { refusal: stoppedRefusal } : result;
+}
+
+async function openGeminiSeatRoute(connector: NonNullable<CairnConfig["connector"]>, signal: AbortSignal, options: SeatLoginOptions) {
   // Only the error's code is printed: its message can name a path on this machine.
   const reportFailure = (what: string, error: unknown) =>
     process.stderr.write(`Review panel: could not ${what} (${(error as NodeJS.ErrnoException).code ?? "unknown error"})\n`);
   let accepted: Awaited<ReturnType<typeof openReviewGeminiKey>>;
-  try { accepted = await openReviewGeminiKey(connector, { signal }); }
-  catch (error) {
+  try {
+    accepted = await openWithRetry("Gemini", CLAUDE_ROUTE_STOPPED, signal, options,
+      (attemptOptions) => openReviewGeminiKey(connector, attemptOptions));
+  } catch (error) {
     reportFailure("check the Gemini seat's gateway", error);
     return { refusal: "The Gemini seat's gateway could not be checked" };
   }
@@ -221,22 +254,39 @@ async function geminiSeatLogin(login: SeatLogin, opening: ReturnType<typeof open
 }
 
 /** One listener for the round's Claude seats, one for its Codex seat and one for its Gemini seat. Each seat waits only for its own. */
-export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal): SeatLogins {
+export function openSeatLogins(
+  login: SeatLogin,
+  seats: readonly Readonly<{ kind: string }>[],
+  signal: AbortSignal,
+  options: SeatLoginOptions = {},
+): SeatLogins {
   const pool = login.kind === "pool" ? login.connector : undefined;
   // The panel doesn't hear the host; its connector does. No answer starts as before.
   // Asked once: every seat's connector is this machine's one, and on Windows each question starts PowerShell.
   let asked: ReturnType<typeof askGatewaysMoving> | undefined;
-  const unlessMoving = async <Route,>(connector: Parameters<typeof askGatewaysMoving>[0], open: () => Promise<Route>) =>
+  const unlessMoving = async <TRoute,>(connector: Parameters<typeof askGatewaysMoving>[0], open: () => Promise<TRoute>) =>
     await (asked ??= askGatewaysMoving(connector, signal)) === "moving" ? { refusal: GATEWAYS_MOVING } : await open();
-  const claude = pool && seats.some(usesClaude) ? unlessMoving(pool, () => openReviewClaudeRoute(pool, { signal })) : undefined;
-  const codex = pool && seats.some(usesCodex) ? unlessMoving(pool, () => openReviewCodexRoute(pool, { signal })) : undefined;
+  const claude = pool && seats.some(usesClaude)
+    ? unlessMoving(pool, () => openWithRetry("Claude", CLAUDE_ROUTE_STOPPED, signal, options,
+      (attemptOptions) => openReviewClaudeRoute(pool, attemptOptions))) : undefined;
+  const codex = pool && seats.some(usesCodex)
+    ? unlessMoving(pool, () => openWithRetry("Codex", CODEX_ROUTE_STOPPED, signal, options,
+      (attemptOptions) => openReviewCodexRoute(pool, attemptOptions))) : undefined;
   const geminiConnector = login.kind === "unreadable" ? undefined : login.gemini;
   const gemini = geminiConnector && seats.some(seat => seat.kind === "neon")
-    ? unlessMoving(geminiConnector, () => openReviewGeminiRoute(geminiConnector, { signal })) : undefined;
+    ? unlessMoving(geminiConnector, () => openWithRetry("Gemini", CLAUDE_ROUTE_STOPPED, signal, options,
+      (attemptOptions) => openReviewGeminiRoute(geminiConnector, attemptOptions))) : undefined;
   const geminiSeat = geminiConnector && seats.some(seat => seat.kind === "gemini")
-    ? unlessMoving(geminiConnector, () => openGeminiSeatRoute(geminiConnector, signal)) : undefined;
+    ? unlessMoving(geminiConnector, () => openGeminiSeatRoute(geminiConnector, signal, options)) : undefined;
   return {
     listens: claude !== undefined || codex !== undefined || gemini !== undefined || geminiSeat !== undefined,
+    waitsFor(seat) {
+      if (seat.kind === "gemini") return geminiSeat !== undefined;
+      if (usesGemini(seat)) return gemini !== undefined;
+      if (usesCodex(seat)) return codex !== undefined;
+      if (usesClaude(seat)) return claude !== undefined;
+      return false;
+    },
     async for(seat) {
       if (!usesLogin(seat)) return {};
       if (seat.kind === "gemini") return geminiSeatLogin(login, geminiSeat);
