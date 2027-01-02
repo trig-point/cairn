@@ -1,5 +1,8 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { REVIEW_MODEL_SETTINGS_FILE_NAME, reviewModelSettingsFileSchema } from "@cairn/contract";
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
-import { defaultReviewFastSeatIds } from "@cairn/critic-harness";
+import { defaultReviewFastSeatIds, enabledReviewSeats, resolveReviewRoster } from "@cairn/critic-harness";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
 import type { MergeReview, RiskReadInput } from "@cairn/contract/review-history-tools";
 import type { openReviewHistory } from "@cairn/review-store";
@@ -27,6 +30,7 @@ export type ReviewRiskOptions = Readonly<{
   write: (answer: StoredRiskAnswer) => void;
   /** The host's switch: whether the level picks the panel of `--panel auto`. */
   picksPanel?: boolean;
+  settingsDirectory?: string;
   requestToken: (owner: string, signal: AbortSignal) => Promise<GitHubTokenResult>;
   report: (message: string, cause: unknown) => void;
   fetch?: typeof fetch;
@@ -69,6 +73,19 @@ const fullCommit = (target: string) => /(?:^|@)([0-9a-f]{40})$/iu.exec(target)?.
 async function presentHead(request: (endpoint: string) => Promise<unknown>, repository: string, pr: number): Promise<string | undefined> {
   const { head } = await request(`repos/${repository}/pulls/${pr}`) as { head?: { sha?: unknown } };
   return typeof head?.sha === "string" ? fullCommit(head.sha) : undefined;
+}
+
+async function readFastSeatIds({ settingsDirectory, report }: ReviewRiskOptions) {
+  if (settingsDirectory === undefined) return defaultReviewFastSeatIds;
+  try {
+    const file = join(settingsDirectory, REVIEW_MODEL_SETTINGS_FILE_NAME);
+    const { document } = reviewModelSettingsFileSchema.parse(JSON.parse(await readFile(file, "utf8")));
+    return document === null ? defaultReviewFastSeatIds : enabledReviewSeats(resolveReviewRoster(document.fast, document.conventions)).map(seat => seat.id);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return defaultReviewFastSeatIds;
+    report("Fast review settings could not be read", error instanceof Error ? error.name : "Unknown error");
+    return undefined;
+  }
 }
 
 export async function createReviewRisk(options: ReviewRiskOptions) {
@@ -230,7 +247,7 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       return { ...review, risk };
     },
     /** The stored answer or "calculating", at once. An unread answer is shown and calculated again. */
-    ask(input: RiskReadInput): Record<string, unknown> {
+    async ask(input: RiskReadInput): Promise<Record<string, unknown>> {
       const commit = fullCommit(input.commit);
       if (commit === undefined) return { state: "could-not-decide", input: "no commit", ...said };
       const baseCommit = input.baseCommit?.toLowerCase();
@@ -242,9 +259,10 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       const stored = options.read((reader) => reader.readRiskAnswer(key));
       if (canCalculate(stored, scope !== undefined)) start({ key, base: base ?? "", baseCommit, pr, askedBy: "panel-start" });
       if (stored === undefined) return { state: "calculating", ...said };
+      const quickSeats = await readFastSeatIds(options);
       return {
         state: stored.level === null ? "could-not-decide" : "answered", ...(stored.level === null ? {} : { level: stored.level }),
-        ...stored.answer, pr: stored.pr, mergeBase: stored.mergeBase, quickSeats: defaultReviewFastSeatIds, scoreVersion: key.scoreVersion, rulesVersion: key.rulesVersion, ...said,
+        ...stored.answer, pr: stored.pr, mergeBase: stored.mergeBase, quickSeats, scoreVersion: key.scoreVersion, rulesVersion: key.rulesVersion, ...said,
       };
     },
     /** A round was recorded; a review bot's rounds are no panel and start nothing. */
