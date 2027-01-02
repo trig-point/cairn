@@ -197,7 +197,7 @@ function geminiLines(gemini: GeminiUsage | undefined, now: number, format: Forma
 const MUSE_UNAVAILABLE = {
   "no-account": "no account", "not-asked": "not read yet", refused: "Meta refused the reading",
   stopped: "reading stopped", failed: "could not read", "subscription-inactive": "subscription inactive",
-  "container-stopped": "gateway stopped", "helper-unavailable": "usage helper unavailable",
+  "container-stopped": "gateway stopped", "helper-unavailable": "usage helper unavailable. On the gateway machine, run: cairn model-gateway login",
   moving: "gateway moving", reading: "limits are being read",
 };
 

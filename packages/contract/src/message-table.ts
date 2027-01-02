@@ -1887,6 +1887,20 @@ export const wireMessageTable = {
       },
     },
   },
+  "agent.previous-conversation.request": {
+    direction: "client-to-server", unknownKeys: "strict",
+    fields: { type: { kind: "literal", value: "agent.previous-conversation.request" }, requestId: requestIdField, paneId: requiredIdentifier, cursor: { ...nonEmptyStringField, optional: true } },
+  },
+  "agent.previous-conversation.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.previous-conversation.result" }, requestId: requestIdField,
+      result: { kind: "union", discriminator: "kind", variants: {
+        page: { items: { kind: "array", items: transcriptItemField }, cursor: nonEmptyStringField, reachedEnd: { kind: "boolean" } },
+        error: { code: { kind: "enum", values: ["unauthenticated", "caller-not-live", "identity-unproven", "no-predecessor", "record-unreadable", "operator-only", "visibility-unreadable", "machine-not-connected", "not-found", "reader-unavailable"] }, detail: nonEmptyStringField },
+      } },
+    },
+  },
   "workflow-change.request": {
     direction: "client-to-server",
     unknownKeys: "strict",

@@ -1625,6 +1625,8 @@ type TranscriptReadActionPayload = Readonly<{
   cursor?: string;
   direction: TranscriptReadDirection;
   limit: number;
+  requireExisting?: boolean;
+  recordedAtOrBefore?: string;
 }>;
 
 /** One chunk of a clipped item's full output, starting at a byte offset into that output. */
@@ -4264,12 +4266,19 @@ function parseTranscriptReadPayload(value: unknown): TranscriptReadActionPayload
   const context = "Uplink transcript.read payload";
   const payload = asRecord(value, context);
   const cursor = payload.cursor === undefined ? undefined : requiredString(payload, "cursor");
+  const requireExisting = optionalBoolean(payload, "requireExisting");
+  const recordedAtOrBefore = payload.recordedAtOrBefore === undefined ? undefined : requiredString(payload, "recordedAtOrBefore");
+  if (recordedAtOrBefore !== undefined && !Number.isFinite(Date.parse(recordedAtOrBefore))) {
+    throw new UplinkWireError(`${context} recordedAtOrBefore must be a valid timestamp`);
+  }
   return {
     sessionId: requiredString(payload, "sessionId"),
     vendor: oneOf(payload, "vendor", TRANSCRIPT_VENDORS, context),
     ...(cursor === undefined ? {} : { cursor }),
     direction: oneOf(payload, "direction", TRANSCRIPT_READ_DIRECTIONS, context),
     limit: requiredPositiveIntegerAtMost(payload, "limit", MAX_TRANSCRIPT_READ_LIMIT, context),
+    ...(requireExisting === undefined ? {} : { requireExisting }),
+    ...(recordedAtOrBefore === undefined ? {} : { recordedAtOrBefore }),
   };
 }
 

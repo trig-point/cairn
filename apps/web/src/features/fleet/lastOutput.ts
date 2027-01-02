@@ -123,6 +123,7 @@ const alwaysVisible: PageVisibility = { hidden: () => false, subscribe: () => ()
 interface Watcher {
   readonly refreshKey: string;
   readonly working: boolean;
+  readonly canRead: () => boolean;
 }
 
 /** One read of a transcript, which may span several pages. */
@@ -211,11 +212,11 @@ export class LastOutputStore {
   }
 
   /** Marks the row's transcript as on screen under this feed state; the returned function unregisters it. */
-  public watch(target: LastOutputTarget, refreshKey: string, working: boolean): () => void {
+  public watch(target: LastOutputTarget, refreshKey: string, working: boolean, canRead: () => boolean = () => true): () => void {
     const entry = this.#entryFor(target);
     this.#nextWatcherId += 1;
     const watcherId = this.#nextWatcherId;
-    entry.watchers.set(watcherId, { refreshKey, working });
+    entry.watchers.set(watcherId, { refreshKey, working, canRead });
     this.#evaluate(entry);
     this.#pump();
     return () => {
@@ -284,7 +285,7 @@ export class LastOutputStore {
   #evaluate(entry: Entry): void {
     entry.cancelTimer?.();
     entry.cancelTimer = null;
-    if (entry.watchers.size === 0 || entry.queued || entry.read !== null || this.#visibility.hidden()) {
+    if (!this.#canRead(entry) || entry.queued || entry.read !== null || this.#visibility.hidden()) {
       return;
     }
     const dueInMs = this.#readDueInMs(entry);
@@ -316,7 +317,7 @@ export class LastOutputStore {
       }
       entry.queued = false;
       // A row scrolled away, or whose need passed while it waited in the queue, is not read.
-      const dueInMs = entry.watchers.size === 0 ? null : this.#readDueInMs(entry);
+      const dueInMs = !this.#canRead(entry) ? null : this.#readDueInMs(entry);
       if (dueInMs === null || dueInMs > 0) {
         this.#evaluate(entry);
         continue;
@@ -337,7 +338,7 @@ export class LastOutputStore {
 
   /** Sends the read's next page once the session's read floor has passed, as long as watchers remain. */
   #requestPage(entry: Entry, progress: ReadProgress): void {
-    if (entry.watchers.size === 0 || this.#visibility.hidden()) {
+    if (!this.#canRead(entry) || this.#visibility.hidden()) {
       this.#finish(entry, progress, { kind: "stopped" });
       return;
     }
@@ -361,6 +362,7 @@ export class LastOutputStore {
       progress.requestPending = false;
       progress.cancelWait?.();
       progress.cancelWait = null;
+      if (!this.#canRead(entry)) { this.#finish(entry, progress, { kind: "stopped" }); return; }
       this.#settlePage(entry, progress, outcome);
     };
     const requestId = this.#transport.readTranscript({
@@ -382,6 +384,10 @@ export class LastOutputStore {
         onSettle({ kind: "no-answer", reason: "the machine did not answer in time" });
       }, TRANSCRIPT_READ_DEADLINE_MS);
     }
+  }
+
+  #canRead(entry: Entry): boolean {
+    return [...entry.watchers.values()].some((watcher) => watcher.canRead());
   }
 
   #settlePage(entry: Entry, progress: ReadProgress, outcome: TranscriptReadOutcome): void {

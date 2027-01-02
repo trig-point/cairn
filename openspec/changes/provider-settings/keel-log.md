@@ -191,4 +191,4 @@
 - 2027-01-01 | 10.13 | dependency | split | The move waits for engine IDs to stay with their own machines.
 - 2027-01-01 | 10.25 | out-of-order | split | The image trial, transfer and cleanup can be verified independently while the default step registry is empty.
 - 2027-01-01 | 16.6 | added | split | Runs Codex agents on the Grok account with Grok model limits and disabled tools.
-- 2027-01-01 | 12.31 | added | operator | Operator asked for plan names, prices and a price-weighted weekly summary per provider in usage output.
+- 2027-01-01 | 12.30 | added | bug | An update that left the Gemini container running skipped fetching the Muse usage helper image.
