@@ -45,26 +45,58 @@ void test("each one-computer command is approved through the page before its rep
   await assert.rejects(new AgentPage(withoutQuestion).askWork(COMMIT_STEP, "first"), /without a permission question/u);
 });
 
+async function setQuestionPage(
+  page: import("playwright").Page,
+  config: {
+    extra?: string;
+    boxAttrs?: string;
+    boxHtml?: string;
+    id?: string;
+    placeholder?: string;
+    buttonDisabled?: boolean;
+    onAnswer?: string;
+  } = {},
+): Promise<void> {
+  const idAttr = config.id ? ` id="answer-${config.id}"` : "";
+  const placeholderAttr = config.placeholder ? ` placeholder="${config.placeholder}"` : "";
+  const disabledAttr = config.buttonDisabled ? " disabled" : "";
+  const boxHtml = config.boxHtml ?? `<textarea${idAttr} aria-label="Answer question"${placeholderAttr}></textarea><button${disabledAttr}>Answer</button>`;
+  await page.setContent(`${config.extra ?? ""}
+    <textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <script>
+      document.querySelector('[data-walk="agent-send"]').onclick = () => {
+        const box = document.createElement('section');
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+        ${config.boxAttrs ?? ""}
+        box.innerHTML = ${JSON.stringify(boxHtml)};
+        const button = box.querySelector('button');
+        if (button) button.onclick = () => { ${config.onAnswer ?? ""} };
+        document.body.append(box);
+      };
+    </script>`);
+}
+
+function proxyObject<T extends object>(target: T, overrides: Record<string | symbol, unknown>): T {
+  return new Proxy(target, {
+    get(inner, prop, receiver) {
+      if (prop in overrides) return overrides[prop];
+      const value: unknown = Reflect.get(inner, prop, receiver);
+      return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(inner) : value;
+    },
+  });
+}
+
 void test("an unanswered permission fails the named step with question box evidence when its timer expires", async context => {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const page = await browser.newPage();
   const leaked = `${["github", "pat", ""].join("_")}11ABCDEFG_0123456789`;
-  await page.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
-    <div id="notices"></div><div class="xterm-rows" style="width:640px;height:384px"><div>r1</div><div>r2</div></div>
-    <script>
-      document.querySelector('[data-walk="agent-send"]').onclick = () => {
-        const box = document.createElement('section');
-        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
-        box.setAttribute('data-question-box', '');
-        box.innerHTML = '<span>question</span><label>Answer question</label><textarea id="answer-q-1" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>';
-        box.querySelector('button').onclick = () => {
-          document.body.dataset.answered = 'yes';
-          document.getElementById('notices').innerHTML = '<span data-outcome="" role="status" title="Answer does not match an available option ' + ${JSON.stringify(leaked)} + '">Answer refused</span>';
-        };
-        document.body.append(box);
-      };
-    </script>`);
+  await setQuestionPage(page, {
+    extra: `<div id="notices"></div><div class="xterm-rows" style="width:640px;height:384px"><div>r1</div><div>r2</div></div>`,
+    boxAttrs: `box.setAttribute('data-question-box', '');`,
+    boxHtml: `<span>question</span><label>Answer question</label><textarea id="answer-q-1" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>`,
+    onAnswer: `document.body.dataset.answered = 'yes'; document.getElementById('notices').innerHTML = '<span data-outcome="" role="status" title="Answer does not match an available option ' + ${JSON.stringify(leaked)} + '">Answer refused</span>';`,
+  });
   let expire: (() => void) | undefined;
   let milliseconds = 0;
   const result = new AgentPage(page).askWork(COMMIT_STEP, "first", (callback, duration) => {
@@ -92,16 +124,10 @@ void test("an unanswered permission fails the named step with question box evide
   await page.close();
 
   const blocked = await browser.newPage();
-  await blocked.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
-    <script>
-      document.querySelector('[data-walk="agent-send"]').onclick = () => {
-        const box = document.createElement('section');
-        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
-        box.innerHTML = '<textarea aria-label="Answer question"></textarea><button disabled>Answer</button>';
-        box.querySelector('button').onclick = () => { document.body.dataset.lateAnswer = 'yes'; };
-        document.body.append(box);
-      };
-    </script>`);
+  await setQuestionPage(blocked, {
+    buttonDisabled: true,
+    onAnswer: `document.body.dataset.lateAnswer = 'yes';`,
+  });
   let expireBlocked: (() => void) | undefined;
   const blockedResult = new AgentPage(blocked).askWork(COMMIT_STEP, "first", callback => {
     expireBlocked = callback;
@@ -135,17 +161,7 @@ void test("an unexpected question fails with its redacted text and is not answer
   ];
   for (const { name, html, expect } of cases) {
     const page = await browser.newPage();
-    await page.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
-      <script>
-        document.querySelector('[data-walk="agent-send"]').onclick = () => {
-          const box = document.createElement('section');
-          box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
-          box.innerHTML = ${JSON.stringify(html)};
-          const button = box.querySelector('button');
-          if (button) button.onclick = () => { document.body.dataset.clicked = 'yes'; };
-          document.body.append(box);
-        };
-      </script>`);
+    await setQuestionPage(page, { boxHtml: html, onAnswer: `document.body.dataset.clicked = 'yes';` });
     await assert.rejects(new AgentPage(page).askWork(PULL_REQUEST_STEP, "second"), error => {
       const message = (error as Error).message;
       assert.match(message, /^Unexpected question during One-computer test, step 2:/u, name);
@@ -170,107 +186,57 @@ type PageProxyOptions = Readonly<{
   hangFieldCount?: Promise<number>;
 }>;
 
-function bindMember(target: object, prop: string | symbol, receiver: unknown): unknown {
-  const value: unknown = Reflect.get(target, prop, receiver);
-  return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
-}
-
 function wrapPage(page: import("playwright").Page, options: PageProxyOptions): import("playwright").Page {
   let fieldDisabledCalls = 0;
-  const closeError = options.failClose;
-  const wrapButton = (button: import("playwright").Locator): import("playwright").Locator =>
-    new Proxy(button, {
-      get(target, prop, receiver) {
-        if (prop === "innerText" && options.failButtonText) return () => Promise.reject(new Error("button text unreadable"));
-        if (prop === "isDisabled" && options.failButtonDisabled) return () => Promise.reject(new Error("button disabled unreadable"));
-        return bindMember(target, prop, receiver);
+  const reject = (message: string) => () => Promise.reject(new Error(message));
+  const wrapButton = (button: import("playwright").Locator) => proxyObject(button, {
+    ...(options.failButtonText ? { innerText: reject("button text unreadable") } : {}),
+    ...(options.failButtonDisabled ? { isDisabled: reject("button disabled unreadable") } : {}),
+  });
+  const wrapField = (field: import("playwright").Locator): import("playwright").Locator => proxyObject(field, {
+    ...(options.hangFieldCount !== undefined ? { count: () => options.hangFieldCount } : {}),
+    ...(options.failFieldDisabled ? { isDisabled: reject("field disabled unreadable") } : {}),
+    ...(options.onSnapshotFieldDisabled !== undefined ? {
+      isDisabled: async (...args: Parameters<import("playwright").Locator["isDisabled"]>) => {
+        fieldDisabledCalls += 1;
+        const disabled = await field.isDisabled(...args);
+        await options.onSnapshotFieldDisabled!(fieldDisabledCalls);
+        return disabled;
       },
-    });
-  const wrapField = (field: import("playwright").Locator): import("playwright").Locator =>
-    new Proxy(field, {
-      get(target, prop, receiver) {
-        if (prop === "count" && options.hangFieldCount !== undefined) return () => options.hangFieldCount;
-        if (prop === "isDisabled" && options.failFieldDisabled) return () => Promise.reject(new Error("field disabled unreadable"));
-        if (prop === "isDisabled" && options.onSnapshotFieldDisabled !== undefined) {
-          return async (...args: Parameters<import("playwright").Locator["isDisabled"]>) => {
-            fieldDisabledCalls += 1;
-            const disabled = await target.isDisabled(...args);
-            await options.onSnapshotFieldDisabled!(fieldDisabledCalls);
-            return disabled;
-          };
-        }
-        if (prop === "first") return () => wrapField(target.first());
-        return bindMember(target, prop, receiver);
-      },
-    });
-  const wrapRegion = (region: import("playwright").Locator): import("playwright").Locator =>
-    new Proxy(region, {
-      get(target, prop, receiver) {
-        if (prop === "first") return () => wrapRegion(target.first());
-        if (prop === "getByRole") {
-          return (role: Parameters<import("playwright").Locator["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Locator["getByRole"]>[1]) => {
-            const loc = target.getByRole(role, roleOptions);
-            if (role === "textbox") return wrapField(loc);
-            if (role === "button") {
-              return new Proxy(loc, {
-                get(btnTarget, btnProp, btnReceiver) {
-                  if (btnProp === "all") return async () => (await btnTarget.all()).map(wrapButton);
-                  return bindMember(btnTarget, btnProp, btnReceiver);
-                },
-              });
-            }
-            return loc;
-          };
-        }
-        return bindMember(target, prop, receiver);
-      },
-    });
-  return new Proxy(page, {
-    get(target, prop, receiver) {
-      if (prop === "close" && closeError !== undefined) return () => Promise.reject(closeError);
-      if (prop === "getByRole") {
-        return (role: Parameters<import("playwright").Page["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Page["getByRole"]>[1]) => {
-          const loc = target.getByRole(role, roleOptions);
-          return role === "region" && roleOptions?.name === "Question" ? wrapRegion(loc) : loc;
-        };
+    } : {}),
+    first: () => wrapField(field.first()),
+  });
+  const wrapRegion = (region: import("playwright").Locator): import("playwright").Locator => proxyObject(region, {
+    first: () => wrapRegion(region.first()),
+    getByRole: (role: Parameters<import("playwright").Locator["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Locator["getByRole"]>[1]) => {
+      const loc = region.getByRole(role, roleOptions);
+      if (role === "textbox") return wrapField(loc);
+      if (role === "button") return proxyObject(loc, { all: async () => (await loc.all()).map(wrapButton) });
+      return loc;
+    },
+  });
+  return proxyObject(page, {
+    ...(options.failClose !== undefined ? { close: () => Promise.reject(options.failClose!) } : {}),
+    getByRole: (role: Parameters<import("playwright").Page["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Page["getByRole"]>[1]) => {
+      const loc = page.getByRole(role, roleOptions);
+      return role === "region" && roleOptions?.name === "Question" ? wrapRegion(loc) : loc;
+    },
+    locator: (selector: string, locOptions?: Parameters<import("playwright").Page["locator"]>[1]) => {
+      const loc = page.locator(selector, locOptions);
+      if (options.failNotice && selector.includes("data-outcome")) {
+        return proxyObject(loc, {
+          all: async () => (await loc.all()).map(item => proxyObject(item, {
+            innerText: reject("notice unreadable"),
+            getAttribute: reject("notice unreadable"),
+          })),
+        });
       }
-      if (prop === "locator") {
-        return (selector: string, locOptions?: Parameters<import("playwright").Page["locator"]>[1]) => {
-          const loc = target.locator(selector, locOptions);
-          if (options.failNotice && selector.includes("data-outcome")) {
-            return new Proxy(loc, {
-              get(noticeTarget, noticeProp, noticeReceiver) {
-                if (noticeProp === "all") {
-                  return async () => (await noticeTarget.all()).map(item => new Proxy(item, {
-                    get(itemTarget, itemProp, itemReceiver) {
-                      if (itemProp === "innerText" || itemProp === "getAttribute") return () => Promise.reject(new Error("notice unreadable"));
-                      return bindMember(itemTarget, itemProp, itemReceiver);
-                    },
-                  }));
-                }
-                return bindMember(noticeTarget, noticeProp, noticeReceiver);
-              },
-            });
-          }
-          if (options.failTerminal && selector === ".xterm-rows") {
-            return new Proxy(loc, {
-              get(termTarget, termProp, termReceiver) {
-                if (termProp === "first") {
-                  return () => new Proxy(termTarget.first(), {
-                    get(firstTarget, firstProp, firstReceiver) {
-                      if (firstProp === "evaluate") return () => Promise.reject(new Error("terminal unreadable"));
-                      return bindMember(firstTarget, firstProp, firstReceiver);
-                    },
-                  });
-                }
-                return bindMember(termTarget, termProp, termReceiver);
-              },
-            });
-          }
-          return loc;
-        };
+      if (options.failTerminal && selector === ".xterm-rows") {
+        return proxyObject(loc, {
+          first: () => proxyObject(loc.first(), { evaluate: reject("terminal unreadable") }),
+        });
       }
-      return bindMember(target, prop, receiver);
+      return loc;
     },
   });
 }
@@ -279,20 +245,12 @@ void test("a timeout fails with its named error and read text even when the answ
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const page = await browser.newPage();
-  await page.setContent(`<div data-chat-kind="agent" data-chat-side="left"></div>
-    <textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
-    <script>
-      document.querySelector('[data-walk="agent-send"]').onclick = () => {
-        const box = document.createElement('section');
-        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
-        box.innerHTML = '<textarea id="answer-q-race" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>';
-        box.querySelector('button').onclick = () => {
-          document.body.dataset.clicked = 'yes';
-          window.finishAnswer = () => { box.remove(); document.querySelector('[data-chat-kind]').textContent = 'Step 1 done.'; };
-        };
-        document.body.append(box);
-      };
-    </script>`);
+  await setQuestionPage(page, {
+    extra: `<div data-chat-kind="agent" data-chat-side="left"></div>`,
+    id: "q-race",
+    placeholder: "Type a choice from the terminal",
+    onAnswer: `document.body.dataset.clicked = 'yes'; window.finishAnswer = () => { box.remove(); document.querySelector('[data-chat-kind]').textContent = 'Step 1 done.'; };`,
+  });
   let expire: (() => void) | undefined;
   let releaseRead: (() => void) | undefined;
   const readStarted = new Promise<void>(resolve => { releaseRead = resolve; });
@@ -330,15 +288,7 @@ void test("a timeout fails with its named error and read text even when the answ
   await page.close();
 
   const hung = await browser.newPage();
-  await hung.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
-    <script>
-      document.querySelector('[data-walk="agent-send"]').onclick = () => {
-        const box = document.createElement('section');
-        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
-        box.innerHTML = '<textarea id="answer-q-hung" aria-label="Answer question"></textarea><button>Answer</button>';
-        document.body.append(box);
-      };
-    </script>`);
+  await setQuestionPage(hung, { id: "q-hung" });
   const timers: (() => void)[] = [];
   let releaseCount: ((value: number) => void) | undefined;
   let hungCountCalls = 0;
@@ -349,18 +299,12 @@ void test("a timeout fails with its named error and read text even when the answ
     }),
   });
   // Only hang the timeout snapshot read, not the initial pre-answer read.
-  const initialCountPage = new Proxy(hungPage, {
-    get(target, prop, receiver) {
-      if (prop === "getByRole") {
-        return (role: Parameters<import("playwright").Page["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Page["getByRole"]>[1]) => {
-          const loc = target.getByRole(role, roleOptions);
-          if (role === "region" && roleOptions?.name === "Question" && timers.length === 0) {
-            return hung.getByRole(role, roleOptions);
-          }
-          return loc;
-        };
-      }
-      return bindMember(target, prop, receiver);
+  const initialCountPage = proxyObject(hungPage, {
+    getByRole: (role: Parameters<import("playwright").Page["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Page["getByRole"]>[1]) => {
+      const loc = hungPage.getByRole(role, roleOptions);
+      return role === "region" && roleOptions?.name === "Question" && timers.length === 0
+        ? hung.getByRole(role, roleOptions)
+        : loc;
     },
   });
   const hungResult = new AgentPage(initialCountPage).askWork(COMMIT_STEP, "first", callback => {
@@ -388,38 +332,23 @@ void test("an unreadable snapshot value is marked unknown and never refuses a mi
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const page = await browser.newPage();
-  await page.setContent(`<div data-chat-kind="agent" data-chat-side="left"></div>
-    <textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
-    <div data-outcome="" role="status">notice text</div><div class="xterm-rows"><div>r1</div></div>
-    <script>
-      document.querySelector('[data-walk="agent-send"]').onclick = () => {
-        const box = document.createElement('section');
-        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
-        box.innerHTML = '<textarea id="answer-q-unk" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>';
-        box.querySelector('button').onclick = () => {
-          document.body.dataset.answered = 'yes';
-          box.remove();
-          document.querySelector('[data-chat-kind]').textContent = 'Step 1 done.';
-        };
-        document.body.append(box);
-      };
-    </script>`);
+  await setQuestionPage(page, {
+    extra: `<div data-chat-kind="agent" data-chat-side="left"></div><div data-outcome="" role="status">notice text</div><div class="xterm-rows"><div>r1</div></div>`,
+    id: "q-unk",
+    placeholder: "Type a choice from the terminal",
+    onAnswer: `document.body.dataset.answered = 'yes'; box.remove(); document.querySelector('[data-chat-kind]').textContent = 'Step 1 done.';`,
+  });
   const answerable = wrapPage(page, { failButtonText: true });
   assert.equal(await new AgentPage(answerable).askWork(COMMIT_STEP, "first"), COMMIT_STEP.done);
   await page.close();
 
   const timedOut = await browser.newPage();
-  await timedOut.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
-    <div data-outcome="" role="status">hidden</div><div class="xterm-rows"><div>r1</div></div>
-    <script>
-      document.querySelector('[data-walk="agent-send"]').onclick = () => {
-        const box = document.createElement('section');
-        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
-        box.innerHTML = '<textarea id="answer-q-unk" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>';
-        box.querySelector('button').onclick = () => { document.body.dataset.answered = 'yes'; };
-        document.body.append(box);
-      };
-    </script>`);
+  await setQuestionPage(timedOut, {
+    extra: `<div data-outcome="" role="status">hidden</div><div class="xterm-rows"><div>r1</div></div>`,
+    id: "q-unk",
+    placeholder: "Type a choice from the terminal",
+    onAnswer: `document.body.dataset.answered = 'yes';`,
+  });
   let expire: (() => void) | undefined;
   const wrapped = wrapPage(timedOut, { failButtonText: true, failButtonDisabled: true, failFieldDisabled: true, failNotice: true, failTerminal: true });
   const result = new AgentPage(wrapped).askWork(COMMIT_STEP, "first", callback => {
@@ -450,20 +379,12 @@ void test("a long notice removes secrets before keeping the trailing cause", asy
   const trailingCause = "cause: relay returned HTTP 502";
   // Put the secret across the start of the kept 250-character tail so cutting first would leak part of it.
   const longNotice = `${"prefix ".repeat(40)}${secret} ${"details ".repeat(25)}${trailingCause}`;
-  await page.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
-    <div id="notices"></div>
-    <script>
-      document.querySelector('[data-walk="agent-send"]').onclick = () => {
-        const box = document.createElement('section');
-        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
-        box.innerHTML = '<textarea id="answer-q-long" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>';
-        box.querySelector('button').onclick = () => {
-          document.body.dataset.answered = 'yes';
-          document.getElementById('notices').innerHTML = '<span data-outcome="" role="status">' + ${JSON.stringify(longNotice)} + '</span>';
-        };
-        document.body.append(box);
-      };
-    </script>`);
+  await setQuestionPage(page, {
+    extra: `<div id="notices"></div>`,
+    id: "q-long",
+    placeholder: "Type a choice from the terminal",
+    onAnswer: `document.body.dataset.answered = 'yes'; document.getElementById('notices').innerHTML = '<span data-outcome="" role="status">' + ${JSON.stringify(longNotice)} + '</span>';`,
+  });
   let expire: (() => void) | undefined;
   const result = new AgentPage(page).askWork(COMMIT_STEP, "first", callback => {
     expire = callback;
