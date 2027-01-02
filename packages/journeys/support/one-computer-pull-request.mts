@@ -120,7 +120,7 @@ async function requireExpectedPullRequest(context: Run, branch: string, head: st
 export type Ask = (step: Step, prompt: string) => Promise<string>;
 
 /**
- * One run's commit and pull request. The agent starts in `folder`. It is asked to push only after its commit
+ * One run's commit and pull request. The agent starts in `join(folder, CHECKOUT)`. It is asked to push only after its commit
  * is the expected one, and the pull request and branch are removed however the run ends. One run at a time.
  * The run's own commands use `key` alone. The agent pushes with the access Cairn holds on its computer.
  */

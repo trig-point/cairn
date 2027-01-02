@@ -2198,6 +2198,7 @@ async function composeStartedSidecar(
   const trackedTeams: { lacks?: (teamKey: string) => Promise<boolean> } = {};
   const lacksTeam = (teamKey: string): Promise<boolean> => trackedTeams.lacks?.(teamKey) ?? Promise.resolve(false);
   const spawnRelay = new SpawnRelay({ updateHeldOn: () => updateHeld() ? hostNodeId : undefined, lacksTeam, director: directorStarts(directorRoleOptions), spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+    launchModelsFor: nodeId => uplink?.launchModelsFor(nodeId),
     parentAllowed: (nodeId, paneId, use = "a named parent") => terminals.current?.paneOpenToOthers(nodeId, paneId, use) === true,
     senders: senderIdentity,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
@@ -2448,10 +2449,12 @@ async function composeStartedSidecar(
       return SUPPORTED_AGENT_KINDS.filter(kind => presence?.[kind] === "present");
     },
     machineStatus: nodeId => {
+      const presence = uplink?.agentCliPresenceFor(nodeId);
       const build = reportedBuilds.get(nodeId);
       return { status: uplink?.hasControlLeg(nodeId) === true ? "feed-available" : "feed-unavailable",
         rosterComplete: consumer.listedAgents(nodeId) !== undefined,
-        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }) };
+        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }),
+        ...(presence === undefined ? {} : { agentCliPresence: presence }) };
     } });
   const stopUpdateRoster = consumer.onRosterComplete(nodeId => updates.statusChanged(nodeId));
   const stopUpdateStatus = consumer.subscribe(({ nodeId, message }) => {

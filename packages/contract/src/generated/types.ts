@@ -2220,6 +2220,20 @@ export type TrackedWorkOrchestratorSavedMessage = {
   roleMissing?: true | undefined;
 };
 
+export type TrackedWorkWorkflowSetMessage = {
+  type: "tracked-work.workflow.set";
+  requestId: string;
+  version: "1";
+  itemId: string;
+  value: string | null;
+};
+
+export type TrackedWorkWorkflowSavedMessage = {
+  type: "tracked-work.workflow.saved";
+  requestId: string;
+  itemId: string;
+};
+
 export type TrackedWorkLiftedStopsGetMessage = {
   type: "tracked-work.lifted-stops.get";
   requestId: string;
@@ -4963,6 +4977,7 @@ export type ClientMessage =
   | TrackedWorkRegisterMessage
   | TrackedWorkRemoveMessage
   | TrackedWorkOrchestratorSetMessage
+  | TrackedWorkWorkflowSetMessage
   | TrackedWorkLiftedStopsGetMessage
   | DirectorStartupAsksRequestMessage
   | LaneModelSettingsRequestMessage
@@ -5063,6 +5078,7 @@ export type ServerMessage =
   | TrackedWorkRegisteredMessage
   | TrackedWorkRemovedMessage
   | TrackedWorkOrchestratorSavedMessage
+  | TrackedWorkWorkflowSavedMessage
   | TrackedWorkLiftedStopsResultMessage
   | DirectorStartupAsksResultMessage
   | LaneModelSettingsResultMessage

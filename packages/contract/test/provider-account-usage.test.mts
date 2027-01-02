@@ -6,7 +6,7 @@ import {
   MAX_PROVIDER_USAGE_BYTES, MAX_USAGE_REPLY_BYTES, MAX_USAGE_SNAPSHOT_BYTES, parseProviderUsageUpdate, parseUsageSnapshot, RESET_NEWS_SOURCES, resetNewsText, usageSummary,
 } from "../src/index.ts";
 import { decodeProviderUsageFrame, encodeProviderUsageFrame, isProviderUsageFrame, MAX_GEMINI_USAGE_ROWS, parseProviderUsageEnvelope,
-  MAX_PROVIDER_USAGE_FRAME_BYTES, PROVIDER_USAGE_FRAME } from "../src/fleet.ts";
+  GEMINI_FAMILY_NAMES, MAX_PROVIDER_USAGE_FRAME_BYTES, PROVIDER_USAGE_FRAME } from "../src/fleet.ts";
 
 const observedAt = "2026-11-22T07:00:00.000Z";
 const window = { status: "available", percentUsed: 0, resetAt: null, measuredAt: null };
@@ -174,9 +174,16 @@ void test("the largest possible usage snapshot with Gemini windows fits both sna
       status: "available" as const,
       accounts: { status: "read" as const, rows: Array.from({ length: MAX_GEMINI_USAGE_ROWS }, () => maxGeminiAccount), readAt: observedAt, stale: false },
       keys: { status: "read" as const, rows: Array.from({ length: MAX_GEMINI_USAGE_ROWS }, () => maxGeminiKey), readAt: observedAt, stale: false },
+      pausedModels: [
+        { family: "neon" as const, until: observedAt },
+        { family: "hydrogen" as const, until: observedAt },
+        { family: "helium" as const, until: observedAt },
+        { family: "flash" as const, until: observedAt },
+      ],
       limitsReading: true as const,
     },
   };
+  assert.deepEqual(GEMINI_FAMILY_NAMES, { neon: "Neon", hydrogen: "Hydrogen", helium: "Helium", flash: "Flash" });
   const encoded = encodeUsageSnapshot(full);
   assert.ok(encoded !== undefined, "largest possible snapshot must fit MAX_USAGE_SNAPSHOT_BYTES");
   assert.ok(2 * MAX_PROVIDER_USAGE_BYTES + Buffer.byteLength(JSON.stringify({ gemini: full.gemini, muse: full.muse })) < MAX_USAGE_SNAPSHOT_BYTES,

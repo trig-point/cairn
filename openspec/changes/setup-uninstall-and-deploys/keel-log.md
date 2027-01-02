@@ -241,3 +241,17 @@
 - 2026-12-31 | 11.53 | added | operator | Add CAI-8133 after the watchdog and feed work.
 - 2026-12-31 | 11.54 | added | operator | Add CAI-8134 after the update request work.
 - 2026-12-31 | 11.21 | dependency | operator | Wait for CAI-8133 and CAI-8134 before the final part.
+- 2027-01-01 | 3.24, 3.25, 3.26, 3.27, 3.28, 3.29 | added | operator | Add setup check, cheapest test model, and Windows admin or user install rows (CAI-8235, 8261, 8283, 8328, 8332, 8333).
+- 2027-01-01 | 5.16, 23.11 | added | operator | Add fleet watchdog spike CAI-8337 and unstable test fix CAI-7764.
+- 2027-01-01 | 6.27, 6.28, 6.29, 14.19, 14.20, 19.8 | added | operator | Add install test, one-computer run, and Mac sign-in probe rows (CAI-8252, 8258, 8259, 8157, 8262, 8270).
+- 2027-01-01 | 11.56, 11.57, 11.58, 11.59, 11.60, 11.61 | added | bug | Add host update recovery, self-switch, and machine check fixes (CAI-8156, 8227, 8217, 8228, 8241, 8242).
+- 2027-01-01 | 11.62, 11.63, 11.64, 11.65, 11.74, 11.75 | added | operator | Decision: post-update check splits into services, agent test, and account (CAI-8288, 8300, 8330; plus 8289, 8291, 8331).
+- 2027-01-01 | 11.66, 11.67, 11.68, 11.69, 11.70, 11.71, 11.72, 11.73 | added | operator | Decision: way back is proved on the reset Windows test machine, not a live host (CAI-8272, 8274, 8275, 8282, 8310, 8323; plus 8251, 8311).
+- 2027-01-01 | 11.6, 11.38 | dependency | bug | Wait for machine check fix CAI-8241 and missing agent line CAI-8300.
+- 2027-01-01 | 11.50 | dependency | operator | Wait for updater self-switch CAI-8217.
+- 2027-01-01 | 11.48 | out-of-order | operator | CAI-8128 is Done in Linear while 11.45 (CAI-8125) stays unticked in this plan.
+- 2027-01-01 | 11.76, 11.77, 11.78, 11.79, 11.80, 11.81, 11.82, 11.83, 11.84 | added | split | CAI-8330 became nine pull requests (CAI-8360, 8361, 8372, 8375, 8362, 8363, 8366, 8364, 8365).
+- 2027-01-01 | 11.75 | dependency | split | CAI-8330 is done when its last parts are.
+- 2027-01-01 | 3.30 | added | bug | Add the installer's start from a PowerShell 7 window CAI-8371, found in a real run.
+- 2027-01-01 | 11.72 | out-of-order | operator | CAI-8275 is Done in Linear while 11.71 (CAI-8323) stays unticked in this plan.
+- 2027-01-01 | 11.64 | dependency | operator | CAI-8291 waits only for CAI-8328: the old check goes whether or not the new test is there.
