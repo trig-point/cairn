@@ -77,9 +77,9 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
   const coarsePointer = useCoarsePointer();
   const trigger = <ContextMenuTrigger asChild ref={rowElement}>{children}</ContextMenuTrigger>;
   const reason = (entry: { disabled?: boolean; title?: string }): string | undefined =>
-    coarsePointer && entry.disabled === true ? entry.title : undefined;
-  const label = (text: string, detail: string | undefined): React.JSX.Element => (
-    <span className="rail-row-menu__label">{text}{detail === undefined ? null : <span className="rail-row-menu__reason">{detail}</span>}</span>
+    coarsePointer && entry.disabled === true && entry.title?.trim() ? entry.title : undefined;
+  const label = (text: string, detail: string | undefined): React.ReactNode => detail === undefined ? text : (
+    <span className="rail-row-menu__label">{text}<span className="rail-row-menu__reason">{detail}</span></span>
   );
   const renderItem = (item: RailRowMenuItem): React.JSX.Element => (
     <ContextMenuItem
