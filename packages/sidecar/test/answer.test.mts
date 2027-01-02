@@ -1880,6 +1880,15 @@ const CLAUDE_WRAPPED_APPROVAL_SECOND = CLAUDE_WRAPPED_APPROVAL_ANSI
   .replace("   \u001b[0m\u001b[38;2;168;168;168m2. ", " \u001b[0m\u001b[38;2;177;185;249m❯ \u001b[0m\u001b[38;2;168;168;168m2. ");
 const CLAUDE_MULTISELECT_TOP_ANSI = readFixture("claude-2.1.358-multiselect-top-ansi.txt");
 const CLAUDE_MULTISELECT_DOWN_ANSI = readFixture("claude-2.1.358-multiselect-down-ansi.txt");
+const CLAUDE_MULTISELECT_TICKED_CHOICE_ANSI = readFixture("claude-2.1.358-multiselect-ticked-choice-ansi.txt");
+const CLAUDE_MULTISELECT_TICKED_SUBMIT_ANSI = readFixture("claude-2.1.358-multiselect-ticked-submit-ansi.txt");
+const SINGLE_CHOICE_CHECKBOX_LABEL = [
+  INTERACTION_RULE,
+  "? Which status should be saved?",
+  "❯ 1. [x] Reviewed",
+  "  2. Pending",
+  "Enter to select · ↑/↓ to navigate · Esc to cancel",
+].join("\n");
 const UNNUMBERED_BOLD_CHOICES = ANSI_MARKED_OPTION_FIXTURE.replace(
   "\u001b[7mSecondary path\u001b[0m",
   "  \u001b[7mSecondary path\u001b[0m",
@@ -1946,12 +1955,21 @@ void test("a cursor row or checkbox menu Submit row is never joined to the optio
     "[ ] Type something else",
     "Submit",
   ];
-  for (const [name, screen, selectedOptionIndex, answer] of [
-    ["multi-select cursor on first choice", CLAUDE_MULTISELECT_TOP_ANSI, 0, "Submit"],
-    ["multi-select cursor on Submit", CLAUDE_MULTISELECT_DOWN_ANSI, 4, "Submit"],
+  const tickedCheckboxOptions = [
+    "[✔] Alpha Enable alpha checks.",
+    "[✔] Beta Enable beta checks.",
+    "[✔] Gamma Enable gamma checks.",
+    "[✔] Delta",
+    "Submit",
+  ];
+  for (const [name, screen, expectedOptions, selectedOptionIndex, answer] of [
+    ["multi-select cursor on first choice", CLAUDE_MULTISELECT_TOP_ANSI, checkboxOptions, 0, "Submit"],
+    ["multi-select cursor on Submit", CLAUDE_MULTISELECT_DOWN_ANSI, checkboxOptions, 4, "Submit"],
+    ["ticked multi-select cursor on first choice", CLAUDE_MULTISELECT_TICKED_CHOICE_ANSI, tickedCheckboxOptions, 0, "Submit"],
+    ["ticked multi-select cursor on Submit", CLAUDE_MULTISELECT_TICKED_SUBMIT_ANSI, tickedCheckboxOptions, 4, "Submit"],
   ] as const) {
     const parsed = parseInteraction(screen, "claude");
-    assert.deepEqual(parsed?.options, checkboxOptions, name);
+    assert.deepEqual(parsed?.options, expectedOptions, name);
     assert.equal(parsed?.selectedOptionIndex, selectedOptionIndex, name);
     const port = new MenuPort(screen);
     const handler = steppedHandler(port);
@@ -1966,9 +1984,25 @@ void test("a cursor row or checkbox menu Submit row is never joined to the optio
   const topIdentity = questionIdentity(requireInteraction(CLAUDE_MULTISELECT_TOP_ANSI));
   const downIdentity = questionIdentity(requireInteraction(CLAUDE_MULTISELECT_DOWN_ANSI));
   assert.equal(topIdentity, downIdentity);
+  const tickedChoiceIdentity = questionIdentity(requireInteraction(CLAUDE_MULTISELECT_TICKED_CHOICE_ANSI));
+  const tickedSubmitIdentity = questionIdentity(requireInteraction(CLAUDE_MULTISELECT_TICKED_SUBMIT_ANSI));
+  assert.equal(tickedChoiceIdentity, tickedSubmitIdentity);
   const indentedCursor = parseInteraction(INDENTED_CURSOR_ROW_ANSI, "claude");
   assert.deepEqual(indentedCursor?.options, ["First choice", "Second row", "Third choice"]);
   assert.equal(indentedCursor?.selectedOptionIndex, 1);
+});
+
+void test("a single-choice question labeled [x] Reviewed is answered", async () => {
+  const parsed = parseInteraction(SINGLE_CHOICE_CHECKBOX_LABEL, "claude");
+  assert.deepEqual(parsed?.options, ["[x] Reviewed", "Pending"]);
+  assert.equal(parsed?.selectedOptionIndex, 0);
+  const port = new MenuPort(SINGLE_CHOICE_CHECKBOX_LABEL, [CLAUDE_IDLE_FIXTURE]);
+  const handler = steppedHandler(port);
+  const result = await handler.handleClientMessage(
+    answerMessageFor(handler, SINGLE_CHOICE_CHECKBOX_LABEL, { answer: "[x] Reviewed" }),
+  );
+  assert.equal(result.type, "question.answer.accepted");
+  assert.deepEqual(port.writes, [["keys", ["Enter"]]]);
 });
 
 void test("refuses moving across a gap in visible option numbers without writes", async () => {
@@ -1987,7 +2021,7 @@ void test("refuses moving across a gap in visible option numbers without writes"
       errorResult(
         "request-1",
         "validation-failed",
-        "Answer cannot be applied because some choices are hidden between the cursor and target",
+        "Some choices are hidden; answer in the terminal",
         "answer",
       ),
       name,

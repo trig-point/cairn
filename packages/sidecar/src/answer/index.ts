@@ -158,6 +158,7 @@ type ParsedInteraction = Readonly<{
   countdownSeconds?: number | undefined;
   freeTextOption?: FreeTextOption | undefined;
   queuedView?: QueuedQuestionView | undefined;
+  checkboxMenu?: boolean | undefined;
 }>;
 
 type InteractionMetadata = Readonly<{
@@ -167,6 +168,7 @@ type InteractionMetadata = Readonly<{
   countdownSeconds?: number | undefined;
   freeTextOption?: FreeTextOption | undefined;
   queuedView?: QueuedQuestionView | undefined;
+  checkboxMenu?: boolean | undefined;
   /** Every screen row as read, styling and trailing whitespace removed. */
   screenRows: readonly string[];
 }>;
@@ -622,6 +624,7 @@ interface ParsedQuestionOptions {
   readonly parsedOptions: ParsedOption[];
   readonly sawTextInputAffordance: boolean;
   readonly sawFooter: boolean;
+  readonly checkboxMenu: boolean;
 }
 
 /** A row indented to an option's text belongs to that option, even when it reads like a footer. */
@@ -630,14 +633,22 @@ function isIndentedUnder(line: RenderedLine, option: ParsedOption | undefined): 
   return textColumn !== undefined && textColumn > 0 && line.plain.slice(0, textColumn).trim().length === 0;
 }
 
-const CHECKBOX_OPTION_PATTERN = /^\[[ xX]\]\s/u;
-
 function hasCursorGlyph(line: RenderedLine): boolean {
   return /^[❯›▸>]/u.test(stripBorderDecorations(line.normalized));
 }
 
-function hasCheckboxOptions(options: readonly string[]): boolean {
-  return options.some((option) => CHECKBOX_OPTION_PATTERN.test(option));
+function hasToggleFooter(lines: readonly RenderedLine[], startIndex: number): boolean {
+  return lines.slice(startIndex + 1).some((line) => isOptionFooter(line) && /\bspace to toggle\b/iu.test(line.normalized));
+}
+
+function isCheckboxSubmitRow(option: ParsedOption, previousOptions: readonly ParsedOption[]): boolean {
+  return option.number === undefined
+    && option.label === "Submit"
+    && previousOptions.some((parsed) => parsed.number !== undefined);
+}
+
+function hasCheckboxSubmitRow(options: readonly ParsedOption[]): boolean {
+  return options.some((option, index) => isCheckboxSubmitRow(option, options.slice(0, index)));
 }
 
 /** A deeper numbered row, or a cursorless unnumbered row indented under it outside a checkbox menu. */
@@ -645,11 +656,17 @@ function isOptionContinuationLine(
   line: RenderedLine,
   option: ParsedOption,
   previousOptions: readonly ParsedOption[],
+  isToggleMenu = false,
 ): boolean {
   const previousOption = previousOptions.at(-1);
-  const isCheckboxMenu = hasCheckboxOptions(previousOptions.map((parsed) => parsed.label));
   return isDeeperNumberedRow(option, previousOption)
-    || (option.number === undefined && !hasCursorGlyph(line) && !isCheckboxMenu && isIndentedUnder(line, previousOption));
+    || (
+      option.number === undefined
+      && !hasCursorGlyph(line)
+      && !isToggleMenu
+      && !isCheckboxSubmitRow(option, previousOptions)
+      && isIndentedUnder(line, previousOption)
+    );
 }
 
 function parseQuestionOptions(
@@ -657,6 +674,7 @@ function parseQuestionOptions(
   questionLineIndex: number,
 ): ParsedQuestionOptions {
   const parsedOptions: ParsedOption[] = [];
+  const isToggleMenu = hasToggleFooter(lines, questionLineIndex);
   let sawTextInputAffordance = false;
   for (let lineIndex = questionLineIndex + 1; lineIndex < lines.length; lineIndex += 1) {
     const line = lines[lineIndex];
@@ -668,16 +686,21 @@ function parseQuestionOptions(
       continue;
     }
     const parsedOption = parseOptionLine(line, lineIndex);
-    if (parsedOption !== undefined && !isOptionContinuationLine(line, parsedOption, parsedOptions)) {
+    if (parsedOption !== undefined && !isOptionContinuationLine(line, parsedOption, parsedOptions, isToggleMenu)) {
       const unselectedCheckboxAction = parsedOption.number === undefined
         && parsedOption.selected
         && !hasCursorGlyph(line)
-        && hasCheckboxOptions(parsedOptions.map((parsed) => parsed.label));
+        && (isToggleMenu || isCheckboxSubmitRow(parsedOption, parsedOptions));
       parsedOptions.push(unselectedCheckboxAction ? { ...parsedOption, selected: false } : parsedOption);
       continue;
     }
     if (parsedOption === undefined && isOptionFooter(line) && !isIndentedUnder(line, parsedOptions.at(-1))) {
-      return { parsedOptions, sawTextInputAffordance, sawFooter: true };
+      return {
+        parsedOptions,
+        sawTextInputAffordance,
+        sawFooter: true,
+        checkboxMenu: isToggleMenu || hasCheckboxSubmitRow(parsedOptions),
+      };
     }
     if (isStructuralLine(line) || parsedOptions.length === 0) {
       continue;
@@ -688,7 +711,12 @@ function parseQuestionOptions(
       parsedOptions[lastOptionIndex] = withContinuation(lastOption, line);
     }
   }
-  return { parsedOptions, sawTextInputAffordance, sawFooter: false };
+  return {
+    parsedOptions,
+    sawTextInputAffordance,
+    sawFooter: false,
+    checkboxMenu: isToggleMenu || hasCheckboxSubmitRow(parsedOptions),
+  };
 }
 
 type ClaudeBorderedQuestionBlock = Readonly<{
@@ -756,6 +784,7 @@ function parseClaudeBorderedMenuOptions(
   separatorIndex: number,
 ): ParsedOption[] | undefined {
   const parsedOptions: ParsedOption[] = [];
+  const isToggleMenu = hasToggleFooter(lines, separatorIndex);
   for (let lineIndex = separatorIndex + 1; lineIndex < lines.length; lineIndex += 1) {
     const line = lines[lineIndex];
     if (line === undefined) {
@@ -768,7 +797,7 @@ function parseClaudeBorderedMenuOptions(
       return parsedOptions.length === 0 || !hasOnlyBlankRowsAfterFooter ? undefined : parsedOptions;
     }
     const parsedOption = parseOptionLine(line, lineIndex);
-    if (parsedOption !== undefined && !isOptionContinuationLine(line, parsedOption, parsedOptions)) {
+    if (parsedOption !== undefined && !isOptionContinuationLine(line, parsedOption, parsedOptions, isToggleMenu)) {
       if (parsedOption.number === undefined) {
         return undefined;
       }
@@ -830,6 +859,7 @@ function parseClaudeBorderedMenu(
     subjectLines: subject.lines,
     countdownSeconds: subject.countdownSeconds,
     freeTextOption,
+    checkboxMenu: hasToggleFooter(lines, block.separatorIndex),
   };
 }
 
@@ -844,7 +874,7 @@ function parseQuestionBlock(
   if (subject === undefined) {
     return undefined;
   }
-  const { parsedOptions: rawOptions, sawTextInputAffordance, sawFooter } = parseQuestionOptions(
+  const { parsedOptions: rawOptions, sawTextInputAffordance, sawFooter, checkboxMenu } = parseQuestionOptions(
     lines,
     questionEndIndex,
   );
@@ -892,6 +922,7 @@ function parseQuestionBlock(
     subjectLines: subject.lines,
     countdownSeconds: subject.countdownSeconds,
     freeTextOption,
+    checkboxMenu,
   };
 }
 
@@ -1450,6 +1481,7 @@ export function parseInteraction(
     countdownSeconds: parsedInteraction.countdownSeconds,
     freeTextOption: parsedInteraction.freeTextOption,
     queuedView: parsedInteraction.queuedView,
+    checkboxMenu: parsedInteraction.checkboxMenu,
     screenRows: lines.map((line) => line.plain.trimEnd()),
   });
   return parsedInteraction.interaction;
@@ -2352,7 +2384,7 @@ function optionNamedExactly(interaction: Interaction, answer: string): OptionTar
     : undefined;
 }
 
-const NUMBER_GAP_REFUSAL = "Answer cannot be applied because some choices are hidden between the cursor and target";
+const NUMBER_GAP_REFUSAL = "Some choices are hidden; answer in the terminal";
 
 function optionMovementKeys(
   interaction: Interaction,
@@ -2680,14 +2712,19 @@ async function deliverQueuedQuestionAnswer(
         : deliveryUnconfirmedError(message.requestId, "Answer", "the queued question was not confirmed open");
   }
   const chosen = await guarded(
-    (shown) => interactionMetadataByInteraction.get(shown)?.queuedView === "open"
-      ? shown.selectedOptionIndex === shown.options.length ? "other-selected" : optionMovementKeys(shown, targetOption)
-      : undefined,
+    (shown) => {
+      if (interactionMetadataByInteraction.get(shown)?.queuedView !== "open") {
+        return undefined;
+      }
+      if (shown.selectedOptionIndex === shown.options.length) {
+        return "other-selected";
+      }
+      const movementKeys = optionMovementKeys(shown, targetOption);
+      return movementKeys === "number-gap" ? undefined : movementKeys;
+    },
     (movementKeys, fence) => movementKeys === "other-selected"
       ? Promise.resolve(answerRefusal(message.requestId, "Codex's Other row is selected"))
-      : movementKeys === "number-gap"
-        ? Promise.resolve(answerRefusal(message.requestId, NUMBER_GAP_REFUSAL))
-        : writeKeys([...movementKeys, ENTER_KEY], fence),
+      : writeKeys([...movementKeys, ENTER_KEY], fence),
   );
   if (chosen.kind === "written") {
     return "written";
@@ -2708,7 +2745,7 @@ async function deliverAnswer(
   confirmSubmission: () => Promise<AnswerDeliveryOutcome>,
   guarded: GuardedWriter,
 ): Promise<AnswerDeliveryOutcome | ErrorMessage> {
-  if (hasCheckboxOptions(interaction.options)) {
+  if (interactionMetadataByInteraction.get(interaction)?.checkboxMenu === true) {
     return answerRefusal(message.requestId, "Answer cannot be applied to a checkbox menu");
   }
   const hasTextField = interactionMetadataByInteraction.get(interaction)?.freeTextOption !== undefined;
