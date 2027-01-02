@@ -1,12 +1,10 @@
 /**
- * The one place a canceled message comes back into the box. It writes into the draft Cancel was pressed
- * on, so the text reaches that agent even when another one is open by then.
+ * Keeps canceled messages editable until the person presses Edit. It writes into the draft Cancel
+ * was pressed on, so the text reaches that agent even when another one is open by then.
  */
-import { CANCEL_NOTICES, fileOfPicture, type CancelReply, type CanceledSend, type SendStateStore } from "../send/index.ts";
+import { CANCEL_NOTICES, canceledEdits, fileOfPicture, type CancelReply, type CanceledSend, type SendStateStore } from "../send/index.ts";
 import type { ComposerDraft } from "./composerDrafts.ts";
 
-/** A send ID is never reused, so this returns each message at most once. */
-const returned = new Set<string>();
 /** Sends a Cancel is out for; a second press waits for its answer. */
 const asked = new Set<string>();
 
@@ -16,17 +14,32 @@ function say(draft: ComposerDraft, notice: string): void {
   else draft.box.notice(notice);
 }
 
-function putBack(draft: ComposerDraft, sends: readonly CanceledSend[], route: string): void {
-  const fresh = sends.filter((send) => !returned.has(send.sendId));
-  if (fresh.length === 0) return;
-  for (const send of fresh) returned.add(send.sendId);
+function putIntoBox(draft: ComposerDraft, send: CanceledSend, route: string): void {
   draft.route ??= route;
   // Appended: what the operator has typed since stays.
-  const append = (current: string): string => [current, ...fresh.map((send) => send.text)].filter((part) => part !== "").join("\n\n");
+  const append = (current: string): string => [current, send.text].filter((part) => part !== "").join("\n\n");
   if (draft.box === undefined) draft.text = append(draft.text);
   else draft.box.write(append);
-  const pictures = fresh.flatMap((send) => send.images ?? []);
+  const pictures = send.images ?? [];
   if (pictures.length > 0) void restorePictures(draft, pictures);
+}
+
+/** Without every picture the send carried, Edit would restore only part of it. */
+function hasFullCopy(send: CanceledSend, store: Pick<SendStateStore, "get"> | undefined): boolean {
+  const expectedPictures = store?.get(send.sendId)?.attachmentCount ?? 0;
+  return (send.images?.length ?? 0) >= expectedPictures;
+}
+
+function offerEditable(
+  draft: ComposerDraft,
+  sends: readonly CanceledSend[],
+  route: string,
+  store: Pick<SendStateStore, "get"> | undefined,
+): void {
+  for (const send of sends) {
+    if (!hasFullCopy(send, store)) continue;
+    canceledEdits.offer(send.sendId, () => putIntoBox(draft, send, route));
+  }
 }
 
 /** One at a time, so a picture over the box's limit is counted and the ones after it still get their turn. */
@@ -38,9 +51,9 @@ async function restorePictures(draft: ComposerDraft, pictures: readonly string[]
 }
 
 /** Without an answer, the transcript still says what was taken back. */
-function putBackWhenRecorded(draft: ComposerDraft, sends: readonly CanceledSend[], route: string, store: Pick<SendStateStore, "get" | "subscribe">): void {
+function offerWhenRecorded(draft: ComposerDraft, sends: readonly CanceledSend[], route: string, store: Pick<SendStateStore, "get" | "subscribe">): void {
   const look = (): boolean => {
-    putBack(draft, sends.filter((send) => store.get(send.sendId)?.status === "canceled"), route);
+    offerEditable(draft, sends.filter((send) => store.get(send.sendId)?.status === "canceled"), route, store);
     return sends.every((send) => ["canceled", "seen", "failed", undefined].includes(store.get(send.sendId)?.status));
   };
   if (look()) return;
@@ -85,11 +98,11 @@ export function cancelSends({ draft, sends, route, store, request }: Readonly<{
       if (!unconfirmed) say(draft, "Not canceled");
       // A lost reply says nothing about the line, so what was shown of it no longer holds.
       else takeAnswer(draft, { cancel: "unknown", inputLine: { unread: true } });
-      if (unconfirmed && store !== undefined) putBackWhenRecorded(draft, sends, route, store);
+      if (unconfirmed && store !== undefined) offerWhenRecorded(draft, sends, route, store);
       return;
     }
-    if (reply.cancel === "canceled") putBack(draft, sends, route);
+    if (reply.cancel === "canceled") offerEditable(draft, sends, route, store);
     takeAnswer(draft, reply);
-    if (reply.cancel === "unknown" && store !== undefined) putBackWhenRecorded(draft, sends, route, store);
+    if (reply.cancel === "unknown" && store !== undefined) offerWhenRecorded(draft, sends, route, store);
   });
 }

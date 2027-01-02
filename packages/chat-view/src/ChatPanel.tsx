@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, useMemo } from "react";
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, useMemo } from "react";
 
 import type { LinearTeamKeysResponse } from "@cairn/contract";
 
@@ -284,6 +284,11 @@ function ToolRow({
   );
 }
 
+/** Draws an action beside a canceled message's mark. Without one, only the mark is shown. */
+export const CanceledActionContext = createContext<ComponentType<{
+  item: Extract<TranscriptItem, { kind: "you" }>;
+}> | null>(null);
+
 function PromptRow({
   item,
   machine,
@@ -291,6 +296,7 @@ function PromptRow({
   item: Extract<TranscriptItem, { kind: "you" }>;
   machine: string;
 }): React.JSX.Element {
+  const CanceledAction = useContext(CanceledActionContext);
   const sender = describePromptSender(item.sender, machine);
   const time = formatClockTime(item.recordedAt);
   const muted = item.abandoned ? " opacity-60" : "";
@@ -323,7 +329,12 @@ function PromptRow({
         <PromptContent item={item} />
         <ClipNote item={item} />
         {item.abandoned ? <span className="text-step--1 text-ink-2">abandoned</span> : null}
-        {item.canceled === true ? <span className="text-step--1 text-ink-2" data-chat-canceled>Canceled</span> : null}
+        {item.canceled === true ? (
+          <span className="flex flex-wrap items-center gap-2 text-step--1 text-ink-2" data-chat-canceled>
+            <span>Canceled</span>
+            {CanceledAction === null ? null : <CanceledAction item={item} />}
+          </span>
+        ) : null}
       </div>
     </article>
   );

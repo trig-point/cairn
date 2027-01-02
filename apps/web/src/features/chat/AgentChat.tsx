@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useContext } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useContext, useSyncExternalStore } from "react";
 
-import { ChatPanelView, type ChatPanelViewProps, type ChatSegmentView } from "@cairn/chat-view/ChatPanel";
+import { CanceledActionContext, ChatPanelView, type ChatPanelViewProps, type ChatSegmentView } from "@cairn/chat-view/ChatPanel";
 import { SentCopiesProvider, type SentCopies } from "@cairn/chat-view/sentImages";
 import type { ChatFooterStatus } from "@cairn/chat-view/chatTypes";
 import type { LinearTeamKeysResponse, SupportedAgentKind, TranscriptReadMessage } from "@cairn/contract";
@@ -10,7 +10,7 @@ import type { InputUnknownReason } from "../../shared/fleet/model.ts";
 import { formatCount } from "../../shared/viewerFormat.ts";
 
 import { useChatRefreshInterval } from "../settings/index.ts";
-import { CancelWaitingContext, useOptionalSendTransport } from "../send/index.ts";
+import { CancelWaitingContext, canceledEdits, useOptionalSendTransport } from "../send/index.ts";
 import {
   atHistoryItemCap,
   browserChatClock,
@@ -62,17 +62,42 @@ function footerStatus(
   }
 }
 
+function CanceledEditButton({ item }: Readonly<{ item: Extract<TranscriptItem, { kind: "you" }> }>): React.JSX.Element | null {
+  const sendIds = item.sends;
+  const canEdit = useSyncExternalStore(
+    canceledEdits.subscribe,
+    () => item.clip.clipped !== true && sendIds !== undefined && sendIds.length > 0 && sendIds.every((sendId) => canceledEdits.has(sendId)),
+    () => false,
+  );
+  if (!canEdit || sendIds === undefined) return null;
+  return (
+    <button
+      aria-label="Edit canceled message"
+      className="border border-border-strong px-2 py-0.5 text-step--1 text-ink pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
+      data-chat-canceled-edit
+      onClick={() => {
+        for (const sendId of sendIds) canceledEdits.edit(sendId);
+      }}
+      type="button"
+    >
+      Edit
+    </button>
+  );
+}
+
 /** The package's panel, given the app's words for the history cap and the footer. */
 export function ChatPanel({ footer = "none", inputUnknownReason, agentKind, ...view }: ChatPanelProps): React.JSX.Element {
   const first = view.segments[0];
   return (
-    <ChatPanelView
-      {...view}
-      cappedNotice={first !== undefined && atHistoryItemCap(first.state)
-        ? `Only the latest ${formatCount(CHAT_HISTORY_ITEM_CAP)} messages are shown. Older history is not loaded.`
-        : undefined}
-      footer={footerStatus(footer, inputUnknownReason, agentKind)}
-    />
+    <CanceledActionContext value={CanceledEditButton}>
+      <ChatPanelView
+        {...view}
+        cappedNotice={first !== undefined && atHistoryItemCap(first.state)
+          ? `Only the latest ${formatCount(CHAT_HISTORY_ITEM_CAP)} messages are shown. Older history is not loaded.`
+          : undefined}
+        footer={footerStatus(footer, inputUnknownReason, agentKind)}
+      />
+    </CanceledActionContext>
   );
 }
 
