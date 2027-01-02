@@ -2118,11 +2118,14 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "watchingOnly": zod.literal(true),
         "note": zod.string().min(1),
         "reviewNeed": zod.object({
-          "status": zod.enum(["answered", "calculating", "could-not-decide"]),
+          "status": zod.enum(["answered", "calculating", "could-not-decide", "no-answer", "unknown"]),
           "required": zod.enum(["none", "quick", "full"]),
           "reasons": zod.array(zod.string().min(1)),
+          "askedAt": zod.string().min(1).optional(),
+          "askedCommit": zod.string().min(1).optional(),
           "achieved": zod.enum(["neither", "quick", "full"]).optional(),
           "creditedBasis": zod.string().min(1).optional(),
+          "note": zod.string().min(1).optional(),
         }).strip().optional(),
         "reasons": zod.array(zod.object({
           "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read"]),
@@ -2463,11 +2466,14 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       "watchingOnly": zod.literal(true),
       "note": zod.string().min(1),
       "reviewNeed": zod.object({
-        "status": zod.enum(["answered", "calculating", "could-not-decide"]),
+        "status": zod.enum(["answered", "calculating", "could-not-decide", "no-answer", "unknown"]),
         "required": zod.enum(["none", "quick", "full"]),
         "reasons": zod.array(zod.string().min(1)),
+        "askedAt": zod.string().min(1).optional(),
+        "askedCommit": zod.string().min(1).optional(),
         "achieved": zod.enum(["neither", "quick", "full"]).optional(),
         "creditedBasis": zod.string().min(1).optional(),
+        "note": zod.string().min(1).optional(),
       }).strip().optional(),
       "reasons": zod.array(zod.object({
         "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read"]),

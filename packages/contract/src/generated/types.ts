@@ -1862,11 +1862,14 @@ export type TrackedWorkPullRequestResultMessage = {
         watchingOnly: true;
         note: string;
         reviewNeed?: {
-          status: "answered" | "calculating" | "could-not-decide";
+          status: "answered" | "calculating" | "could-not-decide" | "no-answer" | "unknown";
           required: "none" | "quick" | "full";
           reasons: Array<string>;
+          askedAt?: string | undefined;
+          askedCommit?: string | undefined;
           achieved?: "neither" | "quick" | "full" | undefined;
           creditedBasis?: string | undefined;
+          note?: string | undefined;
         } | undefined;
         reasons: Array<{
           kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness" | "design-decision" | "design-decision-not-read";
@@ -2159,11 +2162,14 @@ export type TrackedWorkPullRequestResultMessage = {
       watchingOnly: true;
       note: string;
       reviewNeed?: {
-        status: "answered" | "calculating" | "could-not-decide";
+        status: "answered" | "calculating" | "could-not-decide" | "no-answer" | "unknown";
         required: "none" | "quick" | "full";
         reasons: Array<string>;
+        askedAt?: string | undefined;
+        askedCommit?: string | undefined;
         achieved?: "neither" | "quick" | "full" | undefined;
         creditedBasis?: string | undefined;
+        note?: string | undefined;
       } | undefined;
       reasons: Array<{
         kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness" | "design-decision" | "design-decision-not-read";

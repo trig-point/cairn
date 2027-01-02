@@ -464,10 +464,11 @@ function pullRequestReadLines(repository: string, number: number, raw: PullReque
     ...pullTicketLines(answer.ticket),
     `Merge readiness: ${answer.mayMerge.answer === "may-merge" ? "may merge" : "waits"} (read ${formatEastern(answer.mayMerge.factsAt)})`,
     ...answer.mayMerge.reviewNeed === undefined ? [] : [
-      `  Review required: ${answer.mayMerge.reviewNeed.required} (${answer.mayMerge.reviewNeed.status})`,
+      `  Review required: ${answer.mayMerge.reviewNeed.required} (${answer.mayMerge.reviewNeed.status}${answer.mayMerge.reviewNeed.askedAt === undefined ? "" : `, asked ${formatEastern(answer.mayMerge.reviewNeed.askedAt)}`})`,
       ...answer.mayMerge.reviewNeed.reasons.map((reason) => `    ${printable(reason)}`),
       ...answer.mayMerge.reviewNeed.achieved === undefined ? [] : [`  Review achieved: ${answer.mayMerge.reviewNeed.achieved}`],
       ...answer.mayMerge.reviewNeed.creditedBasis === undefined ? [] : [`  Review credited from: ${answer.mayMerge.reviewNeed.creditedBasis}`],
+      ...answer.mayMerge.reviewNeed.note === undefined ? [] : [`  Review note: ${printable(answer.mayMerge.reviewNeed.note)}`],
     ],
     ...answer.mayMerge.reasons.flatMap(({ missing, owner, findings }) => [
       `  ${printable(missing)} (${owner.replaceAll("-", " ")})`,

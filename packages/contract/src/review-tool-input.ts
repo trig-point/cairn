@@ -11,6 +11,7 @@ const text = z.string().min(1);
 const reviewText = text.refine((value) => value.trim() !== "", { message: "Review text must be nonblank" });
 const trimmedText = z.string().trim().min(1);
 const dateTime = text.refine(isISO8601DateTime, { message: "Expected an ISO-8601 timestamp" });
+const commitId = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u);
 const count = z.number().int().nonnegative();
 const price = z.number().nonnegative();
 const verdict = z.enum(["pass", "block", "skipped", "unavailable", "unresolved", "error", "no-op"]);
@@ -135,9 +136,33 @@ export const riskReadReply = z.object({
   /** Judged at the pull request's present head, not at the asked commit. */
   fromHead: z.literal(true).optional(),
   pr: z.number().int().positive().nullable().optional(),
+  commit: commitId.optional(), answeredAt: dateTime.optional(),
   quickSeats: z.array(text).min(1).optional(), scoreVersion: count.optional(), rulesVersion: count.optional(),
 });
 export type RiskReadReply = z.output<typeof riskReadReply>;
+
+/** What the risk service answered before a run's first reviewer started, or why there was no answer. */
+export const askedRiskSchema = z.discriminatedUnion("state", [
+  z.strictObject({
+    state: z.literal("answered"), level: riskLevel, reasons: z.array(text), commit: commitId, answeredAt: dateTime,
+    scoreVersion: count, rulesVersion: count,
+  }),
+  z.strictObject({
+    state: z.literal("could-not-decide"), reasons: z.array(text), commit: commitId, answeredAt: dateTime,
+    scoreVersion: count.optional(), rulesVersion: count.optional(),
+  }),
+  z.strictObject({
+    state: z.literal("no-answer"), cause: text, commit: commitId, askedAt: dateTime,
+  }),
+]);
+export type AskedRisk = z.output<typeof askedRiskSchema>;
+
+/** Governing pre-round risk ask for a stored review; "unknown" marks a round stored before asks were recorded. */
+export const roundRiskSchema = z.discriminatedUnion("state", [
+  ...askedRiskSchema.options,
+  z.strictObject({ state: z.literal("unknown"), commit: commitId }),
+]);
+export type RoundRisk = z.output<typeof roundRiskSchema>;
 
 /** Required review size for a risk answer on the change being judged. */
 export function requiredReviewLevel(
@@ -250,7 +275,6 @@ export const approachRecorded = z.strictObject({
 });
 export type ApproachRecorded = z.output<typeof approachRecorded>;
 
-const commitId = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u);
 const storedRunId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/u);
 const repositoryName = z.string().regex(/^[a-z0-9-]+\/[a-z0-9_.-]+$/u);
 /** Why a run is not complete; a complete run has none. */
@@ -311,6 +335,8 @@ export const panelRunInput = z.strictObject({
   /** What the risk level said and which panel ran for it: code whose level was "none" gets the quick panel. */
   panelChoice: z.strictObject({ panel: z.enum(["quick", "full"]), level: riskLevel, reasons: z.array(text),
     scoreVersion: count, rulesVersion: count }).optional(),
+  /** What the risk service answered before this run's first reviewer started, or why no answer arrived. */
+  askedRisk: askedRiskSchema.optional(),
 }).refine((run) => run.complete === (run.stopCode === null), { message: "Only an incomplete run has a stop code" });
 export type PanelRunRecord = z.output<typeof panelRunInput>;
 export type PanelRunWrite = z.input<typeof panelRunInput>;
@@ -500,6 +526,7 @@ export const mergeReviewsReply = z.array(mergePull.extend({
   findings: z.array(mergeFinding),
   declinedHolds: z.array(declinedHold),
   risk: z.object({ state: riskReadReply.shape.state, level: riskLevel.optional(), reasons: z.array(text) }).exactOptional(),
+  roundRisk: roundRiskSchema.exactOptional(),
 }));
 export type MergeReview = z.infer<typeof mergeReviewsReply>[number];
 

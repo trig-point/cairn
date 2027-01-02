@@ -155,13 +155,30 @@ export function passingReceipt({ repository, number, head, targetBranch, mergeBa
 
 type ReviewNeed = NonNullable<MayMergeAnswer["reviewNeed"]>;
 
+function shortfallNote(required: ReviewNeed["required"], achieved: ReviewNeed["achieved"]): string | undefined {
+  if (required === "none" || achieved === undefined) return undefined;
+  const enough = achieved === "full" || (achieved === "quick" && required === "quick");
+  return enough ? undefined : `Needs ${required} review${achieved !== "neither" ? `, has ${achieved}` : ""}`;
+}
+
+function askedReviewNeed(asked: NonNullable<MergeReview["roundRisk"]>, unverified: string | undefined,
+  achieved: ReviewNeed["achieved"], done: Pick<ReviewNeed, "achieved" | "creditedBasis">): ReviewNeed {
+  if (asked.state === "unknown") {
+    const unknownNote = "not known what was asked";
+    return { status: "unknown", required: "full", reasons: [unknownNote], askedCommit: asked.commit, ...done, note: unknownNote };
+  }
+  if (asked.state === "no-answer") {
+    const noAnswerNote = asked.cause === "nobody asked before the round" ? asked.cause : `no risk answer before the round (${asked.cause})`;
+    return { status: "no-answer", required: "full", reasons: [noAnswerNote], askedAt: asked.askedAt, askedCommit: asked.commit, ...done, note: noAnswerNote };
+  }
+  const { required, reason } = requiredReviewLevel(asked.state === "answered" ? asked : undefined, unverified);
+  const gap = shortfallNote(required, achieved);
+  return { status: asked.state, required, reasons: [reason, ...asked.reasons], askedAt: asked.answeredAt, askedCommit: asked.commit, ...done, ...(gap && { note: gap }) };
+}
+
 function reviewNeed(review: MergeReview | undefined): ReviewNeed {
-  const risk = review?.risk;
-  const status = risk?.state ?? "could-not-decide";
   const unverified = review === undefined ? "the review store was not read"
     : review.mergeBase === undefined ? "the review target could not be verified" : undefined;
-  const { required, reason } = requiredReviewLevel(status === "answered" ? risk : undefined, unverified ??
-    (status === "calculating" ? "the review service is calculating" : undefined));
   const head = review?.mergeBase === undefined ? undefined : review.headCount;
   const basis = review?.basis;
   const receipt = review === undefined ? undefined : passingReceipt(review);
@@ -171,23 +188,17 @@ function reviewNeed(review: MergeReview | undefined): ReviewNeed {
       && !receipt.findings.some((covered) => sameFinding(finding, covered)))
     && (head?.result === "not-recorded" || head?.result === "passed" && (head.size === undefined || basis.size === "full" && head.size !== "full"));
   const achieved = useBasis ? basis.size : head?.size;
-  return { status, required, reasons: [reason, ...risk?.reasons ?? []], ...(achieved && { achieved }),
-    ...(useBasis && basis.reviewed !== review.head && { creditedBasis: basis.reviewed }) };
-}
-
-function sizeReasons(need: ReviewNeed, review: MergeReview | undefined): Reason[] {
-  const { required, achieved } = need;
-  if (review === undefined || required === "none") return [];
-  const enough = achieved === "full" || achieved === "quick" && required === "quick";
-  if (enough) return [];
-  const fullMissing = need.creditedBasis === undefined ? review.headCount.fullMissing : review.basis?.fullMissing;
-  const deficits = required === "full" ? fullMissing ?? [] : review.headCount.missing;
-  const shortfall = review.mergeBase === undefined ? undefined : {
-    repository: review.repository, pr: review.number, head: review.head, targetBranch: review.targetBranch,
-    mergeBase: review.mergeBase, required, achieved: achieved ?? null, deficits: [...deficits],
+  const done = {
+    ...(achieved && { achieved }),
+    ...(useBasis && basis.reviewed !== review.head && { creditedBasis: basis.reviewed }),
   };
-  return [{ kind: "review-size", missing: `Needs ${required} review${achieved && achieved !== "neither" ? `, has ${achieved}` : ""}`,
-    owner: "pull-request-agent", ...(shortfall && { shortfall }) }];
+  if (review?.roundRisk !== undefined) return askedReviewNeed(review.roundRisk, unverified, achieved, done);
+  const risk = review?.risk;
+  const status = risk?.state ?? "could-not-decide";
+  const { required, reason } = requiredReviewLevel(status === "answered" ? risk : undefined, unverified ??
+    (status === "calculating" ? "the review service is calculating" : undefined));
+  const gap = review === undefined ? undefined : shortfallNote(required, achieved);
+  return { status, required, reasons: [reason, ...risk?.reasons ?? []], ...done, ...(gap && { note: gap }) };
 }
 
 function reviewStopsForText(stops: readonly Reason[]): Reason[] {
@@ -201,7 +212,8 @@ function reviewStopsForText(stops: readonly Reason[]): Reason[] {
 export function evaluateMayMerge(input: Input) {
   const stored = input.review.kind === "read" ? input.review.value : undefined;
   const need = reviewNeed(stored);
-  const reviewStops = [...reviewReasons(input.review), ...sizeReasons(need, stored)];
+  // The risk service guides review size and reports shortfalls as a note; it never blocks merges.
+  const reviewStops = reviewReasons(input.review);
   const rawReasons = [...checkReasons(input), ...need.required === "none" ? reviewStopsForText(reviewStops) : reviewStops, ...input.designDecision ?? []];
   const size = input.prSize;
   if (size.kind === "not-read") {

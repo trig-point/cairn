@@ -591,16 +591,24 @@ void test("a host that never answers the risk question holds up no command", pos
   context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
   const asked: { question: unknown; signal: AbortSignal }[] = [];
   const output: string[] = [];
+  const limit = new AbortController();
+  const sent: { arguments: { askedRisk?: { state: string; cause?: string } } }[] = [];
   await runReviewPanelCommand(args("risk-unanswered").map(value => value === "fixture" ? "origin" : value), line => output.push(line), {
     openAdmission: () => ReviewAdmission.open(directory, fixtureHost()),
+    riskLimit: limit.signal,
+    sendPanelRun: operation => { sent.push(operation as typeof sent[number]); return Promise.resolve({ kind: "stored" }); },
     askRisk: (question, signal) => {
       asked.push({ question, signal });
-      return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)));
+      const waiting = new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)));
+      limit.abort(new Error("time"));
+      return waiting;
     },
   });
   assert.deepEqual(asked.map(call => [call.question, call.signal.aborted]), [[{ repo: "owner/repo", commit: head, base: "main", baseCommit: head }, true]], stderr.join(""));
   assert.doesNotMatch(stderr.join(""), /risk question/u);
   assert.equal(output.length, 1);
+  assert.deepEqual(sent[0]?.arguments.askedRisk?.state, "no-answer");
+  assert.equal(sent[0]?.arguments.askedRisk?.cause, "the host gave no answer in time");
 });
 
 void test("a panel with files left out asks no risk question", posix, async context => {
