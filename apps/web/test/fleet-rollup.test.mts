@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import {
   groupAgents,
+  prefetchedOrchestrators,
   workingLanesStatus,
 } from "../src/features/fleet/rollup.ts";
 import { agentWord, asksAbove, fitParts, laneLineParts, ownWord, railWord, type LinePart } from "../src/features/fleet/railCardWords.ts";
@@ -392,4 +393,26 @@ void test("the rail's card head says what a stopped feed last saw, as a word and
     renderToStaticMarkup(createElement(rail, { rows, machineFeeds: feeds, railWidth })));
   assert.match(wide!, />stale<span class="fleet-rail__hidden-text">: the feed stopped, last seen: question</u);
   assert.match(narrow!, /class="fleet-rail__hidden-text">stale: the feed stopped, last seen: question</u);
+});
+
+// Test contract corrected because: an agent without a stored role that heads a group (for example after a restart lost its name) must stay prefetched as on main; role: "lane" stays excluded even with children.
+void test("chat prefetch follows agent role, keeps roleless group heads, and omits lanes and missing-parent stubs", () => {
+  const rows = [
+    createRow("director", "director", { role: "director" }),
+    createRow("nested-orch", "nested-orch", { role: "orchestrator", ...under("director") }),
+    createRow("nested-lane", "nested-lane", { role: "lane", ...under("nested-orch") }),
+    createRow("orch-under-orch", "orch-under-orch", { role: "orchestrator", ...under("nested-orch") }),
+    createRow("missing-parent-orch", "missing-parent-orch", { role: "orchestrator", ...under("missing-parent") }),
+    createRow("solo-orch", "solo-orch", { role: "orchestrator" }),
+    createRow("orphan-lane", "orphan-lane", { role: "lane", ...under("missing-parent") }),
+    createRow("lane-with-child", "lane-with-child", { role: "lane" }),
+    createRow("lane-child", "lane-child", { role: "lane", ...under("lane-with-child") }),
+    createRow("legacy-head", "legacy-head"),
+    createRow("legacy-child", "legacy-child", under("legacy-head")),
+    createRow("parent-stub", "missing-parent (atlas)", { role: "orchestrator", isParentStub: true }),
+  ];
+  assert.deepEqual(
+    prefetchedOrchestrators(rows).map((row) => row.id),
+    ["director", "nested-orch", "orch-under-orch", "missing-parent-orch", "solo-orch", "legacy-head"],
+  );
 });
