@@ -655,6 +655,24 @@ void test("a dismissed card stays dismissed only for the same folder after a reb
   assert.notEqual(live.open()[0]!.id, first);
 });
 
+void test("a dismissal that ended with its question does not suppress a later start after a rebuild", async context => {
+  const live = await world(context);
+  live.list(stuck({ cwd: "/tmp/folder-one" }));
+  await live.pass(120_000);
+  const first = live.open()[0]!.id;
+  const dismissed = await live.request({ action: "withdraw", id: first }, OPERATOR);
+  assert.ok(dismissed.type === "operator.ask.result" && dismissed.result.kind === "detail"
+    && dismissed.result.ask.status === "withdrawn", JSON.stringify(dismissed));
+  await live.pass(5_000);
+  // The question ends: the agent is ready, so the dismissal ends with it.
+  live.list(rawAgent("lane", { cwd: "/tmp/folder-one" }));
+  live.restartSidecar();
+  live.list(stuck({ cwd: "/tmp/folder-one" }));
+  await live.pass(120_000);
+  assert.equal(live.open().length, 1);
+  assert.notEqual(live.open()[0]!.id, first);
+});
+
 void test("a withdrawal that failed is made at the next list, though the agent asks a question by then", async context => {
   const live = await world(context);
   live.list(stuck());

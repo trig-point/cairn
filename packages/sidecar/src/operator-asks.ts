@@ -70,7 +70,7 @@ type StoredAsk = ReturnType<typeof storedAskSchema.parse>;
 export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
 /** A start-up ask the operator dismissed: its start, the words it was worded from, and its folder. */
-export type DismissedStartupAsk = NonNullable<OperatorAsk["startup"]> & Readonly<{ body: string; folder: string | undefined }>;
+export type DismissedStartupAsk = NonNullable<OperatorAsk["startup"]> & Readonly<{ id: string; body: string; folder: string | undefined }>;
 export type StartupAskPost = Readonly<{ id: string; machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
   startup: NonNullable<OperatorAsk["startup"]>; folder?: string | undefined }>;
 /** `hostNumber` belongs to a host stop only. */
@@ -391,6 +391,8 @@ type AskDisposition = AskHandler & {
   withdrawStartupAsk(id: string): void;
   /** Start-up asks the operator dismissed, newest first. */
   dismissedStartupAsks(): DismissedStartupAsk[];
+  /** Takes the operator-dismissal mark off one ask, because its question is over. */
+  clearDismissedStartupAsk(id: string): void;
   moveStartupAsk(id: string, occurrenceId: string): void;
   rewordStartupAsk(id: string, body: string): void;
 };
@@ -840,6 +842,10 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     return closed ? [] : readDismissedStartupAsks(store());
   }
 
+  function clearDismissedStartupAsk(id: string): void {
+    if (!closed) clearOperatorDismissed(store(), id);
+  }
+
   function moveStartupAsk(id: string, occurrenceId: string): void {
     if (!closed) changeStartupAsk(store(), id, startup => ({ startup: { ...startup, occurrenceId } }));
   }
@@ -861,7 +867,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
       if (closed) throw new Error("the operator asks store is closed");
       return crewTakenOff(store(), agents, successor);
     },
-    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store(), delivery?.onError), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, dismissedStartupAsks, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store(), delivery?.onError), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, dismissedStartupAsks, clearDismissedStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"
       || operation.action === "set-crew-repositories") return handleDirector(request.requestId, operation, context);
@@ -951,9 +957,20 @@ function readDismissedStartupAsks(db: DatabaseSync): DismissedStartupAsk[] {
     const terminal = `${ask.startup!.nodeId}\0${ask.startup!.agentId}`;
     if (seen.has(terminal)) continue;
     seen.add(terminal);
-    dismissed.push({ ...ask.startup!, body: ask.body, folder: ask.startupFolder });
+    dismissed.push({ ...ask.startup!, id: ask.id, body: ask.body, folder: ask.startupFolder });
   }
   return dismissed;
+}
+
+/** A dismissal lives exactly as long as its question, so ending the question takes the mark off. */
+function clearOperatorDismissed(db: DatabaseSync, id: string): void {
+  askTransaction(db, () => {
+    const row = db.prepare("SELECT record, position FROM asks WHERE id = ?").get(id);
+    if (row === undefined) return;
+    const ask = readAsk(row.record);
+    if (ask.operatorDismissed !== true) return;
+    saveAsk(db, { ...ask, operatorDismissed: undefined }, row.position, ask.status);
+  });
 }
 
 function insertStartupAsk(db: DatabaseSync, post: StartupAskPost): string | undefined {

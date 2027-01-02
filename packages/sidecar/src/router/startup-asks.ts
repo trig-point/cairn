@@ -69,7 +69,7 @@ type Start = { readonly nodeId: string; readonly ids: Set<string>; row: State; b
 type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown"; letters: string } | { kind: "ready" } | { kind: "unread" }>;
 
 /** Screen watching for one terminal's card, kept after a dismissal until the screen moves. */
-type Watch = { nodeId: string; agentId: string; paneId: string | undefined; message: State | undefined; words: string | undefined;
+type Watch = { nodeId: string; agentId: string; askId: string | undefined; paneId: string | undefined; message: State | undefined; words: string | undefined;
   folder: string | undefined; known: boolean; dismissed: boolean; misses: number; busy: boolean; cancel: (() => void) | undefined };
 
 type Options = Readonly<{
@@ -83,6 +83,8 @@ type Options = Readonly<{
     rewordStartupAsk: (id: string, body: string) => void;
     /** Start-up asks the operator dismissed, newest first: a dismissal survives a restart. */
     dismissedStartupAsks: () => readonly DismissedStartupAsk[];
+    /** Takes the operator-dismissal mark off one ask, because its question is over. */
+    clearDismissedStartupAsk: (id: string) => void;
   }>;
   reports: Pick<ReportPrompts, "submitNotice">;
   readScreen: (nodeId: string, paneId: string, lines: number) => Promise<string>;
@@ -228,7 +230,7 @@ export class StartupAsks {
       const twin = this.open.get(terminal);
       if (twin !== undefined) this.withdraw(twin.id);
       this.open.set(terminal, ask);
-      this.startWatch(terminal, ask.nodeId, ask.agentId, undefined, undefined, undefined, undefined, false);
+      this.startWatch(terminal, ask.nodeId, ask.agentId, undefined, ask.id, undefined, undefined, undefined, false);
       // A clock started before the asks were read would post a second ask for this terminal.
       this.drop(terminal);
     }
@@ -249,7 +251,7 @@ export class StartupAsks {
       const terminal = key(ask.nodeId, ask.agentId);
       if (this.open.has(terminal) || this.watches.has(terminal)) continue;
       const words = questionWords(ask.body);
-      this.startWatch(terminal, ask.nodeId, ask.agentId, ask.folder, undefined, undefined, words,
+      this.startWatch(terminal, ask.nodeId, ask.agentId, ask.folder, ask.id, undefined, undefined, words,
         [...SCREEN_WORDS.values()].includes(words), true);
     }
   }
@@ -279,7 +281,7 @@ export class StartupAsks {
       this.drop(terminal);
       if (ask.occurrenceId !== occurrenceId) this.move(ask, occurrenceId);
       this.tell(this.open.get(terminal)!);
-      this.startWatch(terminal, nodeId, message.agentId, message.cwd, message.paneId, message, this.open.get(terminal)?.screen, this.watches.get(terminal)?.known ?? false);
+      this.startWatch(terminal, nodeId, message.agentId, message.cwd, this.open.get(terminal)?.id, message.paneId, message, this.open.get(terminal)?.screen, this.watches.get(terminal)?.known ?? false);
       return;
     }
     if (row !== undefined) {
@@ -430,7 +432,7 @@ export class StartupAsks {
       });
       if (refusal === undefined) {
         this.open.set(key(nodeId, ask.agentId), { ...ask, screen, said: brief, paneId: message.paneId });
-        this.startWatch(key(nodeId, ask.agentId), nodeId, message.agentId, message.cwd, message.paneId, message, screen, known);
+        this.startWatch(key(nodeId, ask.agentId), nodeId, message.agentId, message.cwd, ask.id, message.paneId, message, screen, known);
       }
       return refusal;
     } catch (error: unknown) {
@@ -488,7 +490,7 @@ export class StartupAsks {
     for (const [terminal, row] of this.rows) if (matches(row.nodeId, row.message.agentId)) this.drop(terminal);
     for (const [terminal, ask] of this.open) if (matches(ask.nodeId, ask.agentId)) this.end(terminal);
     // A seeded dismissal with no open card ends with its start too.
-    for (const [terminal, watch] of this.watches) if (matches(watch.nodeId, watch.agentId)) this.stopWatch(terminal);
+    for (const [terminal, watch] of this.watches) if (matches(watch.nodeId, watch.agentId)) this.stopWatch(terminal, true);
   }
 
   private drop(terminal: string): void {
@@ -500,7 +502,7 @@ export class StartupAsks {
 
   /** For a proven end: whatever starts in this terminal next is a new start. */
   private end(terminal: string): void {
-    this.stopWatch(terminal);
+    this.stopWatch(terminal, true);
     this.drop(terminal);
     this.unread?.ended.add(terminal);
     const ask = this.open.get(terminal);
@@ -537,18 +539,19 @@ export class StartupAsks {
     return this.watches.get(terminal)?.dismissed === true;
   }
 
-  private startWatch(terminal: string, nodeId: string, agentId: string, folder: string | undefined, paneId: string | undefined,
-    message: State | undefined, words: string | undefined, known: boolean, dismissed = false): void {
+  private startWatch(terminal: string, nodeId: string, agentId: string, folder: string | undefined, askId: string | undefined,
+    paneId: string | undefined, message: State | undefined, words: string | undefined, known: boolean, dismissed = false): void {
     const existing = this.watches.get(terminal);
     if (existing !== undefined) {
       if (paneId !== undefined) existing.paneId = paneId;
       if (message !== undefined) existing.message = message;
       if (words !== undefined) existing.words = words;
       if (folder !== undefined) existing.folder = folder;
+      if (askId !== undefined) existing.askId = askId;
       existing.known ||= known;
       if (existing.cancel !== undefined) return;
     } else {
-      this.watches.set(terminal, { nodeId, agentId, paneId, message, words, folder, known, dismissed, misses: 0, busy: false, cancel: undefined });
+      this.watches.set(terminal, { nodeId, agentId, askId, paneId, message, words, folder, known, dismissed, misses: 0, busy: false, cancel: undefined });
     }
     this.armWatch(terminal);
   }
@@ -559,9 +562,16 @@ export class StartupAsks {
     watch.cancel = this.timer(() => { watch.cancel = undefined; void this.tickWatch(terminal, watch); }, WATCH_MS);
   }
 
-  private stopWatch(terminal: string): void {
+  /** The one place a dismissal mark is taken off: a proven end of the question, never a plain close(). */
+  private forgetDismissed(watch: Watch, askId: string | undefined = watch.askId): void {
+    if (askId !== undefined) this.stored("unmarked", () => this.options.asks.clearDismissedStartupAsk(askId));
+  }
+
+  private stopWatch(terminal: string, forget = false): void {
     const watch = this.watches.get(terminal);
-    watch?.cancel?.();
+    if (watch === undefined) return;
+    if (forget) this.forgetDismissed(watch);
+    watch.cancel?.();
     this.watches.delete(terminal);
   }
 
@@ -604,7 +614,7 @@ export class StartupAsks {
     const current = knownMessage === undefined ? undefined : this.options.feed.getRoster()
       .find(entry => entry.nodeId === watch.nodeId && entry.message.occurrenceId === knownMessage.occurrenceId)?.message;
     if (current === undefined || !ready(current)) return false;
-    if (watch.dismissed) this.stopWatch(terminal);
+    if (watch.dismissed) this.stopWatch(terminal, true);
     else this.end(terminal);
     return true;
   }
@@ -614,7 +624,7 @@ export class StartupAsks {
     if (screen.kind === "unread") return;
     // An empty input box is proof the question was answered.
     if (screen.kind === "ready") {
-      if (watch.dismissed) this.stopWatch(terminal);
+      if (watch.dismissed) this.stopWatch(terminal, true);
       else this.end(terminal);
       return;
     }
@@ -645,9 +655,14 @@ export class StartupAsks {
   private watchDismissed(watch: Watch, words: string): void {
     if (watch.words === undefined) Object.assign(watch, { words, known: true });
     else if ((words !== watch.words || watch.message?.cwd !== watch.folder) && watch.message !== undefined) {
+      const previousAskId = watch.askId;
       const refusal = this.post(watch.nodeId, watch.message, words, true);
-      if (refusal === undefined) Object.assign(watch, { dismissed: false, words, folder: watch.message.cwd, known: true });
-      else this.options.onError(new Error(`Start-up ask not posted: ${refusal}`));
+      if (refusal === undefined) {
+        // The new question replaces the dismissed one, so its mark goes away with it.
+        this.forgetDismissed(watch, previousAskId);
+        Object.assign(watch, { dismissed: false, words, folder: watch.message.cwd, known: true,
+          askId: this.open.get(key(watch.nodeId, watch.agentId))?.id });
+      } else this.options.onError(new Error(`Start-up ask not posted: ${refusal}`));
     }
   }
 
