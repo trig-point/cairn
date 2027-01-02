@@ -66,7 +66,7 @@ export type GatewayMoveAccount = Readonly<{ name: string; state: string; disable
 /** A gateway being replaced. An account's name can be an address, so only its SHA-256 is saved. */
 export type GatewayMove = Readonly<{
   /** Absent means TeamClaude; only "gemini" is written for the second kind. */
-  kind?: "gemini";
+  kind?: Exclude<UpdatableGatewayKind, "claude">;
   step: (typeof GATEWAY_MOVE_STEPS)[number];
   oldId: string;
   oldImage: string;
