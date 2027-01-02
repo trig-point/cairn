@@ -725,9 +725,13 @@ function requireMachineId(nodeId: string | undefined): string {
   return nodeId;
 }
 
-function modelFields({ launchModels, codexModelEfforts }: AgentFeedStatusMessage): Pick<MachineFeed, "launchModels" | "codexModelEfforts"> {
+function modelFields({ launchModels, geminiRouteModels, codexModelEfforts }: AgentFeedStatusMessage): Pick<MachineFeed, "launchModels" | "geminiRouteModels" | "codexModelEfforts"> {
   return {
     ...(launchModels === undefined ? {} : { launchModels: launchModelsOf(launchModels) }),
+    ...(geminiRouteModels === undefined ? {} : { geminiRouteModels: {
+      ...(geminiRouteModels.gateway === undefined ? {} : { gateway: [...geminiRouteModels.gateway] }),
+      ...(geminiRouteModels["own-login"] === undefined ? {} : { "own-login": [...geminiRouteModels["own-login"]] }),
+    } }),
     ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }),
   };
 }

@@ -480,8 +480,22 @@ void test("composition relays each connector hello's launch models to the browse
     assert.equal(latestPresence(), undefined);
     await closeWebSocket(legacy);
     const negotiated = await connect({ claude: ["opus"] }, { gemini: "present" }, true);
-    negotiated.send(serializeFrame({ type: "connector.heartbeat", nonce: "models", sentAtMilliseconds: 0, launchModels: { gemini: ["gemini-4-neon"], muse: ["muse-spark-1.3"] } }));
+    const latestRouteModels = (): unknown => browserMessages.findLast(
+      (message) => message.type === "agent.feed.status" && message.nodeId === REMOTE_NODE_ID && message.status === "feed-available",
+    )?.geminiRouteModels;
+    negotiated.send(serializeFrame({ type: "connector.heartbeat", nonce: "models", sentAtMilliseconds: 0,
+      launchModels: { gemini: ["gemini-4-neon"], muse: ["muse-spark-1.3"] },
+      geminiRouteModels: { gateway: ["gemini-helium", "gemini-4-neon"], "own-login": ["gemini-4-neon-high", "gemini-4-carbon-high"] } }));
     await waitFor(() => JSON.stringify(latestRemoteLaunchModels()) === JSON.stringify({ claude: ["opus"], muse: ["muse-spark-1.3"], gemini: ["gemini-4-neon"] }), "negotiated models in the browser feed");
+    await waitFor(() => JSON.stringify(latestRouteModels()) === JSON.stringify({
+      gateway: ["gemini-helium", "gemini-4-neon"], "own-login": ["gemini-4-neon-high", "gemini-4-carbon-high"],
+    }), "both Gemini route model lists in the browser feed");
+    negotiated.send(serializeFrame({ type: "connector.heartbeat", nonce: "models-own", sentAtMilliseconds: 1,
+      geminiRouteModels: { "own-login": ["gemini-4-neon-high"] } }));
+    await waitFor(() => JSON.stringify(latestRouteModels()) === JSON.stringify({ "own-login": ["gemini-4-neon-high"] }), "failed gateway list dropped");
+    negotiated.send(serializeFrame({ type: "connector.heartbeat", nonce: "models-gone", sentAtMilliseconds: 2,
+      geminiRouteModelsWithdrawn: true }));
+    await waitFor(() => latestRouteModels() === undefined, "withdrawn Gemini route model lists");
     assert.ok(diagnostics.some((message) => String(message).includes(
       `connector ${REMOTE_NODE_ID} hello: launch models ignored (zed: unknown agent kind; claude: empty list)`,
     )));
