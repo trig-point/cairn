@@ -652,17 +652,28 @@ async function stageKeptMuseHelper(inputs: ModelGatewayResourceInputs, plan: Mod
   stageMuseHelperImage(inputs.adapter, inputs.print, inputs.signal, holdReceipt());
 }
 
+const MUSE_IMAGE_WARNING = "Muse usage helper image is unavailable. Retry: cairn model-gateway login";
+
 /** Starts the optional Muse usage helper fetch for a host update that did not pass gateway flags. */
 export async function stageHostMuseHelper(inputs: Readonly<{ adapter: ModelGatewayDockerAdapter; record: InstallRecord; environment: NodeJS.ProcessEnv;
-  platform: NodeJS.Platform; print: ((line: string) => void) | undefined; signal: AbortSignal | undefined }>): Promise<void> {
+  platform: NodeJS.Platform; print: ((line: string) => void) | undefined; signal: AbortSignal | undefined }>): Promise<unknown> {
   const { modelGateway } = inputs.record;
-  if (!modelGateway?.balancers?.includes("gemini") || openGatewayMove(modelGateway)) return;
-  if (await readGatewayMoveRefusal(inputs.environment) !== undefined || !await cliproxyDebugSafe()) return;
-  const receipt = receiptPath(inputs.environment, inputs.platform) === undefined ? undefined : receiptSite(inputs.environment, inputs.platform, "model-gateway");
-  const adapter = receipt === undefined ? inputs.adapter : recordingDockerAdapter(inputs.adapter, receipt);
-  const { stageMuseHelperImage } = await import("./cliproxy-install.ts");
-  stageMuseHelperImage(adapter, inputs.print ?? (() => undefined), inputs.signal,
-    receipt === undefined ? undefined : () => markInstallReceipt(receipt, "end"));
+  if (!modelGateway?.balancers?.includes("gemini") || openGatewayMove(modelGateway)) return undefined;
+  try {
+    if (await readGatewayMoveRefusal(inputs.environment) !== undefined || !await cliproxyDebugSafe()) return undefined;
+    const receipt = receiptPath(inputs.environment, inputs.platform) === undefined ? undefined : receiptSite(inputs.environment, inputs.platform, "model-gateway");
+    const adapter = receipt === undefined ? inputs.adapter : recordingDockerAdapter(inputs.adapter, receipt);
+    const { stageMuseHelperImage } = await import("./cliproxy-install.ts");
+    stageMuseHelperImage(adapter, inputs.print ?? (() => undefined), inputs.signal,
+      receipt === undefined ? undefined : () => markInstallReceipt(receipt, "end"));
+    return undefined;
+  } catch (error) {
+    // Keep the optional helper from failing a host update when setup before the pull throws.
+    if (inputs.signal?.aborted !== true) {
+      try { inputs.print?.(MUSE_IMAGE_WARNING); } catch (printError) { return { error, printError }; }
+    }
+    return { error };
+  }
 }
 
 /** The last step of every install and login, once this machine's connector is up. It prints a problem and never fails the run that called it. */

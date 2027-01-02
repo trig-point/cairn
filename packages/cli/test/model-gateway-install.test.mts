@@ -63,7 +63,7 @@ import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyName, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT } from "../src/teamclaude-company-account.ts";
-import { addGeminiLoginKey, finishMuseImageStages, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
+import { addGeminiLoginKey, finishMuseImageStages, openInstalledGeminiPool, stageMuseHelperImage } from "../src/cliproxy-install.ts";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { GEMINI_PAGE_SHA256 } from "@cairn/host-service/cliproxy-page-asset";
 import { verifyKeyOnly } from "@cairn/host-service/cliproxy-install";
@@ -3072,6 +3072,22 @@ void test("an update that leaves Gemini running still fetches the Muse usage hel
       assert.deepEqual(warnings, ["Muse usage helper image is unavailable. Retry: cairn model-gateway login"]);
     }
   }
+});
+
+void test("a Muse helper receipt end error warns without rejecting or failing the run", async context => {
+  const warnings: string[] = [];
+  const unhandled: unknown[] = [];
+  const onUnhandled = (error: unknown) => { unhandled.push(error); };
+  process.on("unhandledRejection", onUnhandled);
+  context.after(() => { process.off("unhandledRejection", onUnhandled); });
+  const adapter: ModelGatewayDockerAdapter = {
+    run: () => Promise.resolve({ exitCode: 0, stdout: fixtureImageId(CLIPROXY_MUSE_IMAGE) }),
+  };
+  stageMuseHelperImage(adapter, line => { warnings.push(line); }, undefined, () => Promise.reject(new Error("receipt locked")));
+  await finishMuseImageStages();
+  await new Promise<void>(resolvePromise => { setImmediate(resolvePromise); });
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(warnings, ["Muse usage helper image is unavailable. Retry: cairn model-gateway login"]);
 });
 
 void test("Gemini's container keeps its log folder in memory, and one without that is reported as different", async () => {

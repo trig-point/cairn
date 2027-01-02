@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { appendFile, cp, link, mkdir, readFile, realpath, rename, rm, writeFile, chmod, stat, symlink, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { WebSocketServer } from "ws";
 import { LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
@@ -40,6 +40,7 @@ import { plutilStyle } from "./support/plutil-layout.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { withLauncherLock } from "../src/launcher-source.ts";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
+import { stageHostMuseHelper } from "../src/model-gateway-install.ts";
 import { finishMuseImageStages } from "../src/cliproxy-install.ts";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { agentDesk } from "./member-install-fixture.mts";
@@ -993,6 +994,36 @@ void test("host rerun without gateway flags fetches the Muse usage helper when G
     }
   }
 }));
+
+void test("starting the host Muse helper fetch warns instead of throwing when setup fails", async () => {
+  const warnings: string[] = [];
+  const environment: NodeJS.ProcessEnv = {};
+  Object.defineProperty(environment, "HOME", {
+    enumerable: true,
+    get() { throw new Error("unreadable home"); },
+  });
+  const record: InstallRecord = {
+    schemaVersion: 1,
+    agentKinds: ["gemini"],
+    services: {},
+    pendingRestarts: [],
+    modelGateway: {
+      balancers: ["gemini"],
+      publicCaPath: resolve("/fixture/ca.pem"),
+      resources: [{ kind: "container", name: "cliproxyapi", image: MODEL_GATEWAY_IMAGES.gemini.repoDigest, volume: "cliproxyapi-data", ports: [8317], created: true }],
+    },
+  };
+  await stageHostMuseHelper({
+    adapter: ABSENT_DOCKER,
+    record,
+    environment,
+    platform: "darwin",
+    print: line => { warnings.push(line); },
+    signal: undefined,
+  });
+  await finishMuseImageStages();
+  assert.deepEqual(warnings, ["Muse usage helper image is unavailable. Retry: cairn model-gateway login"]);
+});
 
 /** The job name a task name opens, read from the script the real job reader would hand PowerShell. */
 async function jobOpenedFor(taskName: string): Promise<string> {

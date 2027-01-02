@@ -74,10 +74,17 @@ export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (
       .then((result): unknown => {
         if (result !== true) stage.warn();
         return result;
-      }).catch((error: unknown) => ({ error })).finally(async () => {
-        // Close any receipt run tied to this stage before finishMuseImageStages returns.
-        try { await after?.(); } finally { museImageStages.delete(stage); }
-      }),
+      })
+      .then(async (result) => {
+        // Run receipt cleanup before catch so a write failure becomes { error } instead of rejecting stage.done.
+        await after?.();
+        return result;
+      })
+      .catch((error: unknown) => {
+        stage.warn();
+        return { error };
+      })
+      .finally(() => { museImageStages.delete(stage); }),
   };
   museImageStages.add(stage);
 }
