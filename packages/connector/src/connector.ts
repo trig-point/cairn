@@ -14,6 +14,8 @@ import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
 import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
 import { stampAgentReadings } from "./agent-readings.ts";
+import { filterAgentTestFeedEvent, filterAgentTestPanes } from "./agent-test/feed-filter.ts";
+import { agentTestJournalPath, readAgentTestRecordedIds } from "./agent-test/journal.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
@@ -2622,7 +2624,22 @@ export class FleetConnector {
 
   /** Told by the feed source just before the agent list it was read with. */
   public panesListed(panes: readonly ListedPane[] | undefined): void {
-    this.listedPanes = panes;
+    this.listedPanes = this.filterAgentTestPanes(panes);
+  }
+
+  private agentTestIds() {
+    const root = this.options.startAttemptStateRoot;
+    return root === undefined ? undefined : readAgentTestRecordedIds(agentTestJournalPath(root), this.onDiagnostic);
+  }
+
+  private filterAgentTestEvent(event: RawFeedEvent): RawFeedEvent | undefined {
+    const ids = this.agentTestIds();
+    return ids === undefined ? event : filterAgentTestFeedEvent(event, ids);
+  }
+
+  private filterAgentTestPanes(panes: readonly ListedPane[] | undefined): readonly ListedPane[] | undefined {
+    const ids = this.agentTestIds();
+    return ids === undefined ? panes : filterAgentTestPanes(panes, ids);
   }
 
   /** Isolated like a release, because a feed that will not let go must not strand a leg. */
@@ -2717,12 +2734,17 @@ export class FleetConnector {
     if (this.controlLink !== undefined) {
       // Before the first list of the feed, this one of the client's becomes the host's, so by the feed's rule.
       const decorated = this.decorateFeedEvent(this.latestAgentList ?? this.options.museSessions?.shown(event) ?? event);
-      this.sendFeedFrame(this.controlLink, { type: "connector.feed", event: decorated.event === "agent.list" ? { ...decorated, fresh: false } : decorated });
+      if (decorated !== undefined) {
+        this.sendFeedFrame(this.controlLink, { type: "connector.feed", event: decorated.event === "agent.list" ? { ...decorated, fresh: false } : decorated });
+      }
     }
     this.options.feedSource.refresh();
   }
 
-  private decorateFeedEvent(event: RawFeedEvent, panes?: readonly ListedPane[]): RawFeedEvent {
+  private decorateFeedEvent(rawEvent: RawFeedEvent, rawPanes?: readonly ListedPane[]): RawFeedEvent | undefined {
+    const event = this.filterAgentTestEvent(rawEvent);
+    if (event === undefined) return undefined;
+    const panes = this.filterAgentTestPanes(rawPanes);
     const detector = this.unroutedGemini;
     const generation = this.daemonGeneration;
     const tickets = this.laneTickets;
@@ -2942,14 +2964,18 @@ export class FleetConnector {
   private subscribeToFeedOrThrow(link: OwnedSocket): void {
     this.slashCommandsUnsubscribe = this.options.slashCommands?.subscribe((republished) => {
       if (this.controlLink === link) {
+        const filtered = this.filterAgentTestEvent(republished);
+        if (filtered === undefined) return;
         // The reader saved its listing before the active-run stamp, the last one in decorateFeedEvent.
-        const event = this.options.activeRuns?.apply(republished) ?? republished;
+        const event = this.options.activeRuns?.apply(filtered) ?? filtered;
         this.sendFeedFrame(link, { type: "connector.feed", event: event.event === "agent.list" ? { ...event, fresh: false } : event });
       }
     });
     let checkedGeneration: number | undefined;
     this.feedUnsubscribe = this.options.feedSource.subscribe(
-      (event: RawFeedEvent) => {
+      (rawEvent: RawFeedEvent) => {
+        const event = this.filterAgentTestEvent(rawEvent);
+        if (event === undefined) return;
         if (event.event === "pane.closed" || event.event === "pane.exited") {
           this.checkedTerminals.delete(event.data.pane_id);
           this.panesWithImageDrafts.delete(event.data.pane_id);
@@ -2964,12 +2990,14 @@ export class FleetConnector {
           } else if (this.latestAgentList !== undefined && event.event === "pane.agent_status_changed") {
             this.latestAgentList = { ...this.latestAgentList, agents: this.latestAgentList.agents.map((agent) => agent.pane_id === event.data.pane_id ? { ...agent, agent_status: event.data.agent_status, ...(event.data.agent === undefined ? {} : { agent: event.data.agent }) } : agent) };
           }
-          const decorated = this.decorateFeedEvent(event, this.listedPanes);
+          const panes = this.filterAgentTestPanes(this.listedPanes);
+          const decorated = this.decorateFeedEvent(event, panes);
+          if (decorated === undefined) return;
           // After the decoration: this list is judged with what was read before it, also about an agy it shows gone.
           this.checkGeminiSessions(event);
           // After the decoration, which queues this list's own record writes ahead of the sweep's read.
-          if (event.event === "agent.list" && this.listedPanes !== undefined && this.daemonGeneration !== undefined) {
-            this.restartSweep?.listed({ generation: this.daemonGeneration, panes: this.listedPanes, agents: event.agents });
+          if (event.event === "agent.list" && panes !== undefined && this.daemonGeneration !== undefined) {
+            this.restartSweep?.listed({ generation: this.daemonGeneration, panes, agents: event.agents });
           }
           if (event.event === "agent.list") {
             this.cleanupRestoredWorkspaces(link);

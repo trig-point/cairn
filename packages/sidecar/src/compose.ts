@@ -152,6 +152,9 @@ import {
   stampLaneTickets,
   stampGeminiRoute,
   AgentProcessReader,
+  agentTestJournalPath,
+  filterAgentTestFeedEvent,
+  readAgentTestRecordedIds,
   readPosixProcessStartedAtMs,
   readWindowsProcessStartedAtMs,
   readWindowsProcessTable,
@@ -438,6 +441,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   readonly #identities: Readonly<{ cache: AgentIdentityCache; herdrSession: string }> | undefined;
   readonly #sessionStatus: ClaudeSessionStatusReader | undefined;
   readonly #laneTickets: LaneTicketReader | undefined;
+  readonly #agentTestJournalPath: string | undefined;
   readonly #activeRuns: ActiveRunReader | undefined;
   readonly #paneReaders: PaneReaders | undefined;
   readonly #connectorFeed: DaemonFeedSource | undefined;
@@ -478,6 +482,8 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     this.#museProcesses = options.museProcesses;
     this.#laneTickets = options.connectorStateRoot === undefined ? undefined
       : new LaneTicketReader(options.connectorStateRoot, options.source.nodeId);
+    this.#agentTestJournalPath = options.connectorStateRoot === undefined ? undefined
+      : agentTestJournalPath(options.connectorStateRoot);
     this.nodeId = options.source.nodeId;
     if (options.source.heartbeatIntervalMs === undefined) {
       throw new Error("Local metadata feed source requires a heartbeat interval");
@@ -518,10 +524,13 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     let unsubscribeConnector: FeedUnsubscribe | undefined;
     try {
       const renewed = () => { this.#muse.newConnection(); };
-      unsubscribeConnector = this.#connectorFeed?.subscribe((event) => {
-        if (this.#muse.heard(event)) this.#source.refresh?.();
+      unsubscribeConnector = this.#connectorFeed?.subscribe((rawEvent) => {
+        const event = this.#filterAgentTest(rawEvent);
+        if (event !== undefined && this.#muse.heard(event)) this.#source.refresh?.();
       }, { open: renewed, closed: renewed, inventorySession: renewed, error: () => undefined });
-      unsubscribe = this.#source.subscribe((event, position) => {
+      unsubscribe = this.#source.subscribe((rawEvent, position) => {
+        const event = this.#filterAgentTest(rawEvent);
+        if (event === undefined) return;
         listener(stampAgentReadings(this.#muse.apply(event), this.#readings()), position);
       }, {
         ...lifecycle,
@@ -542,6 +551,13 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
       this.#roster?.stop();
       this.#laneTickets?.close();
     };
+  }
+
+  #filterAgentTest(event: RawFeedEvent): RawFeedEvent | undefined {
+    const path = this.#agentTestJournalPath;
+    if (path === undefined) return event;
+    const ids = readAgentTestRecordedIds(path, (message, error) => this.#diagnostics(error ?? message));
+    return filterAgentTestFeedEvent(event, ids);
   }
 
   #readings(): AgentReadings {
@@ -699,7 +715,14 @@ function createLocalMetadataFeedSource(options: Readonly<{
     onDiagnostic: (message, error) => options.diagnostics(error ?? message),
   });
   if (options.connectorFeed === undefined) {
-    return new LocalMetadataFeedSource({ source: daemonSource, diagnostics: options.diagnostics, ...sessionStatus, ...paneReaders, activeRuns });
+    return new LocalMetadataFeedSource({
+      source: daemonSource,
+      diagnostics: options.diagnostics,
+      ...sessionStatus,
+      ...paneReaders,
+      activeRuns,
+      ...(options.config.connector === undefined ? {} : { connectorStateRoot: options.config.connector.paths.stateRoot }),
+    });
   }
   const rosterPath = resolveDispatchRosterPath(options.config.fleet.dispatchRosterPath);
   return new LocalMetadataFeedSource({

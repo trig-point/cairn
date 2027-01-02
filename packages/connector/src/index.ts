@@ -312,3 +312,5 @@ export { laneCopiesPath, readLaneCopyRemoval } from "./lane-copies/store.ts";
 export { hasMuseProofReader, museBack } from "./muse-sessions.ts";
 export { CLAUDE_FINAL, CODEX_FINAL } from "./last-turn.ts";
 export { readModelSettings, readReviewModelSettings } from "./model-settings-reader.ts";
+export { agentTestJournalPath, readAgentTestRecordedIds, type AgentTestRecordedIds } from "./agent-test/journal.ts";
+export { filterAgentTestFeedEvent, filterAgentTestPanes } from "./agent-test/feed-filter.ts";
