@@ -9,11 +9,14 @@ import threads, { Worker, type WorkerOptions } from "node:worker_threads";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { EventEmitter, once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import { createServer, type Server as TcpServer, Socket } from "node:net";
 import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
 import test from "node:test";
 import {
   LANE_UPLINK_PATH, CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, decodeSocketText, parseConnectorFrame, serializeFrame,
+  FLEET_REFUSAL_HEADER, FLEET_REFUSAL_REVOKED,
   type AgentProfileResult, type ConnectorHelloAckFrame, type MachineCredential,
 } from "@cairn/contract/fleet";
 import type { MachineSlashCommands } from "@cairn/contract";
@@ -21,13 +24,14 @@ import { resolveFleetStatePath } from "@cairn/contract/config";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import { provisionReviewAdmission, ReviewAdmission, reviewPanelProfile } from "@cairn/critic-harness";
 import { WebSocket, WebSocketServer } from "ws";
-import { FleetConnector, type FleetConnectorOptions } from "../src/connector.ts";
+import { ConnectorLockCompromisedError, ConnectorRevokedError, FleetConnector, type FleetConnectorOptions } from "../src/connector.ts";
 import { readVerifiedAgentProfile } from "../src/agent-profile-store.ts";
 import { SlashCommandReader } from "../src/slash-commands.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { AdmissionReviewCapacityPublisher } from "../src/uplink/review-capacity-publisher.ts";
-import { webSocketUplink } from "../src/uplink/socket.ts";
+import { DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS, keepaliveSocketFactory, webSocketUplink } from "../src/uplink/socket.ts";
 import { fakeObservations } from "./support/fake-observation.mts";
+import { fakeSockets } from "./support/fake-socket.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
 import { waitUntil } from "./support/settle.mts";
 import { closePeer, edgeShapedPeer } from "./support/edge-shaped-peer.mts";
@@ -867,4 +871,200 @@ void test("a silent settings host distinguishes a missing saved copy from an inv
   const invalid = await readReviewModelSettings(environment, () => undefined);
   assert.equal(invalid.status, "unreadable");
   assert.match(invalid.error, /saved copy is invalid/u);
+});
+
+type UpgradeAction = "hold" | "upgrade" | "revoke";
+
+const waitFor = (condition: () => boolean) => waitUntil(condition, CONNECTOR_TEST_HANG_CEILING_MS);
+
+async function scriptedUpgradeServer(actions: readonly UpgradeAction[], openStream = false) {
+  const wss = new WebSocketServer({ noServer: true });
+  const server = createHttpServer();
+  const heldSockets: Duplex[] = [];
+  const received: string[] = [];
+  let attempts = 0;
+  server.on("upgrade", (request, socket, head) => {
+    const action = actions[attempts++] ?? "hold";
+    if (action === "hold") {
+      socket.on("error", () => undefined);
+      heldSockets.push(socket);
+      return;
+    }
+    if (action === "revoke") {
+      socket.write(`HTTP/1.1 403 Forbidden\r\n${FLEET_REFUSAL_HEADER}: ${FLEET_REFUSAL_REVOKED}\r\nConnection: close\r\n\r\n`);
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, (upgraded) => wss.emit("connection", upgraded, request));
+  });
+  wss.on("connection", (socket) => {
+    socket.on("message", (data) => {
+      const text = decodeSocketText(data);
+      received.push(text);
+      if (parseConnectorFrame(text).type !== "connector.hello") return;
+      socket.send(serializeFrame({
+        type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0,
+      }));
+      if (openStream) {
+        socket.send(serializeFrame({
+          type: "connector.observe.open", observationId: "pane-stream", sessionId: "pane-stream", paneId: "pane-stream",
+        }));
+      }
+    });
+  });
+  const port = await listen(server);
+  return {
+    url: `ws://${LOOPBACK_HOST}:${String(port)}`,
+    heldSockets,
+    received,
+    clients: wss.clients,
+    close: async () => {
+      for (const held of heldSockets) held.destroy();
+      for (const client of wss.clients) client.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await closeServer(server);
+    },
+  };
+}
+
+void test("a silent uplink dial times out at 60 s, ignores a late upgrade, and succeeds on the next try", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  assert.equal(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS, 60_000);
+  const peer = await scriptedUpgradeServer(["hold", "upgrade"]);
+  const dialTimer = new ManualTimer();
+  const reconnectTimer = new ManualTimer();
+  const diagnostics: string[] = [];
+  const connector = connectorForRealUplink(peer.url, diagnostics, {
+    keepaliveTimer: dialTimer, reconnectDelayTimer: reconnectTimer,
+  });
+  context.after(() => peer.close());
+  context.after(() => connector.stop());
+  connector.start();
+  assert.ok(await waitFor(() => peer.heldSockets.length === 1));
+  assert.equal(dialTimer.countDelay(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS), 1);
+
+  dialTimer.runDelay(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS);
+  assert.ok(await waitFor(() => reconnectTimer.countDelay(5) === 1));
+  assert.ok(diagnostics.includes("uplink dial: did not open within 60000 ms"));
+
+  // Write a late 101 onto the first socket after the dial deadline aborted it.
+  if (peer.heldSockets[0] !== undefined && !peer.heldSockets[0].destroyed) {
+    peer.heldSockets[0].write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+  }
+  reconnectTimer.runDelay(5);
+  assert.ok(await waitFor(() => diagnostics.includes(`connector admitted as node ${CREDENTIAL.nodeId}`)));
+  assert.equal(dialTimer.countDelay(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS), 0);
+  assert.equal(peer.received.filter((text) => parseConnectorFrame(text).type === "connector.hello").length, 1);
+  assert.equal(peer.clients.size, 1);
+});
+
+void test("a terminal stream does not inherit the 60 s control dial deadline", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const peer = await scriptedUpgradeServer(["upgrade", "hold"], true);
+  const socketTimer = new ManualTimer();
+  const sessionTimer = new ManualTimer();
+  const connector = connectorForRealUplink(peer.url, [], {
+    keepaliveTimer: socketTimer,
+    dialDeadlineTimer: sessionTimer,
+    session: {
+      defaultGeometry: { width: 120, height: 40 },
+      maxPendingFrames: 8,
+      maxPendingBytes: 65_536,
+      reobserveBudget: 4,
+      reobserveWindowMs: 60_000,
+      baselineTimeoutMs: 1_000,
+      dialTimeoutMs: 120_000,
+    },
+  });
+  context.after(() => peer.close());
+  context.after(() => connector.stop());
+  connector.start();
+  assert.ok(await waitFor(() => peer.heldSockets.length === 1));
+  assert.equal(socketTimer.countDelay(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS), 0);
+  assert.equal(sessionTimer.countDelay(120_000), 1);
+
+  sessionTimer.runDelay(120_000);
+  assert.ok(await waitFor(() => peer.received.some((text) => {
+    const frame = parseConnectorFrame(text);
+    return frame.type === "connector.observation.failed" && frame.reason === "Pane stream took too long to open";
+  })));
+});
+
+void test("a stalled TLS handshake times out on the socket dial deadline", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  let accepted: Socket | undefined;
+  const server = createServer((peer) => {
+    peer.on("error", () => undefined);
+    accepted = peer;
+  });
+  const timer = new ManualTimer();
+  const diagnostics: string[] = [];
+  const closed = Promise.withResolvers<void>();
+  const socket = keepaliveSocketFactory({
+    keepaliveIntervalMilliseconds: 20, keepaliveTimeoutMilliseconds: 10,
+    onDiagnostic: (message) => diagnostics.push(message), timer,
+  })(`wss://${LOOPBACK_HOST}:${String(await listen(server))}/connector`, []);
+  socket.onError(() => undefined);
+  socket.onClose(() => closed.resolve());
+  context.after(async () => {
+    socket.terminate();
+    accepted?.destroy();
+    await closeServer(server);
+  });
+  assert.ok(await waitFor(() => accepted !== undefined));
+  timer.runDelay(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS);
+  await closed.promise;
+  assert.ok(diagnostics.includes("uplink dial: did not open within 60000 ms"));
+});
+
+void test("a late open on an ended control dial closes itself without sending a second hello", async () => {
+  const sockets = fakeSockets();
+  const reconnectTimer = new ManualTimer();
+  const connector = connectorForRealUplink("ws://127.0.0.1:1/connector", [], {
+    socketFactory: sockets.factory, reconnectDelayTimer: reconnectTimer,
+  });
+  try {
+    connector.start();
+    const first = sockets.control();
+    first.remoteClose("code 1006", 1006);
+    reconnectTimer.runDelay(5);
+    sockets.latest().open();
+    first.open();
+    assert.deepEqual(first.sent, []);
+    assert.equal(first.isOpen(), false);
+    assert.equal(sockets.latest().sent.length, 1);
+  } finally {
+    await connector.stop();
+  }
+});
+
+void test("stop, revocation, and lock compromise during a dial end at once with no timer left", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const peer = await scriptedUpgradeServer(["hold", "revoke", "hold"]);
+  context.after(() => peer.close());
+  const dialOne = () => {
+    const dialTimer = new ManualTimer();
+    const reconnectTimer = new ManualTimer();
+    const terminals: Error[] = [];
+    const connector = connectorForRealUplink(peer.url, [], {
+      keepaliveTimer: dialTimer, reconnectDelayTimer: reconnectTimer, onRevoked: (error) => terminals.push(error),
+    });
+    context.after(() => connector.stop());
+    connector.start();
+    return { connector, dialTimer, reconnectTimer, terminals };
+  };
+  const assertClear = (run: ReturnType<typeof dialOne>) => {
+    assert.equal(run.dialTimer.countDelay(DEFAULT_UPLINK_DIAL_TIMEOUT_MILLISECONDS), 0);
+    assert.equal(run.reconnectTimer.countDelay(5), 0);
+  };
+  const stopping = dialOne();
+  assert.ok(await waitFor(() => peer.heldSockets.length === 1));
+  await stopping.connector.stop();
+  assertClear(stopping);
+  const revoked = dialOne();
+  assert.ok(await waitFor(() => revoked.terminals.length === 1));
+  assert.ok(revoked.terminals[0] instanceof ConnectorRevokedError);
+  assertClear(revoked);
+  const locked = dialOne();
+  assert.ok(await waitFor(() => peer.heldSockets.length === 2));
+  locked.connector.lockCompromised("another process took the node lock");
+  await locked.connector.stop();
+  assert.ok(locked.terminals[0] instanceof ConnectorLockCompromisedError);
+  assertClear(locked);
 });
