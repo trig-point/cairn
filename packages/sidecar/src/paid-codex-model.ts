@@ -9,7 +9,7 @@ export const PAID_MODELS_UNREAD = "The paid key's model list could not be read."
 export const GROK_MODELS_UNREAD = "The Grok account's model list could not be read.";
 export const GROK_MODELS_PATH = "/settings/grok-models";
 
-export type GrokModelsResult =
+type GrokModelsResult =
   | Readonly<{ status: "available"; models: readonly GrokModelId[] }>
   | Readonly<{ status: "unavailable"; reason: "not-configured" | "not-ready" | "unreachable" | "unsupported" | "read-failed" }>;
 
