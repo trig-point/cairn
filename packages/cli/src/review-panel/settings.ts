@@ -13,7 +13,8 @@ export function resolveSettings(answer: ReviewModelSettingsAnswer) {
   const modelSettings: ReviewSettingsUsed = answer.status === "saved-copy"
     ? { source: "saved-copy", revision: answer.copy.revision, readAt: answer.copy.readAt }
     : answer.status === "fresh" ? { source: "host", revision: answer.revision, readAt: answer.readAt } : defaultReviewSettingsUsed(answer.readAt);
-  if (reading.status !== "fresh") return { roster: fallbackReviewRoster, fastSeatIds: defaultReviewFastSeatIds, modelSettings };
+  if (reading.status !== "fresh") return { roster: fallbackReviewRoster, fastSeatIds: defaultReviewFastSeatIds, modelSettings,
+    ...(answer.status !== "no-cairn" && { fastRoster: fallbackReviewRoster }) };
   const { full, fast, conventions } = reading.document;
   const fastRoster = resolveReviewRoster(fast, conventions);
   return { roster: resolveReviewRoster(full, conventions), fastRoster, fastSeatIds: enabledReviewSeats(fastRoster).map(seat => seat.id), modelSettings };
