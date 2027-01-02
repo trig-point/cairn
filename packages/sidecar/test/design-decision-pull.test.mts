@@ -24,19 +24,22 @@ const google = repairSeats.find(seat => seat.kind === "neon" || seat.kind === "g
 function fixture(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "pull-decisions-"));
   const statePath = join(folder, "host"), proofsPath = statePath + DESIGN_DECISION_PROOFS_SUFFIX;
-  const state = { calls: [] as string[], files: [file("muse.ts", opposite), file("note.ts", injection)] as unknown[],
+  const state = { calls: [] as string[], prompts: [] as string[], deadlines: [] as { at: number; deadline: number }[], files: [file("muse.ts", opposite), file("note.ts", injection)] as unknown[],
     mergeBase: base as string | undefined, seats: [openai, anthropic], authors: [] as string[], decisions: [decision] as CheckedDesignDecision[] | undefined,
     onConfirm: () => ({ state: "OPEN", headRefOid: head, baseRefName: "main" }) as unknown,
-    login: { kind: "own" } as SeatLogin, observed: (model: string): string | undefined => model, clock: Date.parse("2026-12-31T13:00:00Z"), held: false, errors: [] as unknown[], onCache: () => undefined as void, vote: (() => ({ verdict: "against", quote: opposite })) as (model: string) => unknown };
+    login: { kind: "own" } as SeatLogin, observed: (model: string): string | undefined => model, clock: Date.parse("2026-12-31T13:00:00Z"), held: false, errors: [] as unknown[], onCache: () => undefined as void, vote: (() => ({ verdict: "against", quote: opposite })) as (model: string, ids: readonly string[]) => unknown };
   const cache = designDecisionReadings(statePath, error => state.errors.push(error), () => state.held);
   const decisions = () => state.decisions === undefined ? { kind: "unreadable" as const } : { kind: "read" as const, decisions: state.decisions };
   const compliance = designDecisionCompliance({ decisions, cache, diagnostics: () => undefined,
     inventory: () => ({ seats: state.seats, multipleCompanies: true, login: state.login }),
-    run: async ({ seat, prompt }) => {
+    run: async ({ seat, prompt, deadline }) => {
       state.calls.push(seat.model);
+      state.prompts.push(prompt);
+      state.deadlines.push({ at: Date.now(), deadline });
       assert.match(prompt, /<<<PULL REQUEST [\da-f-]+/u);
-      const vote = await state.vote(seat.model);
-      const verdicts = Array.isArray(vote) ? vote : [{ decisionId: decision.entry.id, ...vote as object }];
+      const operatorIds = (JSON.parse(prompt.split("\n")[0]!) as { decisionId: string }[]).map(row => row.decisionId);
+      const vote = await state.vote(seat.model, operatorIds);
+      const verdicts = Array.isArray(vote) ? vote : operatorIds.map(decisionId => ({ decisionId, ...vote as object }));
       return { exitCode: 0, observedModel: state.observed(seat.model), text: JSON.stringify(verdicts) };
     },
   });
@@ -373,4 +376,60 @@ void test("an unavailable capture preserves the live conflict", async context =>
   assert.deepEqual(result.reasons.map(reason => reason.kind), ["design-decision"]);
   assert.match(result.designDecisionAdvisories?.join() ?? "", /could not save/iu);
   assert.deepEqual(candidates(), []);
+});
+
+const manyDecisions = (count: number) => Array.from({ length: count }, (_, index) =>
+  ({ ...decision, entry: { ...decision.entry, id: `part-${String(index).padStart(2, "0")}` } }));
+const followsRows = (ids: readonly string[]) => ids.map(decisionId => ({ decisionId, verdict: "follows" }));
+
+void test("pull reading asks in parts of twelve decisions and joins votes from both models", async context => {
+  const { state, read, candidates } = fixture(context);
+  state.decisions = manyDecisions(25);
+  state.vote = (_model, ids) => followsRows(ids);
+  const result = await read();
+  assert.deepEqual(result.reasons, []);
+  assert.deepEqual([state.calls.length, candidates().length], [6, 25]);
+  const partIds = state.prompts.map(prompt => (JSON.parse(prompt.split("\n")[0]!) as { decisionId: string }[]).map(row => row.decisionId));
+  assert.deepEqual([12, 12, 1], [...new Set(partIds.map(ids => ids.join(",")))].map(ids => ids.split(",").length).sort((left, right) => right - left));
+  assert.deepEqual([...new Set(partIds.flat())].sort(), state.decisions.map(({ entry }) => entry.id).sort());
+});
+
+void test("a pull flight outlives its caller and saves the reading for the next caller", async context => {
+  const { state, read, candidates } = fixture(context);
+  state.decisions = manyDecisions(13);
+  const held = Promise.withResolvers<unknown>(), secondPart = Promise.withResolvers<void>();
+  let invocations = 0;
+  state.vote = (_model, ids) => {
+    invocations += 1;
+    if (invocations === 3) secondPart.resolve();
+    return invocations <= 2 ? followsRows(ids) : held.promise;
+  };
+  const caller = new AbortController();
+  const first = read({ signal: caller.signal });
+  await secondPart.promise;
+  caller.abort();
+  assert.equal((await first).reasons[0]?.kind, "design-decision-not-read");
+  held.resolve(followsRows(["part-12"]));
+  const saved = await read();
+  assert.deepEqual(saved.reasons, []);
+  assert.deepEqual([state.calls.length, candidates().length], [4, 13]);
+  assert.equal(state.deadlines.length, 4);
+  assert.ok(state.deadlines.every(({ at, deadline }) => deadline - at > 240_000));
+});
+
+void test("one failed part makes the whole pull reading not read and saves nothing", async context => {
+  const { state, read, candidates } = fixture(context);
+  state.decisions = manyDecisions(13);
+  let invocations = 0;
+  state.vote = (_model, ids) => {
+    invocations += 1;
+    return invocations <= 2 ? followsRows(ids) : {};
+  };
+  const failed = await read();
+  assert.equal(failed.reasons[0]?.kind, "design-decision-not-read");
+  assert.deepEqual(candidates(), []);
+  state.vote = (_model, ids) => followsRows(ids);
+  const recovered = await read();
+  assert.deepEqual(recovered.reasons, []);
+  assert.equal(candidates().length, 13);
 });
