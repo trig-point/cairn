@@ -47,12 +47,14 @@ const CONTINUATION_INDENT = "  ";
 const RESULT_MARKER = /^\s*⎿/u;
 // Selection cursors, option lists and their key hints belong to permission prompts, questions and
 // autocomplete lists, where Enter picks an option instead of submitting.
-const MENU_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, /Esc to cancel/u, /Enter to select/u, /Do you want to proceed\?/u];
-/** Claude Code writes some of these hints in lower case, and uses close/go back in /mcp, /config and /resume. */
-const CLAUDE_MENU_MARKERS = [...MENU_MARKERS.map((marker) => new RegExp(marker.source, "iu")), /\besc to (?:close|go back)\b/iu];
+const MENU_FRAME_RULE = /^(?:─{10,}|▔{10,}|╌{10,})\s*$/u;
+const CLAUDE_CURSOR_ROW = /^(?:\s+❯\s*\S|❯\s*\d+\.\s)/u;
 const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
 const CLAUDE_ABOVE_LIST_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, LIST_ITEM_ABOVE_COMPOSER];
-const CLAUDE_DIALOG_FOOTER = /^\s+\S.* · esc to (?:cancel|close|go back)\s*$/iu;
+const CLAUDE_MENU_FOOTER = /^(?:esc to (?:cancel|close|go back)(?: · \S.*)?|\S.* · esc to (?:cancel|close|go back)|enter to select)$/iu;
+const CODEX_CURSOR_ROW = /^\s*›\s*\d+\.\s/u;
+const CODEX_MENU_FOOTER = /^(?:press enter to confirm\b.*\besc to cancel|enter (?:select|session|continue)\s*·\s*esc (?:back|skip|cancel)|enter submit\b.*\bmain prompt)$/iu;
+const CODEX_STATUS_FOOTER = /\b(?:\? (?:for )?shortcuts|Context \d+% used|\d+% context left|tab to queue|f2 to view)\b/iu;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 const MAX_RULED_MENU_LINES = 40;
 /** Claude counts pastes up in one session, so only the first one can be the first brief. */
@@ -96,27 +98,9 @@ export function imageDraftNumbers(screen: string, baseline: PromptBaseline, prev
 /** ready: a Claude Code composer is on screen and no menu is. menu: a menu marker is. unconfirmed: neither. */
 export type ComposerReading = "ready" | "menu" | "unconfirmed";
 
-/**
- * Reads only the active input area: the composer, what sits below it, and the list block directly
- * above it. Menu words in the conversation history never count. Any other kind's pane keeps the exact
- * case, because a working Gemini agent always shows "esc to cancel".
- */
-export function readComposer(screen: string, claudePane = true): ComposerReading {
-  const markers = claudePane ? CLAUDE_MENU_MARKERS : MENU_MARKERS;
-  const lines = screenLines(screen);
-  const composer = composerOf(lines);
-  if (composer === undefined) {
-    const bottom = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
-    return bottom.some((line) => markers.some((marker) => marker.test(line))) ? "menu" : "unconfirmed";
-  }
-  const listBlock = blockAbove(lines, composer.topRuleIndex);
-  const below = lines.slice(composer.topRuleIndex + composer.contentLines.length + 2);
-  if (listBlock.some((line) => CLAUDE_ABOVE_LIST_MARKERS.some((marker) => marker.test(line)))
-    || below.some((line) => markers.some((marker) => marker.test(line)))
-    || (claudePane && ruledMenuAbove(lines, composer.topRuleIndex))) {
-    return "menu";
-  }
-  return "ready";
+export function readComposer(screen: string): ComposerReading {
+  const reading = readDeliveryScreen("claude", screen);
+  return reading.state === "blocked" ? "menu" : reading.state === "unclear" ? "unconfirmed" : "ready";
 }
 
 /**
@@ -148,14 +132,14 @@ function turnWorking(lines: readonly string[], composer: Composer): boolean {
 export function readClaudeStopScreen(screen: string): "approval" | "question" | "menu" | "working" | "unclear" {
   const lines = screenLines(screen);
   const reading = readComposer(screen);
-  if (reading === "menu") {
+  if (reading !== "ready") {
     const active = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER).join("\n");
     if (/Do you want to proceed\?/u.test(active)) return "approval";
-    return /Enter to select/u.test(active) ? "question" : "menu";
+    if (/Enter to select/u.test(active)) return "question";
+    return reading === "menu" ? "menu" : "unclear";
   }
   const composer = composerOf(lines);
-  if (reading !== "ready" || composer === undefined) return "unclear";
-  return turnWorking(lines, composer) ? "working" : "unclear";
+  return composer !== undefined && turnWorking(lines, composer) ? "working" : "unclear";
 }
 
 function plainRows(screen: string): readonly string[] | undefined {
@@ -201,31 +185,13 @@ export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";
 
 /** ready only over a composer that holds nothing but Claude's dim suggestion, with no turn on screen. Needs ANSI. */
 export function readIdleEmptyComposer(screen: string): IdleEmptyReading {
-  const raw = screenLines(screen);
-  const styled = raw.map((line) => styledCharacters(line));
-  if (styled.includes(undefined)) return "unconfirmed";
-  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
-  const reading = readComposer(lines.join("\n"));
-  const composer = composerOf(lines);
-  if (reading !== "ready" || composer === undefined) return reading === "ready" ? "unconfirmed" : reading;
+  const reading = readDeliveryScreen("claude", screen);
+  if (reading.state === "blocked" || reading.state === "unclear") return reading.state === "blocked" ? "menu" : "unconfirmed";
+  const lines = plainRows(screen);
+  const composer = lines === undefined ? undefined : composerOf(lines);
+  if (lines === undefined || composer === undefined) return "unconfirmed";
   if (turnWorking(lines, composer)) return "busy";
-  return claudeEmptyBoxState(raw, lines, composer);
-}
-
-function claudeEmptyBoxState(
-  rawLines: readonly string[],
-  lines: readonly string[],
-  composer: Composer,
-): "ready" | "queued" | "draft" {
-  // The image lands in the box when it loads, so the box is not empty yet.
-  if (pastingBelow(lines, composer)) return "draft";
-  const content = composer.contentLines.join("\n").trim();
-  // Queued messages are painted dim like a suggestion, so they are refused by their words first.
-  if (QUEUED_MESSAGES.test(content)) return "queued";
-  // A draft of nothing but line breaks trims to empty, so the box must also be one line high.
-  const empty = composer.contentLines.length === 1
-    && (content === "" || claudeSuggestionGlyph(rawLines[composer.topRuleIndex + 1] ?? "") !== undefined);
-  return empty ? "ready" : "draft";
+  return reading.state === "draft" ? "draft" : QUEUED_MESSAGES.test(composer.contentLines.join("\n").trim()) ? "queued" : "ready";
 }
 
 export type InputLineReading =
@@ -235,33 +201,12 @@ export type InputLineReading =
 /**
  * Whether Claude's input box holds typed text. Running turns and open lists do not change it. Needs ANSI.
  */
-export function readInputLine(screen: string): InputLineReading {
-  const raw = screenLines(screen);
-  const styled = raw.map((line) => styledCharacters(line));
-  if (styled.includes(undefined)) return { state: "unclear" };
-  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
-  const composer = composerOf(lines);
-  if (composer === undefined) return { state: "unclear" };
-  return readComposerContent(composer, styled, raw);
-}
-
-function readComposerContent(
-  composer: Composer,
-  styled: readonly (ReturnType<typeof styledCharacters>)[],
-  raw: readonly string[],
-): InputLineReading {
-  const typed = composer.contentLines.some((_, offset) => !(offset === 0 && claudeSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "") !== undefined)
-    && styled[composer.topRuleIndex + 1 + offset]!
-    .filter(({ character }) => character.trim() !== "")
-    // The first row starts with the box's marker.
-    .slice(offset === 0 ? 1 : 0)
-    .some(({ dim }) => !dim));
-  return typed ? { state: "text", rows: composer.contentLines.map((row) => row.trimEnd()) } : { state: "empty" };
-}
+export const readInputLine = (screen: string): InputLineReading => readAgentInputLine("claude", screen);
 
 export type DeliveryScreenReading =
-  | Readonly<{ state: "empty" | "blocked" | "unclear" }>
-  | Readonly<{ state: "draft"; rows: readonly string[] }>;
+  | Readonly<{ state: "empty" | "unclear" }>
+  | Readonly<{ state: "draft"; rows: readonly string[] }>
+  | Readonly<{ state: "blocked"; draftRows?: readonly string[] }>;
 
 export type PromptLineState = "empty" | "held" | "unclear";
 
@@ -271,86 +216,71 @@ export function readMuseScreen(screen: string): ReturnType<typeof readMusePrompt
   return readMusePrompt(rows);
 }
 
-/**
- * Reads typed text from Claude, Codex, or Gemini composer boxes, ignoring dim placeholders.
- * Only accepts the lowest active box above the footer so scrollback cannot mask a screen change.
- */
-export function readStrictInputLine(kind: string | undefined, screen: string): InputLineReading {
-  if (kind === "muse") return readMuseScreen(screen) === "unknown" ? { state: "unclear" } : { state: "empty" };
-  const reading = kind === "claude" ? readDeliveryScreen(kind, screen) : readDeliveryScreenForKind(kind, screen);
-  if (reading.state === "draft") return { state: "text", rows: reading.rows };
-  return { state: reading.state === "empty" ? "empty" : "unclear" };
-}
-
 export function readAgentInputLine(kind: string | undefined, screen: string): InputLineReading {
-  if (kind === "claude") return readInputLine(screen);
-  const reading = readDeliveryScreenForKind(kind, screen);
-  if (reading.state === "draft") return { state: "text", rows: reading.rows };
+  const reading = readDeliveryScreen(kind, screen);
+  if (reading.state === "draft") return reading.rows.some((row) => row.trim() !== "") ? { state: "text", rows: reading.rows } : { state: "empty" };
+  if (reading.state === "blocked" && reading.draftRows !== undefined) return { state: "text", rows: reading.draftRows };
   return reading.state === "empty" ? { state: "empty" } : { state: "unclear" };
 }
 
 /**
- * Reads the active input area for delivery sends: differentiates an open menu/approval (`blocked`),
- * a ready empty box (`empty`), a standing draft (`draft`), and anything unreadable (`unclear`).
+ * Reads the live input box and open menus for Claude, Codex, Gemini, and Muse.
+ * Finds the box at the bottom first so prose above a live box never counts as a menu.
  */
-export function readDeliveryScreen(kind: PromptDeliveryAgentKind, screen: string): DeliveryScreenReading {
-  if (kind === "claude") {
-    const raw = screenLines(screen);
-    const styled = raw.map((line) => styledCharacters(line));
-    if (styled.includes(undefined)) return { state: "unclear" };
-    const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
-    const composer = composerOf(lines);
-    if (composer === undefined) {
-      const bottom = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
-      return { state: bottom.some((line) => CLAUDE_MENU_MARKERS.some((marker) => marker.test(line))) ? "blocked" : "unclear" };
-    }
-    // Check only outside the composer box so message text inside never reads as a menu.
-    const above = blockAbove(lines, composer.topRuleIndex);
-    const below = lines.slice(composer.topRuleIndex + composer.contentLines.length + 2);
-    if (above.some((line) => CLAUDE_ABOVE_LIST_MARKERS.some((marker) => marker.test(line)))
-      || below.some((line) => CLAUDE_MENU_MARKERS.some((marker) => marker.test(line)))
-      || ruledMenuAbove(lines, composer.topRuleIndex)) {
-      return { state: "blocked" };
-    }
-    const emptyState = claudeEmptyBoxState(raw, lines, composer);
-    return emptyState === "draft"
-      ? { state: "draft", rows: composer.contentLines.map((row) => row.trimEnd()) }
-      : { state: "empty" };
-  }
-  return readDeliveryScreenForKind(kind, screen);
-}
-
-function readDeliveryScreenForKind(kind: string | undefined, screen: string): DeliveryScreenReading {
+export function readDeliveryScreen(kind: string | undefined, screen: string): DeliveryScreenReading {
+  if (kind === "claude") return readClaudeDeliveryScreen(screen);
   if (kind === "gemini" || kind === "agy") {
     const agy = parseAgyScreen(screen);
     return agy.kind === "draft" ? { state: "draft", rows: agy.draft.rows } : { state: agy.kind };
   }
-  if (kind !== "codex") return { state: "unclear" };
+  if (kind === "codex") return readCodexDeliveryScreen(screen);
+  return kind === "muse" && readMuseScreen(screen) !== "unknown" ? { state: "empty" } : { state: "unclear" };
+}
+
+function readClaudeDeliveryScreen(screen: string): DeliveryScreenReading {
+  const raw = screenLines(screen);
+  const styled = raw.map((line) => styledCharacters(line));
+  if (styled.includes(undefined)) return { state: "unclear" };
+  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
+  const composer = composerOf(lines);
+  if (composer === undefined) {
+    return hasMenuStructure(lines, lines.length - 1, CLAUDE_MENU_FOOTER, (line) => MENU_FRAME_RULE.test(line) || CLAUDE_CURSOR_ROW.test(line), isClaudeTurnLine) ? { state: "blocked" } : { state: "unclear" };
+  }
+  const typed = composer.contentLines.some((_, offset) => !(offset === 0 && claudeSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "") !== undefined)
+    && styled[composer.topRuleIndex + 1 + offset]!.filter(({ character }) => character.trim() !== "").slice(offset === 0 ? 1 : 0).some(({ dim }) => !dim));
+  const rows = composer.contentLines.map((row) => row.trimEnd());
+  if (blockAbove(lines, composer.topRuleIndex).some((line) => CLAUDE_ABOVE_LIST_MARKERS.some((marker) => marker.test(line)))
+    || belowMenu(lines.slice(composer.topRuleIndex + composer.contentLines.length + 2), CLAUDE_CURSOR_ROW, CLAUDE_MENU_FOOTER)
+    || hasMenuStructure(lines, composer.topRuleIndex - 1, CLAUDE_MENU_FOOTER, (line) => MENU_FRAME_RULE.test(line), isClaudeTurnLine)) {
+    return typed ? { state: "blocked", draftRows: rows } : { state: "blocked" };
+  }
+  const content = composer.contentLines.join("\n").trim();
+  return pastingBelow(lines, composer) || (!QUEUED_MESSAGES.test(content) && (typed || (composer.contentLines.length > 1 && content === "")))
+    ? { state: "draft", rows } : { state: "empty" };
+}
+
+function readCodexDeliveryScreen(screen: string): DeliveryScreenReading {
   const styled = screenLines(screen).map((line) => styledCharacters(line));
-  const lines = plainRows(screen);
-  if (lines === undefined) return { state: "unclear" };
+  if (styled.includes(undefined)) return { state: "unclear" };
+  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
   const box = lowestAgentBox(lines);
   if (box === undefined) {
-    const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
-    return { state: tail.some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line))) ? "blocked" : "unclear" };
+    return hasMenuStructure(lines, lines.length - 1, CODEX_MENU_FOOTER, (line) => CODEX_CURSOR_ROW.test(line), (line) => /^[•■]\s/u.test(line)) ? { state: "blocked" } : { state: "unclear" };
   }
-  const below = lines.slice(box.bottomRuleIndex + 1).filter((line) => line.trim().length > 0);
-  if (below.some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) {
-    return { state: "blocked" };
-  }
-  const line = readMarkerBoxContent(lines, styled, box.topRuleIndex + 1, box.bottomRuleIndex, box.markerOffset);
+  if (box.ruled && belowMenu(lines.slice(box.belowStart).filter((line) => line.trim().length > 0), CODEX_CURSOR_ROW, CODEX_MENU_FOOTER)) return { state: "blocked" };
+  const line = readMarkerBoxContent(lines, styled, box.startIndex, box.endIndex, box.markerOffset);
   return line.state === "text" ? { state: "draft", rows: line.rows } : { state: line.state };
 }
 
 /** How many rows Codex's input box holds; typed blank lines are rows with nothing in them. */
 export function codexComposerRows(screen: string): number | undefined {
   const box = lowestAgentBox(screenLines(screen).map((line) => stripVTControlCharacters(line).trimEnd()));
-  return box === undefined ? undefined : box.bottomRuleIndex - box.topRuleIndex - 1;
+  return box === undefined ? undefined : box.endIndex - box.startIndex;
 }
 
-function lowestAgentBox(
-  lines: readonly string[],
-): Readonly<{ topRuleIndex: number; bottomRuleIndex: number; markerOffset: number }> | undefined {
+type CodexBox = Readonly<{ startIndex: number; endIndex: number; markerOffset: number; ruled: boolean; belowStart: number }>;
+
+function lowestAgentBox(lines: readonly string[]): CodexBox | undefined {
   const lastNonEmpty = lines.findLastIndex((line) => line.trim().length > 0);
   if (lastNonEmpty === -1) return undefined;
   const rules: number[] = [];
@@ -359,10 +289,12 @@ function lowestAgentBox(
   }
   const bottomRuleIndex = rules.at(-1);
   const topRuleIndex = rules.at(-2);
-  if (topRuleIndex === undefined || bottomRuleIndex === undefined || bottomRuleIndex <= topRuleIndex + 1
-    || !validBoxFooter(lines, bottomRuleIndex, lastNonEmpty)) return undefined;
-  const markerOffset = boxMarkerOffset(lines.slice(topRuleIndex + 1, bottomRuleIndex), "›");
-  return markerOffset === -1 ? undefined : { topRuleIndex, bottomRuleIndex, markerOffset };
+  if (topRuleIndex !== undefined && bottomRuleIndex !== undefined && bottomRuleIndex > topRuleIndex + 1
+    && validBoxFooter(lines, bottomRuleIndex, lastNonEmpty)) {
+    const markerOffset = boxMarkerOffset(lines.slice(topRuleIndex + 1, bottomRuleIndex), "›");
+    if (markerOffset !== -1) return { startIndex: topRuleIndex + 1, endIndex: bottomRuleIndex, markerOffset, ruled: true, belowStart: bottomRuleIndex + 1 };
+  }
+  return lowestUnruledCodexBox(lines, lastNonEmpty);
 }
 
 function validBoxFooter(
@@ -373,6 +305,25 @@ function validBoxFooter(
   const below = lines.slice(bottomRuleIndex + 1, lastNonEmpty + 1).filter((line) => line.trim().length > 0);
   return below.length <= 3 && !below.some((line) => /^\s*[›❯>]/u.test(line)
     || RULE_PATTERN.test(line) || AGENT_MENU_MARKERS.some((marker) => marker.test(line)));
+}
+
+/** Codex 0.159 to 0.172 draws no rules around its box: prompt row, blank line, then status footer. */
+function lowestUnruledCodexBox(lines: readonly string[], lastNonEmpty: number): CodexBox | undefined {
+  const footerStart = lastNonEmpty > 0 && (lines[lastNonEmpty - 1] ?? "").trim().length > 0 ? lastNonEmpty - 1 : lastNonEmpty;
+  if (footerStart < 2 || (lines[footerStart - 1] ?? "").trim().length > 0) return undefined;
+  const footer = lines.slice(footerStart, lastNonEmpty + 1);
+  if (!footer.some((line) => CODEX_STATUS_FOOTER.test(line))
+    || footer.some((line) => RULE_PATTERN.test(line) || CODEX_CURSOR_ROW.test(line) || CODEX_MENU_FOOTER.test(line.trim()))) return undefined;
+  let contentEnd = footerStart - 1;
+  while (contentEnd >= 0 && (lines[contentEnd] ?? "").trim().length === 0) contentEnd -= 1;
+  if (contentEnd < 0 || footerStart - 1 - contentEnd > 2) return undefined;
+  for (let startIndex = contentEnd; startIndex >= Math.max(0, contentEnd - 24); startIndex -= 1) {
+    const markerOffset = boxMarkerOffset(lines.slice(startIndex, contentEnd + 1), "›");
+    if (markerOffset !== -1) return { startIndex, endIndex: contentEnd + 1, markerOffset, ruled: false, belowStart: footerStart };
+    const line = lines[startIndex] ?? "";
+    if (line.trim().length > 0 && !line.startsWith(CONTINUATION_INDENT)) return undefined;
+  }
+  return undefined;
 }
 
 function boxMarkerOffset(contentLines: readonly string[], marker: string): number {
@@ -494,16 +445,37 @@ function blockAbove(lines: readonly string[], topRuleIndex: number): string[] {
   return block;
 }
 
-/** Claude Code renders dialogs like /mcp above a working composer, separated by a blank line. */
-function ruledMenuAbove(lines: readonly string[], topRuleIndex: number): boolean {
-  let footerIndex = topRuleIndex - 1;
-  while (footerIndex >= 0 && (lines[footerIndex] ?? "").trim().length === 0) footerIndex -= 1;
-  if (footerIndex < 0 || !CLAUDE_DIALOG_FOOTER.test(lines[footerIndex] ?? "")) return false;
-  const limit = Math.max(0, footerIndex - MAX_RULED_MENU_LINES);
-  for (let index = footerIndex - 1; index >= limit; index -= 1) {
+const isClaudeTurnLine = (line: string): boolean => USER_TURN_LINE.test(line) || /^[●⏺✻]\s/u.test(line);
+
+/** Joins a menu's bottom hint lines up to the blank line so narrow wrapped footers match. */
+function joinedFooter(lines: readonly string[], endIndex: number): Readonly<{ text: string; startIndex: number }> | undefined {
+  let lastIndex = endIndex;
+  while (lastIndex >= 0 && (lines[lastIndex] ?? "").trim().length === 0) lastIndex -= 1;
+  if (lastIndex < 0) return undefined;
+  let startIndex = lastIndex;
+  while (startIndex > 0 && lastIndex - startIndex < 3) {
+    const previous = lines[startIndex - 1] ?? "";
+    if (previous.trim().length === 0 || MENU_FRAME_RULE.test(previous) || /^[↑↓]\s*$/u.test(previous)
+      || CLAUDE_CURSOR_ROW.test(previous) || CODEX_CURSOR_ROW.test(previous)) break;
+    startIndex -= 1;
+  }
+  return { text: lines.slice(startIndex, lastIndex + 1).map((line) => line.trim()).join(" "), startIndex };
+}
+
+function belowMenu(below: readonly string[], cursor: RegExp, footerPattern: RegExp): boolean {
+  const footer = joinedFooter(below, below.length - 1);
+  return below.some((line) => cursor.test(line)) || (footer !== undefined && footerPattern.test(footer.text));
+}
+
+function hasMenuStructure(
+  lines: readonly string[], endIndex: number, footerPattern: RegExp, isHead: (line: string) => boolean, isStop: (line: string) => boolean,
+): boolean {
+  const footer = joinedFooter(lines, endIndex);
+  if (footer === undefined || !footerPattern.test(footer.text)) return false;
+  for (let index = footer.startIndex - 1; index >= Math.max(0, footer.startIndex - MAX_RULED_MENU_LINES); index -= 1) {
     const line = lines[index] ?? "";
-    if (RULE_PATTERN.test(line)) return true;
-    if (USER_TURN_LINE.test(line) || /^[●⏺✻]\s/u.test(line)) return false;
+    if (isHead(line)) return true;
+    if (isStop(line)) return false;
   }
   return false;
 }
@@ -586,7 +558,7 @@ function endsWithPromptWords(actual: string, expected: string): boolean {
 export function holdsFirstBrief(screen: string, brief: string): PromptScreenReading {
   const lines = screenLines(screen);
   const composer = composerOf(lines);
-  if (composer === undefined || menuOpen(lines, composer)) return "unclear";
+  if (composer === undefined || readComposer(screen) !== "ready") return "unclear";
   if (lines.slice(0, composer.topRuleIndex).some(line => USER_TURN_LINE.test(line))) return "unclear";
   const content = composer.contentLines.join("\n").trim();
   const placeholder = PASTED_TEXT_PLACEHOLDER.exec(content);
@@ -622,23 +594,6 @@ function composerOf(lines: readonly string[]): Composer | undefined {
     topRuleIndex,
     contentLines: [firstLine.replace(COMPOSER_FIRST_LINE, ""), ...continuation.map((line) => line.slice(CONTINUATION_INDENT.length))],
   };
-}
-
-function menuOpen(lines: readonly string[], composer: Composer): boolean {
-  if (lines.some((line) => MENU_MARKERS.some((marker) => marker.test(line)))) {
-    return true;
-  }
-  const lowestListLine = Math.max(0, composer.topRuleIndex - MAX_LIST_LINES_ABOVE_COMPOSER);
-  for (let index = composer.topRuleIndex - 1; index >= lowestListLine; index -= 1) {
-    const line = lines[index] ?? "";
-    if (line.trim().length === 0) {
-      return false;
-    }
-    if (LIST_ITEM_ABOVE_COMPOSER.test(line)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /** The selected user turn must contain the image markers seen before submission. */

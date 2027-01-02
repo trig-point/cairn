@@ -348,12 +348,16 @@ void test("a send the machine names as waiting outlives the receipt limit and ke
   assert.equal(store.get(requestId)?.status, "sent");
 });
 
-void test("a delivery Prompt not sent shows Not sent and restores composer text without Held", () => {
+void test("a delivery not-sent error shows Not sent and restores text and images without Held", () => {
   const store = new SendStateStore({ now: () => "2026-09-27T22:00:00.000Z" });
-  store.begin({ requestId: "empty-1", kind: "prompt", nodeId: "machine-a", sessionId, text: "lost text", delivery: "queue" });
-  store.receive({ type: "error", requestId: "empty-1", code: "delivery-unconfirmed", message: "Prompt not sent" });
-  assert.equal(store.get("empty-1")?.deliveryOutcome, undefined);
-  assert.equal(chatSentPrompts([store.get("empty-1")!])[0]?.statusLabel, "Not sent");
-  assert.deepEqual(latestSendOutcomeLine([store.get("empty-1")!]), { text: "Not sent", detail: "Prompt not sent" });
-  assert.deepEqual(heldSendOutcome(store.get("empty-1")), { kind: "refused", notice: "Not sent" });
+  for (const [id, message, notice, attachments] of [
+    ["empty-1", "Prompt not sent", "Not sent", undefined],
+    ["empty-img", "Image message was not sent.", "Image message was not sent.", [{ data: "aGk=" }] as never],
+  ] as const) {
+    store.begin({ requestId: id, kind: "prompt", nodeId: "machine-a", sessionId, text: "lost", delivery: "queue", ...(attachments === undefined ? {} : { attachments }) });
+    store.receive({ type: "error", requestId: id, code: "not-sent", message });
+    const record = store.get(id)!;
+    assert.deepEqual([record.deliveryOutcome, chatSentPrompts([record]), latestSendOutcomeLine([record]), heldSendOutcome(record)],
+      [undefined, [], { text: "Not sent", detail: message }, { kind: "refused", notice }], id);
+  }
 });

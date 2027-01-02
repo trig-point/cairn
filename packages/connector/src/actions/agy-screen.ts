@@ -236,9 +236,13 @@ export function parseAgyScreen(screen: string): AgyScreen {
     return typed || draft.kind !== "plain" ? { kind: "draft", draft, ...box } : { kind: "empty", ...box };
   }
   const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
-  const lastMenu = tail.findLastIndex(row => hasMenu([row]));
-  const activeStart = lastMenu < 0 ? 0 : tail.slice(0, lastMenu).findLastIndex(row => RULE_PATTERN.test(row)) + 1;
-  if (raw.slice(-tail.length).slice(activeStart).some(row => styledCharacters(row) === undefined)) {
+  const lastCursor = tail.findLastIndex((row) => /^\s*[›❯>]\s*\d+\.\s/u.test(row));
+  const hasFooterOrHeading = tail.some((row) =>
+    /(?:↑\/↓ Navigate|enter select\s*·\s*esc back|esc to cancel|Press enter to confirm|Run this command\?|Requesting permission for:|Do you want to proceed\?)/iu.test(row));
+  const startupMenu = tail.findLastIndex((row) => /Do you trust the contents|Select login method:/u.test(row));
+  const lastMenu = lastCursor >= 0 && hasFooterOrHeading ? lastCursor : startupMenu;
+  const activeStart = lastMenu < 0 ? 0 : tail.slice(0, lastMenu).findLastIndex((row) => RULE_PATTERN.test(row)) + 1;
+  if (raw.slice(-tail.length).slice(activeStart).some((row) => styledCharacters(row) === undefined)) {
     return { kind: "unclear", reason: "malformed-ansi" };
   }
   return lastMenu >= 0 ? { kind: "blocked", reason: "menu-or-approval" } : { kind: "unclear", reason: "no-composer" };

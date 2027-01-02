@@ -284,7 +284,7 @@ export class RemoteInputPort implements DaemonInputPort {
     const unsubmitted = unsubmittedText(result, attachments !== undefined)
       ?? (confirmationMissing(result) ? ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT : undefined);
     if (unsubmitted !== undefined) {
-      throw new PromptAttachmentRefusal(unsubmitted, "delivery-unconfirmed");
+      throw new PromptAttachmentRefusal(unsubmitted, unsubmittedRouterCode(result));
     }
   }
 
@@ -668,7 +668,8 @@ function confirmsReceipt(receipt: InputReceipt, attachmentCall: AttachmentCall |
 }
 
 function provesNoWrite({ outcome, result }: InputReceipt): boolean {
-  return outcome === "refused" || outcome === "unsupported" || (outcome === "ok" && result?.accepted === false);
+  return outcome === "refused" || outcome === "unsupported"
+    || (outcome === "ok" && (result?.accepted === false || submissionOf(result) === "not-sent"));
 }
 
 async function waitForInputReceipt<TReply extends { settlement: InputReceipt }>(
@@ -720,6 +721,10 @@ function submissionOf(result: unknown): unknown {
 
 function verifiesTextPrompt(attachments: readonly EncodedPromptAttachment[] | undefined, guard: boolean | undefined, text: string): boolean {
   return attachments === undefined && guard === false && !isSlashPrompt(text);
+}
+
+function unsubmittedRouterCode(result: unknown): "not-sent" | "delivery-unconfirmed" {
+  return submissionOf(result) === "not-sent" ? "not-sent" : "delivery-unconfirmed";
 }
 
 function unsubmittedText(result: unknown, withImages = true): string | undefined {

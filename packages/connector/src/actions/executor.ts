@@ -249,7 +249,6 @@ import {
   readClaudeStopScreen,
   modelSwitchRefusal, type ModelSwitchRefusal, readGeminiSwitchScreen, readIdleEmptyComposer,
   readAgentInputLine,
-  readStrictInputLine,
   readInputLine,
   type InputLineReading,
   type PromptLineState,
@@ -4171,14 +4170,16 @@ export class ActionExecutor {
     const reserveMs = PROMPT_SUBMIT_REPLY_RESERVE_MS + (delivery.kind === "gemini" ? INPUT_LINE_CHECK_MS : 0);
     const waitLimitMs = Math.min(ceilingMs, Math.max(0, entry.deadline.atMs - startedAt - reserveMs));
     const deadline = Deadline.at(startedAt + waitLimitMs, this.clock);
+    let everyReadingEmpty = true;
     for (let polls = 1; ; polls += 1) {
       const check = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, polls === 1);
       if (!("reason" in check)) return check.kind;
+      if (check.reason !== "screen-empty") everyReadingEmpty = false;
       const stop = deliveryDraftStopReason(entry, deadline)
         ?? (deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS ? "deadline-exceeded" : undefined);
       if (check.kind === "abort" || stop !== undefined) {
         this.logDeliveryDraftHold("wait", check, startedAt, waitLimitMs, polls, check.kind === "wait" ? stop : undefined);
-        return check.reason === "screen-empty" ? "not-sent" : "held";
+        return everyReadingEmpty ? "not-sent" : "held";
       }
       await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
     }
@@ -4286,7 +4287,7 @@ export class ActionExecutor {
           const check = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, true);
           if ("reason" in check) {
             this.logDeliveryDraftHold("before-write", check, startedAt, waitLimitMs, 1);
-            throw new DeliveryKeyHoldError(check.reason === "screen-empty");
+            throw new DeliveryKeyHoldError();
           }
           const enter = check.kind === "rest" || delivery.spec.submit === "enter";
           // Right flushes Codex's Windows paste burst before Enter can join it.
@@ -4296,7 +4297,7 @@ export class ActionExecutor {
       });
     } catch (error: unknown) {
       if (error instanceof DeliveryKeyHoldError) {
-        return { agent: undefined, submission: error.boxEmpty ? "not-sent" : "held" };
+        return { agent: undefined, submission: "held" };
       }
       // Held only when the key was certainly refused; lost or ambiguous sends may have submitted.
       this.onDiagnostic("Could not send delivery key after typing prompt", safeErrorName(error));
@@ -4416,27 +4417,18 @@ export class ActionExecutor {
       this.onDiagnostic("Could not read the input line before typing", safeErrorName(error));
     }
     this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
-    this.refuseOccupiedInputLine(entry, lineKind, screen, reading);
+    this.refuseOccupiedInputLine(entry, lineKind, reading);
     return screen;
   }
 
-  private refuseOccupiedInputLine(
-    entry: PendingAction,
-    lineKind: PromptDeliveryAgentKind | undefined,
-    screen: string | undefined,
-    reading: DeliveryScreenReading,
-  ): void {
+  private refuseOccupiedInputLine(entry: PendingAction, lineKind: PromptDeliveryAgentKind | undefined, reading: DeliveryScreenReading): void {
     if (reading.state === "blocked") {
       // Typed text beside a slash dropdown still offers Clear line ahead of the menu refusal.
-      const draft = lineKind === "claude" && screen !== undefined ? readInputLine(screen) : undefined;
-      if (draft?.state === "text") {
-        entry.composerReading = "draft";
-        throw new InputLineRefusalError(draft.rows, true);
-      }
+      if (reading.draftRows !== undefined) { entry.composerReading = "draft"; throw new InputLineRefusalError(reading.draftRows, true); }
       entry.composerReading = "menu";
       throw new ActionRefusalError("prompt-menu-open", "a menu or question is open");
     }
-    if (reading.state !== "draft") return;
+    if (reading.state !== "draft" || !reading.rows.some((row) => row.trim() !== "")) return;
     entry.composerReading = "draft";
     throw new InputLineRefusalError(reading.rows, lineKind !== "codex");
   }
@@ -4445,8 +4437,8 @@ export class ActionExecutor {
     const agent = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }, deadline));
     const kind = supportedAgentKindFor(typeof agent?.agent === "string" ? agent.agent : undefined);
     const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
-    const line = readStrictInputLine(kind, screen);
-    if (line.state === "text") throw new InputLineRefusalError(line.rows, false);
+    const line = readDeliveryScreen(kind, screen);
+    if (line.state === "draft") throw new InputLineRefusalError(line.rows, false);
     if (line.state !== "empty" || agent?.agent_status === "blocked" || deadline.expired()) {
       throw new ActionRefusalError("prompt-composer-unconfirmed", "no empty input line was recognised");
     }
@@ -12126,13 +12118,7 @@ function requireText(record: Record<string, unknown>, key: string, context: stri
 }
 
 type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?: string }>;
-class DeliveryKeyHoldError extends Error {
-  public readonly boxEmpty: boolean;
-  public constructor(boxEmpty = false) {
-    super();
-    this.boxEmpty = boxEmpty;
-  }
-}
+class DeliveryKeyHoldError extends Error {}
 
 type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; initialAgent: unknown;
   pathImage?: true; geminiSettingChecked?: boolean }>;

@@ -47,7 +47,7 @@ void test("Claude readers distinguish highlighted hints from drafts", () => {
 });
 
 type Settlement =
-  | Readonly<{ outcome: "ok"; submission?: "held" | "not-sent"; onDispatch?: (() => void) | undefined }>
+  | Readonly<{ outcome: "ok"; submission?: "held" | "not-sent"; attachmentPaths?: readonly string[]; onDispatch?: (() => void) | undefined }>
   | Readonly<{ outcome: "refused"; code: string }>
   | Readonly<{ outcome: "unknown" }>;
 
@@ -60,7 +60,10 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
         payloads.push(payload);
         if (settlement.outcome === "ok") settlement.onDispatch?.();
         const settled = settlement.outcome === "ok"
-          ? { requestId: "uplink-1", action, outcome: "ok" as const, cause: "reply", result: { accepted: true, submission: settlement.submission, transcriptMark: 41 } }
+          ? { requestId: "uplink-1", action, outcome: "ok" as const, cause: "reply", result: {
+              accepted: true, submission: settlement.submission, transcriptMark: 41,
+              ...(settlement.attachmentPaths === undefined ? {} : { attachmentPaths: settlement.attachmentPaths }),
+            } }
           : settlement.outcome === "refused"
             ? { requestId: "uplink-1", action, outcome: "refused" as const, cause: "reply", reason: { code: settlement.code } }
             : { requestId: "uplink-1", action, outcome: "unknown" as const, cause: "reply-timeout" };
@@ -71,6 +74,7 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
       },
     },
     capabilitiesFor: () => capabilities,
+    promptAttachmentsFor: () => true,
     strictInputLineFor: () => strict,
     sessionCommandsFor: () => true,
     callDeadlineMs: 2_000,
@@ -1007,31 +1011,24 @@ void test("a first brief still reaches an agent without a session whose line is 
 });
 
 void test("a Gemini or Codex pane quoting menu words above its box is not refused by readOccurrenceBaseline", hang, async () => {
-  const rule = "─".repeat(60);
-  const quoted = [
-    "  • CLAUDE_MENU_MARKERS checks Esc to cancel / Enter to select / Do you want to proceed?.",
-    "",
-  ];
-  const agyScreen = [...quoted, rule, ">", rule, "? for shortcuts   Gemini 4 · high"].join("\n");
-  const codexScreen = [...quoted, CODEX_EMPTY].join("\n");
-  for (const [kind, screen] of [["gemini", agyScreen], ["codex", codexScreen]] as const) {
+  const quoted = "  • Menu words: Esc to cancel / Enter to select / Do you want to proceed?.\n\n";
+  const agyScreen = `${quoted}${"─".repeat(60)}\n>\n${"─".repeat(60)}\n? for shortcuts   Gemini 4 · high`;
+  const unruledCodex = readPromptFixture("codex-0.162.1-resumed-idle-ansi.txt").replace("Worked for 2m 25s", `${quoted.trim()}\n\n  Worked for 2m 25s`);
+  const approval = readPromptFixture("agy-1.5.27-approval-plain.txt");
+  for (const [kind, screen, refused] of [["gemini", agyScreen, false], ["codex", `${quoted}${CODEX_EMPTY}`, false], ["codex", unruledCodex, false], ["gemini", approval, true]] as const) {
     const { remote, payloads } = remotePort({ outcome: "ok" });
     const pane: Pane = { ...restingPane(kind, screen), recent: stripVTControlCharacters(screen) };
     const reply = await handlerOver(remote, "waiting", "", undefined, undefined, undefined, pane)
       .handleClientMessage(promptMessage("occurrence-a"), OWNER_ID, undefined, undefined, undefined, "automation");
-    assert.notEqual(reply.type, "error", kind);
-    assert.equal(payloads.length, 1, kind);
+    assert.deepEqual([reply.type === "error" ? reply.code : "ok", payloads.length], [refused ? "operator-session-required" : "ok", refused ? 0 : 1], kind);
   }
-  const approval = readPromptFixture("agy-1.5.27-approval-plain.txt");
-  const { remote, payloads } = remotePort({ outcome: "ok" });
-  const blocked = await handlerOver(remote, "waiting", "", undefined, undefined, undefined, { ...restingPane("gemini", approval), recent: approval })
-    .handleClientMessage(promptMessage("occurrence-a"), OWNER_ID, undefined, undefined, undefined, "automation");
-  assert.equal(blocked.type === "error" && blocked.code, "operator-session-required");
-  assert.equal(payloads.length, 0);
 });
 
-void test("submission not-sent maps to delivery-unconfirmed Prompt not sent", hang, async () => {
+const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+void test("submission not-sent maps to error code not-sent for plain text and images", hang, async () => {
   const operator = await sendAs("operator", { outcome: "ok", submission: "not-sent" });
-  assert.equal(operator.reply.type === "error" && operator.reply.code, "delivery-unconfirmed");
-  assert.equal(operator.reply.type === "error" && operator.reply.message, "Prompt not sent");
+  assert.deepEqual(operator.reply.type === "error" && [operator.reply.code, operator.reply.message], ["not-sent", "Prompt not sent"]);
+  const imageReply = await handlerOver(remotePort({ outcome: "ok", submission: "not-sent", attachmentPaths: ["/tmp/img.png"] }).remote).handleClientMessage(
+    { ...promptMessage(), attachments: [{ mediaType: "image/png", data: TINY_PNG }] }, OWNER_ID, undefined, undefined, undefined, "operator");
+  assert.deepEqual(imageReply.type === "error" && [imageReply.code, imageReply.message], ["not-sent", "Image message was not sent."]);
 });

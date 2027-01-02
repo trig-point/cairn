@@ -275,13 +275,12 @@ export class SendStateStore {
     // An image send may be typed before its files are confirmed written, which does not count as sent.
     const unconfirmedStatus = currentRecord.attachmentCount === undefined ? "not-seen" : "unconfirmed";
     const heldInPane = message.message === "Prompt not submitted" || message.message === "Images are still in the input line.";
-    const notSent = message.message === "Prompt not sent";
     const nextRecord: SendRecord = message.code === "delivery-unconfirmed"
       ? {
           ...currentRecord,
           status: unconfirmedStatus,
           deliveryNote: message.message,
-          ...(currentRecord.delivery === undefined || notSent ? {} : { deliveryOutcome: heldInPane ? "held" : "unconfirmed" }),
+          ...(currentRecord.delivery === undefined ? {} : { deliveryOutcome: heldInPane ? "held" : "unconfirmed" }),
         }
       : {
           ...currentRecord,

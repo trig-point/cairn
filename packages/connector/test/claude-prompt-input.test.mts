@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import test from "node:test";
 import { styledCharacters } from "@cairn/contract";
 import {
   promptStandsInLine,
   readAgentInputLine,
   readDeliveryScreen,
+  type DeliveryScreenReading,
   modelSwitchRefusal,
   readGeminiSwitchScreen,
   readIdleEmptyComposer,
   readInputLine,
-  readStrictInputLine,
   holdsFirstBrief,
   latestTextTurn,
   promptBaseline,
@@ -80,11 +83,6 @@ void test("Claude readers distinguish highlighted hints from drafts", () => {
     assert.deepEqual([readInputLine(visible).state, readIdleEmptyComposer(visible), readDeliveryScreen("claude", visible).state,
       promptBaseline(visible).composerEmpty], [input, idle, delivery, input === "empty"], name);
   }
-});
-
-void test("a menu hint counts in any case on a Claude pane, and only as written on another agent's", () => {
-  const hinted = `${RULE}\n❯\n${RULE}\n  Enter to confirm · esc to cancel`;
-  assert.deepEqual([readComposer(hinted), readComposer(hinted, false)], ["menu", "ready"]);
 });
 
 void test("invalid effort badge text and glyphs cannot be the upper composer rule", () => {
@@ -338,6 +336,7 @@ void test("readAgentInputLine handles real captured Codex and Gemini screens and
     state: "text",
     rows: ["first line draft", "second line draft"],
   });
+  assert.equal(readAgentInputLine("agy", sidecarPromptScreen("agy-1.5.27-approval-plain")).state, "unclear");
 
   const fiveK = `${"a".repeat(4980)}\nEND5K`;
   assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars]", RULE].join("\n"), fiveK), "held");
@@ -352,21 +351,6 @@ void test("readAgentInputLine handles real captured Codex and Gemini screens and
   const photo = { text: "one\ntwo\nthree", imagePaths: ["C:\\tmp\\img1.png"], imageNumbers: [1] };
   assert.equal(promptStandsInLine("claude", [RULE, "❯\u00a0[Image #1][Pasted text #2 +2 lines]", "  Attached image:", RULE].join("\n"), "one\ntwo\nthree\n\nAttached image:", photo), "held");
   assert.equal(promptStandsInLine("claude", [RULE, "❯\u00a0[Image #1][Pasted text #2 +4 lines]", RULE].join("\n"), "one\ntwo\nthree\n\nAttached image:", photo), "held");
-});
-
-void test("readDeliveryScreen blocks captured permission screens and accepts lowest working/queued boxes only", () => {
-  assert.equal(readDeliveryScreen("claude", screen("bash-permission-prompt")).state, "blocked");
-  assert.equal(readDeliveryScreen("gemini", sidecarPromptScreen("agy-1.5.27-approval-plain")).state, "blocked");
-  assert.equal(readAgentInputLine("agy", sidecarPromptScreen("agy-1.5.27-approval-plain")).state, "unclear");
-  assert.equal(readDeliveryScreen("codex", sidecarPromptScreen("codex-windows-approval-ansi")).state, "blocked");
-  assert.equal(readDeliveryScreen("codex", sidecarPromptScreen("codex-windows-approval-visible")).state, "blocked");
-  assert.equal(readDeliveryScreen("codex", sidecarPromptScreen("codex-0.175.0-permissions-modal-ansi")).state, "blocked");
-
-  assert.equal(readDeliveryScreen("gemini", sidecarPromptScreen("agy-1.5.27-working-plain")).state, "empty");
-  assert.equal(readDeliveryScreen("gemini", sidecarPromptScreen("agy-queued-turn-plain")).state, "empty");
-  assert.equal(readDeliveryScreen("gemini", sidecarPromptScreen("agy-task-strip-plain")).state, "empty");
-  assert.equal(readDeliveryScreen("gemini", sidecarPromptScreen("agy-task-strip-queued-turn-plain")).state, "empty");
-  assert.equal(readDeliveryScreen("codex", sidecarPromptScreen("codex-0.174.0-working-ansi")).state, "empty");
 });
 
 void test("readDeliveryScreen and promptStandsInLine handle ANSI-colored Claude captures", () => {
@@ -474,7 +458,6 @@ void test("agy matches only an opted-in bottom draft suffix and public readers k
   assert.equal(promptStandsInLine("gemini", scrolled, prompt), "unclear");
   const rows = ["↑ 2 more lines", first, last];
   assert.deepEqual(readDeliveryScreen("gemini", scrolled), { state: "draft", rows });
-  assert.deepEqual(readStrictInputLine("gemini", scrolled), { state: "text", rows });
   assert.deepEqual(readAgentInputLine("agy", scrolled), { state: "text", rows });
   assert.deepEqual([
     match(box(2, first, last, "\x1b[90m↓ 1 more line\x1b[0m"), prompt),
@@ -598,49 +581,85 @@ void test("promptStandsInLine and readDeliveryScreen accept agy +lines and chars
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1105 chars] extra"), singleLine1105), "unclear");
 });
 
-void test("readDeliveryScreen and readComposer block captured Claude /mcp, /model, /config and working /mcp menus", () => {
-  const dimRule = `\x1b[0m\x1b[38;2;136;136;136m${RULE}\x1b[0m`;
-  const status = ["  project │ Ctx: 7% │ Opus │ low", "  ⏵⏵ auto mode on"];
-  const mcpBody = [
-    RULE, "  MCP servers", "  2 servers", "", "    User MCPs (/path/to/config.json)",
-    "  ❯ ⚠ demo-a   couldn't load tools · connected", "    ✔ demo-b   12 tools", "",
-    "  ↑/↓ to navigate · enter to view · esc to close",
-  ];
-  const workingMcp = [...mcpBody, "", dimRule, "\x1b[0m\x1b[38;2;168;168;168m❯\u00a0\x1b[0m", dimRule, ...status].join("\n");
-  const modelIdle = [
-    RULE, "  Select model", "    1. Default", "  ❯ 2. Opus ✔", "",
-    "  ↑/↓ to navigate · enter to save · esc to cancel",
-  ].join("\n");
-  const configRows = Array.from({ length: 24 }, (_, row) => `    Setting ${String(row + 1)}   on`);
-  const configSearch = [RULE, "  Settings  Status   Config", "  ⌕ Search settings…", "  ❯ Auto-compact   on", ...configRows,
-    "  ↓ to navigate · ↑ to switch tabs · esc to go back"].join("\n");
-  const configList = [RULE, "  Settings  Status   Config", "  ❯ Auto-compact   on", ...configRows,
-    "  ↑/↓ to navigate · space to toggle · / to search · esc to close"].join("\n");
-  const resumePicker = sidecarPromptScreen("claude-2.1.358-windows-resume-picker-ansi");
+const FIXTURE_ROOTS = new Map<string, string>([
+  ["c", fileURLToPath(new URL("fixtures/claude-input", import.meta.url))],
+  ["m", fileURLToPath(new URL("fixtures/model-menu", import.meta.url))],
+  ["p", fileURLToPath(new URL("../../sidecar/test/fixtures/prompt", import.meta.url))],
+]);
+// Every prompt fixture in connector and sidecar, checked by hand against its capture.
+const PROMPT_FIXTURE_GROUPS: readonly (readonly [agent: "claude" | "codex" | "gemini" | "muse", state: DeliveryScreenReading["state"], root: string, files: string])[] = [
+  ["claude", "blocked", "c", "ask-user-question-form at-autocomplete bash-permission-prompt claude-single-question-plain input-line-busy-slash-ansi slash-autocomplete"],
+  ["claude", "blocked", "m", "claude-model-menu-narrow claude-model-menu claude-switch-confirm"],
+  ["claude", "blocked", "p", [
+    "claude-2.1.294-free-text-blank-line-ansi claude-2.1.294-free-text-blank-line-plain claude-2.1.294-free-text-field-selected-ansi claude-2.1.294-free-text-field-selected-plain claude-2.1.294-free-text-first-ansi claude-2.1.294-free-text-first-plain claude-2.1.294-free-text-three-lines-ansi claude-2.1.294-free-text-three-lines-plain",
+    "claude-2.1.354-windows-trust-ansi claude-2.1.354-windows-trust-plain claude-2.1.354-windows-worktree-exit-ansi claude-2.1.354-windows-worktree-exit-plain claude-2.1.355-mac-exit-menu-ansi claude-2.1.357-windows-exit-menu-plain claude-2.1.358-windows-resume-picker-ansi claude-background-exit-plain",
+    "claude-free-text-deploy-tabs-ansi claude-free-text-deploy-tabs-plain claude-free-text-full-width-question-draft-ansi claude-free-text-full-width-question-field-selected-ansi claude-free-text-full-width-question-field-selected-plain claude-free-text-full-width-question-first-ansi claude-free-text-full-width-question-first-plain claude-free-text-full-width-question-option-two-ansi",
+    "claude-free-text-long-question-field-selected-plain claude-free-text-long-question-first-plain claude-free-text-menu-cursor-first-ansi claude-free-text-menu-cursor-first-plain claude-free-text-menu-cursor-free-text-ansi claude-free-text-menu-cursor-free-text-plain claude-free-text-menu-free-text-typed-ansi claude-free-text-menu-free-text-typed-plain",
+    "claude-free-text-numbered-draft-ansi claude-free-text-numbered-draft-plain claude-free-text-ordinary-label-ansi claude-free-text-ordinary-label-field-selected-plain claude-free-text-ordinary-label-plain claude-free-text-slash-draft-plain claude-free-text-tabs-field-selected-ansi claude-free-text-tabs-first-ansi",
+    "claude-free-text-tabs-first-plain claude-free-text-tabs-typed-ansi claude-free-text-wrapped-draft-plain claude-multi-question-menu-plain claude-single-question-plain live-boxes/claude-2.1.289-model-picker-ansi live-boxes/claude-2.1.289-permission-ls-ansi live-boxes/claude-2.1.289-permission-warning-ansi live-boxes/claude-2.1.289-permission-warning-plain",
+  ].join(" ")],
+  ["claude", "draft", "c", "first-brief-placeholder-11-lines first-brief-placeholder-12-lines first-brief-placeholder-3-lines first-brief-wrapped idle-draft-ansi image-prompt-held-fresh-session image-prompt-held image-prompt-pasting input-line-pasted-ansi input-line-wrapped-ansi long-paste-held text-review-idle text-review-literal unrelated-draft"],
+  ["claude", "draft", "p", "claude-2.1.319-windows-update-installed-plain claude-2.1.330-mac-exit-draft-plain claude-2.1.358-windows-named-draft-ansi claude-mac-typed-suggestion-ansi"],
+  ["claude", "empty", "c", "bare-composer-rules effort-high effort-low effort-max effort-medium effort-xhigh idle-effort-badge idle-suggestion-ansi image-prompt-submitted input-line-queued-ansi input-line-suggestion-ansi onrule-high-cutorch onrule-medium-director queued-while-busy text-review-busy turn-running-ansi two-image-paths-macos"],
+  ["claude", "empty", "p", "claude-2.1.296-auto-pr-idle-ansi claude-2.1.296-auto-pr-idle-plain claude-2.1.296-auto-shell-idle-ansi claude-2.1.296-auto-shell-idle-plain claude-2.1.319-mac-update-installed-plain claude-2.1.355-mac-compact-next-idle-ansi claude-2.1.355-mac-compact-percent-idle-ansi claude-2.1.355-mac-compact-percent-turn-ansi claude-2.1.358-windows-named-idle-ansi claude-effort-label-idle-plain claude-mac-fresh-suggestion-ansi claude-mac-idle-pr-footer claude-mac-idle claude-windows-idle live-boxes/claude-2.1.289-idle-box-ansi live-boxes/claude-2.1.289-shortcuts-ansi live-boxes/meeting-orch-box-ansi"],
+  ["claude", "unclear", "p", "live-footers/claude-onboarding-orch-bypass-permissions-ansi"],
+  ["codex", "blocked", "m", "codex-effort-menu codex-model-menu"],
+  ["codex", "blocked", "p", "codex-0.162.1-queued-question-long-open-ansi codex-0.162.1-queued-question-long-open-plain codex-0.162.1-queued-question-open-ansi codex-0.162.1-queued-question-open-plain codex-0.162.1-windows-queued-question-open-ansi codex-0.162.1-windows-queued-question-open-plain codex-0.162.1-windows-queued-question-other-plain codex-0.175.0-permissions-modal-ansi codex-mac-approval-ansi codex-windows-approval-ansi codex-windows-approval-visible codex-windows-update-prompt-ansi"],
+  ["codex", "draft", "c", "codex-0.179.0-twoline-ansi"],
+  ["codex", "draft", "p", "codex-0.162.1-branch-status-idle-plain codex-0.162.1-new-activity-idle-plain codex-0.162.1-queued-question-collapsed-plain codex-0.162.1-queued-question-long-collapsed-plain codex-0.162.1-resumed-idle-plain codex-0.162.1-windows-queued-question-footer-only-plain codex-0.171.0-inline-context-warning-draft-ansi codex-0.174.0-draft-ansi codex-0.174.0-question-placeholder-draft-ansi codex-0.179.0-pasted-brief-ansi codex-mac-idle-plain codex-mac-postanswer-0159-plain codex-mac-prose-question-0159-no-tip-derived-plain codex-mac-prose-question-0159-plain codex-windows-queued-question-footer-plain"],
+  ["codex", "empty", "c", "codex-0.179.0-empty-ansi"],
+  ["codex", "empty", "p", "codex-0.162.1-branch-status-idle-ansi codex-0.162.1-new-activity-idle-ansi codex-0.162.1-queued-question-collapsed-ansi codex-0.162.1-queued-question-long-collapsed-ansi codex-0.162.1-resumed-idle-ansi codex-0.162.1-windows-queued-question-footer-only-ansi codex-0.169.1-idle-ansi codex-0.169.1-working-ansi codex-0.171.0-inline-context-warning-ansi codex-0.172.0-resumed-inline-context-ansi codex-0.174.0-fresh-start-idle-ansi codex-0.174.0-idle-ansi codex-0.174.0-question-12h-ansi codex-0.174.0-question-24h-ansi codex-0.174.0-working-ansi codex-mac-idle-ansi codex-mac-postanswer-0159-ansi codex-mac-postturn-idle-ansi codex-mac-prose-question-0159-ansi codex-mac-prose-question-0159-no-tip-derived-ansi codex-windows-idle-ansi"],
+  ["gemini", "blocked", "p", "agy-1.5.27-approval-plain"],
+  ["gemini", "draft", "c", "agy-1.6.4-twoline-ansi"],
+  ["gemini", "draft", "p", "agy-1.5.27-typed-plain agy-background-draft-derived-plain"],
+  ["gemini", "empty", "c", "agy-1.6.4-empty-ansi agy-1.6.6-cwd-task-derived-plain agy-1.6.6-path-task-derived-plain"],
+  ["gemini", "empty", "p", "agy-1.5.27-done-plain agy-1.5.27-empty-plain agy-1.5.27-working-plain agy-background-clipped-derived-plain agy-background-command-derived-plain agy-background-failed-derived-plain agy-background-hidden-derived-plain agy-background-subagent-derived-plain agy-queued-turn-plain agy-task-strip-plain agy-task-strip-queued-turn-plain agy-turn-ending-plain"],
+  ["gemini", "unclear", "p", "agy-mid-redraw-plain"],
+  ["muse", "empty", "p", "muse-1.4.25-done-plain muse-1.4.25-empty-plain muse-1.4.25-working-plain muse-1.4.28-empty-plain muse-1.5.5-after-tool-idle-plain muse-1.5.5-after-tool-working-plain muse-1.5.5-ask-me-plain muse-1.5.5-windows-empty-ansi"],
+  ["muse", "unclear", "p", "muse-1.4.25-approval-plain muse-1.4.25-typed-plain muse-1.5.5-windows-draft-ansi"],
+];
 
-  for (const [label, capture] of [
-    ["working /mcp", workingMcp], ["idle /mcp", mcpBody.join("\n")], ["idle /model", modelIdle],
-    ["/config search", configSearch], ["/config list", configList], ["/resume", resumePicker],
-  ] as const) {
-    assert.equal(readDeliveryScreen("claude", capture).state, "blocked", label);
-    assert.equal(readIdleEmptyComposer(capture), "menu", label);
+function listFixtureFiles(directory: string, prefix: string): string[] {
+  return readdirSync(directory).flatMap((entry) => {
+    const fullPath = join(directory, entry);
+    return statSync(fullPath).isDirectory() ? listFixtureFiles(fullPath, `${prefix}/${entry}`)
+      : entry.endsWith(".txt") && !entry.endsWith(".input.txt") ? [`${prefix}/${entry.slice(0, -4)}`] : [];
+  });
+}
+
+function injectMenuProseAboveBox(agent: string, raw: string): string {
+  const lines = raw.split(/\r?\n/u);
+  const prose = ["• Menu words: Esc to cancel · Enter to select · Do you want to proceed? · esc to close · esc to go back · enter select · esc back", ""];
+  const rules = lines.flatMap((line, index) => (/─{10,}/u.test(line) ? [index] : []));
+  const third = rules.at(-3);
+  const insertAt = agent === "muse" ? lines.findLastIndex((line) => line.includes("Voice input"))
+    : rules.length >= 2 ? (agent === "gemini" && third !== undefined && /^\s*>/u.test(stripVTControlCharacters(lines[third + 1] ?? "")) ? third : rules.at(-2)!)
+      : agent === "codex" ? lines.findLastIndex((line) => /^\s*›/u.test(stripVTControlCharacters(line))) : 0;
+  return [...lines.slice(0, Math.max(0, insertAt)), ...prose, ...lines.slice(Math.max(0, insertAt))].join("\n");
+}
+
+void test("readDeliveryScreen classifies every prompt fixture capture and ignores menu words in idle answers", () => {
+  const actual = [...FIXTURE_ROOTS.entries()].flatMap(([prefix, directory]) => listFixtureFiles(directory, prefix)).sort();
+  const listed = PROMPT_FIXTURE_GROUPS.flatMap(([, , root, files]) => files.split(" ").map((name) => `${root}/${name}`)).sort();
+  assert.deepEqual(listed, actual);
+  for (const [agent, expected, root, files] of PROMPT_FIXTURE_GROUPS) {
+    for (const name of files.split(" ")) {
+      const raw = readFileSync(join(FIXTURE_ROOTS.get(root)!, `${name}.txt`), "utf8");
+      assert.equal(readDeliveryScreen(agent, raw).state, expected, `${agent}:${root}/${name}`);
+      if (expected === "empty") assert.equal(readDeliveryScreen(agent, injectMenuProseAboveBox(agent, raw)).state, "empty", `prose:${agent}:${name}`);
+    }
   }
-  const workingEmpty = ["❯ Run sleep 120", "", "✻ Swooping…", "", dimRule, "\x1b[0m\x1b[38;2;168;168;168m❯\u00a0\x1b[0m", dimRule,
-    ...status, "  esc to interrupt"].join("\n");
-  assert.deepEqual([readDeliveryScreen("claude", workingEmpty).state, readIdleEmptyComposer(workingEmpty)], ["empty", "busy"]);
 });
 
-void test("conversation prose quoting menu words directly above a composer reads as empty, not blocked", () => {
-  const prose = [
-    "  • The marker list checks Esc to cancel / Enter to select / Do you want to proceed?.",
-    "  • Another line mentions esc to close and esc to go back in prose.",
-  ];
-  const claudeDirect = [...prose, RULE, "❯\u00a0", RULE, "  project │ Ctx: 6%"].join("\n");
-  const agyQuoted = [...prose, "", AGY_RULE, ">", AGY_RULE, "? for shortcuts   Gemini 4 · high"].join("\n");
-  const codexQuoted = [...prose, "", RULE, " \x1b[1m›\x1b[0m ", RULE, "  tab to queue"].join("\n");
-
-  assert.equal(readDeliveryScreen("claude", claudeDirect).state, "empty");
-  assert.equal(readComposer(claudeDirect, true), "ready");
-  assert.equal(readDeliveryScreen("gemini", agyQuoted).state, "empty");
-  assert.equal(readDeliveryScreen("codex", codexQuoted).state, "empty");
+void test("readDeliveryScreen handles wrapped footers, working Claude dialogs, two-row dim suggestions, and no-box prose", () => {
+  const dimRule = `\x1b[0m\x1b[38;2;136;136;136m${RULE}\x1b[0m`;
+  const workingMcp = [RULE, "  MCP servers", "  ❯ ✔ demo-a   12 tools", "", "  ↑/↓ to navigate · enter to view · esc", "  to close",
+    "", dimRule, "\x1b[0m\x1b[38;2;168;168;168m❯\u00a0\x1b[0m", dimRule, "  project │ Ctx: 7%", "  ⏵⏵ auto mode on"].join("\n");
+  const configSearch = [RULE, "  Settings  Status   Config", "  ❯ Auto-compact   on",
+    ...Array.from({ length: 24 }, (_, row) => `    Setting ${String(row + 1)}   on`), "  ↓ to navigate · ↑ to switch tabs · esc to go back"].join("\n");
+  const twoRowDimSuggestion = [RULE, "❯\u00a0\x1b[2mAsk about the build and then\x1b[0m", "  \x1b[2mabout the tests\x1b[0m", RULE].join("\n");
+  const noBoxProse = "  • The marker list mentions Esc to cancel, Enter to select, Do you want to proceed?, and esc to close.";
+  assert.deepEqual([readDeliveryScreen("claude", workingMcp).state, readIdleEmptyComposer(workingMcp),
+    readDeliveryScreen("claude", configSearch).state, readDeliveryScreen("claude", twoRowDimSuggestion).state], ["blocked", "menu", "blocked", "empty"]);
+  for (const agent of ["claude", "codex", "gemini"] as const) assert.equal(readDeliveryScreen(agent, noBoxProse).state, "unclear", agent);
 });
