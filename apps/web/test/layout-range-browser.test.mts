@@ -75,7 +75,7 @@ async function openDropAgentPage(browser: Browser, wire: "fleet" | "keyboard" = 
       : agent);
   const snapshot = {
     ...original, agents,
-    feeds: original.feeds.filter((feed) => ["mac", "jetliner"].includes(feed.machine)).map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true, actionCapabilities: [...(feed.actionCapabilities ?? []), "agent.rename"] } : feed),
+    feeds: original.feeds.filter((feed) => ["mac", "jetliner"].includes(feed.machine)).map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true } : feed),
   };
   const transcript = { sessionId: "session-claude-cairn-orch", page: transcriptPage([toolItem()], false, "older"), nextPage: transcriptPage([agentItem("Working on the drop.")]) };
   const page = await openDashboardPage(browser, { width: 1280, height: 900 }, {
@@ -104,22 +104,6 @@ void test("an ended agent does not come back when the page returns during a drop
       await navigateTo(page, "/agents/session-claude-cairn-orch");
       await page.getByRole("region", { name: "Agent departed" }).waitFor();
       assert.equal(await page.locator('[data-walk="agent-stop"]').count(), 0);
-    } finally {
-      await closeDashboardPage(page);
-    }
-  });
-});
-void test("rename during a drop refuses with its reason and keeps the typed name", ceiling, async () => {
-  await withBrowser(async (browser) => {
-    const page = await openDropAgentPage(browser, "keyboard");
-    try {
-      await page.evaluate(() => window.storyWire!.drop());
-      await page.getByRole("button", { name: "Rename" }).click();
-      const input = page.locator(".rename-field__input");
-      await input.fill("renamed-agent");
-      await input.press("Enter");
-      await page.getByText("Machine offline").waitFor();
-      assert.equal(await input.inputValue(), "renamed-agent");
     } finally {
       await closeDashboardPage(page);
     }

@@ -165,6 +165,15 @@ void test("a lease error and a lost socket each end the rename with a plain labe
   assert.equal(lostStore.get(target.occurrenceId)?.status, "failed");
 });
 
+void test("failing a rename that began while disconnected keeps its reason", () => {
+  const store = new RenameStateStore();
+  store.fail(target.occurrenceId, "machine-not-connected");
+  assert.equal(store.get(target.occurrenceId), undefined);
+  store.begin(target, "web-lane");
+  store.fail(target.occurrenceId, "machine-not-connected");
+  assert.equal(renameNotice(store.get(target.occurrenceId)), "Machine offline");
+});
+
 void test("only a machine that advertises agent.rename offers it", () => {
   assert.equal(machineOffersRename({ actionCapabilities: ["agent.rename", "pane.close"] }), true);
   assert.equal(machineOffersRename({ actionCapabilities: ["pane.close"] }), false);
