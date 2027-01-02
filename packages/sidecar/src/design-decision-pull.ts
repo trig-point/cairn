@@ -19,12 +19,21 @@ export const DESIGN_MERGE_WAIT_MS = 60_000;
 // Seats run on the work limit, not the caller limit: a caller that stops waiting does not stop the flight saving its reading.
 const decisionPartSize = 12, decisionPartsAtOnce = 3, decisionWaveMs = 60_000, decisionCheckTailMs = 60_000;
 const wavesFor = (decisionCount: number) => Math.ceil(Math.ceil(decisionCount / decisionPartSize) / decisionPartsAtOnce);
-const workMsFor = (partCount: number) => Math.ceil(partCount / decisionPartsAtOnce) * decisionWaveMs + decisionCheckTailMs;
+const workMsFor = (partCount: number) => 2 * Math.ceil(partCount / decisionPartsAtOnce) * decisionWaveMs + decisionCheckTailMs;
 const concurrent = 2, retainedLimit = 100, retryMs = 300_000;
 const maxEvidenceBytes = 32 * 1024, tooLarge = "Diff is too large to read against design decisions", badComparison = "GitHub did not return a complete pull request comparison";
 type Decision = { decision: CheckedDesignDecision; textHash: string };
 const verdictFailure = "Model verdicts could not be verified";
 type File = { name: string; previous: string | undefined; patch: string; excluded: boolean; missing: boolean; seen: boolean };
+function stillReadingMessage(decisionCount: number): string {
+  const minutes = wavesFor(decisionCount) * 2;
+  return `Design decisions are still being read. Try again in ${minutes > 15 ? "a few minutes" : `${minutes} minute${minutes === 1 ? "" : "s"}`}`;
+}
+function compareCauseOf(response: { failure?: unknown; body?: unknown }, signal: AbortSignal, shutdownSignal: AbortSignal): string | undefined {
+  if (shutdownSignal.aborted) return badComparison;
+  if (signal.aborted) return "Design decision comparison timed out";
+  return "failure" in response ? badComparison : undefined;
+}
 function comparison(body: unknown, baseTip: string) {
   const compare = record(body), base = record(compare?.merge_base_commit)?.sha;
   return typeof base === "string" && githubMergeShaSchema.safeParse(base).success && record(compare?.base_commit)?.sha === baseTip
@@ -141,8 +150,9 @@ export function pullDesignDecisionReader(options: {
     const share = warm ? "readiness-background" : "readiness";
     const response = await github.freshSource(owner, signal, share)
       .rest(`/repos/${subject.repository}/compare/${baseTip}...${subject.commit}`);
-    if (signal.aborted || shutdown.signal.aborted || "failure" in response) return unreadDecision(badComparison);
-    const compared = comparison(response.body, baseTip); if (!compared) return unreadDecision(badComparison);
+    const compareCause = compareCauseOf(response, signal, shutdown.signal);
+    if (compareCause !== undefined) return unreadDecision(compareCause);
+    const compared = comparison("body" in response ? response.body : undefined, baseTip); if (!compared) return unreadDecision(badComparison);
     const ids = current.decisions.map(({ decision }) => decision.entry.id), authors = [...new Set(options.authors(subject))].sort();
     const key = decisionHash(["verified-capture", subject.repository.toLowerCase(), subject.number, subject.targetBranch, subject.commit, compared.base, titleBodyDigest, current.hash]);
     const flightKey = decisionHash([key, authors]);
@@ -187,12 +197,13 @@ export function pullDesignDecisionReader(options: {
       const workMs = workMsFor(input.parts.length), partStop = new AbortController();
       const deadline = Date.now() + workMs, stopped = AbortSignal.any([shutdown.signal, AbortSignal.timeout(workMs), partStop.signal]);
       const votes: Vote[][] = models.map(() => []), evidence: (ModelEvidence | undefined)[][] = models.map(() => []);
-      let nextPart = 0, partFailed = false;
+      let nextPart = 0, partFailed = false, firstFailure: unknown, hasFailure = false;
       const readPart = async (part: typeof input.parts[number]) => {
         try {
           return await options.compliance.read({ kind: "pull", models, authors, instructions, prompt: part.prompt, ids: part.ids, deadline }, stopped);
         } catch (error) {
           if (stopped.aborted) throw error;
+          options.diagnostics(error);
           return await options.compliance.read({ kind: "pull", models, authors, instructions, prompt: part.prompt, ids: part.ids, deadline }, stopped);
         }
       };
@@ -205,11 +216,16 @@ export function pullDesignDecisionReader(options: {
               votes[modelIndex]!.push(...reply.votes);
               evidence[modelIndex]!.push(reply.modelEvidence);
             });
-          } catch (error) { partFailed = true; partStop.abort(); throw error; }
+          } catch (error) {
+            if (!hasFailure) { hasFailure = true; firstFailure = error; }
+            partFailed = true; partStop.abort();
+          }
         }
       };
-      await Promise.all(Array.from({ length: Math.min(decisionPartsAtOnce, input.parts.length) }, runParts));
-      const modelEvidence = evidence.map(list => list.length > 0 && list.every(value => value !== undefined) && list.every(value => value === list[0]) ? list[0] : undefined);
+      await Promise.allSettled(Array.from({ length: Math.min(decisionPartsAtOnce, input.parts.length) }, runParts));
+      if (hasFailure) throw firstFailure;
+      const modelEvidence: (ModelEvidence | undefined)[] = evidence.map(list => list.length === 0 || list.some(value => value === undefined) ? undefined
+        : list.includes("codex-cli-pin") ? "codex-cli-pin" : "observed");
       const currentAuthors = () => [...new Set([...authors, ...options.authors(subject)])].sort();
       const eligibleNow = (families: readonly string[]) => !stopped.aborted && snapshot()?.hash === current.hash &&
         options.compliance.pullModels(families, models) !== undefined;
@@ -245,8 +261,7 @@ export function pullDesignDecisionReader(options: {
     const outcome = await waitFor(signal, pending);
     if (outcome !== undefined) return outcome;
     if (flights.get(flightKey) !== pending) return unreadDecision("Design decision reading timed out");
-    const waves = wavesFor(current.decisions.length);
-    return unreadDecision(`Design decisions are still being read. Try again in ${waves} minute${waves === 1 ? "" : "s"}`);
+    return unreadDecision(stillReadingMessage(current.decisions.length));
   };
   return { read, decisionsHash: () => snapshot()?.hash ?? "unreadable", stop: () => {
     shutdown.abort();

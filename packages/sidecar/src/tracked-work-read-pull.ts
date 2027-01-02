@@ -403,8 +403,9 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const provider = options.designDecision;
       if (provider === undefined) return mode === "cached" ? { reasons: [] } : unreadDecision("Design decision reader is unavailable");
       const { baseTip, titleBodyDigest, pullText } = target;
+      // Live outer wait ends with the merge limit; the reader alone keeps the caller wait for its comparison and still-reading return.
       const reading = await within(async () => read(await provider({ subject, mode, signal: phase,
-        ...(baseTip && { baseTip }), ...(titleBodyDigest && { titleBodyDigest }), ...(pullText && { pullText }), warm }), now().toISOString()), phase);
+        ...(baseTip && { baseTip }), ...(titleBodyDigest && { titleBodyDigest }), ...(pullText && { pullText }), warm }), now().toISOString()), mode === "live" ? mergeSignal : phase);
       return reading.kind === "read" ? reading.value : unreadDecision(`Design decisions could not be read (${reading.reason})`);
     };
     const finishMerge = async (merge: NonNullable<Options["merge"]>, result: Extract<FreshPullReading, { kind: "reading" }>,
@@ -426,8 +427,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const decisionsHash = stopped ? undefined : runMetered(() => merge.decisionsHash?.());
       const compliance = new AbortController();
       const cancelDecision = options.schedule(DESIGN_MERGE_WAIT_MS, () => compliance.abort());
-      const decision = stopped ? undefined : await readDecision(subject, previous.value, "live",
-        AbortSignal.any([mergeSignal, compliance.signal])).finally(cancelDecision);
+      const decision = stopped ? undefined : await readDecision(subject, previous.value, "live", compliance.signal).finally(cancelDecision);
       if (stopped) cancelDecision();
       const final = await within(async () => {
         const rules = await readRequiredBranch(source, present, number, subject.targetBranch);
