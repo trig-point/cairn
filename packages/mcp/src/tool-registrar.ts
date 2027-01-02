@@ -2,7 +2,7 @@
  * Every Cairn tool that is not a corpus tool is registered here, with the roles it is for. This only
  * decides what a session lists; the host still checks each call.
  */
-import {CORPUS_INTERNAL_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, isAgentToolListed, type AgentRole, type CairnToolName} from "@cairn/contract";
+import {CORPUS_INTERNAL_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, isAgentToolListed, SETUP_CHECK_CORPUS_TOOL, type AgentRole, type CairnToolName} from "@cairn/contract";
 import type {McpServer, RegisteredTool, ToolCallback} from "@modelcontextprotocol/sdk/server/mcp.js";
 import type {AnySchema} from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type {ToolAnnotations} from "@modelcontextprotocol/sdk/types.js";
@@ -25,8 +25,31 @@ export interface ToolRegistrar {
 	describe(): string;
 }
 
+const ONLY_TOOL_PREFIX = "--only-tool=";
+
+/** Parses `--only-tool=index_status` from CLI args so env -i launches keep the tool lock. */
+export function parseOnlyToolArg(argv: readonly string[]): string | undefined {
+	let selected: string | undefined;
+	for (const arg of argv) {
+		if (arg === "--only-tool" || arg.startsWith(ONLY_TOOL_PREFIX)) {
+			const value = arg.startsWith(ONLY_TOOL_PREFIX) ? arg.slice(ONLY_TOOL_PREFIX.length) : "";
+			if (value !== SETUP_CHECK_CORPUS_TOOL) throw new Error(`Unsupported --only-tool value: ${JSON.stringify(value)}`);
+			selected = value;
+		}
+	}
+	return selected;
+}
+
+const IGNORED_TOOL = {
+	enabled: false,
+	enable() {},
+	disable() {},
+	update() {},
+	remove() {},
+} as unknown as RegisteredTool;
+
 /** Create it before any tool is registered, so that describe() also names the corpus tools. */
-export function createToolRegistrar(server: McpServer, environment: NodeJS.ProcessEnv): ToolRegistrar {
+export function createToolRegistrar(server: McpServer, environment: NodeJS.ProcessEnv, onlyTool?: string): ToolRegistrar {
 	const role = environment.CAIRN_AGENT_KIND;
 	// The child that publishes serves the connector, not an agent.
 	const publishes = environment.CAIRN_PUBLISHER_LIFETIME_FD !== undefined;
@@ -36,6 +59,10 @@ export function createToolRegistrar(server: McpServer, environment: NodeJS.Proce
 
 	const register: McpServer["registerTool"] = server.registerTool.bind(server);
 	server.registerTool = (name, config, callback) => {
+		if (onlyTool !== undefined && name !== onlyTool) {
+			if (!(CORPUS_INTERNAL_READ_TOOL_NAMES as readonly string[]).includes(name)) hidden.push(name);
+			return IGNORED_TOOL;
+		}
 		if (!(CORPUS_INTERNAL_READ_TOOL_NAMES as readonly string[]).includes(name)) registered.push(name);
 		return register(name, config, callback);
 	};
@@ -48,6 +75,10 @@ export function createToolRegistrar(server: McpServer, environment: NodeJS.Proce
 	return {
 		registerTool(name, {roles, hideFromOtherRoles, description, ...config}, callback) {
 			if (publishes) return;
+			if (onlyTool !== undefined && name !== onlyTool) {
+				hidden.push(name);
+				return;
+			}
 			if (!isAgentToolListed(roles, hideFromOtherRoles, role)) {
 				hidden.push(name);
 				return;

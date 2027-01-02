@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { parseExistingConfig, resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { readClaudeCorpusDefinition } from "./mcp-install.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { isCairnMcpLaunch, MCP_SERVER_SEGMENTS, pinnedMcpFolders } from "@cairn/connector/mcp-registration";
 import { claudeTarget, configFile, readRegistrationRecord, registeredEntry, switchedOff } from "./mcp-registration-record.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import { redactCommandText } from "./command-redaction.ts";
@@ -28,7 +29,6 @@ export type ConfigScope = Readonly<{ environment: ConfigEnvironment; platform: N
 export type SetupMcpInvocation = { command: string; args: readonly string[]; env: Readonly<Record<string, string>> };
 type Execute = (context: McpContext, agent: Agent | "cairn", args: readonly string[], signal: AbortSignal) => Promise<ToolProcessResult>;
 const NAME = "cairn-corpus";
-const SERVER_BUNDLE = ["packages", "mcp", "dist", "server.mjs"];
 
 /** The lookup confirmed there is no such CLI, which is not a failure to look. */
 class AgentNotInstalled extends Error {}
@@ -77,7 +77,7 @@ async function call(run: Execute, context: McpContext, agent: Agent, step: "remo
 /** The release folder of a registration that launches Cairn's bundle; other paths are not printed. */
 function releaseOf(args: unknown, paths: PathRules): string | undefined {
   const server: unknown = Array.isArray(args) ? args.at(-1) : undefined;
-  return typeof server === "string" ? rootBefore(server, SERVER_BUNDLE, paths) : undefined;
+  return typeof server === "string" ? rootBefore(server, MCP_SERVER_SEGMENTS, paths) : undefined;
 }
 
 async function installedConfig(context: McpContext) {
@@ -125,7 +125,7 @@ const FOLDER_FILES = {
 const FOLDERS = ["XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
 /** The folders the MCP server must share with this machine's Cairn; an agent CLI does not pass its own environment on. */
 export function pinnedFolders(environment: ConfigEnvironment): Record<string, string> {
-  return Object.fromEntries(FOLDERS.flatMap(name => environment[name] === undefined ? [] : [[name, environment[name]]]));
+  return pinnedMcpFolders(environment);
 }
 /** Drops each folder variable that names the same file the omitted variable resolves to. */
 function withoutDefaultFolders<Env>(env: Env, context: ConfigScope, folders: readonly (keyof typeof FOLDER_FILES)[] = FOLDERS): Env {
@@ -155,8 +155,7 @@ function matches(value: unknown, expected: SetupMcpInvocation, context?: ConfigS
 }
 
 function cairnLaunch(command: unknown, args: unknown, paths: PathRules): boolean {
-  return typeof command === "string" && paths.isAbsolute(command) && /^node(?:\.exe)?$/iu.test(paths.basename(command))
-    && Array.isArray(args) && args.length === 1 && typeof args[0] === "string" && rootBefore(args[0], SERVER_BUNDLE, paths) !== undefined;
+  return isCairnMcpLaunch(command, args, paths);
 }
 /** Cairn's node-and-bundle registration with `env`, whichever release its node and server paths name; throws on a non-object. With `context`, a default folder variable equals an omitted one. */
 export function cairnShaped(value: unknown, env: SetupMcpInvocation["env"], paths: PathRules, context?: ConfigScope): boolean {

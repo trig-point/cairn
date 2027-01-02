@@ -127,7 +127,7 @@ export function resolveNotificationLockPath(accountHome: string = userInfo().hom
 /** Cairn reads the user-owned file `${XDG_CONFIG_HOME:-$HOME/.config}/cairn/config.json`. */
 export const CONFIG_FILE_NAME = "config.json";
 export const HOST_CUTOVER_SUFFIX = ".local-cutover";
-export { accountCacheFolder, accountConfigFolder, accountStateFolder, cairnFolder, CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, corpusWriteLockPath, STATE_HOME_FALLBACK_SEGMENTS, WINDOWS_PNPM_SHIM_FOLDER_NAME, windowsDataFolder, SESSION_CLAIM_LOCK_FOLDER_NAME, SESSION_MOVE_JOURNAL_FOLDER_NAME, SESSION_MOVE_STAGING_FOLDER_NAME, CORPUS_STAGING_FOLDER_PREFIX };
+export { accountCacheFolder, accountConfigFolder, accountStateFolder, cairnFolder, CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CONFIG_HOME_FALLBACK_SEGMENTS, corpusWriteLockPath, STATE_HOME_FALLBACK_SEGMENTS, WINDOWS_PNPM_SHIM_FOLDER_NAME, windowsDataFolder, SESSION_CLAIM_LOCK_FOLDER_NAME, SESSION_MOVE_JOURNAL_FOLDER_NAME, SESSION_MOVE_STAGING_FOLDER_NAME, CORPUS_STAGING_FOLDER_PREFIX };
 export const DOCKER_DESKTOP_HOST = "host.docker.internal";
 
 /**
