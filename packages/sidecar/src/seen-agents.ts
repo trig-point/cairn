@@ -1,6 +1,7 @@
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { SEEN_AGENTS_SCHEMA, SEEN_KEPT_MS } from "@cairn/connector";
 import { supportedAgentKindFor, type AgentStateMessage } from "@cairn/contract";
+import { withStallSection } from "./event-loop-watch.ts";
 
 export type ClosedLaneCandidate = Readonly<{
   name: string; machine: string; kind: string; phase: string; order: number;
@@ -177,13 +178,13 @@ export class SeenAgents {
   public candidates(): readonly ClosedLaneCandidate[] {
     if (!this.#ready) return [];
     try {
-      const rows = this.#database.prepare("SELECT * FROM seen_agents WHERE ended_at >= ? ORDER BY id").all(this.#now() - SEEN_KEPT_MS).map(row => ({
+      const rows = withStallSection("agent-db-read", () => this.#database.prepare("SELECT * FROM seen_agents WHERE ended_at >= ? ORDER BY id").all(this.#now() - SEEN_KEPT_MS).map(row => ({
         seen: true as const, name: String(row.name), machine: String(row.node_id), kind: String(row.kind), phase: "done", order: 0,
         sessionId: String(row.session_id), endedAt: new Date(Number(row.ended_at)).toISOString(),
         ...(typeof row.working_directory === "string" ? { workingDirectory: row.working_directory } : {}),
         ...(typeof row.model === "string" ? { model: row.model } : {}),
         ...(typeof row.effort === "string" ? { effort: row.effort } : {}),
-      }));
+      })));
       this.reportRead(undefined);
       return rows;
     } catch (error: unknown) {

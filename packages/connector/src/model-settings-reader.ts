@@ -3,7 +3,8 @@ import { mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { LANE_MODEL_SETTINGS_CACHE_PREFIX, laneModelSettingsAnswerSchema, REVIEW_MODEL_SETTINGS_CACHE_PREFIX, reviewModelSettingsAnswerSchema, type ClientMessage, type LaneModelSettingsAnswer, type ReviewModelSettingsAnswer } from "@cairn/contract";
-import { resolveConfigFilePath, resolveFleetStatePath } from "@cairn/contract/config";
+import { loadConfig, resolveConfigFilePath, resolveFleetStatePath } from "@cairn/contract/config";
+import { LANE_UPLINK_PATH } from "@cairn/contract/fleet";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { ASK_COMMAND_DEADLINE_MILLISECONDS, connectCauseRetryable, type RetryClock } from "@cairn/contract/connect-retry";
 import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PlaneConnectionError, sendAndWait, type PlaneEndpoint, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
@@ -77,7 +78,7 @@ async function readHost(kind: SettingsKind, endpoint: PlaneEndpoint, signal: Abo
     if ((kind === "lane" && reply.type === "lane-model-settings.result") || (kind === "review" && reply.type === "review-model-settings.result")) {
       try {
         const answer = parse(kind, JSON.parse(reply.answer));
-        return answer.status === "refused" ? unreadable(answer.error) : answer;
+        return kind === "lane" && answer.status === "refused" ? unreadable(answer.error) : answer;
       } catch (error) {
         log(`Model settings reply invalid (${error instanceof Error ? error.name : typeof error})`);
         return unreadable(error instanceof SyntaxError ? "Invalid model settings JSON" : "Invalid model settings answer");
@@ -91,7 +92,9 @@ async function readHost(kind: SettingsKind, endpoint: PlaneEndpoint, signal: Abo
 async function savedAnswer(path: string, legacy: string, kind: SettingsKind, log: (line: string) => void): Promise<Answer> {
   try { return (await readCopy(path, kind)).answer; }
   catch (error) {
-    if (kind === "lane" && error instanceof Error && "code" in error && error.code === "ENOENT") return (await readCopy(legacy, kind)).answer;
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return kind === "lane" ? (await readCopy(legacy, kind)).answer : unreadable("Host did not answer and there is no saved copy yet");
+    }
     log(`Saved model settings could not be read (${error instanceof Error ? error.name : typeof error})`);
     return unreadable("Host did not answer and the saved copy is invalid");
   }
@@ -104,6 +107,21 @@ async function saveAnswer(path: string, kind: SettingsKind, answer: Answer, star
   } catch (error) { log(`Could not cache model settings (${error instanceof Error ? error.name : typeof error})`); }
 }
 
+function settingsCopyPath(environment: NodeJS.ProcessEnv, prefix: string, identity: unknown): string {
+  const root = dirname(resolveFleetStatePath(undefined, { ...environment, HOME: environment.HOME || homedir() }));
+  const hash = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  return join(root, `${prefix}${hash}.json`);
+}
+
+/** Capacity refreshes without waiting for a network read. */
+export async function readSavedReviewModelSettings(environment: NodeJS.ProcessEnv) {
+  if (await noCairn(environment)) return undefined;
+  const config = await loadConfig({ environment, onWarning: () => undefined });
+  if (!config.connector) throw new Error("Connector uplink is missing");
+  const url = new URL(LANE_UPLINK_PATH, config.connector.uplink.url).href;
+  return reviewModelSettingsAnswerSchema.parse((await readCopy(settingsCopyPath(environment, REVIEW_MODEL_SETTINGS_CACHE_PREFIX, url), "review")).answer);
+}
+
 export async function readModelSettings(kind: "lane", environment: NodeJS.ProcessEnv, report?: (line: string) => void, clock?: RetryClock): Promise<LaneModelSettingsAnswer>;
 export async function readModelSettings(kind: "review", environment: NodeJS.ProcessEnv, report?: (line: string) => void, clock?: RetryClock): Promise<ReviewModelSettingsAnswer>;
 export async function readModelSettings(kind: SettingsKind, environment: NodeJS.ProcessEnv, report?: (line: string) => void, clock?: RetryClock): Promise<Answer> {
@@ -113,11 +131,9 @@ export async function readModelSettings(kind: SettingsKind, environment: NodeJS.
   try {
     if (kind === "review" && await noCairn(environment)) return { status: "no-cairn", revision: "unset", readAt: new Date().toISOString() };
     const endpoint = await loadLanePlaneEndpoint(environment, signal, 256 * 1024);
-    const root = dirname(resolveFleetStatePath(undefined, { ...environment, HOME: environment.HOME || homedir() }));
     const prefix = kind === "lane" ? LANE_MODEL_SETTINGS_CACHE_PREFIX : REVIEW_MODEL_SETTINGS_CACHE_PREFIX;
-    const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-    const path = join(root, `${prefix}${hash(endpoint.url)}.json`);
-    const legacy = join(root, `${prefix}${hash([endpoint.url, endpoint.nodeId])}.json`);
+    const path = settingsCopyPath(environment, prefix, endpoint.url);
+    const legacy = settingsCopyPath(environment, prefix, [endpoint.url, endpoint.nodeId]);
     let answer: Answer;
     try {
       answer = await readHost(kind, endpoint, signal, {

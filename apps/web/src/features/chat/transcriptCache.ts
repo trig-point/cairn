@@ -2,7 +2,8 @@ import { hashKey, QueryClient, QueryObserver, type Query } from "@tanstack/react
 import { useEffect } from "react";
 import type { TranscriptReadMessage } from "@cairn/contract";
 
-import type { AgentRow, MachineFeed } from "../../shared/fleet/model.ts";
+import { machineRosterComplete } from "../../shared/fleet/derive.ts";
+import type { AgentRow, FleetSnapshot, MachineFeed } from "../../shared/fleet/model.ts";
 import { chatAvailability } from "./availability.ts";
 import { createChatSessionController, type ChatClock, type ChatSessionController } from "./controller.ts";
 import { ChatEchoStore } from "./echo.ts";
@@ -10,9 +11,11 @@ import type { ChatTranscriptTransport } from "./transport.ts";
 
 /** How often an orchestrator's transcript is refreshed while nobody is viewing it. */
 export const ORCHESTRATOR_BACKGROUND_REFRESH_MS = 30_000;
+/** Idle unobserved lane transcripts kept in TanStack's cache; oldest are dropped past this. */
+const MAX_CACHED_IDLE_TRANSCRIPTS = 32;
 
-/** TanStack's browser default, stated so a transcript expires the same way wherever the cache runs. */
-const CHAT_TRANSCRIPT_GC_TIME_MS = 5 * 60 * 1_000;
+/** Cached transcripts stay in memory until the idle bound is reached or the agent leaves. */
+const CHAT_TRANSCRIPT_GC_TIME_MS = Number.POSITIVE_INFINITY;
 
 const TRANSCRIPT_QUERY_ROOT = "chat-transcript";
 const TRANSCRIPT_READ_CAPABILITY = "transcript.read";
@@ -34,16 +37,26 @@ function keyId(key: ChatTranscriptKey): string {
 
 /** What the fleet lists right now, so the cache knows what to prefetch and what has gone. */
 export interface ChatTranscriptListing {
-  /** Machines whose feed is live and serves transcripts; only their transcripts can be judged gone. */
+  /** Machines whose feed is live and serves transcripts; only they may prefetch orchestrators. */
   readonly liveNodes: ReadonlySet<string>;
+  /** Live transcript-serving machines with a complete roster; only their entries may be judged gone. */
+  readonly completeNodes?: ReadonlySet<string>;
   readonly panes: readonly { nodeId: string; paneId: string }[];
   /** Every session the live machines list, orchestrators included. */
   readonly sessions: readonly ChatTranscriptKey[];
   /** The sessions the rail shows as orchestrators. */
   readonly orchestrators: readonly ChatTranscriptKey[];
+  /** `machine\0paneId` for listed rows currently carrying no session ID. */
+  readonly sessionlessPanes?: ReadonlySet<string>;
+  /** Maps cached session key id to its `machine\0paneId`, so a sessionless row is not judged gone. */
+  readonly panesBySession?: ReadonlyMap<string, string>;
 }
 
-type ListedAgent = Pick<AgentRow, "agentKind" | "machine" | "sessionId" | "paneId">;
+type ListedAgent = Pick<AgentRow, "agentKind" | "machine" | "sessionId" | "paneId" | "rosterPending">;
+
+function paneKeyOf(nodeId: string, paneId: string): string {
+  return `${nodeId}\u0000${paneId}`;
+}
 
 function transcriptKeyOf(agent: ListedAgent, feeds: readonly MachineFeed[]): ChatTranscriptKey | null {
   const availability = chatAvailability(agent, feeds.find((feed) => feed.machine === agent.machine));
@@ -61,15 +74,31 @@ export function chatTranscriptListing(
 ): ChatTranscriptListing {
   const keysOf = (rows: readonly ListedAgent[]): ChatTranscriptKey[] =>
     rows.flatMap((row) => transcriptKeyOf(row, feeds) ?? []);
+  // A socket flap keeps feeds live but withdraws their capabilities; a reconnect also marks rows
+  // pending or rosterComplete false. Only a complete live roster proves a session has gone.
+  const liveNodes = new Set(feeds
+    .filter((feed) => feed.feed === "live" && feed.actionCapabilities?.includes(TRANSCRIPT_READ_CAPABILITY) === true)
+    .map((feed) => feed.machine));
+  const roster = { agents, feeds } as FleetSnapshot;
+  const completeNodes = new Set(feeds
+    .filter((feed) => liveNodes.has(feed.machine) && machineRosterComplete(roster, feed.machine))
+    .map((feed) => feed.machine));
+  const sessionlessPanes = new Set(agents
+    .filter((agent) => agent.sessionId === null)
+    .map((agent) => paneKeyOf(agent.machine, agent.paneId)));
+  const panesBySession = new Map<string, string>();
+  for (const agent of agents) {
+    const key = transcriptKeyOf(agent, feeds);
+    if (key !== null) panesBySession.set(keyId(key), paneKeyOf(agent.machine, agent.paneId));
+  }
   return {
-    // A socket flap keeps feeds live but withdraws their capabilities; only a machine still serving
-    // transcripts can show that a session has gone.
-    liveNodes: new Set(feeds
-      .filter((feed) => feed.feed === "live" && feed.actionCapabilities?.includes(TRANSCRIPT_READ_CAPABILITY) === true)
-      .map((feed) => feed.machine)),
+    liveNodes,
+    completeNodes,
     sessions: keysOf(agents),
     panes: agents.map((agent) => ({ nodeId: agent.machine, paneId: agent.paneId })),
     orchestrators: keysOf(orchestrators),
+    sessionlessPanes,
+    panesBySession,
   };
 }
 
@@ -97,11 +126,13 @@ interface CachedTranscript {
   /** Ends the observer that keeps an orchestrator's transcript from ever being collected. */
   unpin: (() => void) | null;
   echoUnpin: (() => void) | null;
+  paneKey: string | undefined;
+  opening: boolean;
 }
 
 interface ChatTranscriptHold {
   readonly controller: ChatSessionController;
-  /** The chat stopped showing the transcript; the cache keeps it for its garbage-collection time. */
+  /** The chat stopped showing the transcript; the cache keeps it until the idle bound or removal. */
   readonly release: () => void;
 }
 
@@ -112,12 +143,13 @@ export interface ChatTranscriptCacheOptions {
   readonly visibility?: PageVisibility;
   readonly queryClient?: QueryClient;
   readonly backgroundRefreshMs?: number;
+  readonly maxCachedIdle?: number;
 }
 
 /**
  * Each chat transcript lives in a TanStack Query cache entry keyed by machine, vendor and provider
- * session. An orchestrator's entry is pinned by an observer, so it is never collected, and refreshes in
- * the background; other entries are read when opened and collected after the default gcTime.
+ * session. An orchestrator's entry is pinned by an observer and refreshes in the background; lane
+ * entries stay cached until evicted by the idle bound or removed on a complete roster without them.
  */
 export class ChatTranscriptCache {
   public readonly queryClient: QueryClient;
@@ -126,6 +158,7 @@ export class ChatTranscriptCache {
   readonly #clock: ChatClock;
   readonly #visibility: PageVisibility;
   readonly #backgroundRefreshMs: number;
+  readonly #maxCachedIdle: number;
   readonly #entries = new Map<string, CachedTranscript>();
   readonly #stopWatching: () => void;
   #intervalMs: number;
@@ -136,15 +169,14 @@ export class ChatTranscriptCache {
     this.#clock = options.clock;
     this.#visibility = options.visibility ?? alwaysVisible;
     this.#backgroundRefreshMs = options.backgroundRefreshMs ?? ORCHESTRATOR_BACKGROUND_REFRESH_MS;
+    this.#maxCachedIdle = options.maxCachedIdle ?? MAX_CACHED_IDLE_TRANSCRIPTS;
     this.#intervalMs = options.intervalMs;
     const stopCacheEvents = this.queryClient.getQueryCache().subscribe((event) => {
       if (event.type === "removed") {
         this.#forget(event.query);
       }
     });
-    const stopVisibility = this.#visibility.subscribe(() => {
-      for (const entry of this.#entries.values()) this.#applyBackground(entry);
-    });
+    const stopVisibility = this.#visibility.subscribe(() => this.#syncBackground());
     this.#stopWatching = () => {
       stopCacheEvents();
       stopVisibility();
@@ -159,9 +191,13 @@ export class ChatTranscriptCache {
 
   /** A chat shows the transcript: it is kept while shown, created and read if it was not cached. */
   public hold(key: ChatTranscriptKey): ChatTranscriptHold {
-    const entry = this.#entries.get(keyId(key)) ?? this.#create(key);
+    const id = keyId(key);
+    const entry = this.#entries.get(id) ?? this.#create(key);
+    this.#touch(id, entry);
     entry.viewers += 1;
     const unsubscribe = this.#observe(entry);
+    this.#prune();
+    this.#syncBackground();
     let released = false;
     return {
       controller: entry.controller,
@@ -171,33 +207,40 @@ export class ChatTranscriptCache {
         }
         released = true;
         entry.viewers -= 1;
+        this.#touch(id, entry);
         unsubscribe();
         if (!entry.listed && entry.viewers === 0) {
           this.#drop(entry);
+        } else {
+          this.#prune();
         }
+        this.#syncBackground();
       },
     };
   }
 
-  /** Applies what the fleet lists: prefetch new orchestrators, drop transcripts whose session has gone. */
+  /** Applies what the fleet lists: prefetch new orchestrators, drop transcripts proven gone. */
   public sync(listing: ChatTranscriptListing): void {
     this.echoes.syncPanes(listing.liveNodes, listing.panes);
+    const completeNodes = listing.completeNodes ?? new Set<string>();
     const listed = new Set([...listing.sessions, ...listing.orchestrators].map(keyId));
     const orchestratorIds = new Set(listing.orchestrators.map(keyId));
     for (const [id, entry] of this.#entries) {
       if (listed.has(id)) {
         entry.listed = true;
-      } else if (listing.liveNodes.has(entry.key.nodeId)) {
-        this.remove(entry.key);
-        continue;
-      }
-      if (!orchestratorIds.has(id)) {
-        this.#unpin(entry);
+        entry.paneKey = listing.panesBySession?.get(id) ?? entry.paneKey;
+        if (!orchestratorIds.has(id)) this.#unpin(entry);
+      } else if (completeNodes.has(entry.key.nodeId)) {
+        // Still listed without a session: keep cached, but stop pinning and count in the idle bound.
+        if (entry.paneKey !== undefined && listing.sessionlessPanes?.has(entry.paneKey) === true) this.#unpin(entry);
+        else this.remove(entry.key);
       }
     }
     for (const key of listing.orchestrators) {
       if (listing.liveNodes.has(key.nodeId)) {
-        this.#pin(this.#entries.get(keyId(key)) ?? this.#create(key));
+        const entry = this.#entries.get(keyId(key)) ?? this.#create(key);
+        entry.paneKey = listing.panesBySession?.get(keyId(key)) ?? entry.paneKey;
+        this.#pin(entry);
       }
     }
   }
@@ -227,36 +270,69 @@ export class ChatTranscriptCache {
   }
 
   #create(key: ChatTranscriptKey): CachedTranscript {
+    const id = keyId(key);
+    const entryRef: { current: CachedTranscript | undefined } = { current: undefined };
     const controller = createChatSessionController({
       nodeId: key.nodeId,
       sessionId: key.sessionId,
       vendor: key.vendor,
       readTranscript: this.#transport.readTranscript,
-      abandonRead: (requestId) => this.#transport.store.abandon(requestId),
+      abandonRead: (requestId, ignoreLatePage) => this.#transport.store.abandon(requestId, ignoreLatePage),
       clock: this.#clock,
       intervalMs: this.#intervalMs,
+      onOpeningChange: (opening) => {
+        if (entryRef.current === undefined) return;
+        entryRef.current.opening = opening;
+        this.#syncBackground();
+      },
     });
     const query: TranscriptQuery = this.queryClient.getQueryCache().build(
       this.queryClient,
       this.queryClient.defaultQueryOptions({ queryKey: chatTranscriptQueryKey(key), gcTime: CHAT_TRANSCRIPT_GC_TIME_MS }),
     );
-    const entry: CachedTranscript = { key, controller, query, listed: true, viewers: 0, unpin: null, echoUnpin: null };
+    const entry: CachedTranscript = { key, controller, query, listed: true, viewers: 0, unpin: null, echoUnpin: null, paneKey: undefined, opening: false };
+    entryRef.current = entry;
     query.setData(entry, { manual: true });
-    this.#entries.set(keyId(key), entry);
+    this.#entries.set(id, entry);
     this.#syncEchoPins();
     return entry;
   }
 
-  #pin(entry: CachedTranscript): void {
-    entry.unpin ??= this.#observe(entry);
-    this.#applyBackground(entry);
+  #touch(id: string, entry: CachedTranscript): void {
+    if (!this.#entries.has(id)) return;
+    this.#entries.delete(id);
+    this.#entries.set(id, entry);
   }
 
-  /** With its pin gone and nobody viewing it, TanStack collects the entry after its gcTime. */
+  #hasOpeningViewer(): boolean {
+    return [...this.#entries.values()].some((entry) => entry.opening);
+  }
+
+  #syncBackground(): void {
+    const defer = this.#hasOpeningViewer();
+    for (const entry of this.#entries.values()) this.#applyBackground(entry, defer);
+  }
+
+  #prune(): void {
+    const idle = [...this.#entries.values()].filter((entry) => entry.query.getObserversCount() === 0);
+    for (const entry of idle.slice(0, Math.max(0, idle.length - this.#maxCachedIdle))) {
+      this.#drop(entry);
+    }
+  }
+
+  #pin(entry: CachedTranscript): void {
+    entry.unpin ??= this.#observe(entry);
+    this.#applyBackground(entry, this.#hasOpeningViewer());
+  }
+
+  /** With its pin gone and nobody viewing it, TanStack keeps it until the idle bound or removal. */
   #unpin(entry: CachedTranscript): void {
-    entry.unpin?.();
+    if (entry.unpin === null) return;
+    entry.unpin();
     entry.unpin = null;
-    this.#applyBackground(entry);
+    this.#touch(keyId(entry.key), entry);
+    this.#applyBackground(entry, this.#hasOpeningViewer());
+    this.#prune();
   }
 
   /** TanStack never collects a query while an observer is subscribed to it. */
@@ -270,8 +346,8 @@ export class ChatTranscriptCache {
     return observer.subscribe(() => undefined);
   }
 
-  #applyBackground(entry: CachedTranscript): void {
-    const following = entry.listed && entry.unpin !== null && !this.#visibility.hidden();
+  #applyBackground(entry: CachedTranscript, defer = this.#hasOpeningViewer()): void {
+    const following = entry.listed && entry.unpin !== null && !this.#visibility.hidden() && (entry.controller.isActive() || !defer);
     const pinnedMs = following ? this.#backgroundRefreshMs : null;
     entry.controller.setBackgroundIntervalMs(pinnedMs);
   }
@@ -280,16 +356,19 @@ export class ChatTranscriptCache {
     this.queryClient.getQueryCache().remove(entry.query);
   }
 
-  // A pending echo must survive longer than the transcript's idle collection window.
+  // A pending echo must survive eviction while the receipt is still awaited.
   #syncEchoPins(): void {
+    let unpinned = false;
     for (const entry of this.#entries.values()) {
       if (this.echoes.hasPending(entry.key)) {
         entry.echoUnpin ??= this.#observe(entry);
-      } else {
-        entry.echoUnpin?.();
+      } else if (entry.echoUnpin !== null) {
+        entry.echoUnpin();
         entry.echoUnpin = null;
+        unpinned = true;
       }
     }
+    if (unpinned) this.#prune();
   }
 
   /** The entry's own query left TanStack's cache, by collection or by drop. */
@@ -298,6 +377,7 @@ export class ChatTranscriptCache {
       if (entry.query !== query) {
         continue;
       }
+      entry.opening = false;
       entry.controller.dispose();
       this.#entries.delete(id);
       entry.echoUnpin?.();
