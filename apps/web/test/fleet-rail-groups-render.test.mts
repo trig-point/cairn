@@ -243,6 +243,7 @@ declare global {
     nameFieldDrop: {
       drop: () => Promise<void>;
       reconnect: () => Promise<void>;
+      reconnectAndDrop: () => Promise<void>;
       sentCount: () => number;
     };
     railWire: {
@@ -890,6 +891,10 @@ async function groupNameAfterDrop(mode: "rename" | "create"): Promise<void> {
     window.nameFieldDrop = {
       drop: () => harness.act(() => source.markTransportUnavailable()),
       reconnect: () => harness.act(() => source.setTransportState("live")),
+      reconnectAndDrop: () => harness.act(() => {
+        source.setTransportState("live");
+        source.markTransportUnavailable();
+      }),
       sentCount: () => sent.length,
     };
   }, { origin, rows: orderedRows, machineFeeds: feeds, group: storedGroup });
@@ -915,7 +920,14 @@ async function groupNameAfterDrop(mode: "rename" | "create"): Promise<void> {
     assert.equal(await page.getByText("Not connected").count(), 0);
     await page.evaluate(() => window.nameFieldDrop.drop());
     assert.equal(await page.getByText("Not connected").count(), 0);
+    await field.fill("");
+    await field.press("Enter");
+    assert.equal(await field.count(), 1);
+    assert.equal(await page.getByText("Not connected").count(), 1);
+    await page.evaluate(() => window.nameFieldDrop.reconnectAndDrop());
+    assert.equal(await page.getByText("Not connected").count(), 0);
     await page.evaluate(() => window.nameFieldDrop.reconnect());
+    await field.fill(draft);
     await field.press("Enter");
     assert.equal(await page.evaluate(() => window.nameFieldDrop.sentCount()), 2);
   } finally { await page.context().close(); }

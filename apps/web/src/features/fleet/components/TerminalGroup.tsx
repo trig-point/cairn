@@ -1,7 +1,8 @@
 import { UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { Link, useRouter } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { useOptionalFleetSource } from "../../../shared/fleet/source.ts";
 import { terminalName, useTerminalClient, useTerminalView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
 import type { MachineFeed } from "../types.js";
 
@@ -16,11 +17,12 @@ function TerminalLink({ id, children }: Readonly<{ id: string; children: React.R
     : <Link className={className} to="/terminals/$terminalId" params={{ terminalId: id }}>{children}</Link>;
 }
 
-function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
+function TerminalRow({ terminal, machineName, confirming, problem, disconnected, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
   terminal: Terminal;
   machineName: string;
   confirming: boolean;
   problem: string | undefined;
+  disconnected: boolean;
   takeFocus?: boolean;
   onAsk: () => void;
   onClose: () => void;
@@ -49,6 +51,7 @@ function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, on
         </div>
       )}
       {problem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{problem}</p>}
+      {disconnected ? <p className="m-0 text-step--1 text-caution" role="alert">Not connected</p> : null}
       {problem === UPDATE_RUNNING_CLOSE ? <button type="button" className={`${buttonClass} justify-self-start`} onClick={onStop}>Stop update</button> : null}
     </li>
   );
@@ -73,6 +76,11 @@ function TerminalList({ client, view, feeds }: Readonly<{
   const section = useRef<HTMLElement>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [problems, setProblems] = useState<Readonly<Record<string, string>>>({});
+  const [disconnectedId, setDisconnectedId] = useState<string | null>(null);
+  const source = useOptionalFleetSource();
+  useEffect(() => source?.subscribe((snapshot) => {
+    if (snapshot.transport.state === "live") setDisconnectedId(null);
+  }), [source]);
   const [cancelled, setCancelled] = useState<string | null>(null);
   const close = async (id: string, stopUpdate?: true): Promise<void> => {
     setConfirming(null);
@@ -87,6 +95,15 @@ function TerminalList({ client, view, feeds }: Readonly<{
     home.tabIndex = -1;
     home.focus({ preventScroll: true });
   };
+  const isConnected = (): boolean => source === null || source.snapshot().transport.state === "live";
+  const tryClose = (id: string, stopUpdate?: true): void => {
+    if (!isConnected()) {
+      setDisconnectedId(id);
+      return;
+    }
+    leaveGroup();
+    void close(id, stopUpdate);
+  };
   return (
     <section ref={section} className="grid gap-2 py-2" aria-label="Terminals">
       <h2 className="m-0 text-step--1 font-semibold uppercase text-ink-3">Terminals</h2>
@@ -94,11 +111,15 @@ function TerminalList({ client, view, feeds }: Readonly<{
         {view.terminals.map((terminal) => (
           <TerminalRow key={terminal.id} terminal={terminal}
             machineName={feeds.find((feed) => feed.machine === terminal.nodeId)?.machineName ?? terminal.nodeId}
-            confirming={confirming === terminal.id} problem={problems[terminal.id]}
+            confirming={confirming === terminal.id} problem={problems[terminal.id]} disconnected={disconnectedId === terminal.id}
             takeFocus={cancelled === terminal.id}
-            onAsk={() => { setCancelled(null); setConfirming(terminal.id); }}
-            onClose={() => { leaveGroup(); void close(terminal.id); }}
-            onStop={() => { leaveGroup(); void close(terminal.id, true); }}
+            onAsk={() => {
+              if (!isConnected()) { setDisconnectedId(terminal.id); return; }
+              setCancelled(null);
+              setConfirming(terminal.id);
+            }}
+            onClose={() => tryClose(terminal.id)}
+            onStop={() => tryClose(terminal.id, true)}
             onCancel={() => { setCancelled(terminal.id); setConfirming(null); }} />
         ))}
       </ul>

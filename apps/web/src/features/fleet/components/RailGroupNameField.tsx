@@ -16,7 +16,10 @@ export function RailGroupNameField({ initialName, onSubmit, onCancel }: RailGrou
   const [notConnected, setNotConnected] = useState(false);
   const input = useRef<HTMLInputElement | null>(null);
   const source = useOptionalFleetSource();
-  const subscribe = useCallback((listener: () => void) => source?.subscribe(listener) ?? (() => undefined), [source]);
+  const subscribe = useCallback((listener: () => void) => source?.subscribe((snapshot) => {
+    if (snapshot.transport.state === "live") setNotConnected(false);
+    listener();
+  }) ?? (() => undefined), [source]);
   const isConnected = useCallback(() => source === null || source.snapshot().transport.state === "live", [source]);
   const connected = useSyncExternalStore(subscribe, isConnected, isConnected);
 
@@ -24,10 +27,6 @@ export function RailGroupNameField({ initialName, onSubmit, onCancel }: RailGrou
     input.current?.focus();
     input.current?.select();
   }, []);
-
-  useEffect(() => {
-    if (connected) setNotConnected(false);
-  }, [connected]);
 
   return (
     <div className="fleet-rail__row fleet-rail__group-name-row">

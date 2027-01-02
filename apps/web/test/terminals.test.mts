@@ -217,7 +217,16 @@ interface PageWire {
   reconnect(): Promise<void>;
 }
 declare global {
-  interface Window { terminalWire: PageWire }
+  interface Window {
+    terminalWire: PageWire;
+    terminalFeedback: {
+      drop: () => Promise<void>;
+      reconnect: () => Promise<void>;
+      bounce: () => Promise<void>;
+      closes: () => number;
+      refuseClose: () => Promise<void>;
+    };
+  }
 }
 
 /** The real Spawn page over the real terminal transport, so a click and a lost reply are what a browser does. */
@@ -882,4 +891,101 @@ void test("the agent status popover separates the word and age from its reason",
   } finally {
     await page.close();
   }
+});
+
+void test("terminal actions explain a lost connection without hiding update errors", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const page = await browser.newPage();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`);
+  await page.evaluate(async ({ origin, row, updateClose }) => {
+    const load = async <Module,>(path: string) => await import(`${origin}${path}`) as Module;
+    const { act, createElement, createRoot } = await load<{
+      act: (callback: () => void) => Promise<void>;
+      createElement: (type: unknown, props?: unknown, ...children: unknown[]) => ReactNode;
+      createRoot: (container: HTMLElement) => { render: (children: ReactNode) => void };
+    }>("/sign-out-shell-browser-harness.js");
+    const { LiveFleetSource } = await load<typeof import("../src/shared/fleet/liveSource.ts")>("/src/shared/fleet/liveSource.ts");
+    const { FleetSourceProvider } = await load<typeof import("../src/shared/fleet/source.ts")>("/src/shared/fleet/source.ts");
+    const { TerminalProvider } = await load<typeof import("../src/shared/fleet/terminals.ts")>("/src/shared/fleet/terminals.ts");
+    const { TerminalGroup } = await load<typeof import("../src/features/fleet/components/TerminalGroup.tsx")>("/src/features/fleet/components/TerminalGroup.tsx");
+    const { createTerminalTransport } = await load<typeof import("../src/features/transport/terminals.ts")>("/src/features/transport/terminals.ts");
+    await load("/src/styles.css");
+    const feeds = [{ machine: "mac", feed: "live" as const, since: null }];
+    const source = new LiveFleetSource({ initialSnapshot: {
+      agents: [], feeds, departures: [], transport: { state: "live", since: null, reason: null },
+    } });
+    const sent: ClientMessage[] = [];
+    const transport = createTerminalTransport((text) => sent.push(JSON.parse(text) as ClientMessage) > 0);
+    transport.connect();
+    await act(() => createRoot(document.getElementById("root")!).render(createElement(FleetSourceProvider, { source },
+      createElement(TerminalProvider, { value: transport.client }, createElement(TerminalGroup, { feeds })))));
+    const request = sent.findLast((message) => message.type === "terminal.list.subscribe");
+    if (request?.type !== "terminal.list.subscribe") throw new Error("Missing terminal list request");
+    await act(() => transport.receive({ type: "terminal.list", requestId: request.requestId, terminals: [row] } as never));
+    window.terminalFeedback = {
+      drop: () => act(() => source.markTransportUnavailable()),
+      reconnect: () => act(() => source.setTransportState("live")),
+      bounce: () => act(() => { source.setTransportState("live"); source.markTransportUnavailable(); }),
+      closes: () => sent.filter((message) => message.type === "terminal.close").length,
+      refuseClose: () => act(() => {
+        const close = sent.findLast((message) => message.type === "terminal.close");
+        if (close?.type !== "terminal.close") throw new Error("Missing terminal close request");
+        transport.receive({ type: "error", requestId: close.requestId, code: "validation-failed", message: updateClose });
+      }),
+    };
+  }, { origin: sharedWebTestServerUrl(), row: ROW, updateClose: UPDATE_RUNNING_CLOSE });
+  try {
+    const group = page.getByRole("region", { name: "Terminals" });
+    const close = group.getByRole("button", { name: "Close build" });
+    await close.waitFor();
+    const closeElement = await close.elementHandle();
+    assert.ok(closeElement !== null);
+    const opacity = await close.evaluate((element) => getComputedStyle(element).opacity);
+    const link = group.getByRole("link", { name: /build/u });
+    const address = await link.getAttribute("href");
+    await page.evaluate(() => window.terminalFeedback.drop());
+    assert.equal(await closeElement.evaluate((element) => element.isConnected), true);
+    assert.equal(await close.evaluate((element) => getComputedStyle(element).opacity), opacity);
+    assert.equal(await close.isDisabled(), false);
+    assert.equal(await link.getAttribute("href"), address);
+    await close.click();
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    await page.evaluate(() => window.terminalFeedback.bounce());
+    assert.equal(await group.getByText("Not connected").count(), 0);
+    await page.evaluate(() => window.terminalFeedback.reconnect());
+    await close.click();
+    const confirm = group.getByRole("group", { name: "Close build" }).getByRole("button", { name: "Close", exact: true });
+    const confirmElement = await confirm.elementHandle();
+    assert.ok(confirmElement !== null);
+    const confirmOpacity = await confirm.evaluate((element) => getComputedStyle(element).opacity);
+    await page.evaluate(() => window.terminalFeedback.drop());
+    assert.equal(await confirmElement.evaluate((element) => element.isConnected), true);
+    assert.equal(await confirm.evaluate((element) => getComputedStyle(element).opacity), confirmOpacity);
+    assert.equal(await confirm.isDisabled(), false);
+    await confirm.click();
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    await page.evaluate(() => window.terminalFeedback.reconnect());
+    assert.equal(await group.getByText("Not connected").count(), 0);
+    await confirm.click();
+    await page.evaluate(() => window.terminalFeedback.refuseClose());
+    const stop = group.getByRole("button", { name: "Stop update" });
+    await stop.waitFor();
+    const stopElement = await stop.elementHandle();
+    assert.ok(stopElement !== null);
+    const stopOpacity = await stop.evaluate((element) => getComputedStyle(element).opacity);
+    await page.evaluate(() => window.terminalFeedback.drop());
+    assert.equal(await stopElement.evaluate((element) => element.isConnected), true);
+    assert.equal(await stop.evaluate((element) => getComputedStyle(element).opacity), stopOpacity);
+    assert.equal(await stop.isDisabled(), false);
+    await stop.click();
+    assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 1);
+    assert.equal(await group.getByText("Not connected").count(), 1);
+    assert.equal(await group.getByText(UPDATE_RUNNING_CLOSE).count(), 1);
+    assert.equal(await stop.count(), 1);
+    await page.evaluate(() => window.terminalFeedback.bounce());
+    assert.equal(await group.getByText("Not connected").count(), 0);
+    assert.equal(await stop.count(), 1);
+  } finally { await page.close(); }
 });
