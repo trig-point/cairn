@@ -365,6 +365,22 @@ void test("\"not supported yet\" with no listed thread is an empty conversation"
   world.server.stop();
 });
 
+void test("recordedAtOrBefore bounds a real Codex thread before masking and deleted thread with end cursor refuses", async () => {
+  const real = webThreadAscending();
+  assert.ok(real.every((entry) => typeof entry.startedAtMs === "number" && typeof entry.completedAtMs === "number"), "real Codex thread items carry startedAtMs and completedAtMs");
+  const cutoffMs = real[2]!.completedAtMs as number, masked: string[] = [], asked: string[] = [];
+  const thread = new FakeThread([real[0]!, { turnId: "t-untimed", item: { type: "agentMessage", id: "untimed-1", text: "never-mask-untimed" }, startedAtMs: null, completedAtMs: null }, ...real.slice(1)]);
+  let readAnswer: "missing" | "exists" = "missing";
+  const reader = new CodexTranscriptReader({ openMask: () => (text) => { masked.push(text); return transcriptMask([])()(text); }, server: { codexVersion: "0.159.0", call: (call) => call.method === "thread/read" ? (readAnswer === "missing" ? Promise.reject(new CodexAppServerError("rpc-error", "not loaded", -32600)) : Promise.resolve({ thread: { id: THREAD_ID } })) : thread.call(call) }, threadListed: (threadId) => { asked.push(threadId); return Promise.resolve(false); }, onDiagnostic: () => undefined, now: () => 0 });
+  const bounded = await reader.read(request({ requireExisting: true, recordedAtOrBefore: new Date(cutoffMs).toISOString() }));
+  assert.deepEqual([items(bounded).map((item) => item.itemId), bounded.reachedEnd, masked.some((text) => text.includes("never-mask-untimed"))], [real.slice(0, 3).reverse().map((entry) => expectedId(vendorId(entry))), true, false]);
+  thread.answerNotSupportedYet = true;
+  await assert.rejects(reader.read(request({ cursor: bounded.cursor, requireExisting: true })), (error: unknown) => error instanceof TranscriptReadRefusal && error.code === "not-found");
+  readAnswer = "exists";
+  await assert.rejects(reader.read(request({ cursor: bounded.cursor, requireExisting: true })), (error: unknown) => error instanceof TranscriptReadRefusal && error.code === "reader-unavailable");
+  assert.deepEqual(asked, [], "requireExisting refuses without asking Herdr for a live pane");
+});
+
 void test("\"not supported yet\" with a listed thread is a typed unsupported-version failure", async () => {
   const thread = new FakeThread([]);
   thread.answerNotSupportedYet = true;

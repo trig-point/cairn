@@ -26,7 +26,7 @@ import {
   type LaunchSeat,
   type SupportedAgentKind,
 } from "@cairn/contract";
-import type { AgentCliPresence, LaunchEnvironment, LaunchModels, LaunchRoutes, CodexModelEfforts } from "@cairn/contract";
+import type { AgentCliPresence, GeminiRouteModels, LaunchEnvironment, LaunchModels, LaunchRoutes, CodexModelEfforts } from "@cairn/contract";
 import type { CorpusHelperReading } from "@cairn/contract";
 import type { FleetSettings, HelloBypass, InventoryPosition, OpenSwitch, UplinkActionName } from "@cairn/contract/fleet";
 import { DEFAULT_INSTALL_CONNECTOR_REDIAL_MS, DEFAULT_INSTALL_FEED } from "@cairn/contract/install-config";
@@ -97,6 +97,7 @@ export type FeedConsumerOptions = Readonly<{
   corpusApprovalEpochFor?: (nodeId: string) => string | undefined;
   actionCapabilitiesFor?: (nodeId: string) => readonly UplinkActionName[];
   launchModelsFor?: (nodeId: string) => LaunchModels | undefined;
+  geminiRouteModelsFor?: (nodeId: string) => GeminiRouteModels | undefined;
   codexModelEffortsFor?: (nodeId: string) => CodexModelEfforts | undefined;
   promptAttachmentsFor?: (nodeId: string) => boolean;
   guardedStopFor?: (nodeId: string) => boolean;
@@ -3082,11 +3083,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return reading === undefined ? {} : { corpusHelper: reading };
   }
 
-  private modelFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "launchModels" | "codexModelEfforts"> {
+  private modelFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "launchModels" | "geminiRouteModels" | "codexModelEfforts"> {
     const launchModels = this.options.launchModelsFor?.(nodeId);
+    const geminiRouteModels = this.options.geminiRouteModelsFor?.(nodeId);
     const codexModelEfforts = this.options.codexModelEffortsFor?.(nodeId);
     return {
       ...(launchModels === undefined ? {} : { launchModels: copiedLaunchModels(launchModels) }),
+      ...(geminiRouteModels === undefined ? {} : { geminiRouteModels: copiedGeminiRouteModels(geminiRouteModels) }),
       ...(codexModelEfforts === undefined ? {} : { codexModelEfforts: codexModelEfforts.map(({ model, efforts }) => ({ model, efforts: [...efforts] })) }),
     };
   }
@@ -3591,6 +3594,15 @@ function copiedLaunchModels(
     if (models !== undefined) copied[kind] = [...models];
   }
   return copied;
+}
+
+function copiedGeminiRouteModels(
+  routes: GeminiRouteModels,
+): NonNullable<ContractAgentFeedStatusMessage["geminiRouteModels"]> {
+  return {
+    ...(routes.gateway === undefined ? {} : { gateway: [...routes.gateway] }),
+    ...(routes["own-login"] === undefined ? {} : { "own-login": [...routes["own-login"]] }),
+  };
 }
 
 function bypassField(bypass: HelloBypass | undefined): Pick<ContractAgentFeedStatusMessage, "bypass"> {

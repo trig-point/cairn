@@ -39,6 +39,8 @@ export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> =
   notice_hours: "KeelNotices (tracked-work-keel-notices.ts) stores when it last typed a ticket notice to each crew and to the director. A restore puts back the backup's times, so a notice can come again within its hour.",
   observations: "Refresh rewrites evidence through #settle (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts). The cache reset, clearMergeObservations (tracked-work-store.ts), clears re-fetchable merge evidence until the next read.",
   outside_tickets: "Refresh asks Linear again for the plan tickets that no tracked project holds in #askOutsideTickets (tracked-work-refresh.ts), and this table holds only those answers.",
+  pr_check_episodes: "Refresh records check activity on each tracked pull request. A restore resumes from the episodes in the backup.",
+  pr_check_wakes: "Refresh records pending check wakes with their PR status. A restore keeps the wakes in the backup.",
   ready_waits: "Refresh records when each ready ticket first had nobody on it through ReadyWaits (tracked-work-ready-waits.ts). A restore puts back the backup's times, and the next pass continues from them.",
   refresh_counter: "Refresh advances its sequence through #begin (tracked-work-refresh.ts) and beginRefresh (tracked-work-store.ts).",
   release_commits: "The host stores which commits each published GitHub release contains. A restore puts back the backup's release commits.",

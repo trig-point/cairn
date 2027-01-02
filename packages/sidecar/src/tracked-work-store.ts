@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue, type SQLOutputValue, type StatementSync } from "node:sqlite";
 import { configureDurability, syncDirectory } from "@cairn/connector";
-import type { TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
+import { parsePullRequestRef, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import {
   BOARD_SETTING_FIELDS,
   BOARD_SETTING_LIMIT,
@@ -44,9 +44,11 @@ import {
   type WorkflowOverride,
 } from "@cairn/contract/tracked-work";
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
+import { filedAddress, storedRepositoryNames } from "./repository-names.ts";
 import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardCommits, readBoardEvidence, readBoardList, readBoardRecord, readBoardSteps, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
 import type { ListedProject } from "./tracked-work-drivers.ts";
 import { linearUuid, requestKey, sameLinearProject } from "./tracked-work-keys.ts";
+import { PR_STATUS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, oneAnswerPerIssue, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
 
@@ -102,10 +104,12 @@ export type RefreshTicket<Role extends EvidenceRole> = Readonly<{
 }>;
 /** `removed`: the item the read was for is gone, so no ticket was issued. */
 export type BeginResult<Role extends EvidenceRole> = Readonly<{ kind: "begun"; ticket: RefreshTicket<Role> }> | Readonly<{ kind: "removed" }> | Busy;
+type CheckWake = Readonly<{ kind: "wake"; address: string; head: string; episode: number; result: NonNullable<SourceSnapshot<"pr-status">["wakeResult"]>; waiting: boolean }>;
+type CheckEvent = CheckWake | Readonly<{ kind: "restarted"; address: string; head: string; episode: number }>;
 /** `filled`: this commit stored the item's canonical project ID where it was empty. */
-export type CommitResult = Readonly<{ kind: "accepted"; filled?: true }> | Readonly<{ kind: "superseded" | "removed" }> | Busy;
+export type CommitResult = Readonly<{ kind: "accepted"; filled?: true; checkEvent?: CheckEvent; checkError?: unknown }> | Readonly<{ kind: "superseded" | "removed" }> | Busy;
 /** Derived state a project commit may carry; only that commit writes it, never registration or an input update. */
-export type CommitOptions = Readonly<{ canonicalProjectId?: string }>;
+export type CommitOptions = Readonly<{ canonicalProjectId?: string; checkTick?: number }>;
 export type StoredObservation<Role extends EvidenceRole> = Exclude<Observation<Role>, { outcome: "unread" }>;
 export type ClearResult = Readonly<{ kind: "cleared"; before: number; after: number }> | Busy;
 /** A read the store dropped as busy at begin or commit, keyed by `requestKey`. Held in memory only, so a restart drops it. */
@@ -269,12 +273,35 @@ export const MIGRATIONS = [
     PRIMARY KEY (connection_id, issue_id, trigger, pull_request)
   ) STRICT;
   CREATE INDEX ticket_moves_by_project ON ticket_moves (connection_id, project_id)`,
+  `CREATE TABLE pr_check_episodes (
+    address TEXT NOT NULL, head TEXT NOT NULL, baseline INTEGER NOT NULL CHECK (baseline IN (0, 1)),
+    finished INTEGER NOT NULL CHECK (finished IN (0, 1)), read_at TEXT NOT NULL, tick INTEGER, idle_tick INTEGER, failure_tick INTEGER,
+    episode INTEGER NOT NULL, draft INTEGER NOT NULL,
+    PRIMARY KEY (address, head)
+  ) STRICT;
+  CREATE INDEX pr_check_episodes_by_read ON pr_check_episodes (read_at);
+  CREATE TABLE pr_check_wakes (
+    address TEXT NOT NULL, head TEXT NOT NULL, episode INTEGER NOT NULL,
+    result TEXT NOT NULL CHECK (result IN ('passed', 'none', 'failed', 'unknown')),
+    created_at TEXT NOT NULL, waiting INTEGER NOT NULL CHECK (waiting IN (0, 1)),
+    PRIMARY KEY (address, head, episode)
+  ) STRICT;
+  INSERT OR IGNORE INTO pr_check_episodes
+    SELECT lower(json_extract(confirmed_snapshot, '$.repositoryRef.externalId') || substr(external_id, instr(external_id, '#'))),
+      json_extract(confirmed_snapshot, '$.headOid'), 1, 1, strftime('%Y-%m-%dT%H:%M:%fZ', confirmed_read_at), NULL, NULL, NULL,
+      confirmed_sequence, json_extract(confirmed_snapshot, '$.draft')
+    FROM observations WHERE role = 'pr-status' AND instr(external_id, '#') > 0
+      AND json_extract(confirmed_snapshot, '$.state') = 'open'
+      AND json_extract(confirmed_snapshot, '$.checks') IN ('passed', 'none', 'failed')
+    ORDER BY confirmed_read_at DESC`,
   `CREATE TABLE deploy_sources (connection_id TEXT NOT NULL, project_id TEXT NOT NULL, repository TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (connection_id, project_id)) STRICT;
   CREATE TABLE release_repositories (repository TEXT PRIMARY KEY, seeded INTEGER NOT NULL CHECK (seeded IN (0, 1)), base_commit TEXT, read_at TEXT NOT NULL, problem TEXT) STRICT;
   CREATE TABLE handled_releases (repository TEXT NOT NULL, release_id TEXT NOT NULL, published_at TEXT NOT NULL, commit_oid TEXT NOT NULL, PRIMARY KEY (repository, release_id)) STRICT;
   CREATE TABLE release_commits (repository TEXT NOT NULL, release_id TEXT NOT NULL, commit_oid TEXT NOT NULL, PRIMARY KEY (repository, release_id, commit_oid)) STRICT; CREATE INDEX release_commits_by_commit ON release_commits (repository, commit_oid)`,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
+const RUNNING_FAILURE_WAIT_MS = 15 * 60_000;
+const CHECK_EPISODE_KEEP_MS = 7 * 24 * 60 * 60_000;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
 export const MIRROR_COLUMNS = {
   projectId: "project_id", statusConfirmed: "status_confirmed", updateConfirmed: "update_confirmed", statusSent: "status_sent",
@@ -973,6 +1000,9 @@ export class TrackedWorkStore {
       }
       if (ticket.role === "keel") this.#keelGenerations.set(refKey(ticket.subject), this.keelStamp(ticket.subject) + 1);
       this.#database.prepare(UPSERT_OBSERVATION).run(...OBSERVATION_COLUMNS.map((column) => row[column]));
+      if (ticket.role === "pr-status" || ticket.role === "merge") {
+        return this.#commitCheckEpisode(ticket, attempt.snapshot, result, options.checkTick);
+      }
       if (canonicalProjectId === undefined || ticket.itemId === undefined) return { kind: "accepted" };
       const filled = this.#database.prepare("UPDATE tracked_items SET canonical_project_id = ? WHERE item_id = ? AND canonical_project_id IS NULL")
         .run(canonicalProjectId, ticket.itemId).changes === 1;
@@ -982,6 +1012,74 @@ export class TrackedWorkStore {
     if (committed.kind === "busy") this.#lost.set(key, ticket.itemId === undefined ? {} : { itemId: ticket.itemId });
     else if (committed.kind === "accepted") this.#lost.delete(key);
     return committed;
+  }
+
+  #commitCheckEpisode(ticket: RefreshTicket<EvidenceRole>, snapshot: SourceSnapshot<EvidenceRole> | null, result: RefreshResult<EvidenceRole>, tick?: number): CommitResult {
+    this.#database.exec("SAVEPOINT check_wake");
+    try {
+      const checkEvent = this.#checkEpisode(ticket, snapshot, result.readAt, result.outcome, tick);
+      this.#database.exec("RELEASE check_wake");
+      return checkEvent === undefined ? { kind: "accepted" } : { kind: "accepted", checkEvent };
+    } catch (checkError) {
+      this.#database.exec("ROLLBACK TO check_wake; RELEASE check_wake");
+      return { kind: "accepted", checkError };
+    }
+  }
+
+  #checkEpisode(ticket: RefreshTicket<EvidenceRole>, snapshot: SourceSnapshot<EvidenceRole> | null, readAt: string, outcome: RefreshResult<EvidenceRole>["outcome"], tick = Date.parse(ticket.startedAt)): CheckEvent | undefined {
+    const pull = parsePullRequestRef(ticket.subject.externalId);
+    if (pull === undefined) return;
+    const status = snapshot as SourceSnapshot<"pr-status" | "merge"> | null;
+    const requested = `${pull.repository}#${pull.number}`;
+    const reported = status === null ? undefined : parsePullRequestRef(`${status.repositoryRef.externalId}#${pull.number}`);
+    const address = reported === undefined ? filedAddress(requested, storedRepositoryNames(this)) : `${reported.repository}#${reported.number}`;
+    const latest = this.#observationStatement("SELECT * FROM pr_check_episodes WHERE address = ? ORDER BY read_at DESC LIMIT 1").get(address);
+    if (latest !== undefined && Date.parse(readAt) < Date.parse(text(latest.read_at))) return;
+    if (outcome === "absent" || (status !== null && (status.state !== "open" || status.archived === true))) {
+      this.#observationStatement("DELETE FROM pr_check_episodes WHERE address = ?").run(address);
+    } else if (ticket.role === "pr-status") {
+      if (status !== null && "checksActivity" in status && status.checksActivity !== undefined) {
+        return this.#advanceCheckEpisode(address, status, latest, ticket.sequence, new Date(readAt).toISOString(), tick);
+      }
+      this.#observationStatement("UPDATE pr_check_episodes SET idle_tick = NULL, failure_tick = NULL, read_at = ? WHERE address = ? AND head = ?")
+        .run(new Date(readAt).toISOString(), address, latest?.head ?? null);
+    }
+    return undefined;
+  }
+
+  #advanceCheckEpisode(address: string, status: SourceSnapshot<"pr-status">, latest: Record<string, SQLOutputValue> | undefined, sequence: number, readAt: string, tick: number): CheckEvent | undefined {
+    const head = status.headOid;
+    if (typeof latest?.tick === "number" && tick <= latest.tick) return;
+    const prior = latest?.head === head ? latest : this.#observationStatement("SELECT * FROM pr_check_episodes WHERE address = ? AND head = ?").get(address, head);
+    const waiting = status.checksActivity === "running";
+    const idle = status.checksActivity === "idle";
+    const restarted = (prior?.finished === 1 && waiting) || (prior?.draft === 1 && !status.draft);
+    const same = !restarted && latest?.head === head ? latest : undefined;
+    const episode = restarted ? sequence : Number(prior?.episode ?? sequence);
+    const result = status.wakeResult;
+    const idleTick = idle && result !== undefined ? Number(same?.idle_tick ?? tick) : null;
+    const failureTick = (idle || waiting) && result === "failed" ? Number(same?.failure_tick ?? tick) : null;
+    const finished = idleTick !== null && tick - idleTick >= PR_STATUS_INTERVAL_MS;
+    const baseline = !restarted && prior?.baseline === 1;
+    this.#observationStatement("INSERT OR REPLACE INTO pr_check_episodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(address, head, Number(baseline), Number(finished || (!restarted && prior?.finished === 1)), readAt, tick, idleTick, failureTick, episode, Number(status.draft));
+    if (restarted) return { kind: "restarted", address, head, episode };
+    const overdue = waiting && failureTick !== null && tick - failureTick >= RUNNING_FAILURE_WAIT_MS;
+    if (baseline || result === undefined || (!finished && !overdue)) return;
+    const written = this.#observationStatement("INSERT OR IGNORE INTO pr_check_wakes VALUES (?, ?, ?, ?, ?, ?)")
+      .run(address, head, episode, result, readAt, Number(waiting));
+    return written.changes === 1 ? { kind: "wake", address, head, episode, result, waiting } : undefined;
+  }
+
+  public pruneCheckEpisodes(now: number): void {
+    const before = new Date(now - CHECK_EPISODE_KEEP_MS).toISOString();
+    const pruned = writeTransaction(this.#database, () => {
+      this.#observationStatement(`DELETE FROM pr_check_wakes WHERE (address, head) IN
+        (SELECT address, head FROM pr_check_episodes WHERE read_at < ?)
+        OR (created_at < ? AND (address, head) NOT IN (SELECT address, head FROM pr_check_episodes))`).run(before, before);
+      this.#observationStatement("DELETE FROM pr_check_episodes WHERE read_at < ?").run(before);
+    });
+    if (pruned?.kind === "busy") throw new Error("PR check expiry could not write to the store");
   }
 
   /** The reads this handle lost to a busy store since their last accepted commit; a copy, so a reader cannot change the record. */

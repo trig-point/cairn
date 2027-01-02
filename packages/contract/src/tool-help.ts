@@ -46,6 +46,7 @@ const local = { users: "anyone on this machine", machine: "any" } as const;
 const corpusRead = { ...local, restriction: "The configured corpus must be readable." } as const;
 const reviewRead = { ...local, restriction: "This machine needs an admitted review store connection." } as const;
 const inbox = { users: "any agent on your machines", machine: noSharedServer, restriction: commandRestriction("agent inbox read") } as const;
+const previousConversation = { users: "any agent on your machines", machine: noSharedServer, restriction: commandRestriction("agent previous-conversation") } as const;
 const roleChange = { users: "director", machine: noSharedServer, restriction: commandRestriction("director role set") } as const;
 const crewChange = { users: "director", machine: noSharedServer, restriction: `${commandRestriction("director crew add")} It can remove only a crew it added.` } as const;
 const stop = { users: "director", machine: noSharedServer, restriction: "Only the named director can use this tool. It stops agents under it, agents it started and agents in its crews. It cannot stop itself or a director." } as const;
@@ -108,6 +109,7 @@ export const CAIRN_TOOLS = {
   lifted_stops: { description: "Read the lifted stops", access: starters, listing: startersListing },
   machines_read: { description: "Read the fleet's machines", access: namedDirector, listing: directorListing },
   paid_agents_read: { description: "Read the agents on a paid key", access: namedDirector, listing: directorListing },
+  previous_conversation_read: { description: "Read your direct predecessor's saved conversation", access: previousConversation, listing: allAgentListing },
   pull_request_agent: { description: "Who works on a pull request", access: pullRequest, listing: allAgentListing },
   receipt_check: { description: "Check the operator's words", access: connected, listing: allAgentListing },
   repository_forget: { description: "Take a former name out of a repository's history", access: { ...local, restriction: "The host needs a review store." }, listing: directorListing },
