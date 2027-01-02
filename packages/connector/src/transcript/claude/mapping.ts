@@ -390,8 +390,8 @@ class ClaudeSessionIndex {
   }
 
   /**
-   * The chained digest of every record before offset, which a cursor carries so that rewriting any
-   * earlier byte invalidates it.
+   * The 128-bit SHA-256 prefix of the record immediately before offset (or baseCheck at baseOffset),
+   * which a cursor carries so rewriting that record invalidates it.
    */
   public checkAt(offset: number): string | undefined {
     return this.records.checkAt(offset);
