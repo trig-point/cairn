@@ -58,7 +58,7 @@ import { sidecarReachable } from "./sidecar-reachable.ts";
 import { retireHostCorpusSync } from "./host-install-corpus-sync.ts";
 import { admissionFrontDoor, completeAdmission, hostAdmissionOptions, withAdmissionBudget, type AdmissionFrontDoor } from "./admission-front-door.ts";
 import { inspectOwnedSidecar, ServiceProcessStarting, type TaskProcessReader } from "./admission-service.ts";
-import { checkWindowsHerdrPrincipal, checkWindowsInstallerToken } from "./windows-host-principal.ts";
+import { checkWindowsHerdrPrincipal } from "./windows-host-principal.ts";
 import type { InstallContext, InstallOutcome } from "./install-types.ts";
 import { classifyKeptTakeover, keptRetryFields, type CheckedHostInstall, type HerdrResumeIssue } from "./install-shared-types.ts";
 import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
@@ -227,14 +227,7 @@ async function savedHostValuesRefusal(request: HostInstallRequest, paths: HostPa
 
 async function hostPlatformRefusal(parsed: ParsedHostInstallRequest, context: InstallContext): Promise<InstallOutcome | undefined> {
   if (parsed.launchDaemon === true && context.platform !== "darwin") return { status: "refused", reason: "--launch-daemon requires macOS.", usage: true };
-  const problem = await hostTokenProblem(context);
-  return problem === undefined ? undefined : { status: "refused", reason: problem };
-}
-
-async function hostTokenProblem(context: InstallContext): Promise<string | undefined> {
-  if (context.platform !== "win32") return undefined;
-  return installWait(context, "checking windows permissions", context.host?.clock ?? admissionClock,
-    () => checkWindowsInstallerToken(context.host?.windowsTokenRunner), result => result === undefined);
+  return undefined;
 }
 
 function hostEnvironmentProblem(environment: NodeJS.ProcessEnv, servicePrefix: string): string | undefined {

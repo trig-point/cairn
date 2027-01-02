@@ -13,7 +13,7 @@ These apply to the first step on the [macOS](macos.md#get-the-bootstrap) and [Wi
 ## Windows file ownership
 
 If you cloned, built or installed herdr in an elevated window, Administrators own those files. If a
-later step fails because of file ownership, clone again from a normal window. If a Cairn config file was
+later step fails because of file ownership, clone again from a standard window. If a Cairn config file was
 written from an elevated window, Cairn can refuse to read it. Change the owner of just that
 file. Use one `icacls` call per file, because `icacls` rejects several files in one call with `Invalid parameter`:
 
@@ -167,9 +167,7 @@ leftover files the refusal names, and only while nothing is signing or updating 
 
 ## Windows install refusals
 
-Use a normal PowerShell window on the machine itself. An administrator's OpenSSH session can be elevated, and any window opened from an elevated one is elevated too. Files you create there may be owned by Administrators; see [ownership repair](#windows-file-ownership).
-
-The installer refuses to run with an elevated administrator token, with a HOME, release checkout or Node path that isn't on a
+The installer refuses to run with a HOME, release checkout or Node path that isn't on a
 local drive, or in any herdr session other than the default. Every one of these refusals happens before anything is written.
 
 ## Member admission
@@ -244,7 +242,7 @@ release=$("$HOME/.local/share/cairn/tools/node-v22.23.4/bin/node" -p 'JSON.parse
 "$HOME/.local/share/cairn/tools/node-v22.23.4/bin/node" "$release/packages/connector/dist/bin.js" restart
 ```
 
-On Windows, in a normal PowerShell window:
+On Windows, in a PowerShell window:
 
 ```powershell
 $release = (Get-Content -LiteralPath "$env:LOCALAPPDATA\Cairn\tools\checkout.json" -Raw | ConvertFrom-Json).checkout

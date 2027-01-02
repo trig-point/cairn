@@ -722,11 +722,18 @@ function reportSharedPowerShell(report: SharedPowerShellReport): void {
   catch { process.emitWarning("Could not write the script host report", { code: "CAIRN_SCRIPT_HOST_REPORT" }); }
 }
 
+const USER_OWNER_COMMANDS = new Set(["setup", "install", "admit", "corpus", "model-gateway", "role-move"]);
+
+function shouldEnsureWindowsUserOwner(args: readonly string[]): boolean {
+  const command = args[0];
+  return command !== undefined && USER_OWNER_COMMANDS.has(command) && !args.includes("--help") && !args.includes("-h");
+}
+
 export async function runCliEntry(): Promise<void> {
   let exitCode: number;
   try {
     // One PowerShell process serves the whole command on Windows instead of one powershell.exe per script.
-    const run = () => withSharedPowerShell(runCli, { report: reportSharedPowerShell });
+    const run = () => withSharedPowerShell(runCli, { report: reportSharedPowerShell, ensureUserOwner: shouldEnsureWindowsUserOwner(process.argv.slice(2)) });
     exitCode = process.argv[2] === "setup" || process.argv[2] === "uninstall"
       ? await withLoggedServiceCommands({ platform: process.platform, architecture: process.arch, environment: process.env, signal: new AbortController().signal }, run)
       : await run();

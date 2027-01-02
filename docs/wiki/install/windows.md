@@ -38,7 +38,7 @@ Open the [latest Cairn release][downloads]. Under **Assets**, take these two fil
 
 `<commit>` is a long string of letters and numbers, the same in both names. You don't need the other files.
 
-Open a non-elevated PowerShell window in that folder, verify and unpack the bundle with the block below, then follow the Host or Member section.
+Open a PowerShell window in that folder, verify and unpack the bundle with the block below, then follow the Host or Member section.
 If checking or unpacking fails, see [Download and unpack problems](troubleshooting.md#download-and-unpack-problems).
 
 ```powershell
@@ -121,6 +121,6 @@ If `HERDR_SOCKET_PATH` already held a value Cairn did not set, the install leave
 
 ## What the bootstrap does
 
-`install.ps1` is the bootstrap. It puts Node in Cairn's folder, downloads the built Cairn runtime archive, checks its SHA-256 checksum before unpacking it, and starts `cairn setup`. You don't need a GitHub account or GitHub CLI, and you don't download the runtime archive yourself. Cairn's installed copy goes under `%LOCALAPPDATA%\Cairn\tools\releases`. Keep the other bundle files next to `install.ps1`. `install.ps1` refuses an elevated window and tells you to open a normal one. `install.cmd` runs `install.ps1` with the execution-policy bypass and keeps the window open after it finishes.
+`install.ps1` is the bootstrap. It puts Node in Cairn's folder, downloads the built Cairn runtime archive, checks its SHA-256 checksum before unpacking it, and starts `cairn setup`. You don't need a GitHub account or GitHub CLI, and you don't download the runtime archive yourself. Cairn's installed copy goes under `%LOCALAPPDATA%\Cairn\tools\releases`. Keep the other bundle files next to `install.ps1`. `install.cmd` runs `install.ps1` with the execution-policy bypass and keeps the window open after it finishes.
 
 Cairn's search components need the Microsoft Visual C++ runtime, which a fresh Windows install may not have. If the bootstrap lists `Microsoft Visual C++ Runtime: missing`, download `vc_redist.x64.exe` from the link it prints and run it as administrator. Then run the bootstrap again.

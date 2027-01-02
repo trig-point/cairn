@@ -390,7 +390,7 @@ await withSharedPowerShell(async () => {
     await securePrivateDirectory(folder, { platform: context.platform });
     await writeFile(manifestPath, text, { mode: 0o600 });
     const file = join(paths.home, "answers.json"), lines: string[] = [];
-    const options = { ...context, docker, print: (line: string) => lines.push(line), windowsTokenRunner: () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" }) };
+    const options = { ...context, docker, print: (line: string) => lines.push(line) };
     let beforeQuestion: string | undefined;
     await runSetupCommand([], { ...options, isTTY: true, prompt: () => {
       beforeQuestion = lines.join("\n");

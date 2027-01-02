@@ -51,11 +51,11 @@ void test("setup and health-local are not tested without a gui domain", () => {
   assert.deepEqual(decisions("macos", { installStarted: true, guiDomain: true, outcomes }, ["setup"]), { setup: "run" });
 });
 
-void test("on Windows every stage after the installer refusal is not tested on the elevated runner", () => {
+void test("on Windows the retired installer refusal stage is not tested on the elevated runner", () => {
   const state: PlanState = { installStarted: false, outcomes: { fetch: "passed" } };
   assert.deepEqual(decisions("windows", state, ["fetch", "installer-refusal", "install", "setup", "health-local", "product-uninstall", "checks"]), {
-    fetch: "run", "installer-refusal": "run", install: "elevated runner", setup: "elevated runner", "health-local": "elevated runner", "product-uninstall": "elevated runner", checks: "elevated runner" });
-  assert.deepEqual(decisions("windows", { installStarted: false, outcomes: { fetch: "failed" } }, ["installer-refusal"]), { "installer-refusal": "fetch did not pass" });
+    fetch: "run", "installer-refusal": "elevated refusal removed", install: "elevated runner", setup: "elevated runner", "health-local": "elevated runner", "product-uninstall": "elevated runner", checks: "elevated runner" });
+  assert.deepEqual(decisions("windows", { installStarted: false, outcomes: { fetch: "failed" } }, ["installer-refusal"]), { "installer-refusal": "elevated refusal removed" });
 });
 
 void test("the installer red control passes only on the elevated refusal", () => {
@@ -64,8 +64,18 @@ void test("the installer red control passes only on the elevated refusal", () =>
   assert.equal(refusedElevated({ code: 1, output: "Extract the whole Cairn ZIP first." }), false);
 });
 
-void test("the refusal the control expects is the one install.ps1 throws", async () => {
-  assert.ok((await readFile(new URL("../../../install.ps1", import.meta.url), "utf8")).includes(`throw '${ELEVATED_REFUSAL}'`));
+void test("install.ps1 no longer throws the elevated-session refusal and sets elevated token default owner to the user", async () => {
+  const script = await readFile(new URL("../../../install.ps1", import.meta.url), "utf8");
+  assert.equal(script.includes(ELEVATED_REFUSAL), false);
+  const ownerIndex = script.indexOf("$identity = [Security.Principal.WindowsIdentity]::GetCurrent()");
+  const createIndex = script.indexOf("[IO.Directory]::CreateDirectory($tools)");
+  assert.ok(ownerIndex > script.indexOf("function Write-StageTiming") && ownerIndex < createIndex);
+  assert.match(script, /IsInRole\('S-1-5-32-544'\)/u);
+  assert.match(script, /SetTokenInformation/u);
+  assert.match(script, /TokenOwner\s*=\s*4/u);
+  assert.match(script, /TokenUser\s*=\s*1/u);
+  assert.match(script, /if \(-not \('CairnTokenOwner' -as \[type\]\)\)/u);
+  assert.match(script, /CAIRN_TOKEN_OWNER_USER/u);
 });
 
 // Journeys may not import CLI source, so the document is held to the keys selectAnswers accepts in packages/cli/src/setup-command.ts.

@@ -17,7 +17,6 @@ import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { applyServicePlan, ConnectorStartupFailure, digest, isHerdrService, markApplicationPending, PosixReplacementFailure, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, writeInstallRecord, HERDR_ADDITION_KEPT } from "./host-install-record.ts";
 import { antigravityRecordMatches, plannedAntigravity, recordAntigravityRegistration } from "./install-antigravity.ts";
 import { windowsHostPathProblem } from "./windows-host-config.ts";
-import { checkWindowsInstallerToken } from "./windows-host-principal.ts";
 import { createWindowsConfigWriteOperations, secureWindowsPrivateDirectories, WindowsPrivatePublicationError } from "./windows-private-publication.ts";
 import { admissionClock, checkAdmission, preflightAdmission, probeAdmission, type AdmissionResult, type AdmissionProbeInputs, type AdmissionUnconfirmedReason } from "./admission-probe.ts";
 import { planMemberConfig, preflightMemberPrograms, validMemberId, MemberFirstRunUsageError, MemberEndpointError, type MemberConfigPlan } from "./member-install-config.ts";
@@ -435,8 +434,6 @@ async function linuxLingerPreflight(context: ResolvedMemberContext): Promise<str
 }
 
 async function windowsPreflight(supplied: MemberInstallContext): Promise<string | undefined> {
-  const tokenProblem = await installWait(supplied, "checking windows permissions", supplied.member?.clock ?? admissionClock, () => checkWindowsInstallerToken(supplied.member?.windows?.tokenRunner), result => result === undefined);
-  if (tokenProblem !== undefined) return tokenProblem;
   const pathProblems = windowsMemberPathProblems(supplied);
   return pathProblems.length > 0 ? `${pathProblems.join("; ")}; nothing was written` : undefined;
 }

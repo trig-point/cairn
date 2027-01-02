@@ -25,8 +25,6 @@ import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { configFile } from "../src/mcp-registration-record.ts";
 import { CONFIRM_SAVED_ANSWERS_FLAG } from "@cairn/contract/config-values";
 
-const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
-
 const options = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 const BUILD = "0123456789abcdef0123456789abcdef01234567";
 const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
@@ -64,7 +62,7 @@ async function machine(context: TestContext, answers: SetupAnswers = host, recor
     check: () => Promise.resolve({ state: ran.includes(id) ? "done-and-ours" : "absent" }), action: async () => { await action(); ran.push(id); } } });
   const run = (argumentsList: readonly string[], partSteps = [step("install", "files"), step("connect", "tunnel"), step("connect-only", "host-connect"), step("agents", "mcp")], signal?: AbortSignal,
     extra: Partial<Parameters<typeof runSetupCommand>[1]> = {}) =>
-    runSetupCommand([...argumentsList, ...(saved ? [] : ["--answers", answersPath])], { docker: ABSENT_DOCKER, readSavedKeys: () => Promise.resolve({ github: "saved", linear: "saved" }), environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root,
+    runSetupCommand([...argumentsList, ...(saved ? [] : ["--answers", answersPath])], { docker: ABSENT_DOCKER, readSavedKeys: () => Promise.resolve({ github: "saved", linear: "saved" }), environment, platform: process.platform, repositoryRoot: root,
       print: line => lines.push(line), partSteps, now: () => Date.UTC(2026, 10, 12, 4), ...(signal === undefined ? {} : { signal }), ...extra });
   const parts = async () => (JSON.parse(await readFile(path, "utf8")) as { parts: unknown }).parts;
   const tree = async () => Promise.all((await readdir(root, { recursive: true })).sort().map(async name => [name, await readFile(join(root, name)).catch(() => "dir")]));
@@ -104,7 +102,7 @@ await test("local setup refuses web options before touching parts", options, asy
   const direct = await machine(context);
   await writeLocalConfig(direct);
   const runDirect = (args: string[]) => runSetupCommand(args, { docker: ABSENT_DOCKER, environment: direct.environment, platform: process.platform,
-    windowsTokenRunner: standardUser, repositoryRoot: direct.root, print: line => direct.lines.push(line) });
+    repositoryRoot: direct.root, print: line => direct.lines.push(line) });
   for (const args of [["--print-join"], ["--add-gateway"], ["--cloudflare-token-file", "unused"]]) {
     for (const [setup, run] of [[saved, saved.run], [direct, runDirect]] as const) {
       const before = await setup.tree();
@@ -342,7 +340,7 @@ await test("CAI-6740 unattended checks on a host that setup never set up take bo
   const run = async (argumentsList: readonly string[]) => {
     const fake = probe(true);
     // The harness always passes --answers, which check rejects, so these runs drop it.
-    const exit = await runSetupCommand([...argumentsList], { docker: ABSENT_DOCKER, environment: setup.environment, platform: process.platform, windowsTokenRunner: standardUser,
+    const exit = await runSetupCommand([...argumentsList], { docker: ABSENT_DOCKER, environment: setup.environment, platform: process.platform,
       repositoryRoot: setup.environment.HOME, print: line => setup.lines.push(line), finalCheck: { ...fake.finalCheck, progress: false } });
     return [exit, fake.asked, setup.lines.at(-1)];
   };

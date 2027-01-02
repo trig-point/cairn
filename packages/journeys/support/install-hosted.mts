@@ -40,7 +40,7 @@ const noGui = ({ guiDomain, guiError }: PlanState): Decision => guiDomain === fa
 export function stageDecision(platform: InstallPlatform, stage: DriverStage, state: PlanState): Decision {
   const passed = (prior: HostedStage) => state.outcomes[prior] === "passed";
   if (stage === "fetch") return { run: true };
-  if (platform === "windows") return stage !== "installer-refusal" ? notTested("elevated runner") : passed("fetch") ? { run: true } : notTested("fetch did not pass");
+  if (platform === "windows") return notTested(stage === "installer-refusal" ? "elevated refusal removed" : "elevated runner");
   if (stage === "installer-refusal") return notTested("Windows only");
   if (stage === "install") return passed("fetch") ? { run: true } : notTested("fetch did not pass");
   if (stage === "product-uninstall" || stage === "checks") return state.installStarted ? { run: true } : notTested("install never started");

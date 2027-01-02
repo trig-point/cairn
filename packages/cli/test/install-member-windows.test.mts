@@ -33,7 +33,6 @@ void test("a Windows member install registers herdr then connector as Limited ta
   assert.equal(first.status, "refused");
   if (first.status === "refused") assert.match(first.reason, /^not admitted: /u);
   assert.deepEqual(windows.scheduler.operations, ["register cairn.herdr", "register cairn.connector"]);
-  assert.deepEqual(windows.tokenProbes, ["powershell.exe"]);
   assert.deepEqual(windows.secured.map((entry) => entry.scope), ["lock", "all"]);
   assert.equal(windows.secured[1]!.credentialExisted, false, "private directories must be secured before the credential is written");
   assert.deepEqual(credentialWrites, ["all"], "the first credential write must use the supplied create-only private writer after securing directories");
@@ -153,16 +152,6 @@ void test("a member config write that is refused or unconfirmed stops the instal
     assert.deepEqual(windows.scheduler.operations, []);
   });
 });
-
-void test("an elevated Windows installer refuses before any write", async () => sandbox(async (fixture) => {
-  const windows = await windowsMember(fixture, { elevated: true });
-  const before = await treeBytes(fixture.root);
-  const outcome = await runMemberInstall(memberRequest, windows.context);
-  assert.equal(outcome.status, "refused");
-  if (outcome.status === "refused") assert.match(outcome.reason, /elevated administrator installer/u);
-  assert.deepEqual(await treeBytes(fixture.root), before);
-  assert.deepEqual(windows.secured, []);
-}));
 
 void test("a Windows member HOME that is not a local drive path refuses before any write", async () => sandbox(async (fixture) => {
   const windows = await windowsMember(fixture, { realPathCheck: true });

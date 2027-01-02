@@ -33,7 +33,6 @@ export type WindowsPipeConnection = (path: string) => Promise<"reachable" | "abs
 
 /** Windows-only collaborators a member install reaches through PowerShell, Task Scheduler or named pipes. */
 type MemberWindowsOptions = Readonly<{
-  tokenRunner?: ToolRunner;
   privatePublication?: WindowsPrivatePublication;
   keyCheck?: WindowsKeyCheck;
   pathProblem?: (path: string | undefined, name: string) => string | undefined;
@@ -144,7 +143,6 @@ type HostInstallOptions = Readonly<{
   connectorDigest?: (repositoryRoot: string) => string;
   privatePublication?: WindowsPrivatePublication;
   windowsKeyCheck?: WindowsKeyCheck;
-  windowsTokenRunner?: ToolRunner;
   /** Finds and ends stray tunnel processes on Windows; a test injects one in place of the PowerShell reads. */
   tunnelStrays?: TunnelStraySweeper;
   /** Setup creates the relay DNS record before installing, so readiness requires the relay hostname to resolve. */

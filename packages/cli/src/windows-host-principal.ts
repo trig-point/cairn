@@ -1,26 +1,9 @@
-import { enabledTaskDefinitions, systemPowerShell, withPowerShellScript } from "@cairn/host-service";
+import { enabledTaskDefinitions } from "@cairn/host-service";
 import { connect as netConnect, type Socket } from "node:net";
 import { TextDecoder } from "node:util";
-import { execFile } from "node:child_process";
-import type { ServiceDefinition, ServiceManager, ToolRunner } from "@cairn/host-service";
+import type { ServiceDefinition, ServiceManager } from "@cairn/host-service";
 import { savedServiceOwnsDefinitions, upgradeOwnsDefinitions, type OwnershipRecord, type ServicePlan } from "./host-install-record.ts";
 import type { WindowsPipeConnection } from "./install-shared-types.ts";
-
-export const WINDOWS_TOKEN_UNVERIFIED = "herdr-principal-refused: installer token elevation could not be verified";
-
-export async function checkWindowsInstallerToken(runTool: ToolRunner = runTokenProbe): Promise<string | undefined> {
-  const script = "$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()); $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)";
-  const result = await withPowerShellScript(script, (argumentList) => runTool("powershell.exe", argumentList));
-  if (result.exitCode !== 0 || !["True", "False"].includes(result.stdout.trim())) return WINDOWS_TOKEN_UNVERIFIED;
-  return result.stdout.trim() === "True" ? "herdr-principal-refused: elevated administrator installer cannot verify Limited task pipe access; rerun from a non-elevated shell" : undefined;
-}
-
-const runTokenProbe: ToolRunner = (program, argumentsList) => new Promise((resolve) => {
-  let executable: string;
-  try { executable = program === "powershell.exe" ? systemPowerShell() : program; }
-  catch (error) { resolve({ exitCode: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) }); return; }
-  execFile(executable, [...argumentsList], { encoding: "utf8", windowsHide: true, timeout: 60_000 }, (error, stdout, stderr) => resolve({ exitCode: error === null ? 0 : 1, stdout, stderr }));
-});
 
 type PrincipalInputs = Readonly<{
   manager: ServiceManager;

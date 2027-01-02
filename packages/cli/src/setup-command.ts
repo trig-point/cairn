@@ -52,7 +52,6 @@ import { setupGatewayReadinessSteps, setupHostConfigStep, setupHostSteps, setupW
 import { planSetupWebhookRoute } from "./setup-host-runtime.ts";
 import type { PlannedWebhookRoute } from "./setup/webhook-route.ts";
 import { createSetupToolSteps } from "./setup-tools.ts";
-import { checkWindowsInstallerToken, WINDOWS_TOKEN_UNVERIFIED } from "./windows-host-principal.ts";
 
 import { setupProbeDirectoryStep, type SetupFinalOptions } from "./setup-final-check.ts";
 import { runSetupCheck } from "./setup-check.ts";
@@ -116,8 +115,6 @@ interface SetupCommandOptions {
   resolveAgentCli?: Parameters<typeof readAbsentAgents>[0];
   /** Says which keys the host has saved; tests pass a fake. */
   readSavedKeys?: () => Promise<SavedKeys>;
-  /** Answers the Windows administrator question; tests pass a fake, as their runners may be elevated. */
-  windowsTokenRunner?: Parameters<typeof checkWindowsInstallerToken>[0];
   /** Runs the connector handoff for --adopt-connector; tests pass a fake. */
   adopt?: typeof adoptExistingConnector;
   /** Answers the handoff saved; the run after it asks nothing and installs nothing. */
@@ -961,14 +958,6 @@ function printSetupHelp(print: SetupCommandOptions["print"], bootstrap: string |
   if (bootstrap === "1") print(BOOTSTRAP_LAUNCHER_CAPABILITY);
 }
 
-// An elevated run would start programs from the user's Path as administrator. A check installs nothing and runs over elevated SSH.
-async function refuseElevatedSetup(options: SetupCommandOptions, command: string | undefined): Promise<void> {
-  if (options.platform !== "win32" || command === "check") return;
-  const refusal = await installWait({ progress: bindInstallProgress() }, "checking windows permissions", admissionClock,
-    () => checkWindowsInstallerToken(options.windowsTokenRunner), result => result === undefined);
-  requireSetup(refusal === undefined, refusal === WINDOWS_TOKEN_UNVERIFIED ? refusal : "Run setup in a non-admin terminal");
-}
-
 export async function runSetupCommand(argumentsList: readonly string[], options: SetupCommandOptions): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
@@ -1003,7 +992,6 @@ export async function runSetupCommand(argumentsList: readonly string[], options:
       exitCode = 0;
       return exitCode;
     }
-    await refuseElevatedSetup(options, parsed.positionals[0]);
     await preflightCorpusHome(options.environment, options.platform);
     const checkOnly = parsed.positionals.length === 1 && parsed.positionals[0] === "check"
       && Object.keys(parsed.values).every(key => ["machine-only", "machine", "expect-kinds", "build"].includes(key));

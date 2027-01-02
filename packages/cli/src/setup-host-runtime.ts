@@ -334,7 +334,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
     return { hostAdmission: { command: async (program, args, input) => {
       const result = await captureLoggedToolProcess(toolContext, program, args, context.environment, input === undefined ? {} : { input });
       return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
-    } }, host: { ...installContext.host, signal, ...(context.herdrResume === undefined ? {} : { herdrResume: context.herdrResume }), runTool, resolveCli: createSetupCliResolver(toolContext, context.answers.agents), windowsTokenRunner: runTool,
+    } }, host: { ...installContext.host, signal, ...(context.herdrResume === undefined ? {} : { herdrResume: context.herdrResume }), runTool, resolveCli: createSetupCliResolver(toolContext, context.answers.agents),
       keyRunner: args => runTool("ssh-keygen", args) } };
   };
   const isLocal = (request: HostInstallRequest) => request.modelGatewayMachine === request.nodeId;

@@ -335,24 +335,6 @@ void test("Windows default host config carries both named pipes and the Task Sch
   }
 });
 
-void test("Windows elevated administrator host install refuses before private writes or the lock database", async () => {
-  const root = await mkdtemp(join(scratchBase, "cairn-windows-elevated-"));
-  try {
-    let tokenProbes = 0;
-    const fixture = await prepareHostFixture({ docker: ABSENT_DOCKER, platform: "win32", repositoryRoot: join(root, "release"), runningNodeVersion: "v22.23.4", environment: { HOME: root }, host: {
-      windowsTokenRunner: () => { tokenProbes += 1; return Promise.resolve({ exitCode: 0, stdout: "True\r\n", stderr: "" }); },
-      privatePublication: () => { assert.fail("elevated token must refuse before private directory writes"); return Promise.resolve(); },
-    } });
-    const before = await treeBytes(root);
-    const outcome = await runHostInstall({ role: "host", nodeId: "host", overwrite: false }, fixture.context);
-    assert.equal(outcome.status, "refused");
-    if (outcome.status === "refused") assert.match(outcome.reason, /elevated administrator installer cannot verify Limited task pipe access/u);
-    assert.equal(tokenProbes, 1);
-    assert.deepEqual(await treeBytes(root), before);
-    await assert.rejects(access(resolveHostInstallPaths(fixture.context.environment, "host").lockPath), { code: "ENOENT" });
-  } finally { await rm(root, { recursive: true, force: true }); }
-});
-
 void test("host configuration refuses an invalid live release before writing", async (context) => {
   const root = await mkdtemp(join(scratchBase, "cairn-host-release-"));
   context.after(() => rm(root, { recursive: true, force: true }));

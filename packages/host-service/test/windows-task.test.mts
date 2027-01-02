@@ -22,6 +22,7 @@ import {
   type ServiceSpec,
   type ToolRun,
 } from "../src/index.ts";
+import { windowsLauncherOwnership } from "../src/windows-task-startup.ts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 const REPLACE_SEQUENCE = ["replace-read", "disable-disabled", "stop-job-ended"] as const;
 
@@ -1566,4 +1567,86 @@ void test("Windows removeSelf re-enables before looking up the task after a fail
   assert.ok(enableAt > 0, "Enable-ScheduledTask must run when task is not cleared");
   assert.ok(lookupAt > enableAt, "re-enable must run BEFORE any post-unregister Find-Task lookup so a throwing lookup cannot skip re-enable");
   assert.equal(tool.remaining(), 0);
+});
+
+void test("Windows task launcher writes set this user as owner on register, replace and restore so strict launcher ownership holds", async () => {
+  const hostDigest = "ab".repeat(32);
+  const hostPath = `${WORK}\\launchers\\cairn-task-host-${hostDigest}.exe`;
+  const launcherPath = `${WORK}\\launchers\\${TASK}.ps1`;
+  const hostAction = `${hostPath} "${launcherPath}"`;
+  const taskHost = {
+    digest: hostDigest,
+    files: {
+      write: () => Promise.resolve({ created: true }),
+      remove: () => Promise.resolve("removed" as const),
+      candidates: () => Promise.resolve([]),
+    },
+  };
+  const assertOwnedLauncherWrite = (script: string, label: string, expectSetAccessControl: boolean) => {
+    assert.ok(script.includes("$ownerUser = [Security.Principal.WindowsIdentity]::GetCurrent().User"), `${label}: missing current user lookup`);
+    assert.ok(script.includes("$launcherSecurity = [Security.AccessControl.FileSecurity]::new()"), `${label}: missing FileSecurity`);
+    assert.ok(script.includes("$launcherSecurity.SetOwner($ownerUser)"), `${label}: missing SetOwner on launcher FileSecurity`);
+    assert.ok(script.includes("$launcherSecurity.SetAccessRuleProtection($true, $false)"), `${label}: missing protected DACL`);
+    assert.ok(script.includes("FileSystemAccessRule]::new($ownerUser, 'FullControl', 'Allow')"), `${label}: missing owner FullControl rule`);
+    assert.ok(!script.includes("[IO.File]::WriteAllText($launcherPath"), `${label}: must not write launcher with default owner`);
+    if (expectSetAccessControl) {
+      assert.ok(script.includes("[IO.FileMode]::Create,"), `${label}: expected FileMode::Create`);
+      assert.ok(script.includes("$stream.SetAccessControl($launcherSecurity)"), `${label}: overwriting an existing launcher must set owner on the handle`);
+    } else {
+      assert.ok(script.includes("[IO.FileMode]::CreateNew,"), `${label}: guarded register must use FileMode::CreateNew with security`);
+    }
+  };
+
+  // Unguarded register (including interval seed and missing launcher directory).
+  const intervalTool = replay(
+    capture("resolve-cli-found"),
+    said("interval-read", { status: "missing", taskPresent: false }),
+    capture("register-registered"),
+  );
+  const intervalResult = await manager(intervalTool.runTool).register(spec({ run: { kind: "every", intervalSeconds: 120 } }));
+  assert.equal(intervalResult.outcome, "registered");
+  const registerScriptText = intervalTool.calls.find((call) => call.operation === "register")!.script;
+  assertOwnedLauncherWrite(registerScriptText, "register", true);
+  assert.ok(registerScriptText.includes("$dirSecurity.SetOwner($ownerUser)"), "missing launcher directory must be created with this user as owner");
+  assert.ok(registerScriptText.includes("[IO.Directory]::CreateDirectory($launcherDir, $dirSecurity)"), "directory creation must pass DirectorySecurity");
+  assert.ok(registerScriptText.includes("$handle = [IO.FileStream]::new($seed, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $launcherSecurity)"), "interval seed must be created with owner FileSecurity");
+
+  // Guarded register (createNew = true).
+  const guardedRegistered = withAnswer(capture("register-registered"), (answer) => {
+    (answer.task as Record<string, unknown>).actions = [hostAction];
+  });
+  const guardedTool = replay(
+    capture("resolve-cli-found"),
+    said("render", { status: "rendered", definition: "rendered-xml" }),
+    guardedRegistered,
+    said("host-health", { status: "hashed", digest: hostDigest }),
+  );
+  const guardedService = createWindowsTaskServiceManager({ platform: "win32", launcherDirectory: `${WORK}\\launchers`, runTool: guardedTool.runTool, taskHost });
+  const guardedResult = await guardedService.register(spec(), { expectedDefinitions: [] });
+  assert.equal(guardedResult.outcome, "registered", JSON.stringify(guardedResult));
+  const guardedRegisterScript = guardedTool.calls.find((call) => call.operation === "register")!.script;
+  assertOwnedLauncherWrite(guardedRegisterScript, "guarded register", false);
+
+  // Replace-install and replace-restore (rollback).
+  const table = runningTask();
+  const host = fakeWindows(
+    table,
+    {
+      "resolve-cli": [capture("resolve-cli-found")],
+      "replace-read": [capture("replace-read")],
+      "replace-install": [as(capture("powershell-error"), "replace-install")],
+      "replace-restore": [restoredAnswer()],
+    },
+  );
+  const failedReplace = await manager(host.runTool).replace(spec());
+  assert.ok(failedReplace.outcome === "failed" && failedReplace.previousJob === "restored", JSON.stringify(failedReplace));
+  const replaceInstallScriptText = host.calls.find((call) => call.operation === "replace-install")!.script;
+  const replaceRestoreScriptText = host.calls.find((call) => call.operation === "replace-restore")!.script;
+  assertOwnedLauncherWrite(replaceInstallScriptText, "replace-install", true);
+  assertOwnedLauncherWrite(replaceRestoreScriptText, "replace-restore", true);
+
+  // Ownership verification stays strict (this user only, never widening to Administrators).
+  const ownershipCheck = windowsLauncherOwnership(launcherPath);
+  assert.ok(ownershipCheck.includes("$security.Owner -ne $user"), "windowsLauncherOwnership must require this user as owner");
+  assert.ok(!ownershipCheck.includes("$security.Owner.Value -in"), "windowsLauncherOwnership must not widen owner acceptance");
 });

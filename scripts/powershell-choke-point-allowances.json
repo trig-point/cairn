@@ -6,7 +6,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "qualifyProtectedDirectory: a parameter reaches assertWindowsDirectory"
+      "reason": "qualifyProtectedDirectory: a parameter reaches securePrivateDirectory"
     },
     "packages/cli/src/admission-files.ts#readAdmissionSnapshot": {
       "value": [
@@ -3273,9 +3273,6 @@
     "packages/cli/src/windows-host-install-smoke.mts#postMoveReadbackControl": {
       "reason": "postMoveReadbackControl starts PowerShell inside and hands callers data only"
     },
-    "packages/cli/src/windows-host-principal.ts#checkWindowsInstallerToken": {
-      "reason": "checkWindowsInstallerToken starts PowerShell inside and hands callers data only"
-    },
     "packages/connector/src/actions/terminal-run.ts#terminalRunShellOf": {
       "reason": "terminalRunShellOf starts PowerShell inside and hands callers data only"
     },
@@ -3479,8 +3476,8 @@
   },
   "files": {
     "packages/cli/src/admission-files.ts": {
-      "count": 10,
-      "reason": "assertWindowsDirectory in qualifyProtectedDirectory; inspectNativeFile in windowsPrivate; privateFile in readPrivateFile (2); privateParent in readProtectedText; readPrivateFile in readProtectedText; readProtectedText in readAdmissionSnapshot; windowsPrivate in assertWindowsDirectory; windowsPrivate in privateFile; windowsPrivate in privateParent"
+      "count": 11,
+      "reason": "assertWindowsDirectory in qualifyProtectedDirectory; inspectNativeFile in windowsPrivate; privateFile in readPrivateFile (2); privateParent in readProtectedText; readPrivateFile in readProtectedText; readProtectedText in readAdmissionSnapshot; securePrivateDirectory in qualifyProtectedDirectory; windowsPrivate in assertWindowsDirectory; windowsPrivate in privateFile; windowsPrivate in privateParent"
     },
     "packages/cli/src/admission-front-door.ts": {
       "count": 13,
@@ -3795,8 +3792,8 @@
       "reason": "absentAgentsReader in confirmSetupAnswers; absentAgentsReader in selectAnswers; adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkLockedKeptGateways in executeSetupCommand; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (4); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupCliResolver in absentAgentsReader; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; createWindowsConfigWriteOperations in firstSetupPermit; defaultSetupSteps in runSetupInvocation; desktopPasteFiles in runSetupInvocation; executeSetupCommand in runSetupCommand; firstSetupPermit in printSetupEnd; installMoveRefusal in executeSetupCommand; invocationSteps in runSetupInvocation; oneCompanyAtSetupEnd in printSetupEnd; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; previewKeptGateways in checkLockedKeptGateways; previewKeptGateways in executeSetupCommand (2); printSetupEnd in runSetupInvocation; readConnectUpgrade in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedAnswers in refuseStoppedHost; readSavedSetupAnswers in readSavedAnswers; readSetupDocument in readConnectUpgrade; readSetupDocument in refuseStoppedHost; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; readVerifiedKeptGateways in previewKeptGateways; refuseStoppedHost in executeSetupCommand; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps; takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
     },
     "packages/cli/src/setup-final-check.ts": {
-      "count": 14,
-      "reason": "createSetupFinalRuntime in runSetupPlaneProbe; inspectNativeFile in needsNarrowing; inspectNativeFile in qualify; inspectNativeFile in setupProbeDirectoryStep; needsNarrowing in action; needsNarrowing in check; protectPrivateDirectory in action; protectPrivateDirectory in qualify; protectPrivateDirectory in setupProbeDirectoryStep; qualify in action (2); qualify in check; qualifyProtectedDirectory in qualify; setupProbeDirectoryStep in ensureSetupProbeDirectory"
+      "count": 13,
+      "reason": "createSetupFinalRuntime in runSetupPlaneProbe; inspectNativeFile in needsNarrowing; inspectNativeFile in qualify; inspectNativeFile in setupProbeDirectoryStep; needsNarrowing in action; needsNarrowing in check; protectPrivateDirectory in action; protectPrivateDirectory in setupProbeDirectoryStep; qualify in action (2); qualify in check; qualifyProtectedDirectory in qualify; setupProbeDirectoryStep in ensureSetupProbeDirectory"
     },
     "packages/cli/src/setup-final-runtime.ts": {
       "count": 1,
@@ -3815,8 +3812,8 @@
       "reason": "inspectCorpusInitialization in check; preflightCorpusBootstrapInputs in action; preflightCorpusBootstrapInputs in check; preflightCorpusBootstrapInputs in verifySetupLegacyCorpus; preflightLegacyCorpus in verifySetupLegacyCorpus; runCorpusCommand in action; verifySetupLegacyCorpus in action; verifySetupLegacyCorpus in check"
     },
     "packages/cli/src/setup-host-runtime.ts": {
-      "count": 53,
-      "reason": "captureLoggedToolProcess in command; checkedHerdr in checkInstalledHost; checkInstalledHost in checkSetupHost; checkSetupGateway in readGateway; checkSetupHost in check; checkSetupHost in checkSetupHostConfig; checkSetupHostConfig in checkConfig; createSetupCliResolver in commandOptions; createSetupCommandRunner in check; createSetupCommandRunner in checkConfig; createSetupCommandRunner in checkedHerdr; createSetupCommandRunner in checkInstalledHost (6); createSetupCommandRunner in checkSetupHost (5); createSetupCommandRunner in checkSetupHostConfig (2); createSetupCommandRunner in commandOptions (3); createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in prepare (3); createWindowsAgentCliResolver in checkInstalledHost (4); createWindowsTaskServiceManager in checkSetupHost; install in createSetupHostRuntime; local in check; local in finish; prepareHostInstallConfig in prepare; readGateway in check; readGateway in read; readProtectedText in checkSetupHostConfig (2); readProtectedText in readConfig; recordedHerdr in checkedHerdr; runInstall in install; verifyLegacyHostPlan in checkInstalledHost; windowsUserEnvironment in install (4)"
+      "count": 52,
+      "reason": "captureLoggedToolProcess in command; checkedHerdr in checkInstalledHost; checkInstalledHost in checkSetupHost; checkSetupGateway in readGateway; checkSetupHost in check; checkSetupHost in checkSetupHostConfig; checkSetupHostConfig in checkConfig; createSetupCliResolver in commandOptions; createSetupCommandRunner in check; createSetupCommandRunner in checkConfig; createSetupCommandRunner in checkedHerdr; createSetupCommandRunner in checkInstalledHost (6); createSetupCommandRunner in checkSetupHost (5); createSetupCommandRunner in checkSetupHostConfig (2); createSetupCommandRunner in commandOptions (2); createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in prepare (3); createWindowsAgentCliResolver in checkInstalledHost (4); createWindowsTaskServiceManager in checkSetupHost; install in createSetupHostRuntime; local in check; local in finish; prepareHostInstallConfig in prepare; readGateway in check; readGateway in read; readProtectedText in checkSetupHostConfig (2); readProtectedText in readConfig; recordedHerdr in checkedHerdr; runInstall in install; verifyLegacyHostPlan in checkInstalledHost; windowsUserEnvironment in install (4)"
     },
     "packages/cli/src/setup-host.ts": {
       "count": 27,
@@ -3831,8 +3828,8 @@
       "reason": "readAdmissionSnapshot in read; readProtectedText in read (2)"
     },
     "packages/cli/src/setup-member-runtime.ts": {
-      "count": 43,
-      "reason": "checkEmptyMember in checkSetupMember; checkSetupGateway in read; checkSetupMember in admission; checkSetupMember in check; checkSetupMemberCorpus in readCorpus; createSetupCliResolver in suppliedFor; createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in suppliedFor (3); memberAdmission in checkSetupMember (2); preflightMemberPrograms in checkSetupMember; readProtectedText in checkSetupMemberCorpus; readProtectedText in memberAdmission; readProtectedText in withAdmissionWait; resolveMemberContext in checkEmptyMember; resolveMemberContext in checkSetupMember (5); resolveMemberContext in legacySnapshots; resolveMemberContext in removeLegacySnapshots; runMemberInstall in install; uncancelledRunner in suppliedFor; windowsUserEnvironment in admission (2); windowsUserEnvironment in check (2); windowsUserEnvironment in checkSetupMember; windowsUserEnvironment in createSetupMemberRuntime (2); windowsUserEnvironment in install (2); windowsUserEnvironment in legacySnapshots (2); windowsUserEnvironment in read; windowsUserEnvironment in readCorpus; windowsUserEnvironment in removeLegacySnapshots (2); windowsUserEnvironment in withAdmissionWait"
+      "count": 42,
+      "reason": "checkEmptyMember in checkSetupMember; checkSetupGateway in read; checkSetupMember in admission; checkSetupMember in check; checkSetupMemberCorpus in readCorpus; createSetupCliResolver in suppliedFor; createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in suppliedFor (2); memberAdmission in checkSetupMember (2); preflightMemberPrograms in checkSetupMember; readProtectedText in checkSetupMemberCorpus; readProtectedText in memberAdmission; readProtectedText in withAdmissionWait; resolveMemberContext in checkEmptyMember; resolveMemberContext in checkSetupMember (5); resolveMemberContext in legacySnapshots; resolveMemberContext in removeLegacySnapshots; runMemberInstall in install; uncancelledRunner in suppliedFor; windowsUserEnvironment in admission (2); windowsUserEnvironment in check (2); windowsUserEnvironment in checkSetupMember; windowsUserEnvironment in createSetupMemberRuntime (2); windowsUserEnvironment in install (2); windowsUserEnvironment in legacySnapshots (2); windowsUserEnvironment in read; windowsUserEnvironment in readCorpus; windowsUserEnvironment in removeLegacySnapshots (2); windowsUserEnvironment in withAdmissionWait"
     },
     "packages/cli/src/setup-member.ts": {
       "count": 2,
@@ -3973,10 +3970,6 @@
     "packages/cli/src/windows-host-install-smoke.mts": {
       "count": 24,
       "reason": "a PowerShell string in postMoveReadbackControl; createWindowsConfigWriteOperations in postMoveReadbackControl; createWindowsConfigWriteOperations in runPreW3Controls; heldOpenControl in runPreW3Controls; inspectExactResources in main (2); main in module scope; powershell in inspectExactResources; powershell in qualifyTaskXml; powershell in runPreW3Controls (2); powershell in verifyCurrentAccount; qualifyTaskXml in runPreW3Controls; runCorpusCommand in runPreW3Controls; runPreW3Controls in main; secureWindowsPrivateDirectories in runPreW3Controls; systemPowerShell in heldOpenControl; systemPowerShell in postMoveReadbackControl (2); systemPowerShell in powershell; windowsTaskXml in qualifyTaskXml; windowsUserEnvironment in compareHerdrSocketVariable; windowsUserEnvironment in main; withPowerShellScript in powershell"
-    },
-    "packages/cli/src/windows-host-principal.ts": {
-      "count": 10,
-      "reason": "a PowerShell string in checkWindowsInstallerToken (4); a PowerShell string in runTokenProbe; runTokenProbe in checkWindowsInstallerToken (2); systemPowerShell in runTokenProbe (2); withPowerShellScript in checkWindowsInstallerToken"
     },
     "packages/cli/src/windows-user-environment.ts": {
       "count": 1,
