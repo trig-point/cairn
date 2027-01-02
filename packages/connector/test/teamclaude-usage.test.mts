@@ -5,7 +5,7 @@ import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { test, type TestContext } from "node:test";
-import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { MODEL_GATEWAY_IMAGES, type AccountPlan } from "@cairn/contract/fleet";
 import { nativeHandleIdentity } from "@cairn/host-service";
 import type { DockerRunner } from "../src/model-gateway/docker-exec.ts";
 import { readPrivateClientKey } from "../src/model-gateway/client-key.ts";
@@ -177,7 +177,7 @@ void test("caches stored Claude plans for 10 minutes, refreshes for new accounts
   const reader = createTeamClaudeUsageReader(async () => {
     fallbackCalls += 1;
     if (mode === "fail") throw new Error("docker unavailable");
-    return new Map(mode === "first" ? [["Stored 5x", max5x]] : [["Stored 5x", max5x], ["Stored Team", team]]);
+    return new Map<string, AccountPlan>(mode === "first" ? [["Stored 5x", max5x]] : [["Stored 5x", max5x], ["Stored Team", team]]);
   });
   const witness = await reader({ port }, signal, () => clockNow);
   assert.ok(witness);
