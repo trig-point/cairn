@@ -112,7 +112,7 @@
         "src/tracked-work.ts",
         "src/tracked-work-page.ts",
         "src/tracked-work-page.testing.ts", // Sample data for web stories and tests.
-        "src/theme.ts", // Theme contract, contrast gate, compiler, and starter fixtures.
+        "src/theme.ts", // Theme contract, schema, compiler, and starter fixtures.
         "test/**/*.test.mts"
       ],
       "project": [

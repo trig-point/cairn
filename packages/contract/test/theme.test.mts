@@ -47,7 +47,9 @@ void test("theme schema rejects unsafe ids, filenames, control and U+061C bidi c
   assert.equal(validateThemeFilename("con.theme.json", "con").ok, false);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), name: "Bad\u202eName" }).ok, false);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), name: "Bad\u061cName" }).ok, false);
+  assert.equal(parseAndCompileTheme({ ...cloneDefault(), name: "\u200b" }).ok, false);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), description: "Has\u061cMark" }).ok, false);
+  assert.equal(parseAndCompileTheme({ ...cloneDefault(), description: "Zero\u200bWidth" }).ok, false);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), author: "Line\nBreak" }).ok, false);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), extra: 1 }).ok, false);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), fonts: { sans: ["inherit"] } }).ok, false);
@@ -82,7 +84,7 @@ void test("color grammar rejects unsafe CSS forms, enforces opaque alpha, and co
 
 void test("THEME_DERIVED_MIXES and THEME_TOKEN_CONSUMERS tables match exact expected keys and values", () => {
   assert.deepEqual(THEME_DERIVED_MIXES, {
-    diffAddAlpha: 0.16, diffRemoveAlpha: 0.16, accentBadgeAlpha: 0.15, statusBadgeAlpha: 0.09,
+    diffAddAlpha: 0.16, diffRemoveAlpha: 0.16, accentBadgeAlpha: 0.15,
     termSelectionAlpha: 0.28, backdropLightAlpha: 0.25, backdropDarkAlpha: 0.5, backdropStrongLightAlpha: 0.5, backdropStrongDarkAlpha: 0.72,
   });
   const expectedVars: Record<string, string> = {

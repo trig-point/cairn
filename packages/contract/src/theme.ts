@@ -35,7 +35,7 @@ const clampUnit = (value: number): number => Math.min(1, Math.max(0, value));
 export const isStrictThemeColor = (raw: string): boolean => COLOR_PATTERNS.some((pattern) => pattern.test(raw));
 
 export const THEME_DERIVED_MIXES = {
-  diffAddAlpha: 0.16, diffRemoveAlpha: 0.16, accentBadgeAlpha: 0.15, statusBadgeAlpha: 0.09,
+  diffAddAlpha: 0.16, diffRemoveAlpha: 0.16, accentBadgeAlpha: 0.15,
   termSelectionAlpha: 0.28, backdropLightAlpha: 0.25, backdropDarkAlpha: 0.5, backdropStrongLightAlpha: 0.5, backdropStrongDarkAlpha: 0.72,
 } as const;
 
@@ -94,17 +94,11 @@ const OPAQUE_REQUIRED_SLOTS = [
   "caution", "cautionFg", "ok", "okFg", "diagramCritical", "termBg", "termFg", "termCursor",
 ] as const;
 
-function hasUnsafeTextChar(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const codePoint = value.charCodeAt(index);
-    if (codePoint <= 0x1f || codePoint === 0x7f || codePoint === 0x061c || codePoint === 0x200e || codePoint === 0x200f || (codePoint >= 0x202a && codePoint <= 0x202e) || (codePoint >= 0x2066 && codePoint <= 0x2069)) return true;
-  }
-  return false;
-}
+const UNSAFE_TEXT_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 const safeText = (maxLength: number) => zod.string().min(1).max(maxLength)
   .refine((value) => value.trim().length > 0, "Must not be blank.")
-  .refine((value) => !hasUnsafeTextChar(value), "Control and bidirectional characters are not allowed.");
+  .refine((value) => !UNSAFE_TEXT_RE.test(value), "Control, format, and line or paragraph separator characters are not allowed.");
 const fontListSchema = zod.array(zod.string().regex(FONT_FAMILY_RE, "Invalid font family name.")
   .refine((value) => !CSS_WIDE_KEYWORDS.has(value.toLowerCase()), "CSS-wide keywords are not valid font names.")).min(1).max(8);
 const colorString = zod.string().min(1).max(80);
