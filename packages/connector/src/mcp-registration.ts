@@ -1,8 +1,32 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import type { CorpusToolsReport } from "@cairn/contract";
 import { parse as parseToml } from "smol-toml";
+
+const MCP_SERVER_SEGMENTS = ["packages", "mcp", "dist", "server.mjs"] as const;
+const PINNED_MCP_FOLDERS = ["XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
+
+export type McpPathRules = Pick<typeof posix, "basename" | "isAbsolute" | "normalize" | "sep">;
+
+/** The Cairn config and state folders the MCP server must share with this machine's install. */
+export function pinnedMcpFolders(environment: Readonly<{ XDG_CONFIG_HOME?: string; XDG_STATE_HOME?: string }>): Record<string, string> {
+  return Object.fromEntries(PINNED_MCP_FOLDERS.flatMap((name) => environment[name] === undefined ? [] : [[name, environment[name]]]));
+}
+
+/** True when command and args launch Cairn's own MCP server bundle directly with an absolute Node binary. */
+export function isCairnMcpLaunch(command: unknown, args: unknown, paths: McpPathRules = process.platform === "win32" ? win32 : posix): boolean {
+  if (typeof command !== "string" || !paths.isAbsolute(command) || !/^node(?:\.exe)?$/iu.test(paths.basename(command))) return false;
+  if (!Array.isArray(args) || args.length !== 1 || typeof args[0] !== "string") return false;
+  const normalized = paths.normalize(args[0]);
+  const segments = (normalized.endsWith(paths.sep) ? normalized.slice(0, -1) : normalized).split(paths.sep);
+  if (segments.length <= MCP_SERVER_SEGMENTS.length) return false;
+  const caseInsensitive = paths.sep === "\\";
+  const tail = segments.slice(-MCP_SERVER_SEGMENTS.length);
+  const matchesTail = tail.every((segment, index) => (caseInsensitive ? segment.toLowerCase() : segment) === MCP_SERVER_SEGMENTS[index]);
+  const root = segments.slice(0, -MCP_SERVER_SEGMENTS.length).join(paths.sep);
+  return matchesTail && root !== "" && paths.isAbsolute(root);
+}
 
 /** The agents whose user config can hold Cairn's tool server. */
 export type McpAgent = "claude" | "codex" | "gemini";
