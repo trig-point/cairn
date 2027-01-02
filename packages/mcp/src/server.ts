@@ -23,11 +23,14 @@ import {windowsPublishPrivacy} from "@cairn/connector/windows-publish-privacy";
 import {sanitizeReadPath} from "@cairn/corpus-core/read-path";
 
 import {armBundleStalenessWarning, createBundleStalenessCheck} from "./bundle-staleness.ts";
+import {callerContextFromEnvironment, currentCallerContext, type CallerContext} from "./caller-context.ts";
 import {warnOncePerProcess} from "./config-warning.ts";
 import {registerDirectorTools} from "./director-tools.ts";
 import {registerGuideTool} from "./guide-tool.ts";
 import {createForwardWrite} from "./forward/forward-write.ts";
 import {createForwardRead} from "./forward/forward-read.ts";
+import {exchangeCorpusRelay} from "./forward/relay-client.ts";
+import {resolveWriteRoute} from "./forward/route.ts";
 import {readLaneModelSettings} from "./lane-model-settings.ts";
 import {createPublicationReader} from "./publication.ts";
 import {resolveReadRoot, resolveReadRoute} from "./read-root.ts";
@@ -60,6 +63,9 @@ declare const __BUILD_TIME__: string;
 const BUILD_HASH = typeof __BUILD_HASH__ === "string" ? __BUILD_HASH__ : "dev";
 const BUILD_TIME = typeof __BUILD_TIME__ === "string" ? __BUILD_TIME__ : "dev";
 
+const startupEnvironment: NodeJS.ProcessEnv = {...process.env};
+let stdioClientName: string | undefined;
+const activeCaller = (): CallerContext => currentCallerContext(callerContextFromEnvironment(startupEnvironment, stdioClientName));
 // The build rides in the reported version, not only the boot banner: a client
 // can read serverInfo, whereas "connected" says nothing about which bundle a
 // session is talking to (CAI-1091).
@@ -67,21 +73,21 @@ const server = new McpServer({
 	name: "cairn-aidb",
 	version: `${SERVER_VERSION}+${BUILD_HASH}`,
 // The child that publishes serves the connector, not an agent.
-}, process.env.CAIRN_PUBLISHER_LIFETIME_FD === undefined ? {instructions: agentInstructions()} : {});
+}, startupEnvironment.CAIRN_PUBLISHER_LIFETIME_FD === undefined ? {instructions: agentInstructions()} : {});
 
-const registrar = createToolRegistrar(server, process.env);
+const registrar = createToolRegistrar(server, startupEnvironment);
 const checkBundleStaleness = createBundleStalenessCheck(BUILD_HASH);
 
-function isLocalCanonicalClient(): boolean {
-	return process.env.CAIRN_PUBLISHER_LIFETIME_FD !== undefined
-		|| server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME;
+function isLocalCanonicalClient(caller: CallerContext = activeCaller()): boolean {
+	return caller.environment.CAIRN_PUBLISHER_LIFETIME_FD !== undefined || caller.clientName === CORPUS_READER_MCP_CLIENT_NAME;
 }
 
 async function resolveDocumentUrl(relativePath: string): Promise<string | undefined> {
+	const caller = activeCaller();
 	// Connector helpers require a single text block. The MCP that answers the agent adds the URL.
-	if (isLocalCanonicalClient()) return undefined;
+	if (isLocalCanonicalClient(caller)) return undefined;
 	try {
-		const config = await loadConfig({onWarning: warnOncePerProcess});
+		const config = await loadConfig({environment: caller.environment, onWarning: warnOncePerProcess});
 		const host = config.sidecar.fleet?.machines.some(machine => machine.nodeId === config.daemon.nodeId) === true;
 		const memberOrigin = canonicalBrowserOrigin(config.connector?.uplink.browserOrigin ?? "");
 		const origin = host ? configuredPageOrigin(config.sidecar, config.tunnel.browserHostname)
@@ -103,30 +109,31 @@ const keptBridgeSearches = createKeptSearchStore<SuggestBridgesResult>({
 registerCorpusTools(server, {
 	buildHash: BUILD_HASH,
 	buildTime: BUILD_TIME,
-	forwardWrite: createForwardWrite(undefined, checkBundleStaleness),
-	admitDirectPublish: async (refused) => process.env.CAIRN_PUBLISHER_LIFETIME_FD === undefined || process.env.CAIRN_PUBLISHER_DIRECT_RECEIPTS === "1"
+	forwardWrite: createForwardWrite({resolveRoute: () => resolveWriteRoute(activeCaller().environment), exchange: (target, request, signal) => exchangeCorpusRelay(target, request, undefined, undefined, signal), log: line => console.error(line)}, checkBundleStaleness),
+	admitDirectPublish: async (refused) => activeCaller().environment.CAIRN_PUBLISHER_LIFETIME_FD === undefined || activeCaller().environment.CAIRN_PUBLISHER_DIRECT_RECEIPTS === "1"
 		? readDirectPublishAdmission(undefined, process.platform === "win32" ? windowsPublishPrivacy() : undefined, refused) : undefined,
-	forwardRead: createForwardRead(() => resolveReadRoute(process.env, isLocalCanonicalClient())),
-	readPublication: createPublicationReader(),
+	forwardRead: createForwardRead(() => resolveReadRoute(activeCaller().environment, isLocalCanonicalClient())),
+	readPublication: createPublicationReader({environment: () => activeCaller().environment}),
 	// The connector's reader answers members, who may read what they wrote a moment ago.
-	resolveReadRoot: async () => ({...await resolveReadRoot(), forceFresh: server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME}),
+	resolveReadRoot: async () => ({...await resolveReadRoot(activeCaller().environment), forceFresh: activeCaller().clientName === CORPUS_READER_MCP_CLIENT_NAME}),
 	resolveDocumentUrl,
-	publisherEnvironment: process.env,
-	keptBridgeSearch: () => (server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME ? keptBridgeSearches : undefined),
+	publisherEnvironment: startupEnvironment,
+	keptBridgeSearch: () => (activeCaller().clientName === CORPUS_READER_MCP_CLIENT_NAME ? keptBridgeSearches : undefined),
 });
 
-registerDirectorTools(registrar, {environment: process.env});
+registerDirectorTools(registrar, {environment: startupEnvironment});
 registerGuideTool(registrar);
 
 // The SDK holds one handler, so the registrar's runs first from inside this one.
 const registrarInitialized = server.server.oninitialized;
 server.server.oninitialized = () => {
 	registrarInitialized?.();
+	stdioClientName = server.server.getClientVersion()?.name;
 	// Only the connector's reader checks search at its start; other servers forward reads to it.
-	if (server.server.getClientVersion()?.name !== CORPUS_READER_MCP_CLIENT_NAME) return;
+	if (stdioClientName !== CORPUS_READER_MCP_CLIENT_NAME) return;
 	// Not awaited, so the reader's first answer is not delayed.
-	void resolveReadRoute(process.env, true).then((route) => {
-		if (route.route === "local") return searchHealthcheck(() => resolveReadRoot());
+	void resolveReadRoute(startupEnvironment, true).then((route) => {
+		if (route.route === "local") return searchHealthcheck(() => resolveReadRoot(startupEnvironment));
 		return undefined;
 	}).catch((error: unknown) => console.error("[cairn-mcp] search healthcheck unavailable:", error));
 };
@@ -135,7 +142,7 @@ async function main(): Promise<void> {
 	const transport = new StdioServerTransport();
 	await server.connect(transport);
 	const send: Transport["send"] = transport.send.bind(transport);
-	const sendWithMemory: Transport["send"] = (message, options) => send(server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME
+	const sendWithMemory: Transport["send"] = (message, options) => send(activeCaller().clientName === CORPUS_READER_MCP_CLIENT_NAME
 		? withReaderMemory(message, process.memoryUsage.rss()) : message, options);
 	transport.send = sendWithMemory;
 	// After connect, so the SDK's own onmessage is in place to delegate to.

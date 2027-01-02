@@ -10,6 +10,7 @@ import {CORPUS_RELAY_READINESS_WAIT_MS, CORPUS_RELAY_REPLY_MARGIN_MS} from "@cai
 import {SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, SIDECAR_WEBSOCKET_PATH} from "@cairn/contract/protocol";
 
 import {warnOncePerProcess} from "../config-warning.ts";
+import {currentCallerContext} from "../caller-context.ts";
 
 /** The local sidecar socket a forwarded write is sent through, and the node it must reach. */
 export interface SidecarTarget {
@@ -51,7 +52,7 @@ async function fileExists(path: string): Promise<boolean> {
 	}
 }
 
-export async function resolveWriteRoute(environment: ConfigEnvironment = process.env): Promise<WriteRoute> {
+export async function resolveWriteRoute(environment: ConfigEnvironment = currentCallerContext()?.environment ?? {}): Promise<WriteRoute> {
 	let configPath: string;
 	try {
 		configPath = resolveConfigFilePath(environment);
@@ -68,7 +69,7 @@ export async function resolveWriteRoute(environment: ConfigEnvironment = process
 
 	let config: Awaited<ReturnType<typeof loadConfig>>;
 	try {
-		config = await loadConfig({configPath, onWarning: warnOncePerProcess});
+		config = await loadConfig({environment, configPath, onWarning: warnOncePerProcess});
 	} catch {
 		// A config that exists but does not load cannot say which machine is canonical, and guessing
 		// "this one" would let a non-canonical machine write to its own snapshot copy.

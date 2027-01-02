@@ -371,7 +371,10 @@ export function codexOwnPaneFlags(corpusFlags: readonly string[], paneId: string
   const definesServer = corpusFlags.some(flag => flag.startsWith(`${server}.command=`));
   return {
     process: definesServer || profileStart ? ["--no-daemon"] : [],
-    pane: definesServer && !paneId.includes("'") ? ["-c", `${server}.env.HERDR_PANE_ID='${paneId}'`] : [],
+    pane: definesServer && !paneId.includes("'")
+      // Codex strips non-default env vars from MCP subprocesses unless listed in env_vars.
+      ? ["-c", `${server}.env.HERDR_PANE_ID='${paneId}'`, "-c", `${server}.env_vars=['CAIRN_AGENT_KIND']`]
+      : [],
   };
 }
 

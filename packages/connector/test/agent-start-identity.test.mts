@@ -354,6 +354,7 @@ void test("Codex: thread, guard list, record and reap all happen before the laun
       registrations: [],
     })),
     "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='w1:p1'",
+    "-c", "mcp_servers.cairn-corpus.env_vars=['CAIRN_AGENT_KIND']",
   ];
   assert.deepEqual(harness.daemon.starts[0]?.args, ["--no-daemon", "resume", THREAD_ID, ...expectedTail]);
   assert.equal(harness.reply().result?.identity, "recorded");

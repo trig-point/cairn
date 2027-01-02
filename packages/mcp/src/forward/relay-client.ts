@@ -51,37 +51,41 @@ export async function exchangeCorpusRelay(
 	request: CorpusRelayLocalRequest,
 	timer: RelayTimer = realTimer,
 	connectTo: (socketPath: string) => Socket = connect,
+	signal?: AbortSignal,
 ): Promise<ExchangeResult> {
-	const first = await exchangeRelay(target, request, timer, connectTo);
+	const first = await exchangeRelay(target, request, timer, connectTo, signal);
 	if (!first.ok && first.code === "legacy-corpus-relay" && request.directWriteReceipts === true) {
 		const legacyRequest = {...request};
 		delete legacyRequest.directWriteReceipts;
-		return exchangeRelay(target, legacyRequest, timer, connectTo);
+		return exchangeRelay(target, legacyRequest, timer, connectTo, signal);
 	}
 	return first;
 }
 
 /** Sends one read without retries so best-effort post-write lookups never wait 15 s on a down connector. */
 export function exchangeCorpusReadOnce(target: RelayTarget, request: CorpusReadLocalRequest, timer: RelayTimer = realTimer,
-	connectTo: (socketPath: string) => Socket = connect): Promise<ExchangeResult> {
-	return exchangeRelay(target, request, timer, connectTo).then((result) =>
+	connectTo: (socketPath: string) => Socket = connect, signal?: AbortSignal): Promise<ExchangeResult> {
+	return exchangeRelay(target, request, timer, connectTo, signal).then((result) =>
 		!result.ok && result.code === "input-overloaded" ? {...result, message: corpusConnectorFullMessage(target.nodeId)} : result);
 }
 
 /** Repeats a read the connector never took for about 15 s, so a restart or a full connector does not fail it at once. */
 export function exchangeCorpusReadRelay(target: RelayTarget, request: CorpusReadLocalRequest, timer: RelayTimer = realTimer,
-	connectTo: (socketPath: string) => Socket = connect, clock?: RetryClock): Promise<ExchangeResult> {
-	return retryConnect(() => exchangeRelay(target, request, timer, connectTo),
+	connectTo: (socketPath: string) => Socket = connect, clock?: RetryClock, signal?: AbortSignal): Promise<ExchangeResult> {
+	return retryConnect(() => exchangeRelay(target, request, timer, connectTo, signal),
 		(result) => !result.ok && !result.sent && result.code !== undefined && UNTAKEN_READ_CODES.has(result.code) ? result.code : undefined,
-		{clock}).then((result) => !result.ok && result.code === "input-overloaded" ? {...result, message: corpusConnectorFullMessage(target.nodeId)} : result);
+		{clock, ...(signal === undefined ? {} : {signal})}).then((result) => !result.ok && result.code === "input-overloaded" ? {...result, message: corpusConnectorFullMessage(target.nodeId)} : result);
 }
 
-function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | CorpusReadLocalRequest, timer: RelayTimer, connectTo: (socketPath: string) => Socket): Promise<ExchangeResult> {
+function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | CorpusReadLocalRequest, timer: RelayTimer, connectTo: (socketPath: string) => Socket, signal?: AbortSignal): Promise<ExchangeResult> {
+	if (signal?.aborted) return Promise.resolve({ok: false, sent: false, code: "request-cancelled", message: "The request was cancelled"});
 	return new Promise((settle) => {
 		let written = false;
 		let settled = false;
 		let received = Buffer.alloc(0);
 		const socket = connectTo(target.socketPath);
+		const onAbort = () => finish({ok: false, sent: written, code: "request-cancelled", message: "The request was cancelled"});
+		signal?.addEventListener("abort", onAbort, {once: true});
 		// Armed before connecting, so a connect that never completes still ends the call, as unsent.
 		const cancelTimer = timer(() => finish(written
 			? {ok: false, sent: true, message: `no reply from this machine's connector within ${String(target.replyTimeoutMilliseconds)} ms`}
@@ -103,6 +107,7 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 			if (settled) return;
 			settled = true;
 			cancelTimer();
+			signal?.removeEventListener("abort", onAbort);
 			socket.removeAllListeners();
 			socket.on("error", () => undefined);
 			socket.destroy();

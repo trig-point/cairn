@@ -18,6 +18,7 @@ import {
 } from "@cairn/corpus-core/publication";
 
 import {warnOncePerProcess} from "./config-warning.ts";
+import {currentCallerContext} from "./caller-context.ts";
 import {askPublicationWithRetry, type AskTimers, type PublicationAskResult} from "./forward/publication-client.ts";
 import {sidecarTargetFor, type SidecarTarget} from "./forward/route.ts";
 
@@ -42,7 +43,7 @@ type Stored =
 type Reuse = {readonly key: string; readonly receivedAtMilliseconds: number; readonly stored: Stored};
 
 export type PublicationReaderOptions = Readonly<{
-	environment?: ConfigEnvironment & NodeJS.ProcessEnv;
+	environment?: (ConfigEnvironment & NodeJS.ProcessEnv) | (() => ConfigEnvironment & NodeJS.ProcessEnv);
 	monotonicNowMilliseconds?: () => number;
 	ask?: (target: SidecarTarget) => Promise<PublicationAskResult>;
 	askTimers?: AskTimers;
@@ -50,12 +51,15 @@ export type PublicationReaderOptions = Readonly<{
 }>;
 
 export function createPublicationReader(options: PublicationReaderOptions = {}): PublicationReader {
-	const environment = options.environment ?? process.env;
+	const readEnvironment = () => typeof options.environment === "function"
+		? options.environment()
+		: options.environment ?? currentCallerContext()?.environment ?? {};
 	const now = options.monotonicNowMilliseconds ?? (() => performance.now());
 	const ask = options.ask ?? ((target: SidecarTarget) => askPublicationWithRetry(target, options.askTimers, options.retryClock));
 	let reuse: Reuse | undefined;
 
 	return async (readRoot: string): Promise<CorpusPublicationState> => {
+		const environment = readEnvironment();
 		const loaded = await loadPublicationConfig(environment);
 		if (loaded.kind === "state") return loaded.state;
 		const config = loaded.config;
@@ -124,7 +128,7 @@ async function loadPublicationConfig(environment: ConfigEnvironment): Promise<Lo
 		return {kind: "state", state: absent("config-invalid")};
 	}
 	try {
-		return {kind: "config", config: await loadConfig({configPath, onWarning: warnOncePerProcess})};
+		return {kind: "config", config: await loadConfig({environment, configPath, onWarning: warnOncePerProcess})};
 	} catch (error) {
 		const missing = (error as {failure?: unknown}).failure === "missing";
 		return {kind: "state", state: absent(missing ? "no-canonical-machine-configured" : "config-invalid")};

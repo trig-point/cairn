@@ -2,6 +2,7 @@ import {randomUUID} from "node:crypto";
 import {wantsTypedCorpusRead, type CorpusWireReadToolName} from "@cairn/contract";
 import type {CorpusReadForwardOptions} from "@cairn/corpus-core";
 import {formatCorpusRefusal, ReadError, sanitizeFilesystemRefusalMessage} from "@cairn/corpus-core/errors";
+import {currentRequestSignal} from "../caller-context.ts";
 import {resolveReadRoute} from "../read-root.ts";
 import {exchangeCorpusReadOnce, exchangeCorpusReadRelay, type ExchangeResult} from "./relay-client.ts";
 import type {RelayTarget} from "./route.ts";
@@ -10,11 +11,13 @@ import type {CorpusReadLocalRequest} from "@cairn/contract/fleet";
 type ReadExchange = (
 	target: RelayTarget,
 	request: CorpusReadLocalRequest,
-	options?: {readonly retry?: boolean},
+	options?: {readonly retry?: boolean; readonly signal?: AbortSignal},
 ) => Promise<ExchangeResult>;
 
 const defaultReadExchange: ReadExchange = (target, request, options) =>
-	options?.retry === false ? exchangeCorpusReadOnce(target, request) : exchangeCorpusReadRelay(target, request);
+	options?.retry === false
+		? exchangeCorpusReadOnce(target, request, undefined, undefined, options.signal)
+		: exchangeCorpusReadRelay(target, request, undefined, undefined, undefined, options?.signal);
 
 function boundTarget(target: RelayTarget, options: CorpusReadForwardOptions | undefined, startedAt: number): RelayTarget | null {
 	if (options?.timeoutMs === undefined) return target;
@@ -52,13 +55,17 @@ export function createForwardRead(resolveRoute = resolveReadRoute, exchange: Rea
 			if (route.route === "refuse") return refusal(route.code, route.message);
 			const target = boundTarget(route.target, options, startedAt);
 			if (target === null) return refusal("corpus-read-timed-out", "Corpus read timed out");
+			const signal = currentRequestSignal();
+			const exchangeOptions = options?.retry === false || signal !== undefined
+				? {...(options?.retry === false ? {retry: false} : {}), ...(signal === undefined ? {} : {signal})}
+				: undefined;
 			const answer = await exchange(
 				target,
 				{
 					relay: 1,
 					type: "connector.corpus.read", requestId: randomUUID(), canonicalNodeId: target.canonicalNodeId, tool, arguments: args,
 				},
-				options?.retry === false ? {retry: false} : undefined,
+				exchangeOptions,
 			);
 			return mapReadAnswer(tool, args, answer);
 		} catch (error) {

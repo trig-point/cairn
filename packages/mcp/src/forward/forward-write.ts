@@ -9,6 +9,7 @@ import {isCorpusOperationId} from "@cairn/contract";
 import {CORPUS_RELAY_LOCAL_VERSION, KNOWLEDGE_NAME_RESUBMIT, KNOWLEDGE_RESUBMIT, knowledgeNameReceiptSchema, knowledgeRecordReceiptSchema, parseCorpusRelayLocalRequest, type CorpusRelayLocalRequest, type CorpusWriteKind} from "@cairn/contract/fleet";
 
 import type {StalenessVerdict} from "../bundle-staleness.ts";
+import {currentRequestSignal} from "../caller-context.ts";
 import {exchangeCorpusRelay, type ExchangeResult} from "./relay-client.ts";
 import {resolveWriteRoute, type WriteRoute} from "./route.ts";
 
@@ -186,7 +187,7 @@ const RECEIPT_OUTCOMES = new Map<unknown, (reply: Record<string, unknown>) => Ex
 
 export interface ForwardWriteDeps {
 	readonly resolveRoute: () => Promise<WriteRoute>;
-	readonly exchange: (target: Extract<WriteRoute, {route: "forward"}>["target"], request: CorpusRelayLocalRequest) => Promise<ExchangeResult>;
+	readonly exchange: (target: Extract<WriteRoute, {route: "forward"}>["target"], request: CorpusRelayLocalRequest, signal?: AbortSignal) => Promise<ExchangeResult>;
 	readonly log: (line: string) => void;
 }
 
@@ -209,7 +210,7 @@ function unconfirmedMessage(tool: CorpusWriteToolName, message: string): string 
 }
 
 export function createForwardWrite(
-	deps: ForwardWriteDeps = {resolveRoute: () => resolveWriteRoute(), exchange: (target, request) => exchangeCorpusRelay(target, request), log: (line) => console.error(line)},
+	deps: ForwardWriteDeps = {resolveRoute: () => resolveWriteRoute(), exchange: (target, request, signal) => exchangeCorpusRelay(target, request, undefined, undefined, signal), log: (line) => console.error(line)},
 	checkBundleStaleness: () => StalenessVerdict = () => ({kind: "unknown", reason: "the loaded bundle identity is unavailable"}),
 ): ForwardWrite {
 	return async (tool, args) => {
@@ -243,7 +244,7 @@ export function createForwardWrite(
 			return {outcome: "failed", code: "validation-failed", message, reply: {code: "validation-failed", message, operationId}};
 		}
 		deps.log(`[cairn-mcp] ${tool}: relaying to canonical node ${route.target.canonicalNodeId} through this machine's connector, because ${WIRE_KIND[tool].reason}`);
-		const outcome = outcomeFromExchange(await deps.exchange(route.target, request));
+		const outcome = outcomeFromExchange(await deps.exchange(route.target, request, currentRequestSignal()));
 		if (outcome.outcome === "knowledge-recorded" || outcome.outcome === "knowledge-topic-named") {
 			return {...outcome, reply: {...outcome.receipt, operationId}};
 		}

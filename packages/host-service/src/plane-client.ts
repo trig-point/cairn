@@ -12,7 +12,7 @@ import type { PlaneConnection } from "./plane-snapshot.ts";
 
 export { awaitFeedSnapshot, type PlaneConnection } from "./plane-snapshot.ts";
 export { CALLER_PANE_REFUSALS, callerPane } from "./caller-pane.ts";
-export { createPaneCheck, PANE_CHECK_MILLISECONDS, type PaneCheck } from "./pane-check.ts";
+export { createPaneCheck, PANE_CHECK_MILLISECONDS, type PaneCheck, type PaneCheckOptions } from "./pane-check.ts";
 
 export { closeLaneAndReport, findLane, laneKill, LaneLookupError, LANE_STOP_MILLISECONDS, OFFLINE_CODES, readLaneSnapshot } from "./lane-stop.ts";
 
