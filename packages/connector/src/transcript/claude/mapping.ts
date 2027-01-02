@@ -559,7 +559,7 @@ function permissionState(state: SessionState): SessionState {
   index.lastTurn = state.index.lastTurn;
   index.workedAt = state.index.workedAt;
   index.endOffset = state.index.endOffset;
-  return { ...state, permissionOnly: true, complete: false, safeFromOffset: 0, index };
+  return { ...state, permissionOnly: true, complete: false, safeFromOffset: 0, queueRecord: undefined, index };
 }
 
 /** With no mask the records are read for their live readings alone; an API error's text is masked when handed out. */
@@ -1237,7 +1237,9 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     applyAll(state.index, parsed, result.cursor.offset);
     state.followCursor = result.cursor;
     state.heldBytes = result.heldBytes;
-    if (state.queueRecord !== undefined) state.queueRecord.endOffset = result.cursor.offset;
+    if (state.queueRecord !== undefined && !state.permissionOnly && mask !== undefined && state.index.queue === state.queueRecord.tracker) {
+      state.queueRecord.endOffset = result.cursor.offset;
+    }
     if (mask !== undefined) await this.resolveStoredOutputs(sessionId, state, mask);
     if (!state.complete) return state;
     const newKinds = new Map([...state.index.drops].filter(([kind]) => !kindsBefore.has(kind)));

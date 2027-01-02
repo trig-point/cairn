@@ -1383,6 +1383,7 @@ void test("twenty sessions previewed, nine refreshed and a waiting session kept 
       const opened = await read20(sessionId, "after");
       cursors.set(sessionId, opened.cursor);
       assert.deepEqual(await waitFor(async () => (await read20(sessionId, "after", opened.cursor)).waiting), []);
+      if (sessionId === orchestrators[0]) await session.reader.readLive(sessionId);
     }
     assert.equal(tracked.positions.filter((pos) => pos === 0).length, 9, "each running orchestrator builds once");
     tracked.reset();
@@ -1404,6 +1405,7 @@ void test("twenty sessions previewed, nine refreshed and a waiting session kept 
       for (const sessionId of orchestrators) {
         const lines = sessionId === waitingId ? [tailAdded, ...queueLines] : [tailAdded];
         await appendFile(join(projectDir, `${sessionId}.jsonl`), lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+        if (sessionId === waitingId) await session.reader.readLive(waitingId);
         const poll = await read20(sessionId, "after", cursors.get(sessionId));
         assert.deepEqual(summary(poll.entries.map((entry) => entry.item)), [`you:${label}`]);
         assert.deepEqual(poll.waiting, sessionId === waitingId ? expectedWait : [], `${label} waiting list stays accurate`);
