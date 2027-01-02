@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { buffer } from "node:stream/consumers";
 import { LLMock } from "@copilotkit/aimock";
-import { fakeModelTestAnswer, type AgentTestAnswer } from "@cairn/contract";
+import { fakeModelTestAnswer } from "@cairn/contract";
 
 export type FakeModelKind = "claude" | "codex" | "gemini" | "muse";
 export type FakeModelOptions = { port?: number; host?: string; token: string; passWord: string; server?: string; tool?: string; kind: FakeModelKind };
@@ -58,7 +58,6 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
   if (options.token.trim().length === 0) throw new Error("Fake model token must not be empty");
   const serverName = options.server ?? "cairn-corpus";
   const toolName = options.tool ?? "index_status";
-  const kind = options.kind;
   let requestCount = 0;
   let sawToolCall = false;
   let passedTool = false;
@@ -66,8 +65,8 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
   const mock = new LLMock({ port: 0, host: "127.0.0.1", logLevel: "silent", responsesTools: "extended", auth: { apiKeys: [options.token] } });
   mock.on({}, request => {
     requestCount += 1;
-    const answer: AgentTestAnswer = fakeModelTestAnswer(
-      request.messages, request.tools ?? [], serverName, toolName, options.passWord, kind,
+    const answer = fakeModelTestAnswer(
+      request.messages, request.tools ?? [], serverName, toolName, options.passWord, options.kind,
     );
     if ("toolCalls" in answer && answer.toolCalls.some(call => call.name !== "ToolSearch")) sawToolCall = true;
     if ("content" in answer && answer.content === options.passWord && request.messages.some(msg => msg.role === "tool")) passedTool = true;

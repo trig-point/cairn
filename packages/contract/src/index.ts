@@ -378,14 +378,7 @@ export {
 } from "./readiness-checks.ts";
 export { CAIRN_TOOLS, isAgentToolListed, type CairnToolName } from "./tool-help.ts";
 export {
-  checkToolAnswer,
   fakeModelTestAnswer,
   hasCorpusStatusLines,
   isCorpusCheckToolName,
-  readToolContent,
-  type AgentTestAnswer,
-  type AgentTestCheckState,
-  type AgentTestMessage,
-  type AgentTestTool,
-  type AgentTestToolCheck,
 } from "./agent-test-answer.ts";

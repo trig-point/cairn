@@ -14,18 +14,16 @@ export function isCorpusCheckToolName(toolName: string): boolean {
   return new RegExp(`(?:^|__)cairn-corpus(?:__|[._])${SETUP_CHECK_CORPUS_TOOL}$`, "u").test(toolName);
 }
 
-export type AgentTestMessage = {
+type AgentTestMessage = {
   role: string;
   content: unknown;
   tool_calls?: { id: string; namespace?: string; function?: { name: string; arguments?: string } }[];
   tool_call_id?: string;
 };
-export type AgentTestTool = { namespace?: string; function?: { name?: string } };
-export type AgentTestAnswer =
+type AgentTestTool = { namespace?: string; function?: { name?: string } };
+type AgentTestAnswer =
   | { content: string }
   | { toolCalls: { name: string; arguments: string; namespace?: string }[] };
-export type AgentTestToolCheck = { tool: string; server: string; marker: string };
-export type AgentTestCheckState = { called?: string | undefined; result?: string | undefined };
 
 function isTargetToolName(name: string | undefined, tool: string, server: string): boolean {
   if (name === undefined) return false;
@@ -55,7 +53,7 @@ function isTargetAgyCall(rawArgs: string | undefined, tool: string, server: stri
 }
 
 /** Flattens a string or content-part list from Claude, Codex, Gemini or Muse tool results. */
-export function readToolContent(content: unknown): string {
+function readToolContent(content: unknown): string {
   if (typeof content === "string") {
     // aimock's Gemini adapter JSON-stringifies `{ output: "..." }` functionResponse objects.
     const parsed = content.startsWith("{") ? parseJsonObject(content) : undefined;
@@ -72,21 +70,21 @@ export function readToolContent(content: unknown): string {
   return "";
 }
 
-/** Picks the next reply for a tool check; emits `marker` only after status lines come back. */
-export function checkToolAnswer(
-  check: AgentTestToolCheck,
-  state: AgentTestCheckState,
+function pickToolReply(
   tools: readonly AgentTestTool[],
+  server: string,
+  tool: string,
+  callName: string | undefined,
+  kind: "claude" | "codex" | "gemini" | "muse",
 ): AgentTestAnswer {
-  const { tool, server, marker } = check;
   const claudeName = `mcp__${server}__${tool}`;
   const codexGroup = `mcp__${server.replaceAll("-", "_")}`;
   const museDotted = `${codexGroup}.${tool}`;
-  if (state.result !== undefined && state.called !== CLAUDE_TOOL_LOADER) {
-    return { content: hasCorpusStatusLines(state.result) ? marker : "The tool did not answer." };
-  }
   const direct = tools.find(({ namespace, function: offer }) =>
     offer?.name === claudeName || (offer?.name === tool && namespace === codexGroup));
+  const hasDotted = tools.some(({ namespace, function: offer }) =>
+    offer?.name === museDotted || (offer?.name === tool && namespace === codexGroup));
+  if (kind === "muse" && hasDotted) return { toolCalls: [{ name: museDotted, arguments: "{}" }] };
   if (direct?.function?.name !== undefined) {
     return {
       toolCalls: [{
@@ -96,8 +94,7 @@ export function checkToolAnswer(
       }],
     };
   }
-  const dotted = tools.find(({ function: offer }) => offer?.name === museDotted);
-  if (dotted?.function?.name !== undefined) return { toolCalls: [{ name: dotted.function.name, arguments: "{}" }] };
+  if (hasDotted) return { toolCalls: [{ name: museDotted, arguments: "{}" }] };
   if (tools.some(({ function: offer }) => offer?.name === AGY_MCP_TOOL)) {
     return {
       toolCalls: [{
@@ -106,7 +103,7 @@ export function checkToolAnswer(
       }],
     };
   }
-  if (state.called === CLAUDE_TOOL_LOADER || !tools.some(({ function: offer }) => offer?.name === CLAUDE_TOOL_LOADER)) {
+  if (callName === CLAUDE_TOOL_LOADER || !tools.some(({ function: offer }) => offer?.name === CLAUDE_TOOL_LOADER)) {
     return { content: "The tool is not offered." };
   }
   return { toolCalls: [{ name: CLAUDE_TOOL_LOADER, arguments: JSON.stringify({ query: `select:${claudeName}`, max_results: 1 }) }] };
@@ -142,11 +139,8 @@ export function fakeModelTestAnswer(
   }
   // An unapproved or missing target tool leaves no result; stop instead of looping forever.
   if (toolResult === undefined && callTarget) return { content: "The tool did not answer." };
-  if (kind === "muse" && toolResult === undefined) {
-    const codexGroup = `mcp__${server.replaceAll("-", "_")}`;
-    const hasDotted = tools.some(({ namespace, function: offer }) =>
-      offer?.name === `${codexGroup}.${tool}` || (offer?.name === tool && namespace === codexGroup));
-    if (hasDotted) return { toolCalls: [{ name: `${codexGroup}.${tool}`, arguments: "{}" }] };
+  if (toolResult !== undefined && callName !== CLAUDE_TOOL_LOADER) {
+    return { content: hasCorpusStatusLines(toolResult) ? passWord : "The tool did not answer." };
   }
-  return checkToolAnswer({ server, tool, marker: passWord }, { called: callName, result: toolResult }, tools);
+  return pickToolReply(tools, server, tool, callName, kind);
 }

@@ -80,18 +80,16 @@ void test("Claude ToolSearch, Codex and Muse Responses, and Gemini call index_st
   assert.equal((JSON.parse(spoof.text) as { content: { type: string }[] }).content[0]?.type, "tool_use");
   assert.equal(server.toolPassed(), false);
 
-  const otherServer = await post(server.url, "/v1/responses", responsesCallBody({ namespace: "mcp__other", name: "index_status" }));
-  assert.doesNotMatch(otherServer.text, new RegExp(PASS_WORD, "u"));
-  assert.equal(server.toolPassed(), false);
-
-  const bareIndex = await post(server.url, "/v1/responses", responsesCallBody({ name: "index_status" }));
-  assert.doesNotMatch(bareIndex.text, new RegExp(PASS_WORD, "u"));
-  assert.equal(server.toolPassed(), false);
-
-  const otherAgy = await post(server.url, "/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
-    geminiCallBody({ ServerName: "other", ToolName: "index_status", Arguments: {} }), { "x-goog-api-key": TOKEN, "content-type": "application/json" });
-  assert.doesNotMatch(otherAgy.text, new RegExp(PASS_WORD, "u"));
-  assert.equal(server.toolPassed(), false);
+  for (const [path, body, headers] of [
+    ["/v1/responses", responsesCallBody({ namespace: "mcp__other", name: "index_status" }), auth],
+    ["/v1/responses", responsesCallBody({ name: "index_status" }), auth],
+    ["/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
+      geminiCallBody({ ServerName: "other", ToolName: "index_status", Arguments: {} }), { "x-goog-api-key": TOKEN, "content-type": "application/json" }],
+  ] as const) {
+    const spoofCall = await post(server.url, path, body, headers);
+    assert.doesNotMatch(spoofCall.text, new RegExp(PASS_WORD, "u"));
+    assert.equal(server.toolPassed(), false);
+  }
 
   const partial = await post(server.url, "/v1/messages", claudeCallBody("mcp__cairn-corpus__index_status", "engine: bm25\n", [{ name: "mcp__cairn-corpus__index_status" }]));
   assert.equal((JSON.parse(partial.text) as { content: { text: string }[] }).content[0]?.text, "The tool did not answer.");
