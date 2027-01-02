@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import type { RetryClock } from "@cairn/contract/connect-retry";
-import { panelRunInput, type PanelRunWrite } from "@cairn/contract/review-history-tools";
+import { panelRunInput } from "@cairn/contract/review-history-tools";
 import { countReview } from "@cairn/review-store";
 import { deriveLaneStartKey, startSpawnRelayListener } from "@cairn/connector";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -332,14 +332,14 @@ async function runSteppedPoolPanel(context: Parameters<typeof poolFixture>[0], i
   const stepped = createSteppedRetryClock();
   await setup(fixture, stepped);
   fixture.configure(id, JSON.stringify(fixture.config));
-  const stderr: string[] = [], output: string[] = [], sent: Array<{ arguments: PanelRunWrite }> = [];
+  const stderr: string[] = [], output: string[] = [], sent: Parameters<PanelSend>[0][] = [];
   context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { stderr.push(String(chunk)); return true; });
   let finished = false;
   const promise = runReviewPanelCommand(
     ["--prompt-file", fixture.prompt, "--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture", "--include", include],
     (line) => output.push(line),
     { openAdmission: () => ReviewAdmission.open(fixture.directory, fixtureHost()),
-      sendPanelRun: ((operation) => { sent.push(operation as never); return Promise.resolve({ kind: "stored" as const }); }) as PanelSend,
+      sendPanelRun: (operation) => { sent.push(operation); return Promise.resolve({ kind: "stored" as const }); },
       isRunStored: () => Promise.resolve(true), readCompanies: () => Promise.resolve({ state: "several" }), gatewayRetry: { clock: stepped.clock } },
   ).finally(() => { finished = true; stepped.wake(); });
   await stepped.stepUntil(() => finished);
@@ -381,7 +381,7 @@ void test("two of three gateways silent stops before the ready reviewer starts, 
     [false, false, "failed", 0]);
   const byId = new Map(envelope.seats.map((seat) => [seat.id, seat.outcome]));
   assert.deepEqual(["sonnet", "neon-agy", "codex-gpt-6.2-sol"].map((id) => byId.get(id)?.status), ["unavailable", "unavailable", "unavailable"]);
-  assert.deepEqual(["sonnet", "neon-agy"].map((id) => "reason" in byId.get(id)! ? byId.get(id)!.reason : ""),
+  assert.deepEqual(["sonnet", "neon-agy"].map((id) => { const outcome = byId.get(id); return outcome && "reason" in outcome ? outcome.reason : ""; }),
     ["The gateway gave no answer in time", "The Gemini gateway gave no usable answer on its configured port"]);
   assert.match(stderr, /waiting for .*Claude.*Gemini.* gateway.*\d+s elapsed/u);
   assert.match(stderr, /sonnet: The gateway gave no answer in time/u);
