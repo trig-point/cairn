@@ -75,7 +75,7 @@ type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown"; let
 type Question = Readonly<{ words: string; folder: string | undefined; known: boolean }>;
 /** Screen watching for one terminal, kept after a card closes or is dismissed while the agent is not ready. */
 type Watch = { nodeId: string; agentId: string; askId: string | undefined; paneId: string | undefined; message: State | undefined;
-  question: Question | undefined; gone: number; dismissed: boolean; busy: boolean; cancel: (() => void) | undefined };
+  question: Question | undefined; gone: number; dismissed: boolean; wordless: boolean; busy: boolean; cancel: (() => void) | undefined };
 
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "agentsOn" | "locateOccurrence">;
@@ -150,7 +150,6 @@ export class StartupAsks {
   private readonly rows = new Map<string, Row>();
   /** The open asks by terminal. Only this class changes them, so a feed message reads no store. */
   private readonly open = new Map<string, OpenAsk>();
-  /** Screen watches by terminal, for open and for dismissed cards. */
   private readonly watches = new Map<string, Watch>();
   /** By terminal, in memory only: after a sidecar restart a brief's fate is unknown. */
   private readonly starts = new Map<string, Start>();
@@ -363,7 +362,7 @@ export class StartupAsks {
     row.due = true;
     if (row.raising) return;
     // Unlisted means the feed is down or the agent left; the next word about it decides.
-    if (!this.listed(row) || !this.stuck(row.nodeId, row.message) || this.dismissed(terminal)) return;
+    if (!this.listed(row) || !this.stuck(row.nodeId, row.message) || this.watches.get(terminal)?.dismissed === true) return;
     if (needsMatchedScreen(row.message) && row.settled) return;
     if (this.unread !== undefined) {
       this.arm(row, RETRY_MS);
@@ -509,7 +508,6 @@ export class StartupAsks {
     for (const [terminal, start] of this.starts) if (matches(start.nodeId, start.row.agentId)) this.starts.delete(terminal);
     for (const [terminal, row] of this.rows) if (matches(row.nodeId, row.message.agentId)) this.drop(terminal);
     for (const [terminal, ask] of this.open) if (matches(ask.nodeId, ask.agentId)) this.end(terminal);
-    // A seeded dismissal with no open card ends with its start too.
     for (const [terminal, watch] of this.watches) if (matches(watch.nodeId, watch.agentId)) this.stopWatch(terminal, true);
   }
 
@@ -554,11 +552,6 @@ export class StartupAsks {
     }
   }
 
-  /** A dismissed card is raised again by its watch only when the screen shows something new. */
-  private dismissed(terminal: string): boolean {
-    return this.watches.get(terminal)?.dismissed === true;
-  }
-
   private startWatch(terminal: string, nodeId: string, agentId: string, askId: string | undefined,
     paneId: string | undefined, message: State | undefined, question: Question | undefined, dismissed = false): Watch {
     const existing = this.watches.get(terminal);
@@ -568,7 +561,8 @@ export class StartupAsks {
       if (askId !== undefined) existing.askId = askId;
       if (existing.cancel !== undefined) return existing;
     } else {
-      const watch: Watch = { nodeId, agentId, askId, paneId, message, question, gone: 0, dismissed, busy: false, cancel: undefined };
+      const watch: Watch = { nodeId, agentId, askId, paneId, message, question, gone: 0, dismissed,
+        wordless: dismissed && question !== undefined && !question.known, busy: false, cancel: undefined };
       this.watches.set(terminal, watch);
       this.armWatch(terminal);
       return watch;
@@ -612,6 +606,7 @@ export class StartupAsks {
     if (ask === undefined || stored.some(entry => entry.id === ask.id)) return false;
     this.open.delete(terminal);
     watch.dismissed = true;
+    watch.wordless = watch.question?.known === false;
     return true;
   }
 
@@ -642,11 +637,16 @@ export class StartupAsks {
     return true;
   }
 
-  /**
-   * The one reader of watch state. Ready proves the question over. A known question is matched against the
-   * question the card stands for. An unrecognised screen counts toward that question being gone; a failed
-   * read counts toward nothing and resets nothing.
-   */
+  private watchUnknown(terminal: string, watch: Watch, screen: Extract<Screen, { kind: "unknown" }>): void {
+    // Only a reading that was read and shows something else counts: a blank screen counts toward nothing.
+    // Two in a row without the known question end it; a wordless dismissal ends only on ready or a new known question.
+    if (screen.letters.length === 0 || watch.wordless || watch.question?.known !== true) return;
+    watch.gone += 1;
+    if (watch.gone >= 2) this.questionGone(terminal, watch);
+  }
+
+  /** The one reader of watch state: ready proves the question over, a known question is matched against
+   * the question the card stands for, and only read, non-blank, unrecognised screens count toward it being gone. */
   private watchReading(terminal: string, watch: Watch, screen: Screen): void {
     if (screen.kind === "unread") return;
     if (screen.kind === "ready") {
@@ -655,11 +655,7 @@ export class StartupAsks {
       return;
     }
     if (screen.kind === "unknown") {
-      // Two in a row without the known question end it; an unworded start stays unknown while still starting.
-      if (watch.question?.known) {
-        watch.gone += 1;
-        if (watch.gone >= 2) this.questionGone(terminal, watch);
-      }
+      this.watchUnknown(terminal, watch, screen);
       return;
     }
     watch.gone = 0;
@@ -675,7 +671,6 @@ export class StartupAsks {
       else if (screen.words !== ask.screen) this.rewordTo(terminal, ask, screen.words);
       return;
     }
-    // No card stands for a question while this watch lives: a known question posts at once.
     if (watch.message !== undefined) {
       const refusal = this.post(watch.nodeId, watch.message, screen.words, true);
       if (refusal !== undefined) this.options.onError(new Error(`Start-up ask not posted: ${refusal}`));
@@ -697,17 +692,15 @@ export class StartupAsks {
       this.options.onError(new Error(`Start-up ask not posted: ${refusal}`));
       return;
     }
-    // The new question replaces the dismissed one, so its mark goes away with it.
     this.forgetDismissed(watch, previousAskId);
     watch.dismissed = false;
+    watch.wordless = false;
     watch.question = current;
     watch.askId = this.open.get(terminal)?.id;
   }
 
-  /**
-   * Two readings showed the question gone. The card (or the dismissal) ends, but watching does not: the
-   * agent is not ready, so its two-minute clock starts again and a known question posts at once.
-   */
+  /** Two readings showed the question gone: the card or dismissal ends, watching does not, and the
+   * two-minute clock starts again because the agent is not ready. */
   private questionGone(terminal: string, watch: Watch): void {
     if (watch.dismissed) this.forgetDismissed(watch);
     else {
@@ -720,6 +713,7 @@ export class StartupAsks {
     watch.askId = undefined;
     watch.question = undefined;
     watch.dismissed = false;
+    watch.wordless = false;
     watch.gone = 0;
     const row = this.rows.get(terminal);
     if (row !== undefined) {
@@ -734,7 +728,6 @@ export class StartupAsks {
     }
   }
 
-  /** A new known question replaced the old one on the same screen, so the card says the new one. */
   private rewordTo(terminal: string, ask: OpenAsk, words: string): void {
     const start = this.starts.get(terminal);
     const brief = start !== undefined && start.ids.has(ask.occurrenceId) ? start.brief : undefined;

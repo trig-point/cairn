@@ -592,40 +592,31 @@ void test("an unknown screen closes the card only on the second reading in a row
   live.list(stuck());
   await live.pass(120_000);
   const id = live.open()[0]!.id;
-  // The trust question was answered and an unrecognised MCP question replaced it: watching goes on.
+  // A blank screen was read and shows nothing: it does not count as the question being gone.
+  live.show("");
+  await live.pass(5_000);
+  await live.pass(5_000);
+  assert.equal(live.open().length, 1);
   const mcp = "Approve the MCP servers in this project?\n❯ 1. Approve\n  2. Continue without";
+  live.show(mcp);
+  await live.pass(5_000);
+  assert.equal(live.open().length, 1);
+  live.show(TRUST_SCREEN);
+  await live.pass(5_000);
+  live.show(new Error("pane-read-unavailable"));
+  await live.pass(5_000);
+  assert.equal(live.open().length, 1);
   live.show(mcp);
   await live.pass(5_000);
   assert.equal(live.open().length, 1);
   await live.pass(5_000);
   assert.equal(live.open().length, 0);
   assert.equal((await live.detail(id)).status, "withdrawn");
-  // The two-minute clock started again when the card closed; still not ready, it raises once more.
   await live.pass(119_999);
   assert.equal(live.open().length, 0);
   await live.pass(1);
   assert.equal(live.open().length, 1);
   assert.equal((await live.detail(live.open()[0]!.id)).body, "Not ready after 2 minutes");
-});
-
-void test("the known question again resets the count, and a failed read neither counts nor resets it", async context => {
-  const live = await world(context);
-  live.list(stuck());
-  await live.pass(120_000);
-  assert.equal(live.open().length, 1);
-  live.show("Something new");
-  await live.pass(5_000);
-  live.show(TRUST_SCREEN);
-  await live.pass(5_000);
-  live.show("Something new");
-  await live.pass(5_000);
-  assert.equal(live.open().length, 1);
-  live.show(new Error("pane-read-unavailable"));
-  await live.pass(5_000);
-  assert.equal(live.open().length, 1);
-  live.show("Something new");
-  await live.pass(5_000);
-  assert.equal(live.open().length, 0);
 });
 
 void test("two readings without the dismissed question end the dismissal, also after a rebuild", async context => {
@@ -717,12 +708,33 @@ void test("a dismissed screen-not-read card stays dismissed when the question be
   live.show(TRUST_SCREEN);
   await live.pass(10_000);
   assert.equal(live.open().length, 0);
+  live.show("Something new");
+  await live.pass(15_000);
+  live.list(stuck());
+  await live.pass(130_000);
+  await live.pass(125_000);
+  assert.equal(live.open().length, 0);
   live.show(AUTO_SCREEN);
   await live.pass(5_000);
   assert.equal(live.open().length, 1);
   assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking about auto mode");
 });
 
+void test("a dismissed card without words stays dismissed while the screen stays as it is", async context => {
+  const live = await world(context);
+  live.show("Something new");
+  live.list(stuck());
+  await live.pass(120_000);
+  const first = live.open()[0]!.id;
+  assert.equal((await live.detail(first)).body, "Not ready after 2 minutes");
+  await live.request({ action: "withdraw", id: first }, OPERATOR);
+  await live.pass(5_000);
+  assert.equal(live.open().length, 0);
+  live.restartSidecar();
+  live.list(stuck());
+  await live.pass(300_000);
+  assert.equal(live.open().length, 0);
+});
 
 void test("a withdrawal that failed is made at the next list, though the agent asks a question by then", async context => {
   const live = await world(context);
