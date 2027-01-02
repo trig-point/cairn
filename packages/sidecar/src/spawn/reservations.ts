@@ -1385,7 +1385,9 @@ export class LaneReservations {
     const stuck: Row[] = [];
     for (const key of this.#charged.get(nodeId) ?? []) {
       const row = this.#rows.get(key)!;
-      if (!visible.has(row.id) && this.canReleaseRow(key, row)) stuck.push(row);
+      if (visible.has(row.id) || !this.canReleaseRow(key, row)) continue;
+      if (row.reply !== undefined && !this.observedUncredited(row)) continue;
+      stuck.push(row);
     }
     return stuck;
   }
@@ -1449,8 +1451,8 @@ export class LaneReservations {
   }
 
   private canReleaseRow(key: string, row: Row): row is Row & { phase: "create" | "start" | "live" } {
-    if (this.#active.has(key) || (row.phase !== "create" && row.phase !== "start" && row.phase !== "live")) return false;
-    return row.phase === "live" || row.reply !== undefined ? this.observedUncredited(row) : true;
+    return !this.#active.has(key) && (row.phase === "create" || row.phase === "start"
+      || (row.phase === "live" && this.observedUncredited(row)));
   }
 
   // No inventory, or a deferred terminal, says nothing about the lane, so only a current observation can call it stuck.
