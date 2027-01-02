@@ -5,6 +5,7 @@ import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, UNRECORDED_LAUNCH_VA
 import { WAITING_FOR_BATCH_WORD } from "@cairn/contract/tracked-work";
 
 import { listedAgents, mayBeAgent, messageRole, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
+import { withStallSection } from "./event-loop-watch.ts";
 import { agentMessageTargetKey, messageAgentRef as refOf, type AgentMessageDelivery, type HeldRoute, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
 import type { HarnessSuccessor } from "./harness-successors.ts";
 import type { AgentMessageRequest, AgentMessageStore, NewAgentMessage, SavedAgentMessage } from "./agent-message-store.ts";
@@ -90,7 +91,7 @@ function neverNamed(fleet: Fleet, { nodeId, message }: ReturnType<FeedConsumer["
 function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, diagnostics: (error: unknown) => void,
   uniqueSessions = false, extraAgents: readonly ListedAgent[] = [], sessionRosterKnown: (node: string) => boolean = () => true): Row[] {
   // The connector reads no parent for a row without a name, so none there says nothing.
-  const agents = listedAgents(roster, (entry) => entry.message.agentName === undefined || fleet.feed.parentRosterUnread(entry.nodeId, entry.message.agentId));
+  const agents = withStallSection("agent-list", () => listedAgents(roster, (entry) => entry.message.agentName === undefined || fleet.feed.parentRosterUnread(entry.nodeId, entry.message.agentId)));
   return agents.map((row, index) => {
     const entry = roster[index]!;
     const hidden = hiddenEntry(fleet, entry);
@@ -241,7 +242,7 @@ export function fleetAgentsDisposition(options: Fleet & Readonly<{
         ? result : { kind: "error", detail: "The agent list is too large" };
     };
     let result: FleetAgentsResultMessage["result"];
-    try { result = answer(); } catch (error) { options.diagnostics(error); result = { kind: "error", detail: "The host could not read the agent list" }; }
+    try { result = withStallSection("agent-list", answer); } catch (error) { options.diagnostics(error); result = { kind: "error", detail: "The host could not read the agent list" }; }
     context.send({ type: "fleet-agents-result", requestId, result });
   } };
 }
