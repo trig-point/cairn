@@ -238,7 +238,7 @@ function refusedActivity(rollup: Fields | undefined, combined: HeadChecks): Acti
   const contexts = fields(rollup?.contexts);
   const nodes = contexts?.nodes;
   const total = contexts?.totalCount;
-  if (!Array.isArray(nodes) || typeof total !== "number" || total > CHECK_CONTEXT_LIMIT) return "unknown";
+  if (!Array.isArray(nodes) || total !== nodes.length || total > CHECK_CONTEXT_LIMIT) return "unknown";
   const runs = countsFailure(combined) ? workflowRunsOf(rollup?.workflowRuns) : [];
   if (typeof runs === "string") return "unknown";
   const newest = newestRunIds(runs);

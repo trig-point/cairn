@@ -23,7 +23,7 @@ import { readsTickets, chooseTicketConnection, createTicketLookUp, ticketsUnavai
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
 import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-follow-ups.ts";
 import { RATE_LIMITED_SENT, type AccessDecision, type GitHubMergeReader, type MergeReads } from "./tracked-work-github.ts";
-import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows, type MayStartAnswer } from "@cairn/contract";
+import { linearVaultRowsSchema, parsePullRequestRef, type LinearTeamKeysResponse, type LinearVaultRows, type MayStartAnswer } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { keyFileSource, reconcileLinearConnections, settingsPolling } from "./tracked-work-linear-connections.ts";
 import { HOUR_MS, leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota, type LinearQuotaKind } from "./tracked-work-linear-quota.ts";
@@ -95,6 +95,7 @@ export type TrackedWorkRefresherOptions = Readonly<{
   buildTokens?: BuildTokenSources | undefined;
   /** Writes down the board's next steps, one pass a minute. */
   board?: BoardPasses | undefined;
+  checkWakeAgents?: BoardPassReaders["agents"];
   directorSweep?: Pick<DirectorSweep, "run"> | undefined;
 }>;
 
@@ -212,6 +213,7 @@ export class TrackedWorkRefresher {
   readonly #readReviewHistory: HostReviewRead | undefined;
   readonly #buildTokens: BuildTokenSources | undefined;
   readonly #board: BoardPasses | undefined;
+  readonly #checkWakeAgents: BoardPassReaders["agents"];
   readonly #directorSweep: Pick<DirectorSweep, "run"> | undefined;
   readonly #ownReadCancels = new Map<string, () => void>();
   #sweepCancel: (() => void) | undefined;
@@ -279,6 +281,7 @@ export class TrackedWorkRefresher {
     this.#readReviewHistory = options.readReviewHistory;
     this.#buildTokens = options.buildTokens;
     this.#board = options.board;
+    this.#checkWakeAgents = options.checkWakeAgents;
     this.#directorSweep = options.directorSweep;
     const store = options.store;
     this.#merges?.followRepositoryNames(() => storedRepositoryNames(store));
@@ -2005,7 +2008,23 @@ export class TrackedWorkRefresher {
     const subject = `${ticket.subject.connectionId}/${ticket.subject.externalId}`;
     if (committed.kind === "busy") this.#diagnostics(`Tracked work: ${subject} ${ticket.role}: the store was busy at commit, so the read was dropped.`);
     if (committed.kind === "accepted" && committed.filled === true) this.#diagnostics(`Tracked work: ${subject} stored its Linear project ID ${options.canonicalProjectId}.`);
+    if (committed.kind === "accepted" && committed.checkWake !== undefined) this.#logCheckWake(committed.checkWake);
     return committed;
+  }
+
+  #logCheckWake({ address, head, result, waiting }: NonNullable<Extract<CommitResult, { kind: "accepted" }>["checkWake"]>): void {
+    const pull = parsePullRequestRef(address);
+    let agent: string | undefined;
+    let reason: string | undefined;
+    try {
+      const workers = pull === undefined ? undefined : this.#checkWakeAgents?.()?.(pull);
+      agent = workers?.agents.length === 1 ? workers.agents[0]?.name : undefined;
+      reason = (workers?.agents.length ?? 0) > 1 ? "multiple agents" : workers?.reason;
+    } catch (error) {
+      reason = error instanceof Error ? `agent lookup failed (${error.name})` : "agent lookup failed";
+    }
+    const details = ["log only", ...waiting ? ["checks still running after 15 minutes"] : [], ...reason === undefined ? [] : [reason.replace(/[\r\n]+/gu, " ")]];
+    this.#diagnostics(`Tracked work: PR check wake ${address} ${head.slice(0, 7)} ${result}, ${agent === undefined ? "no agent" : JSON.stringify(agent)} (${details.join(", ")}).`);
   }
 }
 
@@ -2085,6 +2104,7 @@ export async function startTrackedWork(options: Readonly<{
   buildTokens?: BuildTokenSources | undefined;
   /** What the pass over the board's next steps reads; without it no next step is written down. */
   board?: BoardPassReaders | undefined;
+  checkWakeAgents?: BoardPassReaders["agents"];
   directorSweep?: DirectorSweepReaders | undefined;
 }>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; pullCompliance: ReturnType<typeof pullDesignDecisionReader> | undefined; stopLookups: () => void; lacksTeam: (teamKey: string) => Promise<boolean> }>> {
   const { quota, linearVault: vault, diagnostics } = options;
@@ -2182,7 +2202,7 @@ export async function startTrackedWork(options: Readonly<{
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId, "poll"); },
   }, snapshot);
   const refresher: TrackedWorkRefresher | undefined = store === undefined ? undefined : new TrackedWorkRefresher({ store, decisionCompliance: options.decisionCompliance, decisionNotices: options.decisionNotices, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, catchUpOnStart: options.catchUpOnStart, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics), directorSweep });
+    schedule, awaitingConnections: !settled, discover, catchUpOnStart: options.catchUpOnStart, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics), checkWakeAgents: options.checkWakeAgents, directorSweep });
   let stopLaneLists: (() => void) | undefined;
   const linear: LinearConnectionsControl = {
     configured: connections,

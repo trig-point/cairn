@@ -468,7 +468,7 @@ void test("a commit's workflow runs are read once until its counts change, and a
   let status = 200;
   const { reader, calls } = setup({ respond: (call) => call.query === undefined ? new Response(runs, { status }) : Response.json(answer(call, (body) => {
     Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: {
-      state: "FAILURE", contexts: { totalCount: passed + 3, nodes: [null], checkRunCountsByState: [{ state: "SUCCESS", count: passed }, { state: "FAILURE", count: 3 }], statusContextCountsByState: [] },
+      state: "FAILURE", contexts: { totalCount: passed + 3, nodes: Array.from({ length: passed + 3 }, () => null), checkRunCountsByState: [{ state: "SUCCESS", count: passed }, { state: "FAILURE", count: 3 }], statusContextCountsByState: [] },
     } } }] } });
     body.errors = [{ type: "FORBIDDEN", message: "Resource not accessible by personal access token",
       path: ["pr0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] }];
@@ -496,7 +496,7 @@ void test("an answer with a run still going is read again while the counts show 
   let sent = 0;
   const { reader } = setup({ respond: (call) => call.query === undefined ? Response.json(sent++ === 0 ? going : runs) : Response.json(answer(call, (body) => {
     Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: {
-      state: "FAILURE", contexts: { totalCount: 28, nodes: [null], checkRunCountsByState: [{ state: "SUCCESS", count: 25 }, { state: "FAILURE", count: 3 }], statusContextCountsByState: [] },
+      state: "FAILURE", contexts: { totalCount: 28, nodes: Array.from({ length: 28 }, () => null), checkRunCountsByState: [{ state: "SUCCESS", count: 25 }, { state: "FAILURE", count: 3 }], statusContextCountsByState: [] },
     } } }] } });
     body.errors = [{ type: "FORBIDDEN", message: "Resource not accessible by personal access token",
       path: ["pr0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] }];

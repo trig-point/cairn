@@ -486,7 +486,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
-      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, director checks, lanes, roster, asks and harness switches, decisions, notices, cached readings, candidates, PRs, readiness answers, lifts, rulings, receipt checks. Inboxes: director mail, two orchestrator boxes, send receipts, turn notices, fault reasons, prompt attempts. Reset news, agent messages, senders, workflow changes, presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat, answer images, Keychain vaults, device keys, history, latch, recovery permit.",
+      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, director checks, lanes, roster, asks and harness switches, decisions, notices, cached readings, candidates, PRs, check episodes, pending check wakes, readiness answers, lifts, rulings, receipt checks. Inboxes: director mail, two orchestrator boxes, send receipts, turn notices, fault reasons, prompt attempts. Reset news, agent messages, senders, workflow changes, presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat, answer images, Keychain vaults, device keys, history, latch, recovery permit.",
       "parent": "cairn",
       "pointers": [
         {
@@ -899,7 +899,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds Tracked Work from Linear and GitHub reads and webhooks, moves merged tickets and records PR verification.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, author companies, end reasons, order and commits. Records eligible moves, updates Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and its director, if any, or the director if unknown. Notifies orchestrators, marks lane progress.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, author companies, end reasons, order and commits. Records PR check episodes and pending wakes with status updates, and logs who would be woken. Records eligible moves, updates Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and its director, if any, or the director if unknown. Notifies orchestrators, marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1864,7 +1864,7 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads PRs, checks, queue, plans and repository workflows",
+      "label": "Reads PRs, check results and activity, queue, plans and repository workflows",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",

@@ -12,6 +12,7 @@ import type { ListedProject } from "../src/tracked-work-drivers.ts";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
 import { BoardPasses } from "../src/tracked-work-board-pass.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
+import { PR_STATUS_INTERVAL_MS } from "../src/tracked-work-limits.ts";
 import { MIGRATIONS, MIRROR_COLUMNS, TrackedWorkStore, type RefreshTicket, type StoredObservation, type TrackedWorkDatabase, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
 import { fleetOf, host } from "./support/tracked-work-board-host.mts";
 
@@ -49,6 +50,99 @@ function openStore(path: string, options: TrackedWorkStoreOptions = {}): Tracked
   assert.equal(opened.kind, "opened");
   return opened.store;
 }
+
+const checkPull = ref("trig-point/cairn#7", "github");
+const checkHead = "a".repeat(40);
+const checkSnapshot = { repositoryRef: ref("trig-point/cairn", "github"), state: "open", draft: false, headOid: checkHead } as const;
+function checkRead(store: TrackedWorkStore, minute: number, checks: SourceSnapshot<"pr-status">["checks"],
+  checksActivity?: SourceSnapshot<"pr-status">["checksActivity"], overrides: Partial<SourceSnapshot<"pr-status">> = {}, pull = checkPull) {
+  const result = read<"pr-status">({ ...checkSnapshot, checks, ...checksActivity === undefined ? {} : { checksActivity }, ...overrides }, minute);
+  return store.commitRefresh(begin(store, pull, { role: "pr-status" }, minute), result);
+}
+
+void test("a migrated head is baseline and a later running episode survives restart", context => {
+  let store: TrackedWorkStore | undefined;
+  const path = scratch(context, () => store?.close());
+  store = openStore(path);
+  checkRead(store, 0, "passed");
+  store.close();
+  store = undefined;
+  const old = new DatabaseSync(path);
+  old.exec(`DROP TABLE pr_check_episodes; DROP TABLE pr_check_wakes; PRAGMA user_version = ${MIGRATIONS.length}`);
+  old.close();
+  store = openStore(path);
+  assert.deepEqual(checkRead(store, 1, "pending", "running"), { kind: "accepted" });
+  assert.deepEqual(checkRead(store, 3, "passed", "idle"), { kind: "accepted" });
+  assert.deepEqual(checkRead(store, 5, "passed", "idle"), { kind: "accepted" }, "the first observed streak was baseline");
+  checkRead(store, 7, "pending", "running");
+  store.close();
+  store = openStore(path);
+  assert.deepEqual(checkRead(store, 9, "passed", "idle"), { kind: "accepted" });
+  assert.deepEqual(checkRead(store, 10, "passed", "idle"), { kind: "accepted" });
+  const accepted = checkRead(store, 9 + PR_STATUS_INTERVAL_MS / 60_000, "passed", "idle", {}, ref("TRIG-POINT/Cairn-former-name#7", "another"));
+  assert.equal(accepted.kind === "accepted" && accepted.checkWake?.result, "passed");
+  assert.deepEqual(checkRead(store, 13, "passed", "idle"), { kind: "accepted" });
+  assert.deepEqual(checkRead(store, 15, "none", "idle", { headOid: "b".repeat(40) }), { kind: "accepted" });
+  assert.deepEqual(checkRead(store, 17, "none", "idle", { headOid: "b".repeat(40) }), { kind: "accepted" }, "a head first seen idle has no episode");
+});
+
+void test("confirmed failure spends an episode and unknown activity resets the idle pair", context => {
+  const store = openStore(scratch(context, () => store.close()));
+  const firstFailureAt = at(1);
+  checkRead(store, 1, "pending", "running", { firstFailureAt });
+  assert.deepEqual(checkRead(store, 3, "failed", "unknown", { firstFailureAt }), { kind: "accepted" });
+  assert.deepEqual(checkRead(store, 15, "failed", "running", { firstFailureAt }), { kind: "accepted" });
+  const failedWhileRunning = checkRead(store, 16, "failed", "running", { firstFailureAt });
+  assert.equal(failedWhileRunning.kind === "accepted" && failedWhileRunning.checkWake?.waiting, true);
+  assert.deepEqual(checkRead(store, 17, "failed", "running", { firstFailureAt }), { kind: "accepted" });
+  assert.deepEqual(checkRead(store, 18, "failed", "idle", { firstFailureAt }), { kind: "accepted" });
+  checkRead(store, 20, "pending", "running");
+  const failedAtIdle = checkRead(store, 22, "failed", "idle", { firstFailureAt: at(20) });
+  assert.equal(failedAtIdle.kind === "accepted" && failedAtIdle.checkWake?.result, "failed");
+  checkRead(store, 24, "pending", "running");
+  checkRead(store, 26, "none", "idle");
+  checkRead(store, 27, "unknown", "unknown");
+  assert.deepEqual(checkRead(store, 28, "none", "idle"), { kind: "accepted" });
+  const empty = checkRead(store, 30, "none", "idle");
+  assert.equal(empty.kind === "accepted" && empty.checkWake?.result, "none");
+});
+
+void test("a wake write rolls back its status and pending wakes survive closure and unlinking", context => {
+  const path = scratch(context, () => { raw.close(); store.close(); });
+  const store = openStore(path);
+  const raw = new DatabaseSync(path);
+  const projectRef = ref("project");
+  assert.equal(store.register(registration("project")).kind, "registered");
+  const other = { ...completedMember, issueRef: ref("ISSUE-2"), identifier: "CAI-2" };
+  store.commitRefresh(begin(store, projectRef, { role: "membership" }), read<"membership">({ members: [completedMember, other] }));
+  const link = (issue: ExternalRef, linked: boolean) => store.commitRefresh(begin(store, issue, { role: "open-links" }),
+    read<"open-links">({ links: linked ? [{ prRef: checkPull }] : [] }));
+  link(completedMember.issueRef, true);
+  link(other.issueRef, true);
+  checkRead(store, 1, "pending", "running");
+  checkRead(store, 3, "passed", "idle");
+  raw.exec("CREATE TRIGGER reject_wake BEFORE INSERT ON pr_check_wakes BEGIN SELECT RAISE(ABORT, 'wake rejected'); END");
+  assert.throws(() => checkRead(store, 5, "passed", "idle"), /wake rejected/u);
+  assert.equal(stored(store.readObservation(checkPull, { role: "pr-status" })).latest.readAt, at(3));
+  assert.equal(raw.prepare("SELECT phase FROM pr_check_episodes").get()?.phase, "running");
+  raw.exec("DROP TRIGGER reject_wake");
+  assert.equal(checkRead(store, 5, "passed", "idle").kind, "accepted");
+  link(completedMember.issueRef, false);
+  assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 1);
+  link(other.issueRef, false);
+  assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 0);
+  link(other.issueRef, true);
+  checkRead(store, 7, "pending", "running");
+  checkRead(store, 9, "failed", "idle", { firstFailureAt: at(7) });
+  checkRead(store, 11, "failed", "idle", { state: "closed" });
+  assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 0);
+  checkRead(store, 13, "pending", "running");
+  const mergeScope = { role: "merge", memberRef: other.issueRef, completion: completion(1), linkGeneration: 1 } as const;
+  store.commitRefresh(begin(store, checkPull, mergeScope, 15), read<"merge">({ ...merged, repositoryRef: checkSnapshot.repositoryRef }, 15));
+  assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 0);
+  assert.deepEqual(raw.prepare("SELECT result, head FROM pr_check_wakes ORDER BY episode").all().map(row => [row.result, row.head]),
+    [["passed", checkHead], ["failed", checkHead]]);
+});
 
 void test("the first onMerge observation stays until cleared", (context) => {
   let activeStore: TrackedWorkStore | undefined;
