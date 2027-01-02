@@ -1,7 +1,7 @@
 import { CORPUS_WIRE_READ_TOOL_NAMES, SUGGEST_TOPICS_INTERNAL_READ, typedCorpusDocumentSchema, wantsTypedCorpusRead, type CorpusHelperReading, type CorpusWireReadToolName, corpusReaderRestartingMessage, corpusReaderSilentMessage, notCorpusHostMessage } from "@cairn/contract";
 import { APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
 import { CORPUS_READER_WAIT_MS, type CorpusReadResult, type SidecarToConnectorFrame } from "@cairn/contract/fleet";
-import type { CorpusSectionDefinition } from "@cairn/corpus-core";
+import type { CorpusSectionDefinition, CorpusSectionPort } from "@cairn/corpus-core";
 import { ReadError } from "@cairn/corpus-core/errors";
 import { isAbsolute } from "node:path";
 import type { UplinkTimer } from "../uplink/socket.ts";
@@ -124,14 +124,17 @@ export class CorpusReader implements CorpusReaderPort {
 
   public static async callSection(options: SectionReaderOptions, frame: CorpusSectionFrame): Promise<CorpusReadResult> {
     const { corpusRoot, protectedPrefixes, canonicalNodeId, nodeId } = options;
-    if (nodeId !== canonicalNodeId || !protectedPrefixes?.length || !corpusRoot || !isAbsolute(corpusRoot)) return corpusSectionNotFound;
-    if (frame.scope == null) return corpusSectionNotFound;
+    const savedScope = frame.scope;
+    if (!nodeId || nodeId !== canonicalNodeId || savedScope?.canonicalNodeId !== nodeId || !corpusRoot || !isAbsolute(corpusRoot)) {
+      return corpusSectionNotFound;
+    }
+    if (!("kind" in savedScope) && !protectedPrefixes?.length) return corpusSectionNotFound;
     if (this.#activeSectionReads >= MAX_ACTIVE_SECTION_READS) {
       return { outcome: "refused", refusal: "read-limit-reached", message: "Corpus section reader is busy" };
     }
     this.#activeSectionReads += 1;
     try {
-      return await this.#readSection(nodeId, corpusRoot, protectedPrefixes, frame, frame.scope);
+      return await this.#readSection(nodeId, corpusRoot, protectedPrefixes ?? [], frame, savedScope, options.onDiagnostic);
     } catch (error) {
       if (error instanceof ReadError && error.code === "NOT_FOUND") return corpusSectionNotFound;
       options.onDiagnostic?.("corpus section read failed", error);
@@ -142,19 +145,29 @@ export class CorpusReader implements CorpusReaderPort {
   }
 
   static async #readSection(nodeId: string, corpusRoot: string, protectedPrefixes: readonly string[],
-    frame: CorpusSectionFrame, savedScope: NonNullable<CorpusSectionFrame["scope"]>): Promise<CorpusReadResult> {
+    frame: CorpusSectionFrame, savedScope: NonNullable<CorpusSectionFrame["scope"]>, onDiagnostic: SectionReaderOptions["onDiagnostic"]): Promise<CorpusReadResult> {
     const { createFileCorpusSectionPort, normalizeSectionScope } = await import("@cairn/corpus-core");
+    const request = frame.arguments;
+    const pathPrefix = "pathPrefix" in request ? request.pathPrefix : undefined;
+    const options = { canonicalNodeId: nodeId, protectedPrefixes, corpus: { aidbRoot: corpusRoot } };
+    if ("kind" in savedScope) {
+      const port = createFileCorpusSectionPort({ ...options, kind: savedScope.kind, topicSlugs: savedScope.topicSlugs, onDiagnostic,
+        ...(pathPrefix === undefined ? {} : { pathPrefix }) });
+      return this.#readFromSection(port, frame);
+    }
     const scope = normalizeSectionScope({
       ...savedScope, includedPaths: savedScope.includedPaths ?? [], excludedPrefixes: savedScope.excludedPrefixes ?? [],
     }, protectedPrefixes, nodeId);
     if (scope.kind === "denied") return corpusSectionNotFound;
-    const request = frame.arguments;
-    const definition = "pathPrefix" in request ? narrowScope(scope, request.pathPrefix) : scope;
+    const definition = narrowScope(scope, pathPrefix);
     if (normalizeSectionScope(definition, protectedPrefixes, nodeId).kind === "denied") {
       if (frame.type === "corpus.section.search") return sectionAnswer({ hits: [], searchMode: "keyword-only" });
       return frame.type === "corpus.section.list" ? sectionAnswer({ docs: [] }) : corpusSectionNotFound;
     }
-    const port = createFileCorpusSectionPort({ canonicalNodeId: nodeId, definition, protectedPrefixes, corpus: { aidbRoot: corpusRoot } });
+    return this.#readFromSection(createFileCorpusSectionPort({ ...options, definition }), frame);
+  }
+
+  static async #readFromSection(port: CorpusSectionPort, frame: CorpusSectionFrame): Promise<CorpusReadResult> {
     switch (frame.type) {
       case "corpus.section.get":
         return sectionAnswer(sectionDocument.parse(await port.get(frame.arguments.path)));

@@ -1100,7 +1100,7 @@
       "name": "Corpus reader",
       "technology": "MCP over stdio and local Markdown",
       "description": "Keeps an MCP helper for host and member reads and serves app section reads on the canonical corpus host.",
-      "details": "Runs one MCP read helper on the corpus host. It restarts with backoff. Reads wait 20 s for readiness, while topic suggestions skip the wait and time out after 4 s. Whole-corpus bridge searches return still-searching after 20 s, finish one at a time and retain slow results for 60 min with a corpus-unchanged check. Silent or oversized helpers are replaced between reads. The connector reports ready, restarting or failing. Section reads use local Markdown, the saved section scope and host-protected prefixes. They are refused while protected prefixes are unset or empty.",
+      "details": "Runs one MCP read helper with restart backoff. Reads wait 20 s for readiness. Topic suggestions skip that wait and time out after 4 s. Bridge searches yield after 20 s, run one at a time and cache slow results for 60 min while the corpus is unchanged. The connector replaces silent or oversized helpers between reads and reports ready, restarting or failing. App definition reads use saved sections and require protected prefixes. App key reads resolve exact paths from selected topic manifests on each request. Reserved roots and configured protected prefixes apply to both.",
       "parent": "connector",
       "pointers": [
         {

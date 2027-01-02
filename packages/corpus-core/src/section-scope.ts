@@ -1,12 +1,12 @@
 import {createHash} from "node:crypto";
 import {isCorpusSectionPrefix} from "@cairn/contract/config";
 import {INBOX_DIRECTORY_NAME} from "./aidb-root.ts";
-import {isCorpusIgnoredDirectory} from "./corpus.ts";
+import {isCorpusIgnoredDirectory, TOPICS_DIR} from "./corpus.ts";
 import {ReadError} from "./errors.ts";
 import {KNOWLEDGE_DIRECTORY} from "./inbox/knowledge-path.ts";
 import {sanitizeReadPath} from "./read-path.ts";
 
-const RESERVED_ROOTS = [INBOX_DIRECTORY_NAME, "_topics", KNOWLEDGE_DIRECTORY, "_agent-profiles"];
+const RESERVED_ROOTS = [INBOX_DIRECTORY_NAME, TOPICS_DIR, KNOWLEDGE_DIRECTORY, "_agent-profiles"];
 const fold = (path: string) => path.normalize("NFC").toLowerCase().replaceAll("\u03c2", "\u03c3").replace(/[ .]+(?=\/|$)/gu, "");
 const under = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 
@@ -45,6 +45,17 @@ export function normalizeSectionScope(
 	if (!protectedPaths || !excluded || !allowed || !included || allowed.length + included.length === 0) return {kind: "denied"};
 	return Object.freeze({kind: "allowed", canonicalNodeId, protectedPrefixes: protectedPaths,
 		excludedPrefixes: excluded, allowedPrefixes: allowed, includedPaths: included});
+}
+
+export function normalizeTopicSectionScope(
+	paths: readonly string[], protectedPrefixes: readonly string[] | undefined, canonicalNodeId: string, pathPrefix?: string,
+): CorpusSectionScope {
+	const prefix = pathPrefix?.normalize("NFC").replace(/^\.\/|\/+$/gu, "");
+	const includedPaths = paths.flatMap((path) => {
+		const clean = safeMarkdownPath(path);
+		return typeof clean === "string" && (!prefix || under(clean, prefix)) ? [clean] : [];
+	});
+	return normalizeSectionScope({canonicalNodeId, allowedPrefixes: [], includedPaths}, protectedPrefixes ?? [], canonicalNodeId);
 }
 
 export function computeScopeFingerprint(scope: CorpusSectionScope): string {

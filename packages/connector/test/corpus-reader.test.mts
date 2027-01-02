@@ -133,6 +133,55 @@ void test("host section scans refuse excess calls until active reads settle", as
   assert.equal((await read()).outcome, "answered");
 });
 
+void test("the host uplink serves picked topics with unset protection and refuses other topics",
+  { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+    const root = await mkdtemp(join(tmpdir(), "cairn-topic-read-"));
+    context.after(() => rm(root, { recursive: true, force: true }));
+    const picked = "picked.md";
+    const other = "other.md";
+    await mkdir(join(root, "_topics"));
+    await mkdir(join(root, "_topics", "unreadable.md"));
+    for (const path of [picked, other]) {
+      await writeFile(join(root, path), "# Fixture document\n");
+      await writeFile(join(root, "_topics", path), `---\ndocs:\n  - ${path}\n---\n`);
+    }
+
+    const peer = await edgeShapedPeer();
+    const diagnostics: [message: string, error?: unknown][] = [];
+    const connector = shutdownFixture({ uplinkUrl: peer.url, readCorpusSection: (frame) => CorpusReader.callSection({
+      canonicalNodeId: "gateway", nodeId: "gateway", corpusRoot: root, protectedPrefixes: undefined,
+      onDiagnostic: (...diagnostic) => { diagnostics.push(diagnostic); },
+    }, frame) }, true);
+    try {
+      connector.start();
+      const socket = await peer.awaitConnection();
+      const scope = { kind: "topics", canonicalNodeId: "gateway", topicSlugs: ["picked", "missing", "unreadable"] } as const;
+      async function read(path: string, requestId = path) {
+        socket.send(serializeFrame({ type: "corpus.section.get", requestId, scope, arguments: { path } }));
+        const reply = () => peer.received.map((text) => parseConnectorFrame(text))
+          .find((frame) => frame.type === "connector.corpus.serve.reply" && frame.requestId === requestId);
+        assert.equal(await waitUntil(() => reply() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS), true);
+        const response = reply();
+        assert.ok(response?.type === "connector.corpus.serve.reply");
+        return response.result;
+      }
+      const visible = await read(picked);
+      assert.equal(visible.outcome === "answered" && APP_SURFACE_SCHEMAS.corpusDocResponse.parse(JSON.parse(visible.text)).path, picked);
+      assert.deepEqual(diagnostics, [["Could not read corpus topic unreadable (NOT_FOUND)"]]);
+      context.diagnostic(diagnostics[0]![0]);
+      const denied = await read(other);
+      assert.deepEqual(denied, { outcome: "refused", refusal: "NOT_FOUND", message: "No such corpus document" });
+      assert.deepEqual(await read("absent.md"), denied);
+
+      await writeFile(join(root, "_topics", picked), "---\ndocs: []\n---\n");
+      assert.deepEqual(await read(picked, "after-reset"), denied);
+      context.diagnostic("Canonical host uplink: picked document answered, other and absent documents refused as NOT_FOUND, reset removed access");
+    } finally {
+      await connector.stop();
+      await closePeer(peer);
+    }
+  });
+
 void test("one initialized reader serves ten calls, settles an exit, replaces it and awaits reaping", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
   const world = fixture(); const { reader } = world; reader.start(); reader.start();
   const first = world.sessions[0]!;

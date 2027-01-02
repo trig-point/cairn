@@ -413,6 +413,7 @@ await withSharedPowerShell(async () => {
       rateLimits: { failures: { max: 30, milliseconds: 1_000_000_000 }, requests: { max: 9, milliseconds: 1_000_000_000 } },
       readCorpusSection: (appId, scope, request) => router.relaySection(appId, scope, request, () => connected ? ({ leg, corpusSectionRead: true, send(frame) {
         assert.ok("scope" in frame);
+        assert.ok(!("kind" in scope));
         const sectionId = scope.allowedPrefixes[0]!;
         assert.ok(sectionIds.includes(sectionId));
         assert.deepEqual(frame.scope, { canonicalNodeId, allowedPrefixes: [sectionId], includedPaths: [], excludedPrefixes: [`${sectionId}/private`] });
