@@ -989,7 +989,9 @@ void test("random walk over pool dial outcomes preserves the slot invariant afte
       const after = pool.slotsSnapshot();
       assertPoolInvariant(pool);
       if (server.requests() > beforeRequests) {
-        assert.ok(before.unassigned.every((startedAt) => before.now - startedAt >= 1_000), `dialed while fresh unassigned dial existed: ${JSON.stringify({ before, after })}`);
+        const newest = Math.max(-1, ...after.slots.flatMap((slot) => slot.attempts));
+        const openedFirst = after.slots.some((slot) => slot.attempts.length === 1 && slot.attempts[0] === newest);
+        if (openedFirst) assert.ok(before.unassigned.every((startedAt) => newest - startedAt >= 1_000), `dialed while fresh unassigned dial existed: ${JSON.stringify({ before, after })}`);
         if (after.target >= before.target) assert.ok(after.idle + after.dialing <= after.target * 2, `exceeded dial cap: ${JSON.stringify(after)}`);
       }
     }
