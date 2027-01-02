@@ -294,6 +294,10 @@ export const MIGRATIONS = [
       AND json_extract(confirmed_snapshot, '$.state') = 'open'
       AND json_extract(confirmed_snapshot, '$.checks') IN ('passed', 'none', 'failed')
     ORDER BY confirmed_read_at DESC`,
+  `CREATE TABLE deploy_sources (connection_id TEXT NOT NULL, project_id TEXT NOT NULL, repository TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (connection_id, project_id)) STRICT;
+  CREATE TABLE release_repositories (repository TEXT PRIMARY KEY, seeded INTEGER NOT NULL CHECK (seeded IN (0, 1)), base_commit TEXT, read_at TEXT NOT NULL, problem TEXT) STRICT;
+  CREATE TABLE handled_releases (repository TEXT NOT NULL, release_id TEXT NOT NULL, published_at TEXT NOT NULL, commit_oid TEXT NOT NULL, PRIMARY KEY (repository, release_id)) STRICT;
+  CREATE TABLE release_commits (repository TEXT NOT NULL, release_id TEXT NOT NULL, commit_oid TEXT NOT NULL, PRIMARY KEY (repository, release_id, commit_oid)) STRICT; CREATE INDEX release_commits_by_commit ON release_commits (repository, commit_oid)`,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 const RUNNING_FAILURE_WAIT_MS = 15 * 60_000;
@@ -335,12 +339,13 @@ type ObservationRows = Readonly<{
 }>;
 type CachedObservationRows = Readonly<{ version: number; changes: number; rows: ObservationRows }>;
 
-type TicketMoveKey = Readonly<{ issue: ExternalRef; trigger: "merge"; pullRequest: ExternalRef }>;
+export type TicketMoveTrigger = "merge" | "deploy";
+type TicketMoveKey = Readonly<{ issue: ExternalRef; trigger: TicketMoveTrigger; pullRequest: ExternalRef }>;
 export const HISTORY_WAIT_INTERVALS = 2;
 export type TicketMoveState =
   | Readonly<{ kind: "pending"; since: number; failure: string | null }>
   | Readonly<{ kind: "sent" | "accepted"; targetId: string; since: number; sourceAt: number; failure: string | null }>
-  | Readonly<{ kind: "settled"; outcome: "target"; targetId: string }>
+  | Readonly<{ kind: "settled"; outcome: "target"; targetId: string; sourceAt?: number }>
   | Readonly<{ kind: "settled"; outcome: "left" | "cannot-tell" }>;
 export type TicketMove = TicketMoveKey & Readonly<{
   projectId: string; ticketKey: string; mergedAt: string; revision: string; state: TicketMoveState; addresses?: readonly string[];
@@ -1407,20 +1412,20 @@ export class TrackedWorkStore {
       move.addresses === undefined ? null : JSON.stringify(move.addresses)).changes === 1) === true;
   }
 
-  public projectTicketMoves(project: ExternalRef, pending = false): readonly TicketMove[] {
-    return this.#database.prepare(`SELECT * FROM ticket_moves WHERE connection_id = ? AND project_id = ?${pending ? " AND kind <> 'settled'" : ""} ORDER BY ticket_key`)
-      .all(project.connectionId, project.externalId).map((row) => ({
-        issue: { connectionId: project.connectionId, externalId: text(row.issue_id) }, trigger: "merge",
+  public projectTicketMoves(project: ExternalRef, trigger: TicketMoveTrigger, pending = false): readonly TicketMove[] {
+    return this.#database.prepare(`SELECT * FROM ticket_moves WHERE connection_id = ? AND project_id = ? AND trigger = ?${pending ? " AND kind <> 'settled'" : ""} ORDER BY ticket_key`)
+      .all(project.connectionId, project.externalId, trigger).map((row) => ({
+        issue: { connectionId: project.connectionId, externalId: text(row.issue_id) }, trigger,
         pullRequest: refFromKey(text(row.pull_request)), projectId: project.externalId, ticketKey: text(row.ticket_key),
         mergedAt: text(row.merged_at), revision: text(row.revision), state: readTicketMoveState(row),
         ...(row.addresses === null ? {} : { addresses: (JSON.parse(text(row.addresses)) as string[]).map(text) }),
       }));
   }
 
-  public hasPendingTicketMoves(project: ExternalRef, now: number, intervalMs: number): boolean {
+  public hasPendingTicketMoves(project: ExternalRef, trigger: TicketMoveTrigger, now: number, intervalMs: number): boolean {
     return this.#database.prepare(`SELECT 1 FROM ticket_moves JOIN ticket_move_workflows USING (connection_id, project_id)
-      WHERE connection_id = ? AND project_id = ? AND kind <> 'settled' AND merged_at > first_seen AND decision_at > ? LIMIT 1`)
-      .get(project.connectionId, project.externalId, now - intervalMs * HISTORY_WAIT_INTERVALS) !== undefined;
+      WHERE connection_id = ? AND project_id = ? AND trigger = ? AND kind <> 'settled' AND merged_at > first_seen AND decision_at > ? LIMIT 1`)
+      .get(project.connectionId, project.externalId, trigger, now - intervalMs * HISTORY_WAIT_INTERVALS) !== undefined;
   }
 
   /** Null when the item is not mirrored or its row is withdrawn. */
@@ -1727,7 +1732,7 @@ function readTicketMoveState(row: Row): TicketMoveState {
       }
       break;
     case "settled":
-      if (row.outcome === "target") return { kind: row.kind, outcome: row.outcome, targetId: text(row.target_id) };
+      if (row.outcome === "target") return { kind: row.kind, outcome: row.outcome, targetId: text(row.target_id), ...(typeof row.source_at === "number" ? { sourceAt: row.source_at } : {}) };
       if (row.outcome === "left" || row.outcome === "cannot-tell") return { kind: row.kind, outcome: row.outcome };
       break;
   }

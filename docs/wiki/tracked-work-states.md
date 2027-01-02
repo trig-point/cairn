@@ -14,6 +14,8 @@ Only pull requests merged in the workflow's repository can move tickets. Cairn m
 
 Cairn reads the ticket just before updating it, so a status somebody sets at the same moment can be replaced. Failed reads and writes are retried while the rule is enabled. A waiting move holds the project's Done status in the Linear mirror for at most two refresh intervals. Settled moves are final. If Cairn cannot verify the history, the project page and `cairn tracked-work show` list tickets that are still completed in another status.
 
+`postMerge.deploySource` accepts `{"kind":"release"}` or `{"kind":"deployment","environment":"<name>"}`. Update the host before adding `deploySource` to `.cairn/workflow.json`: an older host release rejects a file with `deploySource`. The project page and `cairn tracked-work show` show notes when `onDeploy` and `deploySource` disagree, for unsupported GitHub deployments, and that releases are not read yet.
+
 ## Read this first
 
 - Nine row states can appear today: **Needs you** (from a lane asking a question, or an open ask that names the ticket), **Working**, **Waiting on run**, **Idle** and **Unknown** (from a lane, `rowStateOf` in `packages/sidecar/src/tracked-work-owners.ts`), **Blocked** (from Linear blockers, `issuesModel.ts`), **CI failed** and **In CI** (from the checks of the ticket's ready pull requests, `ciPullRequest`, `issuesModel.ts`) and **In review** (from Linear's In Review status, `isInReview`, `issuesModel.ts`). The web alone sets CI failed and In CI; the host never sends them as a row state. In review comes only from Linear's status. Its chip links nowhere. The last review round of each open pull request shows on its own line under the row, and does not change the row state.

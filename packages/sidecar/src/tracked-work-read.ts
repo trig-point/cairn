@@ -134,7 +134,7 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
   const completedOutsideTarget = new Set(members.flatMap((member) => member.presence === "present" && member.category === "completed"
     && member.workflowStateName !== target ? [refKey(member.issueRef)] : []));
   const failures = new Map<string, Set<string>>();
-  for (const { issue, ticketKey, state } of store.projectTicketMoves(item.projectRef)) {
+  for (const { issue, ticketKey, state } of store.projectTicketMoves(item.projectRef, "merge")) {
     const reason = state.kind !== "settled" ? state.failure
       : state.outcome === "cannot-tell" && completedOutsideTarget.has(refKey(issue)) ? "could not confirm GitHub set the status" : null;
     if (reason === null) continue;

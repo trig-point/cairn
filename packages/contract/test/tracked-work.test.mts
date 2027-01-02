@@ -14,9 +14,11 @@ const revisions = [
 ];
 
 void test("Repository workflow accepts ordered post-merge states and ignores other sections", () => {
-  const postMerge = { statuses: ["Awaiting deploy", "Awaiting proof"], onMerge: "Awaiting deploy", onDeploy: "Awaiting proof", onVerify: "Done" };
+  const postMerge = { statuses: ["Awaiting deploy", "Awaiting proof"], onMerge: "Awaiting deploy", onDeploy: "Awaiting proof", onVerify: "Done", deploySource: { kind: "release" } };
   assert.equal(repositoryWorkflowSchema.safeParse({ version: 1, postMerge }).success, true);
   assert.deepEqual(repositoryWorkflowSchema.parse({ version: 1, postMerge, verification: { any: "value" }, triggers: {} }), { version: 1, postMerge });
+  assert.deepEqual(repositoryWorkflowSchema.parse({ version: 1, postMerge: { onMerge: "Done", deploySource: { kind: "deployment", environment: "production" } } }),
+    { version: 1, postMerge: { onMerge: "Done", deploySource: { kind: "deployment", environment: "production" } } });
   assert.deepEqual(repositoryWorkflowSchema.parse({ version: 1 }), { version: 1 });
 });
 
@@ -32,7 +34,12 @@ void test("Repository workflow rejects wrong versions and malformed post-merge s
   const postMerge = { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done" };
   for (const value of [{ version: 2, postMerge }, { version: 1, postMerge: { ...postMerge, unknown: true } },
     { version: 1, postMerge: { ...postMerge, statuses: [""] } }, { version: 1, postMerge: { ...postMerge, onMerge: 4 } },
-    { version: 1, postMerge: { ...postMerge, onDeploy: null } }, { version: 1, postMerge: { ...postMerge, onVerify: "" } }]) {
+    { version: 1, postMerge: { ...postMerge, onDeploy: null } }, { version: 1, postMerge: { ...postMerge, onVerify: "" } },
+    { version: 1, postMerge: { ...postMerge, deploySource: { kind: "release", extra: true } } },
+    { version: 1, postMerge: { ...postMerge, deploySource: { kind: "deployment", environment: "a\nb" } } },
+    { version: 1, postMerge: { ...postMerge, deploySource: { kind: "deployment", environment: "" } } },
+    { version: 1, postMerge: { ...postMerge, deploySource: { kind: "deployment", environment: "prod", extra: 1 } } },
+    { version: 1, postMerge: { ...postMerge, deploySource: { kind: "tag" } } }]) {
     assert.equal(repositoryWorkflowSchema.safeParse(value).success, false);
   }
 });

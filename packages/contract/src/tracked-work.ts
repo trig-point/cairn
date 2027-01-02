@@ -11,6 +11,10 @@ const sourceUrl = zod.url({ protocol: /^https$/u });
 export const REPOSITORY_WORKFLOW_PATH = ".cairn/workflow.json";
 const REPOSITORY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.+$)[A-Za-z0-9._-]{1,100}$/u;
 const workflowStatus = zod.string().trim().min(1, "Enter a status").max(200, "Use 200 characters or fewer").regex(SINGLE_LINE, "Use one line");
+const deploySourceSchema = zod.discriminatedUnion("kind", [
+  zod.object({ kind: zod.literal("release") }).strict(),
+  zod.object({ kind: zod.literal("deployment"), environment: label(200) }).strict(),
+]);
 export const repositoryWorkflowSchema = zod.object({
   version: zod.literal(1),
   postMerge: zod.object({
@@ -18,6 +22,7 @@ export const repositoryWorkflowSchema = zod.object({
     onMerge: workflowStatus,
     onDeploy: workflowStatus.optional(),
     onVerify: workflowStatus.optional(),
+    deploySource: deploySourceSchema.optional(),
   }).strict().optional(),
 });
 type RepositoryWorkflow = zod.output<typeof repositoryWorkflowSchema>;

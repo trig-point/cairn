@@ -790,7 +790,15 @@ function workflowFailureText(failure: string): string {
   }
 }
 
-function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repository, workflow, declared, failure }: ReturnType<typeof resolvePostMerge>): ProjectDetail["workflow"] {
+const deploySourceProblems = (postMerge: ReturnType<typeof resolvePostMerge>["postMerge"], source: string): NonNullable<ProjectDetail["workflow"]>["problems"] => postMerge === undefined ? [] : [
+  ...(postMerge.onDeploy !== undefined && postMerge.deploySource === undefined ? [{ kind: "status" as const, text: `${source}: onDeploy has no deploySource` }] : []),
+  ...(postMerge.deploySource !== undefined && postMerge.onDeploy === undefined ? [{ kind: "status" as const, text: `${source}: deploySource has no onDeploy` }] : []),
+  ...(postMerge.onDeploy !== undefined && postMerge.onDeploy === postMerge.onMerge ? [{ kind: "status" as const, text: `${source}: onDeploy equals onMerge` }] : []),
+  ...(postMerge.deploySource?.kind === "deployment" ? [{ kind: "status" as const, text: `${source}: GitHub deployments aren't supported yet` }] : []),
+  ...(postMerge.deploySource?.kind === "release" && postMerge.onDeploy !== undefined && postMerge.onDeploy !== postMerge.onMerge
+    ? [{ kind: "status" as const, text: `${source}: Releases are not read yet` }] : [])];
+
+function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repository, workflow, postMerge, declared, failure }: ReturnType<typeof resolvePostMerge>): ProjectDetail["workflow"] {
   const own = item.workflowOverride?.kind === "statuses";
   const chosen = item.workflowOverride?.kind === "repository";
   if (!own && !chosen && (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read"))) {
@@ -800,7 +808,7 @@ function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repo
   }
   const teams = evidence.workflowTeams?.[0];
   const missing = teams?.confirmed?.snapshot === undefined ? [] : declared.filter((name) => !teams.confirmed!.snapshot!.teams.some((team) => team.states.includes(name)));
-  const owner = workflow?.scope.repository?.split("/")[0]?.toLowerCase();
+  const owner = (repository ?? workflow?.scope.repository)?.split("/")[0]?.toLowerCase();
   const prefix = chosen ? `${repository}: ` : "";
   const source = !own ? REPOSITORY_WORKFLOW_PATH : "Project post-merge setting";
   const problems: NonNullable<ProjectDetail["workflow"]>["problems"] = [
@@ -809,7 +817,8 @@ function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repo
     ...(failure === null ? [] : failure === GITHUB_NO_ACCESS && owner !== undefined
       ? [{ kind: "access" as const, text: prefix + workflowFailureText(failure), owner }] : [{ kind: "read" as const, text: prefix + workflowFailureText(failure) }]),
     ...(declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? [{ kind: "read" as const, text: `${source}: team statuses not read` }] : []),
-    ...missing.map((name) => ({ kind: "status" as const, text: `${source}: no status ${JSON.stringify(name)} in ${teams!.confirmed!.snapshot!.teams.length > 1 ? "any team" : "the team"}` }))];
+    ...missing.map((name) => ({ kind: "status" as const, text: `${source}: no status ${JSON.stringify(name)} in ${teams!.confirmed!.snapshot!.teams.length > 1 ? "any team" : "the team"}` })),
+    ...deploySourceProblems(postMerge, source)];
   return { statuses: declared, problems, ...(item.workflowOverride == null ? {} : { source: item.workflowOverride }) };
 }
 

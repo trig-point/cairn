@@ -69,7 +69,7 @@ void test("a migrated head is baseline and a later running episode survives rest
   store.close();
   store = undefined;
   const old = new DatabaseSync(path);
-  old.exec(`DROP TABLE pr_check_episodes; DROP TABLE pr_check_wakes; PRAGMA user_version = ${MIGRATIONS.length}`);
+  old.exec("DROP TABLE deploy_sources; DROP TABLE release_repositories; DROP TABLE handled_releases; DROP TABLE release_commits; DROP TABLE pr_check_episodes; DROP TABLE pr_check_wakes; PRAGMA user_version = 22");
   old.close();
   store = openStore(path);
   assert.deepEqual(checkRead(store, 1, "passed", "idle"), { kind: "accepted" });
@@ -170,7 +170,7 @@ void test("the first onMerge observation stays until cleared", (context) => {
   const now = Date.parse(at(8));
   assert.equal(reopened.saveTicketMove({ issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: projectRef.externalId,
     ticketKey: "EXAMPLE-1", mergedAt: at(6), revision: "1234567", state: { kind: "pending", since: now, failure: null } }), true);
-  assert.equal(reopened.hasPendingTicketMoves(projectRef, now, 1000), false);
+  assert.equal(reopened.hasPendingTicketMoves(projectRef, "merge", now, 1000), false);
 });
 
 void test("ticket moves retain sent and settled outcomes after restart and project removal", (context) => {
@@ -188,12 +188,38 @@ void test("ticket moves retain sent and settled outcomes after restart and proje
   activeStore = undefined;
   const reopened = activeStore = openStore(path);
   assert.deepEqual(reopened.ticketMoveState(move), move.state);
-  const settled = { kind: "settled", outcome: "target", targetId: move.state.targetId } as const;
+  const settled = { kind: "settled", outcome: "target", targetId: move.state.targetId, sourceAt: Date.parse(at(13)) } as const;
   assert.equal(reopened.saveTicketMove({ ...move, state: settled }), true);
+  assert.equal(reopened.saveTicketMove({ ...move, trigger: "deploy", state: { kind: "pending", since: Date.parse(at(12)), failure: "deploy-err" } }), true);
   reopened.remove(id);
   assert.equal(reopened.saveTicketMove({ ...move, projectId: "new-project" }), false);
-  assert.deepEqual(reopened.projectTicketMoves(ref("project")), [{ ...move, state: settled }]);
+  assert.deepEqual(reopened.projectTicketMoves(ref("project"), "merge"), [{ ...move, state: settled }]);
+  assert.equal(reopened.projectTicketMoves(ref("project"), "deploy").length, 1);
+  assert.equal(reopened.hasPendingTicketMoves(ref("project"), "merge", Date.parse(at(12)), 1000), false);
   assert.equal(reopened.saveTicketMove({ ...move, pullRequest: ref("8", "github") }), true);
+});
+
+void test("a version 23 store from main gains the release tables and keeps its check episode and wake rows", (context) => {
+  const path23 = versionOneCopy(context, 23);
+  const seed = new DatabaseSync(path23);
+  seed.prepare("INSERT INTO pr_check_episodes VALUES (?, ?, 0, 1, ?, NULL, NULL, NULL, 1, 0)").run("example/project#7", checkHead, at(5));
+  seed.prepare("INSERT INTO pr_check_wakes VALUES (?, ?, 1, 'passed', ?, 1)").run("example/project#7", checkHead, at(5));
+  seed.close();
+  const upgraded = openStore(path23);
+  upgraded.close();
+  const check = new DatabaseSync(path23, { readOnly: true });
+  const tables = check.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('deploy_sources', 'handled_releases', 'release_commits', 'release_repositories') ORDER BY name").all().map((row) => String(row.name));
+  const episodes = check.prepare("SELECT address, head, episode FROM pr_check_episodes").all().map((row) => [row.address, row.head, row.episode]);
+  const wakes = check.prepare("SELECT address, head, result FROM pr_check_wakes").all().map((row) => [row.address, row.head, row.result]);
+  check.close();
+  assert.deepEqual(tables, ["deploy_sources", "handled_releases", "release_commits", "release_repositories"]);
+  assert.equal(userVersion(path23), 24);
+  assert.deepEqual(episodes, [["example/project#7", checkHead, 1]]);
+  assert.deepEqual(wakes, [["example/project#7", checkHead, "passed"]]);
+  const path22 = versionOneCopy(context, 22);
+  const from22 = openStore(path22);
+  from22.close();
+  assert.equal(userVersion(path22), 24);
 });
 
 void test("ticket move writes leave both tables unchanged while the database is busy", (context) => {

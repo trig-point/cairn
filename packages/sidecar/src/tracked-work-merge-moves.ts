@@ -67,9 +67,10 @@ async function collectMoves(context: MoveContext, members: readonly Member[], re
 
 const moveKey = (move: Move) => JSON.stringify([refKey(move.issue), refKey(move.pullRequest)]);
 const pendingMoves = ({ store, item, named }: MoveContext): readonly Move[] =>
-  store.projectTicketMoves(item.projectRef, true).filter(({ issue }) => named === undefined || named.has(issue.externalId));
+  store.projectTicketMoves(item.projectRef, "merge", true).filter(({ issue }) => named === undefined || named.has(issue.externalId));
 const settledLeft = { kind: "settled", outcome: "left" } as const;
-const settledTarget = (targetId: string) => ({ kind: "settled", outcome: "target", targetId }) as const;
+const settledTarget = (targetId: string, sourceAt?: number) =>
+  ({ kind: "settled", outcome: "target", targetId, ...(sourceAt === undefined ? {} : { sourceAt }) }) as const;
 
 function decideAttempt(answer: Extract<MoveTicketRead, { kind: "read" }>, previous: ActiveMove, target: string, mergedAt: number, cutoff: number): Decision {
   const matching = answer.statuses.filter(({ name }) => name === target);
@@ -79,6 +80,7 @@ function decideAttempt(answer: Extract<MoveTicketRead, { kind: "read" }>, previo
   const sentAt = "targetId" in previous && previous.targetId === targetId ? previous.sourceAt : undefined;
   const decision = decideMergeMove(answer.state, answer.history, mergedAt, targetId, previous.since <= cutoff, sentAt);
   if (typeof decision === "object") {
+    if (decision.kind === "target") return { kind: "save", state: settledTarget(answer.state.id, decision.at) };
     if ("sourceAt" in previous && previous.sourceAt !== decision.at) return { kind: "save", state: settledLeft };
     if (previous.kind === "accepted") return { kind: "save", state: { ...previous, failure: UNCONFIRMED } };
     if (targetId === undefined) return { kind: "save", state: { ...previous, failure: "target is missing, ambiguous, or not completed" } };
@@ -103,7 +105,8 @@ async function sendMove(context: MoveContext, transport: Transport, move: Move, 
   if (verified.kind === "left") { save(settledLeft); return; }
   if (verified.kind !== "read") { save({ ...checked, failure: verified.reason }); return; }
   const result = decideMergeMove(verified.state, verified.history, Date.parse(move.mergedAt), sent.targetId, false, sent.sourceAt);
-  if (result === "target") save(settledTarget(sent.targetId));
+  if (typeof result === "object" && result.kind === "target") save(settledTarget(sent.targetId, result.at));
+  else if (result === "target") save(settledTarget(sent.targetId));
   else if (result === "left") save(settledLeft);
   else if (written.kind === "accepted") save({ ...checked, failure: UNCONFIRMED });
 }
