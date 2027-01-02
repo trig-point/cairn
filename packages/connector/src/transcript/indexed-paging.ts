@@ -21,7 +21,7 @@ const ITEM_JOIN_SLACK_BYTES = 64;
 const ITEM_ID_HASH_CHARACTERS = 32;
 const INPUT_SUMMARY_CHARACTERS = 200;
 // 128 bits of the preceding record's SHA-256, carried by a cursor.
-export const CHECK_HEX_CHARACTERS = 32;
+const CHECK_HEX_CHARACTERS = 32;
 export const EMPTY_CHECK = "0".repeat(CHECK_HEX_CHARACTERS);
 const MAX_DROP_KINDS = 64;
 const KIND_NAME_PATTERN = /^[A-Za-z0-9_-]{1,40}$/u;
@@ -604,12 +604,10 @@ export function evictIdleSessions<TState extends { lastReadAt: number }>(
   sessions: Map<string, TState>,
   now: number,
   idleMilliseconds: number,
-  onEvict?: (sessionId: string, state: TState) => void,
 ): void {
   for (const [sessionId, state] of sessions) {
     if (now - state.lastReadAt >= idleMilliseconds) {
       sessions.delete(sessionId);
-      onEvict?.(sessionId, state);
     }
   }
 }
@@ -620,25 +618,13 @@ export function touchLruSession<TState extends { lastReadAt: number }>(
   state: TState | undefined,
   now: number,
   maxSessions: number,
-  keep?: (state: TState) => boolean,
-  onEvict?: (sessionId: string, state: TState) => void,
 ): void {
   sessions.delete(sessionId);
   if (state === undefined) return;
   state.lastReadAt = now;
   sessions.set(sessionId, state);
-  if (keep !== undefined) {
-    for (const [oldestId, oldestState] of sessions) {
-      if (sessions.size <= maxSessions) return;
-      if (oldestId !== sessionId && !keep(oldestState)) {
-        sessions.delete(oldestId);
-        onEvict?.(oldestId, oldestState);
-      }
-    }
-  }
-  for (const [oldestId, oldestState] of sessions) {
+  for (const oldest of sessions.keys()) {
     if (sessions.size <= maxSessions) break;
-    sessions.delete(oldestId);
-    onEvict?.(oldestId, oldestState);
+    sessions.delete(oldest);
   }
 }

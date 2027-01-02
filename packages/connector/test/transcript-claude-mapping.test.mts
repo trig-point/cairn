@@ -1250,8 +1250,12 @@ const makeReader = (
   openMask: transcriptMask([]), claudeHome, inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES, onDiagnostic: () => undefined, ...extra,
 });
 
-const enqueueRecord = (sessionId: string): JsonRecord => ({
-  type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId, content: `${sentLine(SENT)}\nwait`,
+const enqueueRecord = (sessionId: string, sendId: string = SENT): JsonRecord => ({
+  type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId, content: `${sentLine(sendId)}\nwait`,
+});
+
+const dequeueRecord = (sessionId: string): JsonRecord => ({
+  type: "queue-operation", operation: "dequeue", timestamp: "2026-12-27T09:56:00.000Z", sessionId,
 });
 
 void test("tail-first reading matches the full index across split tools, orphans, waiting backfill and concurrent polls", async () => {
@@ -1373,55 +1377,58 @@ void test("twenty sessions previewed, nine refreshed and a waiting session kept 
       assert.deepEqual([preview.entries.length, preview.reachedEnd], [20, false]);
     }
     assert.equal(tracked.positions.includes(0), false, "previewing 20 sessions never reads byte 0");
-    start = undefined;
     const orchestrators = sessionIds.slice(0, 9);
     const cursors = new Map<string, string>();
-    for (const sessionId of orchestrators) cursors.set(sessionId, (await read20(sessionId, "after")).cursor);
+    for (const sessionId of orchestrators) {
+      const opened = await read20(sessionId, "after");
+      cursors.set(sessionId, opened.cursor);
+      assert.deepEqual(await waitFor(async () => (await read20(sessionId, "after", opened.cursor)).waiting), []);
+    }
+    assert.equal(tracked.positions.filter((pos) => pos === 0).length, 9, "each running orchestrator builds once");
     tracked.reset();
     clock += 30_000;
     for (const sessionId of orchestrators) {
       const poll = await read20(sessionId, "after", cursors.get(sessionId));
-      assert.deepEqual(poll.entries, []);
+      assert.deepEqual([poll.entries, poll.waiting], [[], []]);
       cursors.set(sessionId, poll.cursor);
     }
-    assert.equal(tracked.positions.includes(0), false, "idle refreshing 9 orchestrators after 30s never reads byte 0");
+    assert.equal(tracked.positions.includes(0), false, "idle refreshing 9 running orchestrators never reads byte 0");
     tracked.reset();
-    clock += 30_000;
-    const tailUuid = (baseRecords.at(-1) as JsonRecord).uuid as string;
-    for (const sessionId of orchestrators) {
-      const added = chain([await prompt(`follow ${sessionId.slice(-2)}`)], tailUuid)[0];
-      await appendFile(join(projectDir, `${sessionId}.jsonl`), `${JSON.stringify(added)}\n`);
-      const poll = await read20(sessionId, "after", cursors.get(sessionId));
-      assert.deepEqual(summary(poll.entries.map((entry) => entry.item)), [`you:follow ${sessionId.slice(-2)}`]);
-      cursors.set(sessionId, poll.cursor);
-    }
-    assert.equal(tracked.positions.includes(0), false, "active refreshing 9 orchestrators after 30s never reads byte 0");
-    start = 0;
-    const waitingId = sessionIds[0]!;
-    await appendFile(join(projectDir, `${waitingId}.jsonl`), `${JSON.stringify(enqueueRecord(waitingId))}\n`);
-    await session.reader.readQueue(waitingId);
-    const beforeEviction = await read20(waitingId, "after", cursors.get(waitingId));
-    assert.deepEqual(beforeEviction.waiting, [SENT]);
-    for (const otherId of sessionIds.slice(1, 11)) await read20(otherId, "before");
-    const afterOthers = await read20(waitingId, "after", beforeEviction.cursor);
-    assert.deepEqual(afterOthers.waiting, [SENT], "waiting session survives LRU eviction past eight other sessions");
+    const secondSent = "fedcba9876543210";
+    const waitingId = orchestrators[0]!;
+    let parentUuid = (baseRecords.at(-1) as JsonRecord).uuid as string;
+    const runRound = async (label: string, queueLines: readonly JsonRecord[], expectedWait: readonly string[]): Promise<void> => {
+      clock += 30_000;
+      const tailAdded = chain([await prompt(label)], parentUuid)[0]!;
+      parentUuid = tailAdded.uuid as string;
+      for (const sessionId of orchestrators) {
+        const lines = sessionId === waitingId ? [tailAdded, ...queueLines] : [tailAdded];
+        await appendFile(join(projectDir, `${sessionId}.jsonl`), lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+        const poll = await read20(sessionId, "after", cursors.get(sessionId));
+        assert.deepEqual(summary(poll.entries.map((entry) => entry.item)), [`you:${label}`]);
+        assert.deepEqual(poll.waiting, sessionId === waitingId ? expectedWait : [], `${label} waiting list stays accurate`);
+        cursors.set(sessionId, poll.cursor);
+      }
+    };
+    await runRound("follow-r1", [enqueueRecord(waitingId, SENT)], [SENT]);
+    await runRound("follow-r2", [enqueueRecord(waitingId, secondSent), dequeueRecord(waitingId)], [secondSent]);
+    for (let tick = 0; tick < 10; tick += 1) await nextTick();
+    assert.equal(tracked.positions.includes(0), false, "two active rounds of 9 running orchestrators never read byte 0");
     clock += 10 * 60_000 + 1;
     await read20(sessionIds[11]!, "before");
     assert.equal(session.reader.droppedKinds(waitingId), undefined);
     tracked.reset();
-    const afterIdle = await read20(waitingId, "after", afterOthers.cursor);
-    assert.deepEqual([afterIdle.waiting, tracked.positions.includes(0)], [[SENT], false], "resting chat keeps waiting list after eviction");
+    const afterIdle = await read20(waitingId, "after", cursors.get(waitingId));
+    assert.deepEqual([afterIdle.waiting, tracked.positions.includes(0)], [[secondSent], false], "resting chat keeps waiting list after eviction");
     start = undefined;
-    assert.equal((await read20(waitingId, "after", afterOthers.cursor)).waiting, undefined, "ended agent shows no waiting list after eviction");
+    assert.equal((await read20(waitingId, "after", cursors.get(waitingId))).waiting, undefined, "ended agent shows no waiting list after eviction");
     start = 0;
-    for (const extraWaitingId of sessionIds.slice(1, 8)) {
-      await appendFile(join(projectDir, `${extraWaitingId}.jsonl`), `${JSON.stringify(enqueueRecord(extraWaitingId))}\n`);
-      await session.reader.readQueue(extraWaitingId);
-    }
+    for (const sessionId of sessionIds.slice(0, 8)) await read20(sessionId, "before");
+    assert.deepEqual((await read20(orchestrators[1]!, "after", cursors.get(orchestrators[1]!))).waiting, []);
     start = undefined;
-    assert.equal((await read20(sessionIds[1]!, "after")).waiting, undefined, "ended agent shows no waiting list while held");
+    assert.equal((await read20(orchestrators[1]!, "after")).waiting, undefined, "ended agent shows no waiting list while held");
     start = 0;
-    const ninthId = sessionIds[8]!;
+    const ninthId = sessionIds[9]!;
     tracked.reset();
     await read20(ninthId, "before");
     const firstBuildReads = tracked.positions.length;
