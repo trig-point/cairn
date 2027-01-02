@@ -116,6 +116,10 @@ void test("accepts a valid hunk shift from an earlier base-to-parent insertion a
   const reviewedMainRename = "diff --git a/src/policy.ts b/src/moved.ts\nsimilarity index 100%\nrename from src/policy.ts\nrename to src/moved.ts\n";
   assert.equal(await createReader({ parents: [PARENT], reviewed: fileDiff("src/policy.ts", 20), between: reviewedMainRename, delivered: fileDiff("src/policy.ts", 20) }).read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), undefined);
 
+  const spacedPrefixNoise = "diff --git a/LICENSE Apache-2.0 b/LICENSE Apache-2.1\nsimilarity index 100%\nrename from LICENSE Apache-2.0\nrename to LICENSE Apache-2.1\n" +
+    "diff --git a/x b/LICENSE b/x b/LICENSE\nindex 1111111..2222222 160000\n--- a/x b/LICENSE\t\n+++ b/x b/LICENSE\t\n@@ -1 +1 @@\n-Subproject commit 1\n+Subproject commit 2\n";
+  assert.equal(await createReader({ parents: [PARENT], reviewed: fileDiff("LICENSE", 1), between: spacedPrefixNoise, delivered: fileDiff("LICENSE", 1) }).read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), true);
+
   const wrongShift = createReader({ parents: [PARENT], reviewed: fileDiff("src/policy.ts", 20), between, delivered: fileDiff("src/policy.ts", 24) });
   assert.equal(await wrongShift.read(REPO, { head: HEAD, merge: MERGE }, BASE, 1, signal), false);
 });

@@ -172,8 +172,11 @@ function parseSection(lines: readonly string[], startIndex: number, endIndex: nu
   return { ...parsed.section, hunks };
 }
 function headerTouchesReviewed(header: string, reviewedPaths: ReadonlySet<string>): boolean {
-  const rest = header.slice("diff --git ".length);
-  return [...reviewedPaths].some(path => rest.startsWith(`a/${path} `) || rest.endsWith(` b/${path}`) || rest.includes(`"a/${path}"`) || rest.includes(`"b/${path}"`));
+  const rest = header.slice("diff --git ".length), same = symmetricPaths(rest);
+  if (same !== undefined) return reviewedPaths.has(same[0]);
+  return [...reviewedPaths].some(path =>
+    rest.startsWith(`a/${path} b/`) || rest.startsWith(`a/${path} "b/`) || rest.startsWith(`"a/${path}" `) ||
+    rest.endsWith(` b/${path}`) || rest.endsWith(` "b/${path}"`));
 }
 function parseDiff(diff: string, allowEmpty: boolean, reviewedPaths?: ReadonlySet<string>): readonly DiffSection[] | undefined {
   if (diff === "") return allowEmpty ? [] : undefined;
