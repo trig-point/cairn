@@ -183,7 +183,7 @@ function FixtureChat({ sent }: Readonly<{ sent: () => readonly CanceledSend[] }>
   const cancel = useContext(CancelWaitingContext);
   return (
     <div>
-      Fixture chat
+      <span>Fixture chat</span>
       <button onClick={() => cancel?.current?.(sent())} type="button">Cancel A&apos;s sends</button>
       <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }])} type="button">Cancel one waiting</button>
       <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }, { sendId: "two", text: "second waiting", images: [PICTURE] }])} type="button">Cancel two waiting</button>
