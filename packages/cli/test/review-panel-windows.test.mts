@@ -10,6 +10,7 @@ import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { text } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
+import { defaultReviewModelSettings } from "@cairn/contract";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import { createCredentialDirectory, credentialEndpoint, pausedSeatIds, provisionReviewAdmission, receiptWatch, resolveWindowsReviewGit, ReviewAdmission,
@@ -18,7 +19,7 @@ import { AtomicOpenError, startWindowsJobTool } from "@cairn/host-service/window
 import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
 import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand, reviewSeatUnavailable, missingCredentialHandoff, type ReviewExecution } from "../src/review-panel/command.ts";
-import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { parseReviewCallerOptions, parseReviewPanelOptions, selectReviewPanel } from "../src/review-panel/options.ts";
 import { openSeatLogins, readSeatLogin } from "@cairn/connector/review-seat-login";
 import { roundStopReason, seatReceipt, sharedStep, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { preparationGateFor } from "../src/review-panel/windows-gate.ts";
@@ -534,4 +535,26 @@ void test("a Windows approach round ends Claude and Codex with the reason the sh
     assert.match(answer, /^SEAT_STATUS: UNAVAILABLE The pool route is unusable: /mu);
     assert.match(answer, /^BILLING_PATH: none$/mu);
   }
+});
+
+void test("Windows saved defaults only count gateway reviewers with a handoff", () => {
+  const document = defaultReviewModelSettings();
+  const roster = resolveReviewRoster(document.full, document.conventions);
+  const caller = parseReviewCallerOptions(["--request-id", "windows-saved", "--timeout-ms", "7200000"]);
+  assert.ok(caller !== "help");
+  const omitted: string[] = [];
+  const without = { platform: "win32" as const, gatewayHandoff: false, onGatewaySkipped: (id: string) => omitted.push(id) };
+  const configured = selectReviewPanel(caller, roster, without);
+  assert.deepEqual(configured.seats, selectReviewPanel(caller, undefined, without).seats);
+  assert.deepEqual(configured.seats.filter(seat => seat.voteWeight !== 0).map(seat => seat.id),
+    ["codex-gpt-6.2-sol", "sonnet", "conventions"]);
+  assert.ok(omitted.includes("glm-gw"));
+  assert.throws(() => selectReviewPanel({ ...caller, timeoutMs: 7_200_001 }, roster, without), /between 1 and 7200000/u);
+  const withOwner = { platform: "win32" as const, gatewayHandoff: true };
+  assert.throws(() => selectReviewPanel(caller, roster, withOwner), /between 1 and 1200000/u);
+  const owned = selectReviewPanel({ ...caller, timeoutMs: 1_200_000 }, roster, withOwner);
+  assert.deepEqual(owned.seats, selectReviewPanel({ ...caller, timeoutMs: 1_200_000 }, undefined, withOwner).seats);
+  assert.equal(owned.seats.filter(seat => seat.voteWeight !== 0).length, 7);
+  const included = selectReviewPanel({ ...caller, timeoutMs: 1_200_000, includeIds: ["glm-gw"] }, roster, without);
+  assert.deepEqual(included.seats.map(seat => seat.id), ["glm-gw"]);
 });

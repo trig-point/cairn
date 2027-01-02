@@ -132,7 +132,7 @@ export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "c
 export function reviewersSetUp(seats: readonly ReviewPanelSeat[], config: ReviewConfig, codexCommand?: string,
   env: NodeJS.ProcessEnv = process.env, home: string = homedir()) {
   const login = readSeatLogin(seats, config);
-  return seats.map(seat => ({ seatId: seat.id, state: login.kind === "unreadable" ? "unknown" as const : seat.unavailableReason !== undefined ? "not-set-up" as const
+  return seats.map(seat => ({ seatId: seat.id, state: seat.unavailableReason !== undefined ? "not-set-up" as const : login.kind === "unreadable" ? "unknown" as const
     : seatNotSetUp(seat, login, codexCommand, env, home) === undefined ? "set-up" as const : "not-set-up" as const }));
 }
 

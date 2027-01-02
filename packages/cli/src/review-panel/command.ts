@@ -466,7 +466,7 @@ const errorWords = (error: unknown) => error instanceof Error ? error.message : 
 
 function availableQuickSeats(ids: readonly string[], options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, config: ReviewConfig) {
   const roster = options.settings?.fastRoster ?? options.roster;
-  const seats = quickPanelSeats(ids, roster);
+  const seats = quickPanelSeats(ids, roster, { gatewayHandoff: headerFileState(routes.gateway).present });
   if (typeof seats === "string") return seats;
   const { unavailable } = panelReadiness({ ...options, seats, roster }, billing, routes, config);
   for (const [id, reason] of unavailable) if (reason !== undefined) return `quick reviewer ${id}: ${reason}`;
@@ -632,7 +632,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   let commits = execution.commits;
   // The patch check and the run must measure with the same tools and rules.
   const enabled = execution.calibration === undefined;
-  const setupRoster = enabledReviewSeats(options.settings?.roster ?? options.roster);
+  const setupRoster = options.panelChoice?.panel === "quick" ? options.seats : enabledReviewSeats(options.roster);
   const reviewerSetup = { setUp: reviewersSetUp(setupRoster, config, options.codexCommand), setUpAt };
   // Decided once, so a seat never set up here neither refuses the patch for the round nor raises its bar.
   const notSetUp = new Map(round.seats.map(seat => [seat.id, seatNotSetUp(seat, login, round.codexCommand)]));
@@ -1372,7 +1372,10 @@ async function checkCallerPanel(caller: ReviewCallerOptions, prior: string | { e
     const settings = legacy ? undefined : read ? await readReviewRosterSettings(process.env, read)
       : await installWait({ progress: bindInstallProgress(), elapsed: true, heartbeat: true }, "reading review model settings", installProgressClock,
         endLine => readReviewRosterSettings(process.env, undefined, line => { endLine(); process.stderr.write(`${line}\n`); }));
-    options = { ...selectReviewPanel(caller, settings?.roster), ...(settings && { settings }) };
+    const skipped: string[] = [];
+    const gatewayHandoff = process.platform === "win32" && headerFileState(providerRoutes().gateway).present;
+    options = { ...selectReviewPanel(caller, settings?.roster, { gatewayHandoff, onGatewaySkipped: id => skipped.push(id) }), ...(settings && { settings }) };
+    if (skipped.length) process.stderr.write(`Review panel: not run without gateway handoff: ${skipped.join(", ")}\n`);
   }
   catch (error) { return errorWords(error); }
   if (options.panel !== "auto" && typeof prior !== "string") {

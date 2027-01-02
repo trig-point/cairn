@@ -2884,3 +2884,21 @@ void test("a review with 40 selected models and conventions is refused before ad
   assert.equal(code, 2);
   assert.match(fixture.errors.join(""), /at most 40 reviewers \(selected 41\)/u);
 });
+
+void test("short reviewer names follow the enabled effort and reject ambiguity", () => {
+  const defaults = defaultReviewModelSettings();
+  const rows = [
+    { provider: "codex", model: "gpt-6.2-sol", effort: "high", on: true },
+    { provider: "claude", model: defaults.conventions.model, effort: "low", on: true },
+  ] as const;
+  const args = ["--request-id", "short-names", "--include", "codex-gpt-6.2-sol,sonnet"];
+  const selected = parseReviewPanelOptions(args, resolveReviewRoster([...rows], defaults.conventions));
+  assert.ok(selected !== "help");
+  assert.deepEqual(selected.seats.map(seat => seat.id), ["review.codex.high.gpt-6.2-sol", `review.claude.low.${defaults.conventions.model}`]);
+  const ambiguous = resolveReviewRoster([...rows, { ...rows[0], effort: "xhigh" }], defaults.conventions);
+  const explicit = "review.codex.xhigh.gpt-6.2-sol";
+  assert.throws(() => parseReviewPanelOptions(args, ambiguous), /Use review\.codex\.high\.gpt-6\.2-sol, review\.codex\.xhigh\.gpt-6\.2-sol/u);
+  const pinned = parseReviewPanelOptions([...args.slice(0, 3), explicit], ambiguous);
+  assert.ok(pinned !== "help");
+  assert.equal(pinned.seats[0]?.id, "codex-gpt-6.2-sol");
+});

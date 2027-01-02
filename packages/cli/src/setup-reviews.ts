@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
+import { ASK_COMMAND_DEADLINE_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { resolveConfigFilePath, type CairnConfigInput } from "@cairn/contract/config";
-import { enabledReviewSeats, ReviewAdmission } from "@cairn/critic-harness";
+import { enabledReviewSeats, fallbackReviewRoster, ReviewAdmission } from "@cairn/critic-harness";
 import { createReviewHistory } from "@cairn/review-store";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
@@ -41,7 +42,7 @@ export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Conte
   signal: AbortSignal, record: SetUpRecord = recordSetUp, progress = bindInstallProgress(), readSettings?: Parameters<typeof readReviewRosterSettings>[1]): Promise<string | undefined> {
   try {
     const companies = await installWait({ progress, elapsed: true }, "checking reviewers", admissionClock,
-      () => withOutsideCommandStepFallback(REVIEWER_REPORT_MILLISECONDS, async limit => {
+      () => withOutsideCommandStepFallback(ASK_COMMAND_DEADLINE_MILLISECONDS + REVIEWER_REPORT_MILLISECONDS, limit => {
         const ended = AbortSignal.any([signal, limit]);
         const stopped = new Promise<never>((_resolve, reject) => {
           const stop = () => { reject(ended.reason as Error); };
@@ -49,10 +50,14 @@ export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Conte
           if (ended.aborted) stop();
         });
         const report = async () => {
-          const { roster } = await readReviewRosterSettings(environment, readSettings, () => undefined);
+          const roster = await readReviewRosterSettings(environment, readSettings, () => undefined).then(settings => settings.roster, (error: unknown) => {
+            ended.throwIfAborted();
+            console.error(`${firstLine(error)}. Reporting built-in reviewers.`);
+            return fallbackReviewRoster;
+          });
           ended.throwIfAborted();
           return record(reviewersSetUp(enabledReviewSeats(roster), readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
-            ended, environment);
+            AbortSignal.any([ended, AbortSignal.timeout(REVIEWER_REPORT_MILLISECONDS)]), environment);
         };
         return Promise.race([stopped, report()]);
       }));

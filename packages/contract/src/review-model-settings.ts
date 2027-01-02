@@ -92,7 +92,7 @@ const effortPattern = /^[a-z]+$/u;
 
 const encodeModel = (model: string) => model.replaceAll("_", "_u_").replaceAll("/", "_s_").replaceAll(":", "_c_");
 const decodeModel = (model: string) => model.replace(/_(u|s|c)_/gu, (_match, code: string) => ({ u: "_", s: "/", c: ":" })[code]!);
-function derivedSeatId(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string): string {
+export function derivedSeatId(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string): string {
   return `${family}.${provider}.${effort}.${encodeModel(model)}`;
 }
 

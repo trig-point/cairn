@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import { panelSetUpInput } from "@cairn/contract/review-history-tools";
 import { startLocalReviewHistoryListener } from "@cairn/connector";
-import { installedAdmissionDirectory, provisionReviewAdmission, ReviewAdmission } from "@cairn/critic-harness";
+import { enabledReviewSeats, fallbackReviewRoster, installedAdmissionDirectory, provisionReviewAdmission, ReviewAdmission } from "@cairn/critic-harness";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
 import { madeUpEnvironment } from "../../../test-support/made-up-environment.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
@@ -171,4 +171,15 @@ void test("setup sends the enabled built-in reviewers to the review host", { ski
       new Set(row.setUp.map(({ seatId }) => seatId).filter(id => id !== "codex-gpt-6.2-sol")));
 
   } finally { await listener.close(); }
+});
+
+void test("setup explains unreadable Settings and reports the built-in reviewers", async context => {
+  const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-settings-unreadable-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const logged = context.mock.method(console, "error", () => undefined);
+  const record = context.mock.fn<NonNullable<Parameters<typeof oneCompanyAtSetupEnd>[2]>>(() => Promise.resolve({ state: "several" }));
+  await oneCompanyAtSetupEnd({ environment: madeUpEnvironment(home), platform: process.platform }, new AbortController().signal,
+    record, undefined, () => Promise.resolve({ status: "unreadable", error: "Damaged saved copy" }));
+  assert.match(String(logged.mock.calls[0]?.arguments[0]), /Damaged saved copy.*built-in/u);
+  assert.deepEqual(record.mock.calls[0]?.arguments[0].map(row => row.seatId), enabledReviewSeats(fallbackReviewRoster).map(seat => seat.id));
 });

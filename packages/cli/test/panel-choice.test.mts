@@ -437,4 +437,5 @@ void test("automatic review uses the saved fast roster instead of the host's old
   assert.deepEqual([review.exitCode, review.seats], [0, expected], review.said);
   assert.deepEqual(fixture.sent[0]?.arguments.fastSeatIds, expected);
   assert.equal(fixture.sent[0]?.arguments.modelSettings?.source, "host");
+  assert.deepEqual(fixture.sent[0]?.arguments.setUp?.map(row => row.seatId), expected);
 });
