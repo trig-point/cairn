@@ -187,28 +187,34 @@ export function normalizeTeamClaudeUsage(
 
 type StoredPlanReader = (signal: AbortSignal) => Promise<StoredClaudePlans | undefined>;
 type PlanCache = { plans?: StoredClaudePlans | undefined; lastReadAt?: number | undefined };
+export type TeamClaudePlanCache = Readonly<{ read: StoredPlanReader; state: PlanCache }>;
+
+/** Holds stored plan reads outside the opener so cached plans outlive reader reopens. */
+export function createTeamClaudePlanCache(read: StoredPlanReader): TeamClaudePlanCache {
+  return { read, state: {} };
+}
 
 async function readCachedPlans(
-  body: unknown, currentNow: number, signal: AbortSignal, readStoredPlans: StoredPlanReader | undefined, cache: PlanCache,
+  body: unknown, currentNow: number, signal: AbortSignal, storedPlans: TeamClaudePlanCache | undefined,
 ): Promise<StoredClaudePlans | undefined> {
   const missing = missingPlanNames(body);
-  if (readStoredPlans === undefined || missing.length === 0) return cache.plans;
-  const elapsed = cache.lastReadAt === undefined ? Infinity : currentNow - cache.lastReadAt;
-  const hasNew = missing.some((name) => cache.plans?.has(name) !== true);
-  if (cache.plans !== undefined && elapsed < PLAN_REFRESH_MS && !(hasNew && elapsed >= PLAN_NEW_ACCOUNT_MS)) return cache.plans;
+  if (storedPlans === undefined || missing.length === 0) return storedPlans?.state.plans;
+  const { read, state } = storedPlans;
+  const elapsed = state.lastReadAt === undefined ? Infinity : currentNow - state.lastReadAt;
+  const hasNew = missing.some((name) => state.plans?.has(name) !== true);
+  if (state.plans !== undefined && elapsed < PLAN_REFRESH_MS && !(hasNew && elapsed >= PLAN_NEW_ACCOUNT_MS)) return state.plans;
   try {
-    const next = await withUsageDeadline(signal, (limit) => readStoredPlans(limit));
-    if (next !== undefined) { cache.plans = next; cache.lastReadAt = currentNow; }
+    const next = await withUsageDeadline(signal, (limit) => read(limit));
+    if (next !== undefined) { state.plans = next; state.lastReadAt = currentNow; }
   } catch (error) {
     // A stored-plan read failure keeps the last good cache and retries on the next poll.
     if (signal.aborted) throw error;
   }
-  return cache.plans;
+  return state.plans;
 }
 
 async function requestStatus(
-  port: number, key: string | undefined, signal: AbortSignal, now: () => number,
-  readStoredPlans: StoredPlanReader | undefined, cache: PlanCache,
+  port: number, key: string | undefined, signal: AbortSignal, now: () => number, storedPlans: TeamClaudePlanCache | undefined,
 ): Promise<ProviderUsageUpdate> {
   const reply = await withUsageDeadline(signal, (limit) => requestUsageJson({
     port, path: "/teamclaude/status", headers: key === undefined ? {} : { "x-api-key": key },
@@ -217,33 +223,29 @@ async function requestStatus(
   if (reply.status === 401 || reply.status === 403) return unavailable("authentication-failed");
   if (!reply.ok) return unavailable(reply.reason);
   const currentNow = now();
-  const storedPlans = await readCachedPlans(reply.body, currentNow, signal, readStoredPlans, cache);
-  return normalizeTeamClaudeUsage(reply.body, currentNow, key, storedPlans);
+  const plans = await readCachedPlans(reply.body, currentNow, signal, storedPlans);
+  return normalizeTeamClaudeUsage(reply.body, currentNow, key, plans);
 }
 
-export function createTeamClaudeUsageReader(readStoredPlans?: StoredPlanReader) {
-  const cache: PlanCache = {};
-  return async (
-    { port, keyPath }: NonNullable<LocalProviderUsage["claude"]>,
-    signal: AbortSignal,
-    now: () => number = Date.now,
-    readKey: typeof readPrivateClientKey = readPrivateClientKey,
-  ) => {
-    if (signal.aborted) return undefined;
-    if (keyPath === undefined) {
-      return { read: (requestSignal: AbortSignal) => requestStatus(port, undefined, requestSignal, now, readStoredPlans, cache),
-        isCurrent: (checkSignal: AbortSignal) => Promise.resolve(!checkSignal.aborted) };
-    }
-    const file = await openUsageFile(keyPath, signal, readKey);
-    if (file === undefined) return undefined;
-    return {
-      isCurrent: file.isCurrent,
-      async read(requestSignal: AbortSignal): Promise<ProviderUsageUpdate> {
-        if (!await file.requireCurrent(requestSignal)) return unavailable("read-failed");
-        return await requestStatus(port, file.text, requestSignal, now, readStoredPlans, cache);
-      },
-    };
+export async function openTeamClaudeUsage(
+  { port, keyPath }: NonNullable<LocalProviderUsage["claude"]>,
+  signal: AbortSignal,
+  now: () => number = Date.now,
+  readKey: typeof readPrivateClientKey = readPrivateClientKey,
+  storedPlans?: TeamClaudePlanCache,
+) {
+  if (signal.aborted) return undefined;
+  if (keyPath === undefined) {
+    return { read: (requestSignal: AbortSignal) => requestStatus(port, undefined, requestSignal, now, storedPlans),
+      isCurrent: (checkSignal: AbortSignal) => Promise.resolve(!checkSignal.aborted) };
+  }
+  const file = await openUsageFile(keyPath, signal, readKey);
+  if (file === undefined) return undefined;
+  return {
+    isCurrent: file.isCurrent,
+    async read(requestSignal: AbortSignal): Promise<ProviderUsageUpdate> {
+      if (!await file.requireCurrent(requestSignal)) return unavailable("read-failed");
+      return await requestStatus(port, file.text, requestSignal, now, storedPlans);
+    },
   };
 }
-
-export const openTeamClaudeUsage = createTeamClaudeUsageReader();

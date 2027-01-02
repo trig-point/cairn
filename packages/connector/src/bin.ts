@@ -24,7 +24,7 @@ import { createCodexLbAccounts } from "./uplink/codex-lb-accounts.ts";
 import { createClaudeAccounts, type BalancerAccounts } from "./uplink/claude-accounts.ts";
 import { systemDockerRunner } from "./model-gateway/docker-exec.ts";
 import { createCodexLbUsageReader } from "./uplink/codex-lb-usage.ts";
-import { createTeamClaudeUsageReader, readTeamClaudeStoredPlans } from "./uplink/teamclaude-usage.ts";
+import { createTeamClaudePlanCache, openTeamClaudeUsage, readTeamClaudeStoredPlans } from "./uplink/teamclaude-usage.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { manageCodexProfile, reconcileCodexHookRuntime } from "./codex-profile.ts";
 import { readVerifiedAgentProfile } from "./agent-profile-store.ts";
@@ -216,11 +216,11 @@ export function createTrustSeeder(
   };
 }
 
-/** Returns a stored-plan fallback reader only on the machine that runs the TeamClaude gateway container. */
-function claudeStoredPlanReader(config: CairnConfig) {
+/** Returns a stored-plan fallback cache only on the machine that runs the TeamClaude gateway container. */
+function claudeStoredPlanCache(config: CairnConfig) {
   const gateway = config.connector?.modelGateway;
   if (gateway?.mode !== "gateway" || gateway.claude === undefined) return undefined;
-  return (signal: AbortSignal) => readTeamClaudeStoredPlans(systemDockerRunner(process.platform, gateway.dockerHost), signal);
+  return createTeamClaudePlanCache((signal) => readTeamClaudeStoredPlans(systemDockerRunner(process.platform, gateway.dockerHost), signal));
 }
 
 /** Only a gateway machine serves its balancers' accounts, codex-lb's always on the port it installed. */
@@ -763,6 +763,7 @@ export async function buildConnector(
     report: onDiagnostic,
   });
   const appAgent = createAppAgentRelay(credential.nodeId, { config: connectorConfig, fleetGateway, held: () => modelGateway?.held(), diagnostic: onDiagnostic });
+  const claudePlans = claudeStoredPlanCache(config);
   const connector: FleetConnector = new FleetConnector({
     appAgent,
     corpusTools: corpusToolsReader(environment, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic),
@@ -950,7 +951,7 @@ export async function buildConnector(
     directoryListing: createConnectorDirectoryListing(config, credential.nodeId),
     ...publication.options,
     providerUsage: { sources: getLocalProviderUsage(config), readers: heldUsageReaders(
-      { claude: createTeamClaudeUsageReader(claudeStoredPlanReader(config)),
+      { claude: (source, signal) => openTeamClaudeUsage(source, signal, undefined, undefined, claudePlans),
         codex: createCodexLbUsageReader({ resetAccountKeyPath: join(connectorConfig.paths.stateRoot, "codex-limits.account-key"), onDiagnostic }) }, () => modelGateway?.held() !== undefined) },
     ...(corpusReader === undefined ? {} : { corpusReader }),
     ...(config.corpus.canonicalNodeId === credential.nodeId ? { readCorpusSection: (frame) => CorpusReader.callSection({

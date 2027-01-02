@@ -9,7 +9,7 @@ import { MODEL_GATEWAY_IMAGES, type AccountPlan } from "@cairn/contract/fleet";
 import { nativeHandleIdentity } from "@cairn/host-service";
 import type { DockerRunner } from "../src/model-gateway/docker-exec.ts";
 import { readPrivateClientKey } from "../src/model-gateway/client-key.ts";
-import { createTeamClaudeUsageReader, normalizeTeamClaudeUsage, openTeamClaudeUsage, readTeamClaudeStoredPlans } from "../src/uplink/teamclaude-usage.ts";
+import { createTeamClaudePlanCache, normalizeTeamClaudeUsage, openTeamClaudeUsage, readTeamClaudeStoredPlans } from "../src/uplink/teamclaude-usage.ts";
 
 const signal = new AbortController().signal;
 const now = Date.parse("2026-11-22T06:00:00.000Z");
@@ -174,12 +174,12 @@ void test("caches stored Claude plans for 10 minutes, refreshes for new accounts
   const { port } = await peer(context, (_request, response) => { response.end(JSON.stringify({ accounts: statusAccounts })); });
   const max5x = { kind: "priced" as const, id: "claude-max-5x" as const, name: "Max 5x", monthlyDollars: 100 };
   const team = { kind: "unpriced" as const, name: "Team" as const };
-  const reader = createTeamClaudeUsageReader(async () => {
+  const planCache = createTeamClaudePlanCache(async () => {
     fallbackCalls += 1;
     if (mode === "fail") throw new Error("docker unavailable");
     return new Map<string, AccountPlan>(mode === "first" ? [["Stored 5x", max5x]] : [["Stored 5x", max5x], ["Stored Team", team]]);
   });
-  const witness = await reader({ port }, signal, () => clockNow);
+  const witness = await openTeamClaudeUsage({ port }, signal, () => clockNow, undefined, planCache);
   assert.ok(witness);
   const fromStatus = await witness.read(signal);
   assert.equal(fallbackCalls, 0);
@@ -191,7 +191,9 @@ void test("caches stored Claude plans for 10 minutes, refreshes for new accounts
   assert.ok(first.status === "available");
   assert.deepEqual(first.accounts[0]?.plan, max5x);
   clockNow = now + 2 * 60_000;
-  assert.equal((await witness.read(signal)).status, "available");
+  const reopened = await openTeamClaudeUsage({ port }, signal, () => clockNow, undefined, planCache);
+  assert.ok(reopened);
+  assert.equal((await reopened.read(signal)).status, "available");
   assert.equal(fallbackCalls, 1);
   statusAccounts = [{ ...row, name: "Stored 5x" }, { ...row, name: "Stored Team" }];
   mode = "second";
