@@ -22,7 +22,7 @@ export interface RailRowMenuItem {
   readonly disabled?: boolean;
   /** The item moves the row, and the focus stays with it: on the row or its menu button. */
   readonly returnsFocus?: boolean;
-  /** Why the item is disabled, shown on hover. */
+  /** Why the item is disabled. */
   readonly title?: string;
   /** Marks the current choice among a submenu's items. */
   readonly checked?: boolean;
@@ -39,7 +39,7 @@ export interface RailRowSubmenu {
   readonly note?: string;
 }
 
-export interface RailRowMenuProps {
+interface RailRowMenuProps {
   readonly items: readonly RailRowMenuItem[];
   readonly submenus?: readonly RailRowSubmenu[];
   /** The rail row itself; it must accept a ref and event handlers, as the row button does. */
@@ -76,12 +76,17 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
   const menuButtonElement = useRef<HTMLButtonElement>(null);
   const coarsePointer = useCoarsePointer();
   const trigger = <ContextMenuTrigger asChild ref={rowElement}>{children}</ContextMenuTrigger>;
+  const reason = (entry: { disabled?: boolean; title?: string }): string | undefined =>
+    coarsePointer && entry.disabled === true && entry.title?.trim() ? entry.title : undefined;
+  const label = (text: string, detail: string | undefined): React.ReactNode => detail === undefined ? text : (
+    <span className="rail-row-menu__label">{text}<span className="rail-row-menu__reason">{detail}</span></span>
+  );
   const renderItem = (item: RailRowMenuItem): React.JSX.Element => (
     <ContextMenuItem
       key={item.id ?? item.label}
       className="rail-row-menu__item"
       disabled={item.disabled === true}
-      title={item.title}
+      title={reason(item) === undefined ? item.title : undefined}
       aria-current={item.checked === true ? "true" : undefined}
       onSelect={() => {
         itemChosen.current = item.returnsFocus !== true;
@@ -98,7 +103,7 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
             <span className="rail-row-menu__symbol">{item.symbol}</span>
           </>
         )}
-      {item.label}
+      {label(item.label, reason(item))}
     </ContextMenuItem>
   );
   return (
@@ -144,8 +149,9 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
         {items.map(renderItem)}
         {submenus.map((submenu) => (
           <ContextMenuSub key={submenu.label}>
-            <ContextMenuSubTrigger className="rail-row-menu__item" disabled={submenu.disabled === true} title={submenu.title}>
-              {submenu.label} <span aria-hidden="true">›</span>
+            <ContextMenuSubTrigger className="rail-row-menu__item" disabled={submenu.disabled === true}
+              title={reason(submenu) === undefined ? submenu.title : undefined}>
+              {label(submenu.label, reason(submenu))} <span aria-hidden="true">›</span>
             </ContextMenuSubTrigger>
             <ContextMenuPortal>
               <ContextMenuSubContent className="rail-row-menu">
