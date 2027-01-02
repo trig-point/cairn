@@ -808,7 +808,11 @@ const deploySourceProblems = (postMerge: ReturnType<typeof resolvePostMerge>["po
 function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repository, workflow, postMerge, declared, failure }: ReturnType<typeof resolvePostMerge>): ProjectDetail["workflow"] {
   const own = item.workflowOverride?.kind === "statuses";
   const chosen = item.workflowOverride?.kind === "repository";
-  if (!own && !chosen && (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read"))) return undefined;
+  if (!own && !chosen && (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read"))) {
+    const absent = workflow?.latest.outcome === "absent"
+      || (workflow === undefined && repository === undefined && (evidence.workflow ?? []).some((row) => row.scope.repository === null && row.latest.outcome === "absent"));
+    return absent ? { statuses: [], problems: [] } : undefined;
+  }
   const teams = evidence.workflowTeams?.[0];
   const missing = teams?.confirmed?.snapshot === undefined ? [] : declared.filter((name) => !teams.confirmed!.snapshot!.teams.some((team) => team.states.includes(name)));
   const owner = (repository ?? workflow?.scope.repository)?.split("/")[0]?.toLowerCase();
@@ -816,14 +820,14 @@ function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repo
   const source = !own ? REPOSITORY_WORKFLOW_PATH : "Project post-merge setting";
   const problems: NonNullable<ProjectDetail["workflow"]>["problems"] = [
     ...(chosen && workflow === undefined ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not read` }] : []),
-    ...(chosen && workflow?.latest.outcome === "absent" ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not found` }] : []),
+    ...(chosen && workflow?.latest.outcome === "absent" ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not found`, absent: true as const }] : []),
     ...(failure === null ? [] : failure === GITHUB_NO_ACCESS && owner !== undefined
       ? [{ kind: "access" as const, text: prefix + workflowFailureText(failure), owner }] : [{ kind: "read" as const, text: prefix + workflowFailureText(failure) }]),
     ...(declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? [{ kind: "read" as const, text: `${source}: team statuses not read` }] : []),
     ...missing.map((name) => ({ kind: "status" as const, text: `${source}: no status ${JSON.stringify(name)} in ${teams!.confirmed!.snapshot!.teams.length > 1 ? "any team" : "the team"}` })),
     ...deploySourceProblems(postMerge, source),
-    ...(evidence.releaseProblem == null ? [] : [releaseProblemEntry(evidence.releaseProblem, owner, prefix)])];
-  return { statuses: declared, problems };
+    ...(evidence.releaseProblem == null ? [] : evidence.releaseProblem.split(",").map((problem) => releaseProblemEntry(problem, owner, prefix)))];
+  return { statuses: declared, problems, ...(item.workflowOverride == null ? {} : { source: item.workflowOverride }) };
 }
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */

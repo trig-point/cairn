@@ -1,11 +1,12 @@
 import { useId, useState, type ReactNode } from "react";
-import { TRACKED_WORK_SECTIONS, type RailEntry, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
+import { TRACKED_WORK_SECTIONS, type ProjectDetail, type RailEntry, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/tabs.tsx";
 import { Badge } from "../fleet/index.ts";
 import { OrchestratorPicker, type OrchestratorChoice } from "./OrchestratorPicker.tsx";
 import { StatusLine } from "./ProjectRail.tsx";
 import { lanesText, orchestratorText, projectName, SECTION_LABELS, statusText } from "./railText.ts";
+import { WorkflowSetting, type WorkflowSettingChoice } from "./WorkflowSetting.tsx";
 import "./TrackedWork.css";
 
 export interface ProjectViewProps {
@@ -28,6 +29,10 @@ export interface ProjectViewProps {
   readonly notSetUp?: ReadonlySet<TrackedWorkSection>;
   /** The selected project's owners without access, failed reads and notes. */
   readonly notes?: Readonly<{ noAccess: readonly string[]; failedReads: readonly string[]; notes: readonly string[] }>;
+  /** Post-merge status source and optional editor. */
+  readonly workflow?: ProjectDetail["workflow"];
+  readonly hasWorkflow?: boolean;
+  readonly workflowSetting?: WorkflowSettingChoice | undefined;
 }
 
 type View = "issues" | "map" | "next";
@@ -62,7 +67,7 @@ function WarningsLine({ warnings }: { readonly warnings: readonly string[] }): R
 export const shownView = (chosen: View, mapUnavailable: string | null): View => (chosen === "map" && mapUnavailable !== null ? "issues" : chosen);
 
 /** The selected project: its name, status, orchestrator and lanes, and the Issues and Map switch. */
-export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapUnavailable = "No keel", taskPanel, record, notSetUp = new Set(), notes = NO_NOTES }: ProjectViewProps): React.JSX.Element {
+export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapUnavailable = "No keel", taskPanel, record, notSetUp = new Set(), notes = NO_NOTES, workflow, hasWorkflow = false, workflowSetting }: ProjectViewProps): React.JSX.Element {
   const name = projectName(entry);
   const waiting = TRACKED_WORK_SECTIONS.filter((section) => section !== "lanes" && section !== "keel" && notSetUp.has(section));
   const [chosen, setChosen] = useState<View>("issues");
@@ -99,6 +104,7 @@ export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapU
             {nextSteps === undefined ? null : <TabsTrigger value="next">Next steps</TabsTrigger>}
           </TabsList>
         </div>
+        {!hasWorkflow ? null : <WorkflowSetting key={entry.itemId} itemId={entry.itemId} workflow={workflow} choice={workflowSetting} />}
         {!hasDetails ? null : (
           <div id={detailsId} className="tracked-work-project__details" hidden={!detailsOpen}>
             {record === undefined ? null : <p className="tracked-work-project__meta">{record}</p>}

@@ -58,6 +58,25 @@ void test("journey 7 authenticates the pool and carries the member's marked mode
 });
 
 const owner = { nodeId: "member", paneId: "pane", agentId: "agent", occurrenceId: "owned" };
+void test("gateway checks pin a cheap model and refuse an unavailable one", async context => {
+  for (const [kind, model] of [["claude", "claude-haiku-5-5"], ["codex", "gpt-6-luna"]] as const) {
+    for (const offered of [[model], ["different-model"], undefined]) {
+      await context.test(`${kind} ${offered?.[0] ?? "unreported"}`, async () => {
+      const messages: Message[] = [{ type: "agent.feed.status", nodeId: owner.nodeId, status: "feed-available",
+        ...(offered === undefined ? {} : { launchModels: { [kind]: offered } }) }];
+      const sent: ClientMessage[] = [];
+      const lane = gatewayLane({ messages, signal: new AbortController().signal,
+        send(request) { sent.push(request); throw new Error("fixture stopped"); },
+        wait() { return Promise.reject(new Error("unexpected wait")); },
+      }, owner.nodeId, kind, "/fixture", "marker");
+      await assert.rejects(lane.request(), offered === undefined || offered.includes(model) ? /fixture stopped/u : /check-model-unavailable/u);
+      const spawn = sent.find(message => message.type === "agent.spawn");
+      if (offered === undefined || offered.includes(model)) assert.deepEqual([spawn?.model, spawn?.effort], [model, "low"]);
+      else assert.equal(spawn, undefined);
+      });
+    }
+  }
+});
 type Kill = Extract<ClientMessage, { type: "agent.kill" }>;
 const laneState = (sessionId: string | null): Message => ({ type: "agent.state", ...owner, name: "agent", sessionId, parentAgentId: null,
   agentKind: "claude", state: sessionId === null ? "starting" : "running", questionId: null });
@@ -72,7 +91,7 @@ const sidecar = (sessionId: string, later: Message[] = []) => (request: Kill): M
   ? killed(request, true) : [{ type: "error", requestId: request.requestId, code: "target-not-found", message: "No announced occurrence" }, ...later];
 
 function fakeLane(kill: (request: Kill) => Message[], states: (string | null)[] = [], spawnFails = false, reports: Message[] = []) {
-  const operation = new AbortController(), messages: Message[] = [], kills: Kill[] = [];
+  const operation = new AbortController(), messages: Message[] = [{ type: "agent.feed.status", nodeId: owner.nodeId, status: "feed-available", launchModels: { claude: ["claude-haiku-5-5"] } }], kills: Kill[] = [];
   const lane = gatewayLane({ signal: operation.signal, messages,
     send(request, signal = operation.signal) {
       signal.throwIfAborted();

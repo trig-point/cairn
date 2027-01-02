@@ -7,6 +7,7 @@ Web files named without a folder are under `apps/web/src/features/tracked-work/`
 ## Project post-merge settings
 
 A project can set its own post-merge statuses or choose a repository and use its workflow file. Clear the setting to use the default repository workflow again.
+On the Tracked work page, the `Post-merge:` line under the project header shows where the statuses come from, with **Edit** to set another repository or an own list (one extra status per line) and **Clear** to remove the override. **None** means the workflow file was read and is absent or empty; **Not read** means it has not been read yet or could not be read.
 On the host, use `cairn tracked-work workflow-setting <item id> --value <JSON or null>`; the director can use the `tracked_work_workflow_setting` tool. For statuses, pass `'{"kind":"statuses","postMerge":{"statuses":["Ready to deploy"],"onMerge":"Ready to deploy"}}'`; for a repository, pass `'{"kind":"repository","repository":"example/project"}'`.
 
 Only pull requests merged in the workflow's repository can move tickets. Cairn must be able to read that repository's `.cairn/workflow.json`, including when the project sets its own target. Set `onMerge` to a completed status in the ticket's own team. The project setting takes precedence. The rule applies to merges after Cairn first sees `onMerge` for the project.

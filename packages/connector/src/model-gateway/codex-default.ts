@@ -3,6 +3,7 @@ import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/pr
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse } from "smol-toml";
+import { isGrokAccount, type GrokModelLimits } from "@cairn/contract";
 import { isMissingFileError, serializeByPath } from "../trust/shared.ts";
 import { CODEX_BASE_PATH } from "./lane-ingress.ts";
 
@@ -31,7 +32,7 @@ export const PAID_CODEX_PROVIDER = "cairn-gateway-paid";
 
 export function codexPaidProviderSettings(port: number, name: string): readonly Setting[] {
   const table = `model_providers.${PAID_CODEX_PROVIDER}`;
-  return [
+  const base: readonly Setting[] = [
     // The lower-case name keeps compaction an ordinary model request.
     [`${table}.name`, "'openai'"],
     [`${table}.base_url`, `'http://127.0.0.1:${String(port)}/paid/${name}/v1'`],
@@ -39,6 +40,27 @@ export function codexPaidProviderSettings(port: number, name: string): readonly 
     [`${table}.supports_websockets`, "false"],
     ["model_provider", `'${PAID_CODEX_PROVIDER}'`],
   ];
+  if (!isGrokAccount(name)) return base;
+  return [
+    ...base,
+    [`${table}.stream_max_retries`, "0"],
+    [`${table}.request_max_retries`, "0"],
+    [`${table}.stream_idle_timeout_ms`, "900000"],
+  ];
+}
+
+/** Model limits and disabled tools for Codex on the Grok account route. */
+export function codexGrokRouteFlags(limits: GrokModelLimits): readonly string[] {
+  const settings: readonly Setting[] = [
+    ["model_context_window", String(limits.contextWindow)],
+    ["model_auto_compact_token_limit", String(limits.autoCompactTokenLimit)],
+    ["web_search", "'disabled'"],
+    ["features.apps", "false"],
+    ["agents.enabled", "false"],
+    ["features.multi_agent", "false"],
+    ["features.multi_agent_v2", "false"],
+  ];
+  return settings.flatMap(([key, value]) => ["-c", `${key}=${value}`]);
 }
 
 /** `entry` is the installing release's own CLI: it exists during a first install and knows the check command. */
