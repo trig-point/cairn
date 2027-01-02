@@ -951,6 +951,73 @@ void test("a first landing reopens an acknowledged reset notice once", async con
   }
 });
 
+void test("a dated announcement reopens the acknowledged mention", async context => {
+  const { inbox, request, openEntries } = await fixture(context);
+  const key = "codex:posted:post:123";
+  assert.equal(inbox.postResetNotice(key, host, "@thsottiaux mentioned a reset."), true);
+  const [entry] = openEntries();
+  assert.ok(entry);
+  await request({ action: "ack", id: entry.id }, "entry", member);
+  const announcement = "Codex reset announced for Jan 1, 2:00 PM ET.";
+  assert.equal(inbox.postResetNotice(key, host, announcement, "announced"), true);
+  assert.deepEqual(openEntries().map(item => item.id), [entry.id]);
+  await request({ action: "ack", id: entry.id }, "entry", member);
+  assert.equal(inbox.postResetNotice(key, host, announcement, "announced"), true);
+  assert.deepEqual(openEntries(), []);
+});
+
+void test("the first account drop reopens an acknowledged mention without a tracker report", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const { inbox, inboxPath, request, openEntries } = await fixture(context);
+  const hour = 3_600_000;
+  let measuredAt = Date.parse(now);
+  let firstUsed = 70;
+  let secondUsed = 60;
+  const postId = ((BigInt(measuredAt) - 1288834974657n) << 22n).toString();
+  const news = new ResetNews({
+    path: `${inboxPath}.reset-news`, enabled: () => true, now: () => measuredAt,
+    resetPosts: { keyPath: inboxPath }, readSecret: () => Promise.resolve("stand-in"),
+    accounts: () => ({ presence: { codex: true }, codexWeeks: [], samples: { codex: [
+      { id: "first", used: firstUsed, measuredAt, refreshAt: measuredAt + hour },
+      { id: "second", used: secondUsed, measuredAt, refreshAt: measuredAt + hour + 1 },
+    ] } }),
+    fetch: url => Promise.resolve(Response.json(url.pathname === "/twitter/search" ? {
+      tweets: [{ id_str: postId, full_text: "Reset today", user: { screen_name: "thsottiaux" } }],
+    } : url.pathname === "/api/v1/trackers" ? {
+      data: [{ id: "codex", scheduled_reset: null, latest_reset: null, active_watch: null }],
+    } : { providers: { openai: { latest_event: null } } })),
+    post: (key, text, update) => inbox.postResetNotice(key, host, text, update),
+    onError: error => assert.fail(String(error)),
+  });
+  context.after(() => news.close());
+
+  await news.poll();
+  const [mention] = openEntries();
+  assert.ok(mention);
+  await request({ action: "ack", id: mention.id }, "entry", member);
+  assert.deepEqual(openEntries(), []);
+  firstUsed = 0;
+  measuredAt += hour - 1;
+  await news.poll();
+  const unread = openEntries();
+  assert.deepEqual(unread.map(entry => entry.id), [mention.id]);
+  const body = unread[0]?.body;
+  assert.equal(body?.kind, "message");
+  assert.match(body.text, /Account 1: 70% to 0%/u);
+
+  await request({ action: "ack", id: mention.id }, "entry", member);
+  secondUsed = 0;
+  measuredAt += hour;
+  await news.poll();
+  assert.deepEqual(openEntries(), []);
+  const db = new DatabaseSync(inboxPath);
+  try {
+    const entries = db.prepare("SELECT id, json_extract(record, '$.body.text') AS text FROM entries").all();
+    assert.deepEqual(entries.map(entry => entry.id), [mention.id]);
+    assert.match(String(entries[0]?.text), /Account 2: 60% to 0%/u);
+  } finally { db.close(); }
+});
+
 void test("A pre-upgrade reset report can still receive one confirmation", async context => {
   const { inboxPath, postResetNotice, openEntries } = await fixture(context);
   const key = "codex:landed:post:123";

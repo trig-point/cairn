@@ -11,6 +11,7 @@ const MINUTE_MS = 60_000;
 const HOUR = 60 * MINUTE_MS;
 const REPORT_WAIT = HOUR;
 const REPORT_SKEW = 10 * MINUTE_MS;
+const POST_DROP_WINDOW = 2 * HOUR;
 const DROP_GROUP_WINDOW = HOUR + REPORT_SKEW;
 const DROP_EXPIRY = 48 * HOUR;
 const MAX_BYTES = 128 * 1024;
@@ -55,7 +56,7 @@ type Options = {
   path: string;
   enabled: () => boolean;
   accounts: () => Accounts | Promise<Accounts>;
-  post: (key: string, text: string, confirmation?: boolean | "landed") => boolean;
+  post: (key: string, text: string, confirmation?: boolean | "announced" | "landed" | "drop") => boolean;
   onError: (error: unknown) => void;
   resetPosts?: unknown;
   readSecret?: (path: string) => ReturnType<typeof readPrivateSecret>;
@@ -273,7 +274,8 @@ const schema = `
 type Database = ReturnType<typeof openWalStore>;
 type Drop = { id: string; before: number; after: number; since: number; measured: number };
 type Report = { event: Event; sources: SourceId[] };
-type Delivery = { text: string; confirmation: boolean; kind?: Event["kind"]; unlisted?: true };
+type Delivery = { text: string; confirmation: boolean; kind?: Event["kind"]; scheduled?: true; unlisted?: true; reportKey?: string };
+const reportStrength = { posted: 1, announced: 2, landed: 3, banked: 0 };
 type Incident = {
   key: string;
   provider: ResetProvider;
@@ -282,6 +284,7 @@ type Incident = {
   reports: Report[];
   aliases: string[];
   delivered?: Delivery;
+  strongestSent?: number;
   pending?: Delivery;
 };
 
@@ -293,6 +296,7 @@ function samePost(incident: Incident, event: Event): boolean {
 }
 
 const reportKey = (event: Event) => `${event.provider}:${event.kind}:${event.key}`;
+const dropWindowOpen = (incident: Incident, now: number) => now < incident.received + DROP_EXPIRY;
 const measurementSkewMs = 30_000;
 
 function hasSameReset(incident: Incident, { event, sources }: Report): boolean {
@@ -610,21 +614,36 @@ export class ResetNews {
   }
 
   private postOnce(database: Database, incident: Incident, delivery: Delivery): void {
-    if (incident.delivered?.text === delivery.text && incident.delivered.confirmation === delivery.confirmation) return;
+    const previous = incident.delivered;
+    const priorKind = previous?.kind ?? (previous?.text.startsWith(`${RESET_PROVIDER_NAMES[incident.provider]} reset announced`) ? "announced" : undefined);
+    const kind = delivery.kind;
+    const strength = delivery.confirmation ? reportStrength.landed : kind === undefined ? 0 : reportStrength[kind];
+    const strongest = Math.max(previous?.confirmation ? reportStrength.landed : priorKind === undefined ? 0 : reportStrength[priorKind],
+      typeof incident.strongestSent === "number" ? incident.strongestSent : 0);
+    if (strength < strongest) return;
+    if (previous?.text === delivery.text && previous.confirmation === delivery.confirmation) {
+      incident.delivered = delivery;
+      incident.strongestSent = strength;
+      delete incident.pending;
+      this.saveIncident(database, incident);
+      return;
+    }
+    const rises = previous !== undefined && strength > strongest;
+    const update = rises ? kind === "landed" ? "landed" : delivery.confirmation ? "drop" : "announced"
+      : delivery.confirmation || previous !== undefined;
     incident.pending = delivery;
     this.saveIncident(database, incident);
     let posted: boolean;
     try {
-      const previous = incident.delivered;
-      const priorKind = previous?.kind ?? (previous?.text.startsWith(`${RESET_PROVIDER_NAMES[incident.provider]} reset announced`) ? "announced" : undefined);
-      const firstLanding = delivery.kind === "landed" && previous?.confirmation === false
-        && (priorKind === "posted" || priorKind === "announced");
-      posted = this.options.post(incident.key, delivery.text, firstLanding ? "landed" : delivery.confirmation || previous !== undefined);
+      posted = this.options.post(incident.key, delivery.text, update);
     } catch (error) {
       this.options.onError(error);
       return;
     }
-    if (posted) incident.delivered = delivery;
+    if (posted) {
+      incident.delivered = delivery;
+      incident.strongestSent = strength;
+    }
     delete incident.pending;
     this.saveIncident(database, incident);
   }
@@ -653,6 +672,7 @@ export class ResetNews {
       incident.reports.push(report);
       incident.aliases.push(key);
     } else {
+      if (report.event.kind === "announced" && report.event.at !== undefined && existing.event.at === undefined) existing.event = report.event;
       existing.sources = [...new Set([...existing.sources, ...report.sources])];
     }
   }
@@ -663,42 +683,64 @@ export class ResetNews {
         .filter(event => event.provider === provider).map(event => ({ event, sources: [id] })));
   }
 
-  private admitReport(incidents: Incident[], provider: ResetProvider, report: Report, start: number, now: number): void {
-    const event = report.event;
-    const matching = incidents.find(incident => hasSameReset(incident, report))
-      ?? (event.kind === "landed" ? incidents.find(incident => incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now))) : undefined)
-      ?? incidents.find(incident => samePost(incident, event));
-    if (matching !== undefined) {
-      this.attachReport(matching, report);
-      return;
+  /**
+   * | Comes in | Joins this entry | Age limit |
+   * | a report | the entry with the same report key or the same post | none |
+   * | a landed report | else the entry with a drop that fits in time | none |
+   * | a drop | the entry with drops of other accounts from the same reset (today's overlap rule) | none |
+   * | a drop | else the entry with a landed report that fits in time | none |
+   * | a drop | else the entry with a mention, no landed report and no drop yet, sent or pending, and the mention fits in time | 48 hours |
+   * | anything else | a new entry | |
+   */
+  private matchIncidents(database: Database, incidents: Incident[], provider: ResetProvider, drops: Drop[], start: number, now: number): void {
+    const fits = (event: Event, drop: Drop) => this.matchesDrop(event, drop.since, drop.measured, now);
+    const mentionOnly = (incident: Incident) => incident.drops.length === 0
+      && incident.reports.length === 1 && incident.reports[0]?.event.kind === "posted";
+    const unsent = (incident: Incident) => incident.delivered === undefined && incident.pending === undefined;
+    const merge = (source: Incident, target: Incident) => {
+      if (target.pending !== undefined || !unsent(source)) return;
+      for (const report of source.reports) this.attachReport(target, report);
+      incidents.splice(incidents.indexOf(source), 1);
+      database.prepare("DELETE FROM reset_incidents WHERE key = ?").run(source.key);
+    };
+    for (const report of this.collectReports(provider)) {
+      const event = report.event;
+      const match = incidents.find(incident => hasSameReset(incident, report))
+        ?? incidents.find(incident => samePost(incident, event))
+        ?? (event.kind === "landed" ? incidents.find(incident => incident.drops.some(drop => fits(event, drop))) : undefined);
+      if (match !== undefined) {
+        this.attachReport(match, report);
+      } else if ((event.kind === "posted" || this.readings.get(report.sources[0]!)?.readable === true)
+        && (event.kind !== "landed" || (event.at ?? 0) > start)) {
+        const key = reportKey(event);
+        incidents.push({ key, provider, received: now, drops: [], reports: [report], aliases: [key] });
+      }
     }
-    if (event.kind !== "posted" && this.readings.get(report.sources[0]!)?.readable !== true) return;
-    if (event.kind === "landed" && (event.at ?? 0) <= start) return;
-    const key = reportKey(event);
-    incidents.push({ key, provider, received: now, drops: [], reports: [report], aliases: [key] });
-  }
-
-  private admitDrop(database: Database, incidents: Incident[], provider: ComparedProvider, drop: Drop, now: number): void {
-    const matchingReport = incidents.find(incident => incident.reports.some(({ event }) =>
-      event.kind === "landed" && this.matchesDrop(event, drop.since, drop.measured, now)));
-    const matchingDrop = incidents.find(incident => incident.drops.length > 0 && incident.drops.every(previous =>
-      previous.id !== drop.id && previous.since <= drop.measured && drop.since <= previous.measured
-      && Math.abs(previous.measured - drop.measured) <= DROP_GROUP_WINDOW));
-    const incident = matchingDrop ?? matchingReport;
-    if (matchingDrop !== undefined && matchingReport !== undefined && matchingDrop !== matchingReport
-      && matchingReport.drops.length === 0 && matchingReport.delivered === undefined && matchingReport.pending === undefined) {
-      for (const report of matchingReport.reports) this.attachReport(matchingDrop, report);
-      incidents.splice(incidents.indexOf(matchingReport), 1);
-      database.prepare("DELETE FROM reset_incidents WHERE key = ?").run(matchingReport.key);
+    for (const drop of drops) {
+      const group = incidents.find(incident => incident.drops.length > 0 && incident.drops.every(previous =>
+        previous.id !== drop.id && previous.since <= drop.measured && drop.since <= previous.measured
+        && Math.abs(previous.measured - drop.measured) <= DROP_GROUP_WINDOW));
+      const landing = incidents.find(incident => !incident.drops.some(previous => previous.id === drop.id)
+        && incident.reports.some(({ event }) => event.kind === "landed" && fits(event, drop)));
+      const mention = incidents.find(incident => incident.drops.length === 0 && !unsent(incident)
+        && dropWindowOpen(incident, now) && !incident.reports.some(({ event }) => event.kind === "landed")
+        && incident.reports.some(({ event }) => event.kind === "posted" && fits(event, drop)));
+      if (group !== undefined && landing !== undefined && group !== landing && landing.drops.length === 0) merge(landing, group);
+      const match = group ?? landing ?? mention;
+      if (match !== undefined) {
+        match.drops.push(drop);
+      } else {
+        const key = `observed:${provider}:${now}:${drop.id}:${drop.measured}`;
+        const reports = incidents.flatMap(incident => incident.reports)
+          .filter(({ event }) => event.kind !== "landed" && event.kind !== "posted" && fits(event, drop));
+        incidents.push({ key, provider, received: now, drops: [drop], reports, aliases: [] });
+      }
     }
-    if (incident !== undefined && !incident.drops.some(previous => previous.id === drop.id)) {
-      incident.drops.push(drop);
-      return;
+    for (const mention of incidents.filter(incident => mentionOnly(incident) && unsent(incident))) {
+      const match = incidents.find(incident => incident.pending === undefined && incident.delivered?.confirmation !== true
+        && dropWindowOpen(incident, now) && incident.drops.some(drop => fits(mention.reports[0]!.event, drop)));
+      if (match !== undefined) merge(mention, match);
     }
-    const key = `observed:${provider}:${now}:${drop.id}:${drop.measured}`;
-    const reports = incidents.flatMap(incident => incident.reports)
-      .filter(({ event }) => event.kind !== "landed" && this.matchesDrop(event, drop.since, drop.measured, now));
-    incidents.push({ key, provider, received: now, drops: [drop], reports, aliases: [] });
   }
 
   private updateIncidents(database: Database, provider: ResetProvider, results: Reading[], samples: Accounts["samples"],
@@ -708,10 +750,7 @@ export class ResetNews {
     const compared = provider === "codex" || provider === "gemini";
     inTransaction(database, () => {
       const drops = compared ? this.observe(database, provider, samples?.[provider] ?? [], now) : [];
-      for (const report of this.collectReports(provider)) this.admitReport(incidents, provider, report, start, now);
-      if (compared) {
-        for (const drop of drops) this.admitDrop(database, incidents, provider, drop, now);
-      }
+      this.matchIncidents(database, incidents, provider, drops, start, now);
       for (const incident of incidents) this.saveIncident(database, incident);
     });
     const comparable = compared && database.prepare("SELECT 1 FROM reset_samples WHERE provider = ? LIMIT 1").get(provider) !== undefined;
@@ -719,7 +758,7 @@ export class ResetNews {
   }
 
   private deliverIncident(database: Database, incident: Incident, results: Reading[], codexWeeks: string[], now: number, comparable: boolean): void {
-    if (incident.drops.length > 0 && now >= incident.received + DROP_EXPIRY) {
+    if (incident.drops.length > 0 && !dropWindowOpen(incident, now)) {
       this.expireDropDelivery(database, incident);
       return;
     }
@@ -732,18 +771,27 @@ export class ResetNews {
       this.deliverReport(database, incident, results, codexWeeks, now, comparable);
       return;
     }
-    const report = incident.delivered?.unlisted ? undefined : incident.reports.find(({ event }) => event.kind === "landed")
-      ?? incident.reports.find(({ event }) => incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now)));
+    const previous = incident.delivered;
+    const previousReport = previous?.confirmation ? incident.reports.find(({ event }) =>
+      reportKey(event) === previous.reportKey) : undefined;
+    const matching = previous?.unlisted ? undefined : incident.reports.find(({ event }) => event.kind === "landed")
+      ?? incident.reports.find(({ event }) => event.kind !== "posted" && incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now)))
+      ?? incident.reports.find(({ event }) => event.kind === "posted" && incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now)));
+    const report = previousReport !== undefined && (matching === undefined
+      || reportStrength[previousReport.event.kind] > reportStrength[matching.event.kind]) ? previousReport : matching;
     const provider = incident.provider as ComparedProvider;
     if (report === undefined && incident.delivered === undefined && !this.canReportUnlisted(provider, incident.received, now)) return;
     const link = report?.event.link ?? incident.reports.find(({ event }) => event.kind !== "posted" && event.link)?.event.link;
+    const withMention = incident.reports.some(({ event }) => event.kind === "posted");
     const heading = report === undefined ? `${RESET_PROVIDER_NAMES[provider]} looks like a reset, no site reports it.`
+      : report.event.kind === "posted" ? `${RESET_PROVIDER_NAMES[provider]} looks like a reset.\n${this.notice(report.event, new Set(report.sources), [])}`
       : this.notice({ ...report.event, ...(link === undefined ? {} : { link }) },
-        new Set(incident.reports.flatMap(({ sources }) => sources.filter(source => source !== "posts"))), [], true);
+        new Set(incident.reports.filter(({ event }) => !withMention || reportStrength[event.kind] >= reportStrength[report.event.kind])
+          .flatMap(({ sources }) => sources)), [], true);
     const lines = [...incident.drops].sort((left, right) => left.id.localeCompare(right.id)).map((drop, index) =>
       `Account ${index + 1}: ${Math.round(drop.before)}% to ${Math.round(drop.after)}%`);
     this.postOnce(database, incident, { text: `${heading}\n${boundedWeeklyUsage(lines)}`, confirmation: true,
-      ...(report === undefined ? { unlisted: true } : {}) });
+      ...(report === undefined ? { unlisted: true } : { kind: report.event.kind, reportKey: reportKey(report.event) }) });
   }
 
   private expireDropDelivery(database: Database, incident: Incident): void {
@@ -758,19 +806,23 @@ export class ResetNews {
   private deliverReport(database: Database, incident: Incident, results: Reading[], codexWeeks: string[], now: number, comparable: boolean): void {
     const readable = incident.reports.filter(({ event }) =>
       results.some(result => result.events.some(entry => reportKey(entry) === reportKey(event))));
-    const report = incident.reports.some(({ event }) => event.kind === "posted")
+    const withMention = incident.reports.some(({ event }) => event.kind === "posted");
+    const report = withMention
       ? readable.find(({ event }) => event.kind === "landed")
         ?? readable.find(({ event }) => event.kind === "announced") ?? readable[0]
       : readable[0];
     if (report === undefined) return;
     const event = report.event;
-    if (event.kind !== "landed" && incident.delivered !== undefined) return;
+    const previous = incident.delivered;
+    const announcementUpdate = event.kind === "announced" && (previous?.kind === "posted"
+      || (previous?.kind === "announced" && previous.scheduled !== true && event.at !== undefined));
+    if (event.kind !== "landed" && previous !== undefined && !announcementUpdate) return;
     if (event.kind === "banked" && (event.at ?? 0) <= now) return;
     if (incident.delivered === undefined && event.kind === "landed" && comparable && (event.at ?? 0) + REPORT_WAIT > now) return;
-    const sources = incident.reports.filter(({ event: entry }) => event.kind === "posted" || entry.kind !== "posted")
+    const sources = incident.reports.filter(({ event: entry }) => !withMention || reportStrength[entry.kind] >= reportStrength[event.kind])
       .flatMap(report => report.sources);
     this.postOnce(database, incident, { text: this.notice(event, new Set(sources), codexWeeks),
-      confirmation: false, kind: event.kind });
+      confirmation: false, kind: event.kind, ...(event.kind === "announced" && event.at !== undefined ? { scheduled: true } : {}) });
   }
 
   private canReportUnlisted(provider: ComparedProvider, received: number, now: number): boolean {
@@ -781,7 +833,8 @@ export class ResetNews {
   }
 
   private matchesDrop(event: Event, since: number, measured: number, now: number): boolean {
-    if (event.kind === "posted") return false;
+    if (event.kind === "posted") return event.observed !== undefined
+      && event.observed >= since - REPORT_SKEW && event.observed <= measured + POST_DROP_WINDOW;
     if (event.kind === "landed") return event.at !== undefined && event.at >= since - REPORT_SKEW && event.at <= measured + REPORT_SKEW;
     if (event.kind === "banked") return event.at !== undefined && measured <= event.at
       && (event.observed ?? event.at - DROP_EXPIRY) <= measured;

@@ -693,7 +693,7 @@
       "name": "Reset news",
       "technology": "TypeScript",
       "description": "Reads reset trackers and configured SocialData searches and sends reset notices.",
-      "details": "The sidecar combines public reset reports for installed accounts. It compares weekly Codex and Gemini readings already sent by the connector and tracks Muse catalog presence by machine, including explicit withdrawal. The connector keys Codex and Gemini account IDs with gateway-local secrets. It stores tracker status, samples and reset incidents. SocialData mentions join tracker reports by product and post number. One incident keeps the inbox entry, reports and confirmed account changes together across restarts.",
+      "details": "The sidecar combines public reset reports for installed accounts. It compares weekly Codex and Gemini readings already sent by the connector and tracks Muse catalog presence by machine, including explicit withdrawal. The connector keys Codex and Gemini account IDs with gateway-local secrets. It stores tracker status, samples and reset incidents. SocialData mentions join tracker reports by product and post number, and account drops by product and time. One incident keeps the inbox entry, reports and confirmed account changes together across restarts.",
       "parent": "sidecar",
       "pointers": [
         {
