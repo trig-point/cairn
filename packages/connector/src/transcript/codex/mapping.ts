@@ -166,6 +166,9 @@ export class CodexTranscriptReader implements TranscriptReader {
         : await this.#after(context, cursor, request.limit);
     } catch (error: unknown) {
       if (isNotSupportedYet(error)) {
+        if (request.requireExisting) {
+          throw new TranscriptReadRefusal("reader-unavailable", "codex app-server cannot list items for this thread");
+        }
         return await this.#notSupportedYet(context);
       }
       throw refusalFor(error);

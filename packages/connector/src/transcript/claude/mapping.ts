@@ -566,6 +566,9 @@ export class ClaudeTranscriptReader implements TranscriptReader {
         if (cursor !== undefined && cursor.kind === "position") {
           throw new TranscriptReadRefusal("cursor-stale", "the Claude session file is gone");
         }
+        if (request.requireExisting) {
+          throw new TranscriptReadRefusal("not-found", "no Claude session file was found");
+        }
         return { entries: [], cursor: CURSOR_CODEC.emptyCursor, reachedEnd: true };
       }
       if (request.direction === "before") {

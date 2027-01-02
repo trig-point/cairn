@@ -242,6 +242,7 @@ const generatedRequestArbitrary: fc.Arbitrary<ConnectorActionRequestFrame> = fc.
     cursor: idArbitrary,
     direction: fc.constantFrom("before" as const, "after" as const),
     limit: fc.integer({ min: 1, max: 200 }),
+    requireExisting: fc.boolean(),
   }, { requiredKeys: ["sessionId", "vendor", "direction", "limit"] })
     .map((payload) => ({ ...requestBase, action: "transcript.read" as const, payload })),
   fc.record({ sessionId: idArbitrary, vendor: vendorArbitrary, itemId: idArbitrary, offset: fc.nat() })

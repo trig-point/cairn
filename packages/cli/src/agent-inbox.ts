@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 
-import { agentInboxRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage, type ErrorMessage, type FleetAgentsResultMessage } from "@cairn/contract";
+import { agentInboxRequestSchema, agentPreviousConversationRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage, type AgentPreviousConversationResultMessage, type ErrorMessage, type FleetAgentsResultMessage } from "@cairn/contract";
 import { describeConnectCause } from "@cairn/contract/connect-retry";
 import { shellCommandLine } from "@cairn/host-service";
 import {
@@ -195,4 +195,73 @@ export async function runAgentInboxCommand(args: readonly string[], io: Io): Pro
     exit = await runInbox(args, io);
     return exit;
   } finally { await emitCommandRun("agent-inbox", started, exit, io.environment); }
+}
+
+const PREVIOUS_USAGE = "  cairn agent previous-conversation [--cursor <cursor>] [--json]";
+
+function formatPrevious(result: Extract<AgentPreviousConversationResultMessage["result"], { kind: "page" }>): string {
+  const lines = result.items.map(item => item.kind === "divider" ? `--- ${item.reason} ---`
+    : item.kind === "tool" ? `[tool: ${item.toolName}]${item.inputSummary ? ` ${item.inputSummary}` : ""}${item.failed ? " (failed)" : ""}${item.clip.clipped ? " (clipped)" : ""}\n${item.text ?? "(running)"}`
+    : `[${item.kind}]${item.recordedAt ? ` ${item.recordedAt}` : ""}${item.clip.clipped ? " (clipped)" : ""}\n${item.text}`);
+  lines.push(result.reachedEnd ? "End of previous conversation reached."
+    : `Next page: ${shellCommandLine(process.platform, ["cairn", "agent", "previous-conversation", `--cursor=${result.cursor}`])}`);
+  return lines.join("\n");
+}
+
+const failPrevious = (io: Io, code: string, words: string, exit = 5): number => { io.warn(`cairn agent previous-conversation: [${code}] ${words}`); return exit; };
+
+function parsePrevious(args: readonly string[]): { cursor?: string; json: boolean } {
+  const { values } = parseArgs({ args, strict: true, options: { cursor: { type: "string" }, json: { type: "boolean" } } });
+  const checked = agentPreviousConversationRequestSchema.pick({ cursor: true }).safeParse({ cursor: values.cursor });
+  if (!checked.success) throw new Error("Invalid previous-conversation arguments", { cause: checked.error });
+  return { ...(checked.data.cursor === undefined ? {} : { cursor: checked.data.cursor }), json: values.json === true };
+}
+
+async function exchangePrevious(io: Io, paneId: string, parsed: { cursor?: string; json: boolean }, signal: AbortSignal): Promise<number> {
+  const endpoint = await loadLanePlaneEndpoint(io.environment, signal, 256 * 1024).catch((error: unknown) => {
+    failPrevious(io, "not-configured", `Could not load the Cairn connection (${error instanceof Error ? error.name : typeof error})`, 3);
+    return undefined;
+  });
+  if (endpoint === undefined) return 3;
+  const plane = await openPlaneConnection(endpoint, signal);
+  try {
+    const refused = await createPaneCheck(io.environment)(paneId);
+    signal.throwIfAborted();
+    if (refused !== undefined) {
+      if ("cause" in refused) io.warn(`cairn agent previous-conversation: pane not checked: ${refused.cause}`);
+      return failPrevious(io, refused.refusal, CALLER_PANE_REFUSALS[refused.refusal], 2);
+    }
+    const requestId = randomUUID(), from = plane.history().length;
+    plane.send({ type: "agent.previous-conversation.request", requestId, paneId, ...(parsed.cursor === undefined ? {} : { cursor: parsed.cursor }) });
+    const reply = await plane.waitFor(message => (message.type === "error" || message.type === "agent.previous-conversation.result")
+      && message.requestId === requestId ? message : undefined, signal, from);
+    if (reply.type === "error") return failPrevious(io, reply.code === "unknown-message-type" ? "host-too-old" : reply.code, reply.code === "unknown-message-type" ? "Previous conversation requires an updated peer" : reply.message);
+    if (reply.type !== "agent.previous-conversation.result") return failPrevious(io, "invalid-reply", "Unexpected result from the host");
+    if (reply.result.kind === "error") return failPrevious(io, reply.result.code, reply.result.detail, reply.result.code === "not-found" ? 6 : 5);
+    await io.print(`${parsed.json ? JSON.stringify(reply.result) : formatPrevious(reply.result)}\n`);
+    return 0;
+  } finally { plane.close("terminate"); }
+}
+
+async function runPrevious(args: readonly string[], io: Io): Promise<number> {
+  if (args.length === 1 && args[0] === "--help") { await io.print(`${PREVIOUS_USAGE}\n`); return 0; }
+  let parsed: { cursor?: string; json: boolean };
+  try { parsed = parsePrevious(args); }
+  catch (error) { return failPrevious(io, "invalid", `${error instanceof Error ? error.message : String(error)}\n${PREVIOUS_USAGE}`, 2); }
+  const caller = callerPane(io.environment);
+  if ("refusal" in caller) return failPrevious(io, caller.refusal, CALLER_PANE_REFUSALS[caller.refusal], 2);
+  const started = admissionClock.now(), signal = AbortSignal.timeout(20_000 + PANE_CHECK_MILLISECONDS);
+  const cancel = admissionClock.schedule(() => io.warn(`cairn agent previous-conversation: Contacting the host (${Math.floor((admissionClock.now() - started) / 1_000)}s)`), 2_000);
+  try { return await exchangePrevious(io, caller.paneId, parsed, signal); }
+  catch (error) {
+    const code = planeConnectFailure(error), detail = transportDetail(error, signal);
+    return code === "refused" ? failPrevious(io, code, `The host refused the connection${detail}`, 5) : failPrevious(io, code, `Could not complete the request with the host${detail}`, 4);
+  } finally { cancel(); }
+}
+
+export async function runAgentPreviousConversationCommand(args: readonly string[], io: Io): Promise<number> {
+  const started = process.hrtime.bigint();
+  let exit = 1;
+  try { exit = await runPrevious(args, io); return exit; }
+  finally { await emitCommandRun("agent-previous-conversation", started, exit, io.environment); }
 }

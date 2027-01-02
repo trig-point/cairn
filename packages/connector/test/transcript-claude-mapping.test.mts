@@ -999,6 +999,17 @@ void test("a message Claude took back out of its queue is a canceled item; other
   });
 });
 
+void test("requireExisting refuses a missing Claude session file with not-found instead of an empty page", async () => {
+  await withSession({}, async ({ reader }) => {
+    const empty = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal });
+    assert.deepEqual([empty.entries, empty.reachedEnd], [[], true]);
+    await assert.rejects(
+      reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, signal, requireExisting: true }),
+      (error: unknown) => error instanceof TranscriptReadRefusal && error.code === "not-found",
+    );
+  });
+});
+
 void test("a taken-back message does not split the reply it arrived inside", async () => {
   const [popped] = (await fixture("claude-queue-pop-all.jsonl")).filter((record) => record.operation === "popAll");
   await withSession({}, async ({ reader, write }) => {

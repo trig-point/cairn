@@ -272,6 +272,30 @@ export class SessionTranscriptReader {
     this.#departed.set(sessionKey(nodeId, paneId), { nodeId, sessionId, departedAt: this.#clock(), operatorOnly });
   }
 
+  public hidesDeparted(nodeId: string, sessionId: string): boolean {
+    const now = this.#clock();
+    for (const [paneKey, departure] of this.#departed) {
+      if (now - departure.departedAt >= this.#options.departedSessionGraceMs) this.#departed.delete(paneKey);
+      else if (departure.nodeId === nodeId && departure.sessionId === sessionId && departure.operatorOnly) return true;
+    }
+    return false;
+  }
+
+  // Only recorded-predecessor reads bypass listed-session and grace limits after checking the switch record.
+  public async readRecorded(request: TranscriptReadMessage, connection: object): Promise<TranscriptPageMessage | ErrorMessage> {
+    const { nodeId, sessionId } = request;
+    if (!this.#options.isConnectedFor(nodeId)) return responseForRefusal(request, "not-connected", PAGE_WORDING);
+    if (!this.#options.capabilitiesFor(nodeId).includes(PAGE_WORDING.action)) return responseForRefusal(request, "unsupported", PAGE_WORDING);
+    const outcome = this.#options.authority.dispatch(nodeId, readCaller(nodeId), "transcript.read", {
+      sessionId, vendor: request.vendor, ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+      direction: request.direction, limit: request.limit, requireExisting: true,
+    }, { deadline: Deadline.after(this.#options.callDeadlineMs, this.#clock), mutation: false });
+    if (outcome.kind === "refused") return responseForRefusal(request, outcome.reason);
+    const { settlement } = await outcome.settled;
+    if (settlement.outcome === "ok") await this.#options.awaitSenders?.(nodeId, sessionId, settlement.result.items);
+    return responseForSettlement(request, settlement, connection, this.#options.annotateItems);
+  }
+
   /**
    * Everything up to the dispatch runs before the first await, so a caller that does not await
    * still has its floor recorded in call order.

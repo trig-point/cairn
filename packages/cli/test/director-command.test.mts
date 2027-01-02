@@ -546,3 +546,27 @@ void test("agent inbox ack reports an unconfirmed result on a lost reply", { tim
   assert.equal(answer.stdout, "");
   assert.equal(host.received.filter(({ type }) => type === agentInboxRequestSchema.shape.type.value).length, 1);
 });
+
+void test("agent previous-conversation reads pages, prints reached end, and exits non-zero on refusals", { timeout }, async context => {
+  const host = await startFakePlane({ statuses: [], path: "/lane", previousConversationReplies: ({ requestId, cursor }) => [{
+    type: "agent.previous-conversation.result", requestId,
+    result: cursor === "no-predecessor" || cursor === "not-found" ? { kind: "error", code: cursor, detail: `Refused: ${cursor}` }
+      : cursor === "page-2" ? { kind: "page", items: [], cursor: "end", reachedEnd: true }
+      : { kind: "page", items: [{ kind: "agent", itemId: "item-1", revision: 0, recordedAt: null, text: "Earlier reply", clip: { clipped: false }, abandoned: false }], cursor: "page-2", reachedEnd: false },
+  }] });
+  context.after(host.close);
+  const { environment } = await member(context, "w1:p7", host.endpoint.url);
+  const first = await runBin(context, environment, ["agent", "previous-conversation"]);
+  assert.equal(first.code, 0, first.stderr);
+  assert.match(first.stdout, /Earlier reply[\s\S]*cairn agent previous-conversation --cursor=page-2/u);
+  const end = await runBin(context, environment, ["agent", "previous-conversation", "--cursor", "page-2"]);
+  assert.equal(end.code, 0, end.stderr);
+  assert.match(end.stdout, /End of previous conversation reached\./u);
+  const asJson = await runBin(context, environment, ["agent", "previous-conversation", "--cursor", "page-2", "--json"]);
+  assert.deepEqual([asJson.code, JSON.parse(asJson.stdout)], [0, { kind: "page", items: [], cursor: "end", reachedEnd: true }]);
+  for (const [args, exit, pattern] of [[["--cursor", "no-predecessor"], 5, /\[no-predecessor\]/u], [["--cursor", "not-found"], 6, /\[not-found\]/u], [["extra"], 2, /\[invalid\]/u]] as const) {
+    const answer = await runBin(context, environment, ["agent", "previous-conversation", ...args]);
+    assert.equal(answer.code, exit, answer.stderr);
+    assert.match(answer.stderr, pattern);
+  }
+});

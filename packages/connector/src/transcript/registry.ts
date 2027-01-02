@@ -44,6 +44,8 @@ export type TranscriptReadRequest = Readonly<{
    * with the real request id, so a reader can size a page the executor must not truncate.
    */
   envelopeBytes?: number;
+  /** Refuse a missing session or unlisted Codex thread instead of returning an empty page. */
+  requireExisting?: boolean;
 }>;
 
 /**

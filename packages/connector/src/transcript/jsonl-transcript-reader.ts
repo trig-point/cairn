@@ -127,6 +127,7 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
       request.signal.throwIfAborted();
       if (state === undefined) {
         if (cursor?.kind === "position") throw new TranscriptReadRefusal("cursor-stale", `the ${this.label} session file is gone`);
+        if (request.requireExisting) throw new TranscriptReadRefusal("not-found", `no ${this.label} session file was found`);
         return { entries: [], cursor: this.codec.emptyCursor, reachedEnd: true };
       }
       if (request.direction === "before") {

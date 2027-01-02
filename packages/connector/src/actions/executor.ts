@@ -2422,7 +2422,7 @@ export class ActionExecutor {
     if (request.action !== "transcript.read" || transcripts === undefined || bufferedBytes === undefined) {
       throw new ActionRefusalError("unsupported-action", "This connector serves no transcript reads");
     }
-    const { sessionId, vendor, cursor, direction, limit } = request.payload;
+    const { sessionId, vendor, cursor, direction, limit, requireExisting } = request.payload;
     const reader = this.transcriptReaderFor(transcripts.registry, vendor);
     await this.waitForPreviousTranscriptReply(entry, JSON.stringify([vendor, sessionId]), bufferedBytes);
     this.assertRunnable(entry);
@@ -2443,6 +2443,7 @@ export class ActionExecutor {
         limit,
         signal: entry.abort.signal,
         envelopeBytes: frameBytes({ items: [], cursor: "", reachedEnd: false }),
+        ...(requireExisting === true ? { requireExisting: true } : {}),
       });
     } catch (error: unknown) {
       if (error instanceof TranscriptReadRefusal) {

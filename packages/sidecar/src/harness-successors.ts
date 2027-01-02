@@ -1,5 +1,5 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { fleetParentRefFromWire, fleetParentRefKey, supportedAgentKindFor, type AgentParentLink, type AgentRole, type FleetParentRefWire } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, supportedAgentKindFor, type AgentParentLink, type AgentRole, type FleetParentRefWire, type SupportedAgentKind } from "@cairn/contract";
 
 type StableRef = AgentParentLink["ref"];
 
@@ -41,14 +41,22 @@ function validRef(ref: StableRef | undefined): boolean {
   return (ref?.kind === "cairn" || ref?.kind === "session") && typeof ref.node === "string" && typeof ref.value === "string";
 }
 
-function sessionOf(identity: Identity): string {
+function sessionPairOf(identity: Identity): readonly [vendor: SupportedAgentKind, sessionId: string] {
   const { ref, sessionRef } = identity;
   const session: unknown = JSON.parse(sessionRef.value);
+  const vendor = Array.isArray(session) && typeof session[0] === "string" ? supportedAgentKindFor(session[0]) : undefined;
   if (!validRef(ref) || sessionRef.kind !== "session" || sessionRef.node !== ref.node || !Array.isArray(session) || session.length !== 2
-    || typeof session[0] !== "string" || supportedAgentKindFor(session[0]) === undefined || typeof session[1] !== "string" || !session[1]
+    || vendor === undefined || typeof session[1] !== "string" || !session[1]
     || (ref.kind === "session" && ref.value !== sessionRef.value)) throw new Error("Invalid harness switch identity");
-  return session[1];
+  return [vendor, session[1]];
 }
+
+const sessionOf = (identity: Identity): string => sessionPairOf(identity)[1];
+
+export type DirectPredecessorResult =
+  | Readonly<{ kind: "none" }>
+  | Readonly<{ kind: "unreadable" }>
+  | Readonly<{ kind: "found"; nodeId: string; vendor: SupportedAgentKind; sessionId: string; agentId: string; operatorOnly: boolean }>;
 
 const empty: readonly SavedLink[] = [];
 const cache = new WeakMap<DatabaseSync, { version: StatementSync; read: StatementSync; stamp?: string; snapshot?: string; rows: readonly SavedLink[] }>();
@@ -89,12 +97,12 @@ function load(records: ReturnType<StatementSync["all"]>, report: (error: Error) 
 
 export function harnessSuccessors(database: () => DatabaseSync | undefined, report: (error: Error) => void = console.error) {
   let openFailed = false;
-  const links = (): readonly SavedLink[] => {
+  const readLinks = (): readonly SavedLink[] | undefined => {
     let db: DatabaseSync | undefined;
     try {
       db = database();
       openFailed = false;
-      if (db === undefined) return empty;
+      if (db === undefined) return undefined;
       let saved = cache.get(db);
       if (saved === undefined) {
         saved = { version: db.prepare("SELECT data_version || ':' || schema_version || ':' || total_changes() AS stamp FROM pragma_data_version, pragma_schema_version"),
@@ -112,9 +120,10 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
       if (db === undefined ? !openFailed : !unread.has(db)) report(new Error("Could not read harness switches", { cause }));
       if (db === undefined) openFailed = true;
       else unread.add(db);
-      return empty;
+      return undefined;
     }
   };
+  const links = (): readonly SavedLink[] => readLinks() ?? empty;
 
   function matches(rows: readonly SavedLink[], ref: LookupRef, child?: StableRef): SavedLink[] {
     if (ref.kind === "legacy-session") return rows.filter(({ predecessor }) => predecessor.ref.node === ref.node && sessionOf(predecessor) === ref.value);
@@ -148,6 +157,18 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     },
     predecessors: (reference: StableRef) => predecessors([refKey(reference)]).flat(),
     inboxPredecessors: (keys: readonly string[]) => predecessors(keys).map(refs => refs.map(refKey)),
+    directPredecessor: (references: readonly StableRef[]): DirectPredecessorResult => {
+      const rows = readLinks();
+      if (rows === undefined) return { kind: "unreadable" };
+      const keys = references.map(refKey);
+      const matched = rows.filter(row => row.successor !== null && keys.some(key => owns(row.successor!, key)));
+      if (matched.length === 0) return { kind: "none" };
+      if (matched.length > 1 || typeof matched[0]!.predecessor.operatorOnly !== "boolean") return { kind: "unreadable" };
+      const { predecessor } = matched[0]!;
+      const [vendor, sessionId] = sessionPairOf(predecessor);
+      return { kind: "found", nodeId: predecessor.sessionRef.node, vendor, sessionId,
+        agentId: typeof predecessor.agentId === "string" ? predecessor.agentId : "", operatorOnly: predecessor.operatorOnly };
+    },
   };
 }
 

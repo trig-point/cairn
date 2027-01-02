@@ -362,6 +362,11 @@ void test("\"not supported yet\" with no listed thread is an empty conversation"
   assert.deepEqual(page.entries, []);
   assert.equal(page.reachedEnd, true);
   assert.deepEqual(asked, [THREAD_ID]);
+  await assert.rejects(
+    reader.read(request({ requireExisting: true })),
+    (error: unknown) => error instanceof TranscriptReadRefusal && error.code === "reader-unavailable",
+  );
+  assert.deepEqual(asked, [THREAD_ID], "requireExisting refuses without asking Herdr for a live pane");
   world.server.stop();
 });
 

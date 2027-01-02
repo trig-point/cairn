@@ -1,14 +1,19 @@
 import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import fc from "fast-check";
-import type { ErrorMessage, TranscriptReadMessage } from "@cairn/contract";
+import type { AgentPreviousConversationResultMessage, ErrorMessage, ServerMessage, SupportedAgentKind, TranscriptReadMessage } from "@cairn/contract";
 import { serverMessageSchema } from "@cairn/contract";
 import { DEFAULT_TRANSCRIPT_DEPARTED_SESSION_GRACE_MILLISECONDS, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
 import { UPLINK_REFUSAL_CODES, type UplinkActionName } from "@cairn/contract/fleet";
+import { harnessSuccessors } from "../src/harness-successors.ts";
+import { openAsks } from "../src/operator-asks.ts";
+import { previousConversationDisposition } from "../src/previous-conversation.ts";
+import type { AttributedAgentStateMessage } from "../src/feed/types.ts";
+import type { RouterHandlerContext } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { SessionTranscriptReader, type SessionTranscriptReaderOptions } from "../src/transcript/index.ts";
 
@@ -366,4 +371,86 @@ void test("only a live operator's page names the sends waiting at the agent", as
   const mine = await reader.read(readRequest(), { operatorAccess: TEST_OPERATOR_ACCESS });
   const other = await reader.read(readRequest(), {});
   assert.deepEqual([mine, other].map((page) => page.type === "transcript.page" ? page.waiting : page.type), [["waiting-send"], undefined]);
+});
+
+function switchIdentity(node: string, kind: SupportedAgentKind, sessionId: string, cairnId: string, name: string) {
+  return { ref: { kind: "cairn" as const, node, value: cairnId }, sessionRef: { kind: "session" as const, node, value: JSON.stringify([kind, sessionId]) }, agentId: `term-${name}`, name };
+}
+
+function liveEntry(node: string, paneId: string, kind: SupportedAgentKind, sessionId: string, cairnId: string, name: string): AttributedAgentStateMessage {
+  return { nodeId: node, message: { type: "agent.state", agentId: `term-${name}`, occurrenceId: `occ-${name}`, name, sessionId, paneId, parentAgentId: null, questionId: null, state: "waiting", agentKind: kind, cairnAgentId: cairnId, cairnAgentIdStatus: "bound" } };
+}
+
+async function askPrevious(handler: ReturnType<typeof previousConversationDisposition>, paneId: string, options: Readonly<{ cursor?: string; current?: boolean }> = {}) {
+  const replies: ServerMessage[] = [];
+  const ctx = {
+    ownerId: "lane", inputOrigin: "lane", laneNodeId: MACHINE, laneAskOwner: "owner-1", revoked: new AbortController().signal,
+    laneCredentialCurrent: () => options.current ?? true, nodeIdDefault: MACHINE, version: 25, peerCapabilities: [],
+    send: (frame: ServerMessage) => replies.push(frame), sendWithCompletion: () => Promise.resolve(), terminate: () => undefined,
+  } as unknown as RouterHandlerContext;
+  await handler.handle({ type: "agent.previous-conversation.request", requestId: "req-prev", paneId, ...(options.cursor === undefined ? {} : { cursor: options.cursor }) }, ctx);
+  return serverMessageSchema.parse(replies[0]) as AgentPreviousConversationResultMessage;
+}
+
+function saveSwitch(asks: ReturnType<typeof openAsks>, id: string, from: ReturnType<typeof switchIdentity>, to: ReturnType<typeof switchIdentity>, operatorOnly = false) {
+  asks.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run(id, from.ref.value,
+    JSON.stringify({ predecessor: { ...from, folder: "/repo", role: "lane", roleSetter: null, parent: null, ticket: null, operatorOnly }, children: [] }), JSON.stringify(to));
+}
+
+void test("previous conversation reads direct predecessor long after departure across kinds and leaves web grace unchanged", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-prev-conv-"));
+  const asks = openAsks(join(folder, "asks.sqlite"));
+  const identities = new SenderIdentityStore({ path: join(folder, "senders.sqlite") });
+  context.after(async () => { asks.close(); identities.close(); await rm(folder, { recursive: true, force: true }); });
+  const underTest = world({ listed: [] });
+  const first = switchIdentity(MACHINE, "codex", LISTED_SESSION, "cairn-first", "first"), middle = switchIdentity(MACHINE, "claude", OTHER_LISTED_SESSION, "cairn-middle", "middle"), latest = switchIdentity(MACHINE, "gemini", "sess-latest", "cairn-latest", "latest");
+  saveSwitch(asks, "sw-1", first, middle); saveSwitch(asks, "sw-2", middle, latest);
+  underTest.reader.noteDeparture(MACHINE, "pane-first", LISTED_SESSION, false);
+  underTest.clock.now += 24 * 60 * 60 * 1_000;
+  assertError(await underTest.reader.read(readRequest({ sessionId: LISTED_SESSION }), {}), "not-found");
+  const roster = [liveEntry(MACHINE, "pane-middle", "claude", OTHER_LISTED_SESSION, "cairn-middle", "middle"), liveEntry(MACHINE, "pane-latest", "gemini", "sess-latest", "cairn-latest", "latest")];
+  const handler = previousConversationDisposition({ feed: { getRoster: () => roster }, identities, directPredecessor: harnessSuccessors(() => asks).directPredecessor, isHiddenNow: () => false, reader: underTest.reader, diagnostics: () => undefined });
+  underTest.settleWith({ outcome: "ok", result: { ...SAMPLE_PAGE, items: [SAMPLE_PAGE.items[0], { ...SAMPLE_PAGE.items[0], itemId: "item-canceled", canceled: true }], waiting: ["op-send"] } });
+  const middleReply = await askPrevious(handler, "pane-middle");
+  assert.deepEqual([middleReply.result.kind, middleReply.result.kind === "page" ? middleReply.result.items.map(item => item.itemId) : [], "waiting" in middleReply.result], ["page", ["item-1"], false]);
+  assert.deepEqual(underTest.dispatches.at(-1)?.payload, { sessionId: LISTED_SESSION, vendor: "codex", direction: "before", limit: 50, requireExisting: true });
+  underTest.settleWith({ outcome: "ok", result: { items: [], cursor: "end-cursor", reachedEnd: true } });
+  const latestReply = await askPrevious(handler, "pane-latest", { cursor: "page-1" });
+  assert.deepEqual([latestReply.result.kind, latestReply.result.kind === "page" ? latestReply.result.items : null, latestReply.result.kind === "page" ? latestReply.result.reachedEnd : null], ["page", [], true]);
+  assert.deepEqual(underTest.dispatches.at(-1)?.payload, { sessionId: OTHER_LISTED_SESSION, vendor: "claude", cursor: "page-1", direction: "before", limit: 50, requireExisting: true });
+});
+
+void test("previous conversation refuses every missing, unreadable, operator-only, disconnected, caller and reader failure with its own code", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-prev-refuse-"));
+  const asks = openAsks(join(folder, "asks.sqlite"));
+  const identities = new SenderIdentityStore({ path: join(folder, "senders.sqlite") });
+  context.after(async () => { asks.close(); identities.close(); await rm(folder, { recursive: true, force: true }); });
+  saveSwitch(asks, "sw-open", switchIdentity(MACHINE, "claude", LISTED_SESSION, "cairn-pred", "pred"), switchIdentity(MACHINE, "codex", OTHER_LISTED_SESSION, "cairn-succ", "succ"), false);
+  saveSwitch(asks, "sw-hidden", switchIdentity(MACHINE, "claude", "sess-hidden", "cairn-hidden", "hidden"), switchIdentity(MACHINE, "codex", "sess-hsucc", "cairn-hsucc", "hsucc"), true);
+  const roster = [liveEntry(MACHINE, "pane-succ", "codex", OTHER_LISTED_SESSION, "cairn-succ", "succ"), liveEntry(MACHINE, "pane-hsucc", "codex", "sess-hsucc", "cairn-hsucc", "hsucc"), liveEntry(MACHINE, "pane-solo", "claude", "sess-solo", "cairn-solo", "solo")];
+  const cases: readonly Readonly<{ name: string; paneId: string; code: string; current?: boolean; readable?: boolean; hiddenNow?: boolean | undefined; connected?: boolean; settlement?: Settlement }>[] = [
+    { name: "unauthenticated caller", paneId: "pane-succ", current: false, code: "unauthenticated" },
+    { name: "caller not live in pane", paneId: "pane-missing", code: "caller-not-live" },
+    { name: "no predecessor", paneId: "pane-solo", code: "no-predecessor" },
+    { name: "record unreadable", paneId: "pane-succ", readable: false, code: "record-unreadable" },
+    { name: "operator-only in record", paneId: "pane-hsucc", code: "operator-only" },
+    { name: "operator-only hidden now", paneId: "pane-succ", hiddenNow: true, code: "operator-only" },
+    { name: "visibility unreadable", paneId: "pane-succ", hiddenNow: undefined, code: "visibility-unreadable" },
+    { name: "machine not connected", paneId: "pane-succ", connected: false, code: "machine-not-connected" },
+    { name: "conversation not found", paneId: "pane-succ", settlement: { outcome: "refused", reason: "not-found" }, code: "not-found" },
+    { name: "reader cannot serve it", paneId: "pane-succ", settlement: { outcome: "refused", reason: "reader-unavailable" }, code: "reader-unavailable" },
+  ];
+  for (const scenario of cases) {
+    const underTest = world({ listed: [], connected: scenario.connected ?? true });
+    if (scenario.settlement !== undefined) underTest.settleWith(scenario.settlement);
+    const handler = previousConversationDisposition({
+      feed: { getRoster: () => roster }, identities, directPredecessor: harnessSuccessors(() => scenario.readable === false ? undefined : asks).directPredecessor,
+      isHiddenNow: () => "hiddenNow" in scenario ? scenario.hiddenNow : false, reader: underTest.reader, diagnostics: () => undefined,
+    });
+    const reply = await askPrevious(handler, scenario.paneId, { ...(scenario.current === undefined ? {} : { current: scenario.current }) });
+    assert.equal(reply.result.kind, "error", scenario.name);
+    assert.equal(reply.result.code, scenario.code, scenario.name);
+    assert.ok(reply.result.detail.length > 0, scenario.name);
+    if (scenario.settlement === undefined) assert.equal(underTest.dispatches.length, 0, scenario.name);
+  }
 });
