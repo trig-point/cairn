@@ -1394,7 +1394,7 @@ void test("an undelivered matching post appears only in the account drop notice"
 });
 
 void test("a later account line does not raise a previously sent announcement again", async context => {
-  const { state, notices, deliveries, inspect, openNews } = await resetPostsFixture(context);
+  const { state, notices, deliveries, openNews } = await resetPostsFixture(context);
   state.secondUsed = 60;
   const postId = idAt(state.now + postsHour);
   state.posts = () => postPage([postRow(postId)]);
@@ -1407,19 +1407,12 @@ void test("a later account line does not raise a previously sent announcement ag
   assert.equal(deliveries.at(-1)?.update, "announced");
   state.now += postsHour;
   state.used = 0;
-  state.measuredAt = state.now - postsHour;
-  const [key] = notices.keys();
-  inspect(`UPDATE reset_incidents SET state = json_set(state, '$.drops', json_array(json_object(
-    'id','account','before',70,'after',0,'since',${state.now - postsHour},'measured',${state.now})))
-    WHERE key = '${key}' RETURNING key`);
   await news.poll();
   assert.equal(deliveries.at(-1)?.update, "drop");
   assert.match([...notices.values()][0] ?? "", /^Codex looks like a reset\./u);
   news.close();
   state.now += postsHour;
-  state.used = 70;
   state.secondUsed = 0;
-  state.measuredAt = undefined;
   await openNews().poll();
   assert.equal(deliveries.at(-1)?.update, true);
   assert.equal(notices.size, 1);

@@ -689,7 +689,7 @@ export class ResetNews {
    * | a landed report | else the entry with a drop that fits in time | none |
    * | a drop | the entry with drops of other accounts from the same reset (today's overlap rule) | none |
    * | a drop | else the entry with a landed report that fits in time | none |
-   * | a drop | else the entry that holds only a mention, sent or pending, and fits in time | 48 hours |
+   * | a drop | else the entry with a mention, no landed report and no drop yet, sent or pending, and the mention fits in time | 48 hours |
    * | anything else | a new entry | |
    */
   private matchIncidents(database: Database, incidents: Incident[], provider: ResetProvider, drops: Drop[], start: number, now: number): void {
@@ -722,8 +722,9 @@ export class ResetNews {
         && Math.abs(previous.measured - drop.measured) <= DROP_GROUP_WINDOW));
       const landing = incidents.find(incident => !incident.drops.some(previous => previous.id === drop.id)
         && incident.reports.some(({ event }) => event.kind === "landed" && fits(event, drop)));
-      const mention = incidents.find(incident => mentionOnly(incident) && !unsent(incident)
-        && dropWindowOpen(incident, now) && fits(incident.reports[0]!.event, drop));
+      const mention = incidents.find(incident => incident.drops.length === 0 && !unsent(incident)
+        && dropWindowOpen(incident, now) && !incident.reports.some(({ event }) => event.kind === "landed")
+        && incident.reports.some(({ event }) => event.kind === "posted" && fits(event, drop)));
       if (group !== undefined && landing !== undefined && group !== landing && landing.drops.length === 0) merge(landing, group);
       const match = group ?? landing ?? mention;
       if (match !== undefined) {
