@@ -6,7 +6,6 @@ import { after, before, test } from "node:test";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 
-import { FLEET_RAIL_TOUCH_EXEMPT_REASON } from "../src/shared/touchTargets.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { closeStaticServer, startStaticServer, type StaticServer } from "./support/static-server.mts";
 import { openStorybookBuild, type StorybookBuild } from "./support/storybook-build.mts";
@@ -78,7 +77,7 @@ const requiredControls: ReadonlyMap<string, readonly (RequiredControl | LayoutCo
   ["terminal-terminalpane-touch--scrolled-up", [{ role: "button", name: "Back to live" }]],
   ["agent-agentdeparted--departed-pane-closed", [{ role: "button", name: "back to the board" }]],
   ["app-pages-agentpage--stuck-starting", [{ role: "button", name: "Kill" }, { role: "button", name: "Forget" }]],
-  ["fleet-railrowmenu-touch--open", [{ selector: "[data-rail-row-menu] [role=menuitem]" }]],
+  ["fleet-railrowmenu-touch--open", [{ selector: "[data-rail-row-menu-button]" }, { selector: "[data-rail-row-menu] [role=menuitem]" }]],
   ["agent-agentsurface--phone-chat-with-question", [
     { selector: "[data-chat-tool-toggle]", onlyAt: "phone-412x915" },
     { selector: "[data-composer-layout=row] button", onlyAt: "phone-412x915" },
@@ -104,7 +103,6 @@ const controlFreeStoryFiles: ReadonlySet<string> = new Set([
 /** Stories that must show an exempt control with this reason, so an exemption cannot vanish unseen. */
 const requiredExemptions: ReadonlyMap<string, string> = new Map([
   ["chat-chatpanel-touch--link-and-short-output", "inline-link"],
-  ["fleet-railrowmenu-touch--open", FLEET_RAIL_TOUCH_EXEMPT_REASON],
 ]);
 
 interface StoryEntry {
