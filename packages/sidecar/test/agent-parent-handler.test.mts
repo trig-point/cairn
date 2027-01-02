@@ -124,6 +124,24 @@ void test("a reopened parent is refused by either saved reference and an unreada
   await choose("reopened-id", parent.sessionId!, "parent-not-found");
 });
 
+void test("a damaged switch row only refuses a parent it could name", async context => {
+  const database = new DatabaseSync(":memory:");
+  context.after(() => database.close());
+  database.exec(HARNESS_SWITCH_SCHEMA);
+  const sessionRef = { kind: "session", node: parent.nodeId, value: '["claude","damaged-session"]' };
+  const successorRef = { kind: "session", node: parent.nodeId, value: '["codex","next-session"]' };
+  database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("damaged", "invalid-key",
+    JSON.stringify({ predecessor: { ref: sessionRef, sessionRef }, children: null }),
+    JSON.stringify({ ref: successorRef, sessionRef: successorRef }));
+  const reader = harnessSuccessors(() => database, () => undefined);
+  const refused = world([child, { ...parent, sessionId: "damaged-session" }], true, undefined, reader.successor, reader.replacementStatus);
+  const healthy = world(undefined, true, undefined, reader.successor, reader.replacementStatus);
+  assert.partialDeepStrictEqual(await refused.handler.handle(message, "owner"), { type: "agent.parent.set.result", outcome: "parent-not-found" });
+  assert.deepEqual(refused.harness.dispatcher.actions, []);
+  assert.partialDeepStrictEqual(await healthy.handler.handle(message, "owner"), { type: "agent.parent.set.result", outcome: "updated" });
+  assert.deepEqual(healthy.harness.dispatcher.actions, ["agent.parent.set"]);
+});
+
 void test("a projected successor confirms a pending parent assignment before the next choice", async () => {
   const ref = { kind: "cairn", node: parent.nodeId, value: "successor" } as const;
   const sessionRef = { kind: "session", node: parent.nodeId, value: '["codex","next-session"]' } as const;

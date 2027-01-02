@@ -76,6 +76,7 @@ const entrySchema = directorInboxResultSchema.shape.result.options[0].shape.entr
 const snapshotSchema = directorInboxResultSchema.shape.result.options[3].shape.snapshots.element;
 const refKey = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref));
 const refuse = (code: Refusal["code"], detail: string): Refusal => ({ kind: "error", code, detail });
+const switchInboxUnavailable = "Inbox temporarily unavailable. Try again in a minute.";
 const entryResult = (entry: Entry): Extract<Result, { kind: "entry" }> => ({ kind: "entry", entry });
 const directorRefusals: Readonly<Record<DirectorRefusal, Refusal>> = {
   "not-signed-in-as-lane": refuse("unauthenticated", "Current lane credential required"),
@@ -1125,7 +1126,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     if (operation.action === "read" || operation.action === "ack") {
       const status = paneReplacementStatus(node, paneId, roster);
       if (status === "replaced") return refuse("unauthorized", "Agent was replaced");
-      if (status === "unreadable") return refuse("unavailable", "Director inbox unavailable");
+      if (status === "unreadable") return refuse("unavailable", switchInboxUnavailable);
     }
     const database = store();
     const keys = directorKeys(database, director.ref, options.identities.alternateRef(director.ref, roster), options.onError);
@@ -1153,7 +1154,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     const alternate = options.identities.alternateRef(caller.ref, roster);
     const status = paneReplacementStatus(node, paneId, roster);
     if (status === "replaced") return { kind: "error", code: "unauthorized", detail: "Agent was replaced" };
-    if (status === "unreadable") return { kind: "error", code: "unavailable" };
+    if (status === "unreadable") return { kind: "error", code: "unavailable", detail: switchInboxUnavailable };
     const database = store();
     return inTransaction(database, () => {
       const keys = directorKeys(database, caller.ref, alternate, error => { options.onError(error); });

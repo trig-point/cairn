@@ -1265,8 +1265,31 @@ void test("agent inbox refuses read and acknowledge when the switch store cannot
   const read = { action: "read" }, ack = { action: "ack", ids: [randomUUID()] };
   for (const operation of [read, ack]) {
     const reply = await laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation });
-    assert.partialDeepStrictEqual(reply, { type: "agent.inbox.result", result: { kind: "error", code: "unavailable" } });
+    assert.partialDeepStrictEqual(reply, { type: "agent.inbox.result", result: { kind: "error", code: "unavailable",
+      detail: "Inbox temporarily unavailable. Try again in a minute." } });
   }
+});
+
+void test("a damaged switch row only refuses the inbox it could name", { timeout }, async context => {
+  const { asks, hostInbox, laneRequest, memberFeed, failures } = await fixture(context);
+  const healthy = { ...director, value: '["claude","healthy-session"]' };
+  const id = storedId(hostInbox().send({ ref: healthy }, sendRequest(), laneMail));
+  const database = asks.openDatabase()!;
+  database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("damaged", fleetParentRefKey(fleetParentRefFromWire(director)),
+    JSON.stringify({ predecessor: null, children: [] }), JSON.stringify({}));
+  const read = async (session: string) => {
+    memberFeed.emit(agentList([boundDirector(randomUUID(), session)]));
+    const reply = await laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation: { action: "read" } });
+    assert.equal(reply.type, "agent.inbox.result");
+    return reply.result;
+  };
+  assert.partialDeepStrictEqual(await read("session-director"), { kind: "error", code: "unavailable" });
+  database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, NULL)").run("unrelated", healthy.value,
+    JSON.stringify({ predecessor: { ref: healthy, sessionRef: healthy }, children: [] }));
+  const page = await read("healthy-session");
+  assert.equal(page.kind, "entries");
+  assert.deepEqual(page.entries.map(entry => entry.id), [id]);
+  assert.equal(failures.filter(error => String(error).includes("Skipped harness switch damaged")).length, 1);
 });
 
 void test("a resumed director can read and post under a new Cairn ID on a previously bound session", { timeout }, async context => {

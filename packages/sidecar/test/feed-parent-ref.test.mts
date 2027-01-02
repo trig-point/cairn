@@ -252,6 +252,29 @@ void test("conflicting Cairn and session switch records cannot choose an inbox h
   assert.deepEqual(inherited, []);
 });
 
+void test("cyclic and unsupported switch records affect only references they contain", context => {
+  const database = new DatabaseSync(":memory:");
+  context.after(() => database.close());
+  database.exec(HARNESS_SWITCH_SCHEMA);
+  const unsupported = { ...firstSession, value: '["future-harness","saved-session"]' };
+  const identity = (ref: typeof firstParent, sessionRef = firstSession) => ({ ref, sessionRef });
+  const first = identity(firstParent), second = identity(secondParent, { ...firstSession, value: '["codex","second-session"]' });
+  const save = (id: string, predecessor: typeof first, successor: typeof first) => database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)")
+    .run(id, predecessor.ref.value, JSON.stringify({ predecessor, children: [] }), JSON.stringify(successor));
+  save("first", first, second);
+  save("second", second, first);
+  save("unknown-kind", identity(chosenParent, unsupported), identity(lastParent));
+  const reader = harnessSuccessors(() => database, () => undefined);
+  const status = reader.replacementStatus.snapshot();
+  assert.deepEqual([status([firstParent]), status([second.sessionRef]), status([unsupported]), status([chosenParent])],
+    ["unreadable", "unreadable", "unreadable", "unreadable"]);
+  const healthy = switchRef("healthy");
+  assert.equal(status([healthy]), "current");
+  assert.deepEqual(reader.readSuccessor(firstParent), { value: undefined, failed: true });
+  assert.deepEqual(reader.readSuccessor(healthy), { value: undefined, failed: false });
+  assert.deepEqual(reader.directPredecessor([healthy]), { kind: "none" });
+});
+
 void test("a qualified snapshot keeps the machine the connector recorded", () => {
   assert.deepEqual(
     parentRefForSnapshot(

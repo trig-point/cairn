@@ -37,7 +37,7 @@ const refKey = (ref: FleetParentRefWire) => fleetParentRefKey(fleetParentRefFrom
 
 type LookupRef = FleetParentRefWire | { kind: "legacy-session"; node: string; value: string };
 type SavedLink = SwitchRecord & { id: string; successor: Identity | null };
-type Snapshot = Readonly<{ rows: readonly SavedLink[]; complete: boolean }>;
+type Snapshot = Readonly<{ rows: readonly SavedLink[]; skippedKeys: ReadonlySet<string>; skippedRows: ReadonlyMap<string, string> }>;
 type ChildRefs = StableRef | readonly StableRef[];
 type SuccessorLookup = (reference: LookupRef, child?: ChildRefs) => Identity | undefined;
 
@@ -49,9 +49,19 @@ export function switchRefs(agent: Parameters<typeof stableAgentRef>[0]): StableR
   return session === undefined ? [primary] : [primary, session];
 }
 
-function validRef(ref: StableRef | undefined): boolean {
-  return (ref?.kind === "cairn" || ref?.kind === "session") && typeof ref.node === "string" && typeof ref.value === "string";
+function validRef(ref: unknown): ref is StableRef {
+  return typeof ref === "object" && ref !== null && "kind" in ref && "node" in ref && "value" in ref
+    && (ref.kind === "cairn" || ref.kind === "session") && typeof ref.node === "string" && typeof ref.value === "string";
 }
+
+function identityRefs(identity: unknown): StableRef[] {
+  if (typeof identity !== "object" || identity === null) return [];
+  return ["ref" in identity ? identity.ref : undefined, "sessionRef" in identity ? identity.sessionRef : undefined].filter(validRef);
+}
+
+const savedColumnKey = (ref: LookupRef) => `${ref.node}\u0000${ref.kind}\u0000${ref.value}`;
+const lookupKey = (ref: LookupRef) => ref.kind === "legacy-session" ? savedColumnKey(ref) : refKey(ref);
+const skippedRef = (snapshot: Snapshot, ref: LookupRef) => snapshot.skippedKeys.has(lookupKey(ref)) || snapshot.skippedKeys.has(savedColumnKey(ref));
 
 function sessionOf(identity: Identity): string {
   const { ref, sessionRef } = identity;
@@ -90,23 +100,46 @@ function chain(rows: readonly SavedLink[], start: SavedLink): SavedLink[] | "con
   return steps;
 }
 
-function load(records: ReturnType<StatementSync["all"]>, report: (error: Error) => void): Snapshot {
+function load(records: ReturnType<StatementSync["all"]>, previous: Snapshot | undefined, report: (error: Error) => void): Snapshot {
+  const skippedKeys = new Set<string>();
+  const skippedRows = new Map<string, string>();
+  const skip = (id: string, signature: string, refs: readonly StableRef[], error: Error) => {
+    for (const ref of refs) skippedKeys.add(refKey(ref));
+    skippedRows.set(id, signature);
+    if (previous?.skippedRows.get(id) !== signature) report(error);
+  };
+  const signatures = new Map<string, string>();
   const rows = records.flatMap(row => {
+    const id = String(row.id), columnKey = String(row.predecessor_key);
+    const signature = JSON.stringify([columnKey, row.record, row.successor_link]);
+    signatures.set(id, signature);
+    let refs: StableRef[] = [];
     try {
-      const { predecessor, children, handedOverAt } = JSON.parse(String(row.record)) as SwitchRecord;
       const successor = row.successor_link === null ? null : JSON.parse(String(row.successor_link)) as Identity;
+      refs = identityRefs(successor);
+      const { predecessor, children, handedOverAt } = JSON.parse(String(row.record)) as SwitchRecord;
+      refs.push(...identityRefs(predecessor));
       sessionOf(predecessor);
       if (!Array.isArray(children) || !children.every(validRef)) throw new Error("Invalid switch children");
-      if (successor !== null) sessionOf(successor);
-      return [{ id: String(row.id), predecessor, children, ...(handedOverAt === undefined ? {} : { handedOverAt }), successor }];
-    } catch (cause) { report(new Error(`Skipped harness switch ${String(row.id)}`, { cause })); return []; }
+      if (row.successor_link !== null) {
+        if (successor === null) throw new Error("Missing harness successor identity");
+        sessionOf(successor);
+      }
+      return [{ id, columnKey, predecessor, children, ...(handedOverAt === undefined ? {} : { handedOverAt }), successor }];
+    } catch (cause) {
+      skippedKeys.add(columnKey);
+      skip(id, signature, refs, new Error(`Skipped harness switch ${id}`, { cause }));
+      return [];
+    }
   });
   const usable = rows.filter(row => {
     if (chain(rows, row) !== "cycle") return true;
-    report(new Error(`Skipped cyclic harness switch ${row.id}`));
+    skippedKeys.add(row.columnKey);
+    skip(row.id, `cycle:${signatures.get(row.id)}`, [...identityRefs(row.predecessor), ...identityRefs(row.successor)],
+      new Error(`Skipped cyclic harness switch ${row.id}`));
     return false;
   });
-  return { rows: usable, complete: usable.length === records.length };
+  return { rows: usable, skippedKeys, skippedRows };
 }
 
 export function harnessSuccessors(database: () => DatabaseSync | undefined, report: (error: Error) => void = console.error) {
@@ -120,13 +153,13 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
       let saved = cache.get(db);
       if (saved === undefined) {
         saved = { version: db.prepare("SELECT data_version || ':' || schema_version || ':' || total_changes() AS stamp FROM pragma_data_version, pragma_schema_version"),
-          read: db.prepare("SELECT id, record, successor_link FROM harness_switches") };
+          read: db.prepare("SELECT id, predecessor_key, record, successor_link FROM harness_switches") };
         cache.set(db, saved);
       }
       const stamp = String(saved.version.get()?.stamp);
       if (stamp === saved.stamp) { unread.delete(db); return saved.loaded; }
       const records = saved.read.all(), snapshot = JSON.stringify(records);
-      const loaded = snapshot === saved.snapshot && saved.loaded !== undefined ? saved.loaded : load(records, report);
+      const loaded = snapshot === saved.snapshot && saved.loaded !== undefined ? saved.loaded : load(records, saved.loaded, report);
       if (!db.isTransaction) Object.assign(saved, { loaded, snapshot, stamp });
       unread.delete(db);
       return loaded;
@@ -179,14 +212,15 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
   function statusFor(snapshot: Snapshot | undefined, references: readonly StableRef[]): "current" | "replaced" | "unreadable" {
     const keys = references.map(refKey);
     if (snapshot?.rows.some(row => row.successor !== null && keys.some(key => owns(row.predecessor, key)))) return "replaced";
-    return snapshot?.complete === true ? "current" : "unreadable";
+    return snapshot === undefined || references.some(ref => skippedRef(snapshot, ref)) ? "unreadable" : "current";
   }
 
   return {
     successor,
     readSuccessor(reference: LookupRef, child?: ChildRefs) {
       const snapshot = readLinks();
-      return { value: snapshot === undefined ? undefined : successorFor(snapshot.rows, reference, child), failed: snapshot?.complete !== true };
+      const failed = snapshot === undefined || skippedRef(snapshot, reference);
+      return { value: failed ? undefined : successorFor(snapshot.rows, reference, child), failed };
     },
     replacementStatus: Object.assign((references: readonly StableRef[]) => statusFor(readLinks(), references), {
       snapshot: () => {
@@ -204,7 +238,7 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     inboxPredecessors: (keys: readonly string[]) => predecessors(keys).map(refs => refs.map(refKey)),
     directPredecessor: (references: readonly StableRef[]): DirectPredecessorResult => {
       const snapshot = readLinks();
-      if (snapshot?.complete !== true) return { kind: "unreadable" };
+      if (snapshot === undefined || references.some(ref => skippedRef(snapshot, ref))) return { kind: "unreadable" };
       const matched = snapshot.rows.filter(row => row.successor !== null && matchesSuccessor(row.successor, references.map(refKey)));
       if (matched.length === 0) return { kind: "none" };
       const found = matched[0]!;
