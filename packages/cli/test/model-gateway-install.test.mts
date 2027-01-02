@@ -7552,6 +7552,80 @@ void test("rollback sends one graceful stop, waits through Ctrl+C until down, th
   assert.deepEqual([newStops, steps, serving(gateway), (await gateway.saved()).move], [1, ["stop", "down", "rm", "start-old"], oldBack(gateway), undefined]);
 });
 
+void test("rollback gives Docker time to report the new container down after a slow stop", async (context) => {
+  const gateway = await movable(context);
+  const { adapter } = gateway;
+  const clock = gateway.context.clock!;
+  adapter.healthOf = (id) => id === newServerId ? "unhealthy" : undefined;
+  const run = adapter.run.bind(adapter);
+  let stops = 0;
+  adapter.run = (argumentsList, mode) => {
+    if (argumentsList[1] === "stop" && argumentsList.at(-1) === newServerId) {
+      stops += 1;
+      return clock.wait(MODEL_GATEWAY_STOP_SECONDS.claude * 2_000, new AbortController().signal)
+        .then(() => ({ exitCode: 0, stdout: "" }));
+    }
+    return run(argumentsList, mode);
+  };
+  await gateway.update({ clock: { ...clock, wait: (milliseconds, signal) => {
+    const replacement = adapter.containers.get("teamclaude");
+    if (stops > 0 && replacement?.containerId === newServerId) replacement.running = false;
+    return clock.wait(milliseconds, signal);
+  } } });
+  assert.deepEqual([stops, serving(gateway), (await gateway.saved()).move?.step], [1, oldBack(gateway), undefined], gateway.output.join("\n"));
+});
+
+void test("rollback disables the new container restart policy before stopping it", async (context) => {
+  const gateway = await movable(context);
+  const { adapter } = gateway;
+  adapter.healthOf = (id) => id === newServerId ? "unhealthy" : undefined;
+  const run = adapter.run.bind(adapter);
+  const policiesAtStop: string[] = [];
+  adapter.run = (argumentsList, mode) => {
+    if (argumentsList.at(-1) === newServerId) {
+      const container = adapter.containers.get("teamclaude");
+      if (argumentsList[1] === "stop" && container !== undefined) policiesAtStop.push(container.restart);
+      if (argumentsList[1] === "rm" && container?.restart === "always") {
+        container.running = true;
+        return Promise.resolve({ exitCode: 1, stdout: "" });
+      }
+    }
+    return run(argumentsList, mode);
+  };
+  await gateway.update();
+  assert.deepEqual([policiesAtStop, serving(gateway), (await gateway.saved()).move?.step], [["no"], oldBack(gateway), undefined], gateway.output.join("\n"));
+});
+
+void test("rollback waits for the old container to stop after Ctrl+C before starting it", async (context) => {
+  const gateway = await movable(context);
+  const { adapter, server } = gateway;
+  const clock = gateway.context.clock!;
+  const run = adapter.run.bind(adapter);
+  const steps: string[] = [];
+  let stopping = false;
+  adapter.run = (argumentsList, mode) => {
+    if (argumentsList.at(-1) === server.containerId) {
+      if (argumentsList[1] === "stop") {
+        steps.push("stop");
+        stopping = true;
+        process.emit("SIGINT");
+        return Promise.resolve({ exitCode: 130, stdout: "" });
+      }
+      if (argumentsList[1] === "start") steps.push("start");
+    }
+    return run(argumentsList, mode);
+  };
+  await gateway.update({ clock: { ...clock, wait: (milliseconds, signal) => {
+    if (stopping) {
+      stopping = false;
+      server.running = false;
+      steps.push("down");
+    }
+    return clock.wait(milliseconds, signal);
+  } } });
+  assert.deepEqual([steps, serving(gateway), (await gateway.saved()).move?.step], [["stop", "down", "start"], oldBack(gateway), undefined], gateway.output.join("\n"));
+});
+
 void test("rollback leaves the update open without removing or starting when the new container does not stop in time", async (context) => {
   const gateway = await movable(context);
   const { adapter } = gateway;
