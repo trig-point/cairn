@@ -471,19 +471,30 @@ void test("local settings show web address requirements and keep model and crede
   await menu(tab).waitFor();
   await tab.goto(`${ORIGIN}/settings`);
   await tab.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-  for (const name of ["Phone", "Fleet settings", "Providers", "Linear access", "GitHub access"]) {
-    const section = tab.getByRole("region", { name, exact: true });
-    assert.ok(await section.getByText("Needs a web address", { exact: true }).isVisible(), name);
-    assert.ok(await section.getByText("cairn setup connect", { exact: true }).isVisible(), name);
-    assert.match((await section.getByRole("link", { name: "Add a web address" }).getAttribute("href")) ?? "",
-      /docs\/wiki\/install\/day-two\.md#add-a-web-address$/u, name);
+  const categoryChecks = [
+    ["Machines & Fleet", ["Phone", "Fleet settings"]],
+    ["Providers", ["Providers"]],
+    ["GitHub & Linear", ["Linear access", "GitHub access"]],
+  ] as const;
+  for (const [category, names] of categoryChecks) {
+    await tab.getByRole("button", { name: category, exact: true }).click();
+    for (const name of names) {
+      const section = tab.getByRole("region", { name, exact: true });
+      assert.ok(await section.getByText("Needs a web address", { exact: true }).isVisible(), name);
+      assert.ok(await section.getByText("cairn setup connect", { exact: true }).isVisible(), name);
+      assert.match((await section.getByRole("link", { name: "Add a web address" }).getAttribute("href")) ?? "",
+        /docs\/wiki\/install\/day-two\.md#add-a-web-address$/u, name);
+    }
   }
+  await tab.getByRole("button", { name: "Providers", exact: true }).click();
   const providers = tab.getByRole("region", { name: "Providers", exact: true });
   assert.equal(await providers.getByText("Claude", { exact: true }).count(), 0);
   assert.equal(await providers.getByText("Gemini accounts", { exact: true }).count(), 0);
+  await tab.getByRole("button", { name: "Models", exact: true }).click();
   const model = tab.getByRole("region", { name: "Models", exact: true }).getByRole("checkbox", { name: "Codex", exact: true });
   await model.waitFor();
   assert.ok(await model.isEnabled());
+  await tab.getByRole("button", { name: "GitHub & Linear", exact: true }).click();
   await tab.getByText("No Linear workspaces").waitFor();
   await tab.getByRole("button", { name: "Add workspace" }).click();
   assert.ok(await tab.getByLabel("API key", { exact: true }).isEditable());
@@ -492,6 +503,7 @@ void test("local settings show web address requirements and keep model and crede
 
   linear = { rows: [{ name: "work", source: "config", workspace: "work", checkedAt: null, webhook: null }], writable: false };
   await tab.reload();
+  await tab.getByRole("button", { name: "GitHub & Linear", exact: true }).click();
   const section = tab.getByRole("region", { name: "Linear access" });
   await section.getByText("Read-only on this host").waitFor();
   assert.ok(await section.getByText("Needs a web address").isVisible());
@@ -554,6 +566,7 @@ void test("signing in again after expiry restores the local web address notice",
   await tab.goto(`${ORIGIN}/signin#code=one-time`);
   await menu(tab).click();
   await tab.getByRole("menuitem", { name: "Settings" }).click();
+  await tab.getByRole("button", { name: "Machines & Fleet", exact: true }).click();
   const phone = tab.getByRole("region", { name: "Phone", exact: true });
   await phone.getByText("Needs a web address", { exact: true }).waitFor();
   played.change("ended");
@@ -563,6 +576,7 @@ void test("signing in again after expiry restores the local web address notice",
   await menu(tab).click();
   await tab.getByRole("menuitem", { name: "Settings" }).click();
   await tab.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+  await tab.getByRole("button", { name: "Machines & Fleet", exact: true }).click();
   assert.ok(await phone.getByText("Needs a web address", { exact: true }).isVisible());
   assert.ok(played.requests.some(({ path, signIn }) => path === `GET ${LOCAL_SIGN_IN_PATH}` && signIn === "fresh-sign-in"));
 });
@@ -574,6 +588,7 @@ void test("an open page shows a newer local sign-in and keeps an ended row in Se
   await tab.goto(`${ORIGIN}/signin#code=one-time`);
   await menu(tab).click();
   await tab.getByRole("menuitem", { name: "Settings" }).click();
+  await tab.getByRole("button", { name: "Safety & Access", exact: true }).click();
   const section = tab.getByRole("region", { name: "Local sign-ins" });
   await section.getByText("This browser").waitFor();
   const notice = tab.getByRole("complementary", { name: "New local sign-ins" });
@@ -582,16 +597,19 @@ void test("an open page shows a newer local sign-in and keeps an ended row in Se
   played.listChanged();
   await notice.getByText("New sign-in · Chrome on Windows").waitFor();
   await tab.reload();
+  await tab.getByRole("button", { name: "Safety & Access", exact: true }).click();
   await notice.getByText("New sign-in · Chrome on Windows").waitFor();
   await notice.getByRole("button", { name: "End it" }).click();
   await section.getByText(/^Ended /u).waitFor();
   await tab.reload();
+  await tab.getByRole("button", { name: "Safety & Access", exact: true }).click();
   await section.getByText(/^Ended /u).waitFor();
   assert.equal(await notice.count(), 0);
   list.push({ ownerId: "third", browser: "Firefox on Linux", createdAt: 4_000, usedAt: 4_000 });
   await tab.reload();
   await notice.getByRole("button", { name: "Dismiss" }).click();
   await tab.reload();
+  await tab.getByRole("button", { name: "Safety & Access", exact: true }).click();
   await section.getByText("Firefox on Linux").waitFor();
   assert.equal(await notice.count(), 0);
 });
@@ -606,6 +624,7 @@ void test("the first list announces another live sign-in and a failed end stays 
   await tab.goto(`${ORIGIN}/signin#code=one-time`);
   await menu(tab).click();
   await tab.getByRole("menuitem", { name: "Settings" }).click();
+  await tab.getByRole("button", { name: "Safety & Access", exact: true }).click();
   const notice = tab.getByRole("complementary", { name: "New local sign-ins" });
   await notice.getByText("New sign-in · Chrome on Windows").waitFor({ timeout: 5_000 });
   await notice.getByRole("button", { name: "End it" }).click();
@@ -680,7 +699,8 @@ void test("dismissing the newer sign-in leaves the older notice visible", { time
   await tab.goto(`${ORIGIN}/signin#code=one-time`);
   await menu(tab).click();
   await tab.getByRole("menuitem", { name: "Settings" }).click();
-  await tab.getByText("This browser").waitFor();
+  await tab.getByRole("button", { name: "Safety & Access", exact: true }).click();
+  await tab.getByRole("region", { name: "Local sign-ins" }).getByText("This browser").waitFor();
   list.push(
     { ownerId: "older", browser: "Firefox on Linux", createdAt: 2_000, usedAt: 2_000 },
     { ownerId: "newer", browser: "Chrome on Windows", createdAt: 3_000, usedAt: 3_000 },
@@ -938,7 +958,7 @@ async function versionsKept(context: TestContext, end: (host: Awaited<ReturnType
   const openSettings = async () => {
     await menu(tab).click();
     await tab.getByRole("menuitem", { name: "Settings" }).click();
-    await tab.getByRole("heading", { name: "GitHub access" }).waitFor();
+    await tab.getByRole("heading", { name: "Settings", exact: true }).waitFor();
   };
   await tab.goto(`${ORIGIN}/signin#code=one-time`);
   await openSettings();
