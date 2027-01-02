@@ -34,6 +34,7 @@ const stamped = (agent: RawAgentSnapshot, started: boolean) => stampFeedEvent(ag
 const SECRET = "screen only marker violet heron";
 const OPERATOR = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
 const TRUST_SCREEN = `${SECRET}\nDo you trust this folder?`;
+const AUTO_SCREEN = `${SECRET}\nMake auto mode your default permission mode?\n❯ Yes, set auto mode as my default permission mode`;
 
 type Failure = "load" | "director" | "post" | "withdraw" | "move";
 type Setup = { screen?: string | Error; feedScreen?: string; failing?: Set<Failure> };
@@ -564,23 +565,26 @@ void test("a screen that cannot be read does not close the card", async context 
   assert.ok(live.errors.includes("Start-up screen not read on lanes: pane-read-unavailable"));
 });
 
-void test("a dismissed card stays gone while its question waits and returns for a new one", async context => {
+void test("a known question after a close gets one card, never two", async context => {
   const live = await world(context);
   live.list(stuck());
   await live.pass(120_000);
   const first = live.open()[0]!.id;
-  const dismissed = await live.request({ action: "withdraw", id: first }, OPERATOR);
-  assert.ok(dismissed.type === "operator.ask.result" && dismissed.result.kind === "detail"
-    && dismissed.result.ask.status === "withdrawn", JSON.stringify(dismissed));
+  // The trust question goes away unrecognised: the card closes and the clock starts again.
+  live.show("Something new");
+  await live.pass(5_000);
   await live.pass(5_000);
   assert.equal(live.open().length, 0);
-  await live.pass(10_000);
-  assert.equal(live.open().length, 0);
-  live.show(`${SECRET}\nMake auto mode your default permission mode?\n❯ Yes, set auto mode as my default permission mode`);
+  live.show(AUTO_SCREEN);
   await live.pass(5_000);
   assert.equal(live.open().length, 1);
-  assert.notEqual(live.open()[0]!.id, first);
-  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking about auto mode");
+  const posted = live.open()[0]!.id;
+  assert.notEqual(posted, first);
+  const writesBefore = live.writes.length;
+  // The restarted row's clock comes due too; it must not post a second card for the same question.
+  await live.pass(120_000);
+  assert.deepEqual(live.open().map(ask => ask.id), [posted]);
+  assert.equal(live.writes.length, writesBefore);
 });
 
 void test("an unknown screen closes the card only on the second reading in a row", async context => {
@@ -588,12 +592,20 @@ void test("an unknown screen closes the card only on the second reading in a row
   live.list(stuck());
   await live.pass(120_000);
   const id = live.open()[0]!.id;
-  live.show("Something new");
+  // The trust question was answered and an unrecognised MCP question replaced it: watching goes on.
+  const mcp = "Approve the MCP servers in this project?\n❯ 1. Approve\n  2. Continue without";
+  live.show(mcp);
   await live.pass(5_000);
   assert.equal(live.open().length, 1);
   await live.pass(5_000);
   assert.equal(live.open().length, 0);
   assert.equal((await live.detail(id)).status, "withdrawn");
+  // The two-minute clock started again when the card closed; still not ready, it raises once more.
+  await live.pass(119_999);
+  assert.equal(live.open().length, 0);
+  await live.pass(1);
+  assert.equal(live.open().length, 1);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Not ready after 2 minutes");
 });
 
 void test("the known question again resets the count, and a failed read neither counts nor resets it", async context => {
@@ -616,25 +628,31 @@ void test("the known question again resets the count, and a failed read neither 
   assert.equal(live.open().length, 0);
 });
 
-void test("a dismissed card stays dismissed when the watcher is rebuilt over the same store", async context => {
+void test("two readings without the dismissed question end the dismissal, also after a rebuild", async context => {
   const live = await world(context);
-  live.list(stuck());
+  live.list(stuck({ cwd: "/tmp/folder-one" }));
   await live.pass(120_000);
   const first = live.open()[0]!.id;
   const dismissed = await live.request({ action: "withdraw", id: first }, OPERATOR);
   assert.ok(dismissed.type === "operator.ask.result" && dismissed.result.kind === "detail"
     && dismissed.result.ask.status === "withdrawn", JSON.stringify(dismissed));
-  live.restartSidecar();
-  live.list(stuck());
-  await live.pass(120_000);
-  assert.equal(live.open().length, 0);
-  await live.pass(30_000);
-  assert.equal(live.open().length, 0);
-  live.show(`${SECRET}\nMake auto mode your default permission mode?\n❯ Yes, set auto mode as my default permission mode`);
   await live.pass(5_000);
+  live.show("Something new");
+  await live.pass(5_000);
+  live.show(TRUST_SCREEN);
+  await live.pass(5_000);
+  assert.equal(live.open().length, 0);
+  live.show("Something new");
+  await live.pass(5_000);
+  await live.pass(5_000);
+  // The dismissal ended with its question and its mark is gone: after a rebuild the question posts again.
+  live.restartSidecar();
+  live.list(stuck({ cwd: "/tmp/folder-one" }));
+  live.show(TRUST_SCREEN);
+  await live.pass(120_000);
   assert.equal(live.open().length, 1);
   assert.notEqual(live.open()[0]!.id, first);
-  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking about auto mode");
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking to trust its folder");
 });
 
 void test("a dismissed card stays dismissed only for the same folder after a rebuild", async context => {
@@ -655,23 +673,56 @@ void test("a dismissed card stays dismissed only for the same folder after a reb
   assert.notEqual(live.open()[0]!.id, first);
 });
 
-void test("a dismissal that ended with its question does not suppress a later start after a rebuild", async context => {
+void test("dismissing a card loaded after a restart counts for its question only", async context => {
   const live = await world(context);
-  live.list(stuck({ cwd: "/tmp/folder-one" }));
+  live.list(stuck());
   await live.pass(120_000);
   const first = live.open()[0]!.id;
+  live.restartSidecar();
+  live.list(stuck());
+  // Dismissed before the rebuilt watcher's first reading: it still knows the loaded card's question.
   const dismissed = await live.request({ action: "withdraw", id: first }, OPERATOR);
   assert.ok(dismissed.type === "operator.ask.result" && dismissed.result.kind === "detail"
     && dismissed.result.ask.status === "withdrawn", JSON.stringify(dismissed));
   await live.pass(5_000);
-  // The question ends: the agent is ready, so the dismissal ends with it.
-  live.list(rawAgent("lane", { cwd: "/tmp/folder-one" }));
-  live.restartSidecar();
-  live.list(stuck({ cwd: "/tmp/folder-one" }));
+  assert.equal(live.open().length, 0);
+  live.show(AUTO_SCREEN);
+  await live.pass(5_000);
+  assert.equal(live.open().length, 1);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking about auto mode");
+});
+
+void test("a waiting row from Herdr's flag does not close the card while the screen is unrecognised", async context => {
+  const live = await world(context);
+  live.feedShows("Something new");
+  live.list(stuck());
   await live.pass(120_000);
   assert.equal(live.open().length, 1);
-  assert.notEqual(live.open()[0]!.id, first);
+  live.show("Something new");
+  live.list(asking({ agent_status: "idle", interactive_ready: true }));
+  await live.pass(0);
+  await live.pass(0);
+  await live.pass(15_000);
+  assert.equal(live.open().length, 1);
 });
+
+void test("a dismissed screen-not-read card stays dismissed when the question becomes readable", async context => {
+  const live = await world(context, { screen: new Error("pane-read-unavailable") });
+  live.list(stuck());
+  await live.pass(120_000);
+  const first = live.open()[0]!.id;
+  assert.equal((await live.detail(first)).body, "Screen not read");
+  await live.request({ action: "withdraw", id: first }, OPERATOR);
+  await live.pass(5_000);
+  live.show(TRUST_SCREEN);
+  await live.pass(10_000);
+  assert.equal(live.open().length, 0);
+  live.show(AUTO_SCREEN);
+  await live.pass(5_000);
+  assert.equal(live.open().length, 1);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking about auto mode");
+});
+
 
 void test("a withdrawal that failed is made at the next list, though the agent asks a question by then", async context => {
   const live = await world(context);

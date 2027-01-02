@@ -67,7 +67,7 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   reviewDestination: askSchema.shape.machine.regex(/^[0-9a-f]{64}$/u).optional(),
   target: targetSchema.optional(), directorDelivery: directorSchema.optional(), attemptDestination });
 type StoredAsk = ReturnType<typeof storedAskSchema.parse>;
-export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
+export type StartupAsk = Readonly<{ id: string; body: string; folder: string | undefined }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
 /** A start-up ask the operator dismissed: its start, the words it was worded from, and its folder. */
 export type DismissedStartupAsk = NonNullable<OperatorAsk["startup"]> & Readonly<{ id: string; body: string; folder: string | undefined }>;
@@ -944,7 +944,7 @@ function readOpenRecords(db: DatabaseSync, field: string, otherField = field): S
 // Only the sidecar creates, changes and withdraws start-up asks, so these have no caller to check.
 // Oldest first, so the watcher keeps the newer of two asks for one terminal.
 function readStartupAsks(db: DatabaseSync): StartupAsk[] {
-  return readOpenRecords(db, "$.startup").map(ask => ({ id: ask.id, ...ask.startup! }));
+  return readOpenRecords(db, "$.startup").map(ask => ({ id: ask.id, ...ask.startup!, body: ask.body, folder: ask.startupFolder }));
 }
 
 /** The newest dismissed ask per terminal; a watcher withdrawal carries no operatorDismissed mark. */
