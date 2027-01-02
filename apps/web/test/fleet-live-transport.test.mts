@@ -44,6 +44,7 @@ import {
 } from "@cairn/contract";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import { needsYouForDisplay } from "../src/shared/fleet/derive.ts";
+import { connectionForDisplay, displayForSnapshot, recordConnectionReadings } from "../src/shared/fleet/display.ts";
 import { FixtureFleetSource } from "../src/shared/fleet/fixtureSource.ts";
 import { formatTransportNotice, type FleetTransport } from "../src/shared/fleet/transport.ts";
 import { visibleTransportNotice } from "../src/shared/fleet/transport.ts";
@@ -2969,4 +2970,14 @@ void test("held needs-you rows use their last reading time when known", (context
   observedAt = "2027-01-01T20:05:00.000Z";
   source.markTransportUnavailable(); context.mock.timers.tick(5_000);
   assert.deepEqual(needsYouForDisplay(source.snapshot()).filter((item) => ["atlas-orch", "lattice-orch"].includes(item.id)).map((item) => [item.id, item.asOf]), [["atlas-orch", "2027-01-01T20:00:00.000Z"], ["lattice-orch", null]]);
+});
+void test("an unknown host keeps the held readings, a different known host empties them", () => {
+  const held = { takeover: true, effortKeys: true, attachments: true, commands: { mac: true }, host: "mac" };
+  const live = { takeover: false, effortKeys: false, attachments: false, commands: {} };
+  const base = { agents: [], departures: [], transport: { state: "live" as const, since: null, reason: null } };
+  recordConnectionReadings(held);
+  displayForSnapshot({ ...base, feeds: [{ machine: "mac", feed: "live", since: null }] });
+  assert.equal(connectionForDisplay("waiting", live), held);
+  displayForSnapshot({ ...base, feeds: [{ machine: "other", feed: "live", since: null, isHost: true }] });
+  assert.equal(connectionForDisplay("waiting", live), live);
 });

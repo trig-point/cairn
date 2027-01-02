@@ -981,7 +981,6 @@ function canControlStop(agent: AgentRow, leaseState: LeaseState | undefined, tak
 function stopHasPlace(agent: AgentRow, feedState: FeedState, leaseState: LeaseState | undefined, takeoverAvailable: boolean | undefined, onStop: (() => boolean) | undefined): boolean {
   return stopsWithInterrupt(agent) && feedState === "live" && canControlStop(agent, leaseState, takeoverAvailable) && onStop !== undefined;
 }
-
 function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean, visible: boolean): ReactNode {
   if (!visible && !(keyboardOutcome?.kind === "accepted" && keyboardOutcome.notice !== undefined)) return null;
   const text = pending ? "Interrupt pending" : keyboardOutcome?.kind === "accepted" ? keyboardOutcomeNotice(keyboardOutcome) : null;

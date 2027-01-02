@@ -8,7 +8,7 @@ export interface DisplayPicture {
 }
 export function displayForSnapshot(snapshot: FleetSnapshot): DisplayPicture {
   const hostMachine = snapshot.feeds.find((feed) => feed.isHost === true)?.machine;
-  if (snapshot.transport.state === "unauthenticated" || (heldConnection?.host !== undefined && hostMachine !== heldConnection.host)) {
+  if (snapshot.transport.state === "unauthenticated" || (heldConnection?.host !== undefined && hostMachine !== undefined && hostMachine !== heldConnection.host)) {
     heldConnection = undefined; heldLeases.clear();
   }
   return {

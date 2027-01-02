@@ -282,7 +282,6 @@ function terminalProtocolError(
 const refusingCommand: SendCommand = () => Promise.resolve({ outcome: "refused", reason: NOT_CONNECTED_NOTICE });
 type HeldTerminalLine = { frameState: ReturnType<typeof useTerminalPane>["frameState"]; protocolError: ReturnType<typeof useTerminalPane>["protocolError"]; notConnected: ReturnType<typeof useTerminalPane>["notConnected"] };
 const heldTerminalLines = new Map<string, HeldTerminalLine>();
-
 function commandActions(
   agent: SessionAgentRow,
   leaseState: LeaseState,
@@ -307,7 +306,6 @@ function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseStat
   if (phase === "live" ? send === undefined : connection.commands[agent.machine] !== true) return undefined;
   return { send: send ?? refusingCommand, models };
 }
-
 function compactFor(agent: SessionAgentRow, machineFeed: MachineFeed, sendTransport: SendTransportContextValue, phase: ActPhase): CompactControl | undefined {
   if (machineFeed.feed === "live" && machineFeed.reason !== undefined
     && machineFeed.actionCapabilities?.includes("agent.compact.proof") !== true) {
@@ -320,11 +318,9 @@ function compactFor(agent: SessionAgentRow, machineFeed: MachineFeed, sendTransp
   }
   return compactControl(agent, machineFeed, sendTransport.compact);
 }
-
 function stopSenderFor(agent: SessionAgentRow, machineFeed: MachineFeed, stopControl: StopControl): (() => boolean) | undefined {
   return !usesGuardedStop(agent.agentKind) || machineFeed.guardedStop === true ? stopControl.onStop : undefined;
 }
-
 /** Stop's sender by phase: live sends, waiting refuses in the notice line, finished is unreachable behind the disabled look. */
 function stopSenderForPhase(agent: SessionAgentRow, machineFeed: MachineFeed, stopControl: StopControl, sendTransport: SendTransportContextValue, phase: ActPhase): (() => boolean) | undefined {
   if (phase === "live") return stopSenderFor(agent, machineFeed, stopControl);
@@ -334,7 +330,6 @@ function stopSenderForPhase(agent: SessionAgentRow, machineFeed: MachineFeed, st
     return false;
   };
 }
-
 /** The surface's senders, built from the held row so they stay drawn, and refusing unless the phase is live. */
 function surfaceSenders(
   agent: SessionAgentRow,
@@ -610,15 +605,12 @@ export function agentNavigator(
 function startingMachineReady(actable: boolean, feed: MachineFeed | undefined): boolean {
   return actable && machineCanStreamPanes(feed);
 }
-
 function agentFeedIfActable(agent: AgentRow | null | undefined, actable: boolean): FeedState | undefined {
   return actable ? agent?.feed : undefined;
 }
-
 function feedOfAgentMachine(snapshot: FleetSnapshot | undefined, agent: AgentRow | null | undefined): MachineFeed | undefined {
   return agent == null ? undefined : snapshot?.feeds.find((candidate) => candidate.machine === agent.machine);
 }
-
 interface FleetShellChromeInput {
   readonly snapshot: FleetSnapshot;
   readonly attentionItems: readonly NeedsYouItem[];
@@ -896,7 +888,6 @@ function usePaneKeySenders(
   }, [mayAct, paneAgent, paneLeaseState, sendTransport]);
   return { handleSendKeys, handlePaste };
 }
-
 function useLegacyInputClaim(
   key: LeaseKey | null,
   legacyProtocol: boolean,

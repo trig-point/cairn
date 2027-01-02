@@ -111,7 +111,6 @@ void test("an ended agent does not come back when the page returns during a drop
     }
   });
 });
-
 void test("rename during a drop refuses with its reason and keeps the typed name", ceiling, async () => {
   await withBrowser(async (browser) => {
     const page = await openDropAgentPage(browser, "keyboard");
