@@ -29,7 +29,7 @@ Moving agents between machines, and agents that report their own state, wait for
 - [x] 7.6 CAI-7700 Cairn knows how each agent's last turn ended, an API error included (merged: #1338)
 - [x] 7.7 CAI-7701 A prompt can be sent on condition: it is typed only if the agent still stands at the same failed turn with an empty input line (depends on: 7.6) (merged: #1367)
 - [x] 7.8 CAI-7702 The agent's page says that it continued after an API error, or why it stands still (depends on: 7.13) (merged: #1600)
-- [x] 7.9 CAI-7703 The watchdog in agent-config loses its part for API errors (depends on: 7.13) (merged: #970)
+- [x] 7.9 CAI-7703 The watchdog in agent-config loses its part for API errors (depends on: 7.13) (merged: agent-config#970)
 - [ ] 7.10 CAI-7678 OPS (no PR): an agent that stopped on an API error goes on by itself, shown on the host and one other machine (depends on: 7.8, 7.9, 7.13)
 - [ ] 7.11 CAI-7679 Cairn looks at every agent for the usual reasons to stand still, fixes what has a fixed cure, and names the rest (depends on: 7.13)
 - [x] 7.12 CAI-7733 The host lets an agent that stopped on an API error go on, with saved tries, when the setting is on (depends on: 7.7) (merged: #1395)

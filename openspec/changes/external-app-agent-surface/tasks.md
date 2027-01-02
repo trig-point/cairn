@@ -1,6 +1,6 @@
 ## 1. Pre-Wire Live Probe
 
-- [ ] 1.1 SPIKE (no PR): Live gateway-backed Claude 2.1.358 stream-json probe (verify `--allowedTools`, `--setting-sources ""`, `--disable-slash-commands`, `--verbose`, allowed + refused tool call, `ask_user`, `endTurn`/cancel, `--resume`, inline base64 PNG/JPEG images, and `maxModelCalls` enforcement before freezing the wire)
+- [x] 1.1 SPIKE (no PR): Live gateway-backed Claude 2.1.358 stream-json probe (verify `--allowedTools`, `--setting-sources ""`, `--disable-slash-commands`, `--verbose`, allowed + refused tool call, `ask_user`, `endTurn`/cancel, `--resume`, inline base64 PNG/JPEG images, and `maxModelCalls` enforcement before freezing the wire)
 
 ## 2. Wire Contract & Corpus Sectioning
 
