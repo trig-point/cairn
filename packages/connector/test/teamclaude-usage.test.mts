@@ -231,7 +231,12 @@ void test("caches stored Claude plans in background, clears on account changes, 
   await settle(undefined);
   assert.equal(diagnostics.length, 2);
   const containerId = "a".repeat(64);
-  const unpinned: DockerRunner = (argumentsList) => Promise.resolve(argumentsList[0] === "container"
-    ? { exitCode: 0, stdout: `${containerId} true sha256:img` } : { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.codex.repoDigest]) });
-  assert.equal(await readTeamClaudeStoredPlans(unpinned, signal), undefined);
+  const dockerFor = (digest: string): DockerRunner => (args) => Promise.resolve({ exitCode: 0, stdout: args[0] === "container" ? `${containerId} true sha256:img`
+    : args[0] === "image" ? JSON.stringify([digest]) : JSON.stringify({ rows: [
+      { name: "Solo", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
+      { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" },
+      { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
+    ] }) });
+  const plans = await readTeamClaudeStoredPlans(dockerFor(MODEL_GATEWAY_IMAGES.claude.repoDigest), signal);
+  assert.deepEqual([plans?.get("Solo"), plans?.has("Same"), await readTeamClaudeStoredPlans(dockerFor(MODEL_GATEWAY_IMAGES.codex.repoDigest), signal)], [max5x, false, undefined]);
 });

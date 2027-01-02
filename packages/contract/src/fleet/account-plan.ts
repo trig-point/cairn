@@ -51,11 +51,12 @@ type WeightedAccount = Readonly<{
 const LEFT_OUT_ORDER = ["turned off", "without a sign-in", "refused", "state unknown", "billed per use", "price unknown", "plan unknown", "missing reading", "old reading"] as const;
 type LeftOutReason = (typeof LEFT_OUT_ORDER)[number];
 
+const STATE_REASON: Record<WeightedAccount["accountState"], LeftOutReason | undefined> = {
+  active: undefined, off: "turned off", "sign-in-required": "without a sign-in", refused: "refused", unknown: "state unknown",
+};
+
 function leftOutReason(account: WeightedAccount): LeftOutReason | undefined {
-  if (account.accountState === "off") return "turned off";
-  if (account.accountState === "sign-in-required") return "without a sign-in";
-  if (account.accountState === "refused") return "refused";
-  if (account.accountState === "unknown") return "state unknown";
+  if (account.accountState !== "active") return STATE_REASON[account.accountState];
   if (account.plan?.kind === "billed-per-use") return "billed per use";
   if (account.plan?.kind === "unpriced") return "price unknown";
   if (account.plan?.kind !== "priced") return "plan unknown";
