@@ -18,19 +18,22 @@ import {
   newGroupMenuItem,
   useNewGroupClosesWithPage,
   preSessionNavigator,
-  needsYouItems,
   StatusCounts,
   useFleetSnapshot,
   useFleetUiStore,
   useRailGroups,
 } from "../../features/fleet/index.ts";
 import { useLayoutRange } from "../../shared/layoutRange.ts";
+import { fleetForDisplay, needsYouForDisplay } from "../../shared/fleet/derive.ts";
 import { MachineUpdateLines } from "../../shared/components/UpdateCairn.tsx";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
-import { formatHostUpdateNotice, formatTransportNotice } from "../../shared/fleet/transport.js";
+import { formatHostUpdateNotice, visibleTransportNotice } from "../../shared/fleet/transport.js";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { agentRouteSearch, type AgentSelection } from "../../shared/fleet/selection.js";
+import { lastOutputTarget } from "../../features/fleet/lastOutput.ts";
+import type { AgentRow, MachineFeed } from "../../shared/fleet/model.ts";
+import { useFleetSource } from "../../shared/fleet/source.ts";
 
 function QueryState({
   message,
@@ -56,6 +59,7 @@ export function HomePage(): React.JSX.Element {
   const location = useLocation();
   const navigate = useNavigate();
   const fleetQuery = useFleetSnapshot();
+  const source = useFleetSource();
   const railGroups = useRailGroups();
   useNewGroupClosesWithPage();
   const layoutRange = useLayoutRange();
@@ -80,7 +84,18 @@ export function HomePage(): React.JSX.Element {
     return <Shell center={<QueryState error message="Fleet state is unavailable." />} />;
   }
 
-  const snapshot = dropUnreachable(applyFeeds(fleetQuery.data));
+  const snapshot = dropUnreachable(applyFeeds(fleetForDisplay(fleetQuery.data)));
+  const canReadOutput = (row: AgentRow): boolean => {
+    const liveSnapshot = source.snapshot();
+    const liveRow = liveSnapshot.agents.find((agent) => agent.machine === row.machine && agent.id === row.id && agent.occurrenceId === row.occurrenceId);
+    const liveFeed = liveSnapshot.feeds.find((feed) => feed.machine === row.machine);
+    return liveSnapshot.transport.state === "live" && liveFeed?.rosterPending !== true && liveRow !== undefined && lastOutputTarget(liveRow, liveFeed) !== null;
+  };
+  const canUpdate = (feed: MachineFeed): boolean => {
+    const liveSnapshot = source.snapshot();
+    const live = liveSnapshot.feeds.find((item) => item.machine === feed.machine);
+    return liveSnapshot.transport.state === "live" && live !== undefined && live.rosterPending !== true && live.feed === feed.feed && live.unavailable === feed.unavailable && live.updateBuild === feed.updateBuild && live.updateCommand === feed.updateCommand && live.updateBlocked === feed.updateBlocked && JSON.stringify(live.hostUpdate) === JSON.stringify(feed.hostUpdate) && JSON.stringify(live.actionCapabilities) === JSON.stringify(feed.actionCapabilities);
+  };
   if (snapshot.transport.state === "unauthenticated") {
     return (
       <UnauthenticatedState
@@ -96,19 +111,15 @@ export function HomePage(): React.JSX.Element {
       />
     );
   }
-  const attentionItems = needsYouItems(fleetQuery.data);
+  const attentionItems = needsYouForDisplay(fleetQuery.data);
   const transportNotice = formatHostUpdateNotice(snapshot.transport) === null
-    ? formatTransportNotice(snapshot.transport)
+    ? visibleTransportNotice(snapshot.transport)
     : null;
+  const floatingNotice = transportNotice === null ? null : <span className="cairn-transport-notice text-step--1 text-caution" role="status">{transportNotice}</span>;
   const headerContent = (
     <>
       <FleetCount rows={snapshot.agents} machineFeeds={snapshot.feeds} />
       <StatusCounts rows={snapshot.agents} />
-      {transportNotice === null ? null : (
-        <span className="text-step--1 text-caution" role="status">
-          {transportNotice}
-        </span>
-      )}
     </>
   );
   // One fragment in every range, so crossing 640 px keeps the strip mounted and its focus in place.
@@ -141,11 +152,13 @@ export function HomePage(): React.JSX.Element {
     const phone = layoutRange === "phone";
     return (
       <Shell
+        floatingNotice={floatingNotice}
         headerContent={headerContent}
         menuItems={[newGroupMenuItem(railGroups.snapshot, "board")]}
         topStrip={topStrip}
         center={
           <FleetDashboard
+            canReadOutput={canReadOutput}
             rows={snapshot.agents}
             machineFeeds={snapshot.feeds}
             railGroups={railGroups}
@@ -156,7 +169,7 @@ export function HomePage(): React.JSX.Element {
             notices={notices}
             empty={<CenterEmpty feeds={snapshot.feeds} />}
             variant={phone ? "list" : "board"}
-            footer={<><MachineUpdateLines feeds={snapshot.feeds} /><TerminalGroup feeds={snapshot.feeds} /></>}
+            footer={<><MachineUpdateLines feeds={snapshot.feeds} canAct={canUpdate} /><TerminalGroup feeds={snapshot.feeds} /></>}
           />
         }
         bottomStrip={machineStrip}
@@ -166,19 +179,21 @@ export function HomePage(): React.JSX.Element {
 
   return (
     <Shell
+      floatingNotice={floatingNotice}
       railless
       backToAgents={hasAgentsViewTarget}
       headerContent={headerContent}
       topStrip={topStrip}
       center={
         <FleetOverview
+          canReadOutput={canReadOutput}
           rows={snapshot.agents}
           machineFeeds={snapshot.feeds}
           railGroups={railGroups.snapshot}
           fragment={location.hash}
           onAgentSelect={navigateToAgent}
           onPreSessionSelect={onPreSessionSelect}
-          notices={<>{notices}<MachineUpdateLines feeds={snapshot.feeds} /></>}
+          notices={<>{notices}<MachineUpdateLines feeds={snapshot.feeds} canAct={canUpdate} /></>}
           empty={<CenterEmpty feeds={snapshot.feeds} />}
           renderNewLane={(orchestrator) => (
             <Link
