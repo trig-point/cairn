@@ -26,11 +26,13 @@ interface RunningServer {
   readonly port: number;
   readonly httpServer: NonNullable<ViteDevServer["httpServer"]>;
   readonly served: Promise<ServerResponse>;
+  readonly cachedOkHits: () => number;
 }
 
 async function withServer(run: (running: RunningServer) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "cairn-web-test-server-"));
   const logLines: string[] = [];
+  let cachedOkCount = 0;
   const diagnostics = createWebTestServerDiagnostics((line) => logLines.push(line));
   diagnostics.recording = true;
   let resolveServed!: (response: ServerResponse) => void;
@@ -50,6 +52,7 @@ async function withServer(run: (running: RunningServer) => Promise<void>): Promi
         name: "stream-until-closed",
         configureServer(viteServer) {
           viteServer.middlewares.use("/cached-ok.js", (_request, response) => {
+            cachedOkCount += 1;
             response.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache" });
             response.end("export const ok = true;");
           });
@@ -87,7 +90,7 @@ async function withServer(run: (running: RunningServer) => Promise<void>): Promi
     const { httpServer } = server;
     assert.ok(httpServer);
     const { port } = httpServer.address() as AddressInfo;
-    await run({ diagnostics, logLines, port, httpServer, served });
+    await run({ diagnostics, logLines, port, httpServer, served, cachedOkHits: () => cachedOkCount });
   } finally {
     await server.close();
     await rm(root, { force: true, recursive: true });
@@ -174,11 +177,39 @@ void test("static cache plugin serves blank HTML and immutable OK GETs, leaving 
 });
 
 void test("openCachedPage clears cookies, storage, IndexedDB, and page routes between pages", async () => {
-  await withServer(async ({ port }) => {
+  await withServer(async ({ port, cachedOkHits }) => {
     const origin = `http://127.0.0.1:${String(port)}`;
     const previousUrl = process.env.CAIRN_WEB_TEST_SERVER_URL;
     process.env.CAIRN_WEB_TEST_SERVER_URL = origin;
     try {
+      const sharedOne = await openCachedPage();
+      const sharedContext = sharedOne.context();
+      const hitsBefore = cachedOkHits();
+      await sharedOne.evaluate(async () => {
+        await (await fetch("/cached-ok.js")).text();
+        document.cookie = "leak=yes; path=/";
+        localStorage.setItem("leak", "yes");
+        sessionStorage.setItem("leak", "yes");
+      });
+      const hitsAfterFirst = cachedOkHits();
+      assert.equal(hitsAfterFirst, hitsBefore + 1);
+      await sharedOne.close();
+
+      const sharedTwo = await openCachedPage();
+      try {
+        assert.equal(sharedTwo.context() === sharedContext, true, "expected openCachedPage to reuse context");
+        const sharedState = await sharedTwo.evaluate(async () => ({
+          cookie: document.cookie,
+          local: localStorage.getItem("leak"),
+          session: sessionStorage.getItem("leak"),
+          fetched: await (await fetch("/cached-ok.js")).text(),
+        }));
+        assert.deepEqual(sharedState, { cookie: "", local: null, session: null, fetched: "export const ok = true;" });
+        assert.equal(cachedOkHits(), hitsAfterFirst);
+      } finally {
+        await sharedTwo.close();
+      }
+
       const first = await openCachedPage();
       await first.route("**/cached-ok.js", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "export const ok = 'intercepted';" }));
       await first.evaluate(async () => {
@@ -235,6 +266,22 @@ void test("openCachedPage clears cookies, storage, IndexedDB, and page routes be
       } finally {
         await heldHolder.after?.close();
         await held.close();
+      }
+
+      const clocked = await openCachedPage();
+      const clockedContext = clocked.context();
+      await clocked.clock.install({ time: new Date("2020-01-01T00:00:00Z") });
+      await clocked.clock.fastForward(60_000);
+      await clocked.close();
+
+      const unclocked = await openCachedPage();
+      try {
+        assert.equal(unclocked.context() !== clockedContext, true, "expected openCachedPage to replace context after fake clock");
+        const nativeTimers = await unclocked.evaluate(() => [Date, Date.now, requestAnimationFrame]
+          .every((fn) => /\{\s*\[native code\]\s*\}/u.test(Function.prototype.toString.call(fn))));
+        assert.equal(nativeTimers, true);
+      } finally {
+        await unclocked.close();
       }
     } finally {
       if (previousUrl === undefined) delete process.env.CAIRN_WEB_TEST_SERVER_URL;
