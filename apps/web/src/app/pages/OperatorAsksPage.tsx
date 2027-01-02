@@ -10,7 +10,7 @@ import { PromptContent } from "@cairn/chat-view/sentImages";
 import { Button } from "../../shared/ui/button.tsx";
 import { Shell } from "../layout/Shell.tsx";
 import { easternTime } from "../../shared/easternTime.ts";
-import { ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";
+import { ASK_POLL_MILLISECONDS, STARTUP_ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";
 import { OperatorText } from "./OperatorText.tsx";
 import { LiveAgents } from "../LiveAgents.tsx";
 import { agentRoleRefs } from "../../shared/fleet/agent-roles.ts";
@@ -63,7 +63,7 @@ function useAskDetail(askId: string, enabled = true) {
     refetchInterval: query => {
       const ask = query.state.data?.ask;
       // The sidecar moves and withdraws these, and tells no open page.
-      if (ask?.status === "open" && ask.startup !== undefined) return 3_000;
+      if (ask?.status === "open" && ask.startup !== undefined) return STARTUP_ASK_POLL_MILLISECONDS;
       if (ask?.run !== undefined && !runEnded(ask.run)) return 1_000;
       if (ask?.reviewReceipt === "pending") return 1_000;
       if (ask?.delivery === "sending" || ask?.directorDelivery?.delivery === "sending") return 1_000;

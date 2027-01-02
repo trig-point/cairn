@@ -70,7 +70,7 @@ type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown"; let
 
 /** Screen watching for one terminal's card, kept after a dismissal until the screen moves. */
 type Watch = { nodeId: string; agentId: string; paneId: string | undefined; message: State | undefined; words: string | undefined;
-  known: boolean; dismissed: boolean; misses: number; busy: boolean; cancel: (() => void) | undefined };
+  folder: string | undefined; known: boolean; dismissed: boolean; misses: number; busy: boolean; cancel: (() => void) | undefined };
 
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "agentsOn" | "locateOccurrence">;
@@ -228,7 +228,7 @@ export class StartupAsks {
       const twin = this.open.get(terminal);
       if (twin !== undefined) this.withdraw(twin.id);
       this.open.set(terminal, ask);
-      this.startWatch(terminal, ask.nodeId, ask.agentId, undefined, undefined, undefined, false);
+      this.startWatch(terminal, ask.nodeId, ask.agentId, undefined, undefined, undefined, undefined, false);
       // A clock started before the asks were read would post a second ask for this terminal.
       this.drop(terminal);
     }
@@ -249,7 +249,7 @@ export class StartupAsks {
       const terminal = key(ask.nodeId, ask.agentId);
       if (this.open.has(terminal) || this.watches.has(terminal)) continue;
       const words = questionWords(ask.body);
-      this.startWatch(terminal, ask.nodeId, ask.agentId, undefined, undefined, words,
+      this.startWatch(terminal, ask.nodeId, ask.agentId, ask.folder, undefined, undefined, words,
         [...SCREEN_WORDS.values()].includes(words), true);
     }
   }
@@ -262,7 +262,9 @@ export class StartupAsks {
     if (message.state === "running" || message.state === "waiting") this.worked.add(key(nodeId, occurrenceId));
     this.track(terminal, nodeId, message);
     const watching = this.watches.get(terminal);
-    if (watching !== undefined) Object.assign(watching, { paneId: message.paneId, message });
+    // A dismissed watch keeps the folder it was dismissed in; the screen compares against that one.
+    if (watching !== undefined) Object.assign(watching, { paneId: message.paneId, message,
+      folder: watching.dismissed ? watching.folder : message.cwd ?? watching.folder });
     if (ready(message)) {
       this.end(terminal);
       return;
@@ -277,7 +279,7 @@ export class StartupAsks {
       this.drop(terminal);
       if (ask.occurrenceId !== occurrenceId) this.move(ask, occurrenceId);
       this.tell(this.open.get(terminal)!);
-      this.startWatch(terminal, nodeId, message.agentId, message.paneId, message, this.open.get(terminal)?.screen, this.watches.get(terminal)?.known ?? false);
+      this.startWatch(terminal, nodeId, message.agentId, message.cwd, message.paneId, message, this.open.get(terminal)?.screen, this.watches.get(terminal)?.known ?? false);
       return;
     }
     if (row !== undefined) {
@@ -423,11 +425,12 @@ export class StartupAsks {
         crew: parent === undefined ? undefined : this.options.crew(parent.nodeId),
         title: `${named} needs you`,
         body: brief === undefined ? screen : `${screen}. ${BRIEF_WORDS[brief]}`,
+        folder: message.cwd,
         startup: { nodeId, agentId: ask.agentId, occurrenceId: ask.occurrenceId },
       });
       if (refusal === undefined) {
         this.open.set(key(nodeId, ask.agentId), { ...ask, screen, said: brief, paneId: message.paneId });
-        this.startWatch(key(nodeId, ask.agentId), nodeId, message.agentId, message.paneId, message, screen, known);
+        this.startWatch(key(nodeId, ask.agentId), nodeId, message.agentId, message.cwd, message.paneId, message, screen, known);
       }
       return refusal;
     } catch (error: unknown) {
@@ -534,17 +537,18 @@ export class StartupAsks {
     return this.watches.get(terminal)?.dismissed === true;
   }
 
-  private startWatch(terminal: string, nodeId: string, agentId: string, paneId: string | undefined, message: State | undefined,
-    words: string | undefined, known: boolean, dismissed = false): void {
+  private startWatch(terminal: string, nodeId: string, agentId: string, folder: string | undefined, paneId: string | undefined,
+    message: State | undefined, words: string | undefined, known: boolean, dismissed = false): void {
     const existing = this.watches.get(terminal);
     if (existing !== undefined) {
       if (paneId !== undefined) existing.paneId = paneId;
       if (message !== undefined) existing.message = message;
       if (words !== undefined) existing.words = words;
+      if (folder !== undefined) existing.folder = folder;
       existing.known ||= known;
       if (existing.cancel !== undefined) return;
     } else {
-      this.watches.set(terminal, { nodeId, agentId, paneId, message, words, known, dismissed, misses: 0, busy: false, cancel: undefined });
+      this.watches.set(terminal, { nodeId, agentId, paneId, message, words, folder, known, dismissed, misses: 0, busy: false, cancel: undefined });
     }
     this.armWatch(terminal);
   }
@@ -640,9 +644,9 @@ export class StartupAsks {
 
   private watchDismissed(watch: Watch, words: string): void {
     if (watch.words === undefined) Object.assign(watch, { words, known: true });
-    else if (words !== watch.words && watch.message !== undefined) {
+    else if ((words !== watch.words || watch.message?.cwd !== watch.folder) && watch.message !== undefined) {
       const refusal = this.post(watch.nodeId, watch.message, words, true);
-      if (refusal === undefined) Object.assign(watch, { dismissed: false, words, known: true });
+      if (refusal === undefined) Object.assign(watch, { dismissed: false, words, folder: watch.message.cwd, known: true });
       else this.options.onError(new Error(`Start-up ask not posted: ${refusal}`));
     }
   }

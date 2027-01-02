@@ -58,6 +58,8 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   pressNotice: askSchema.shape.retryableDelivery,
   /** Set only when the signed-in operator dismissed a start-up ask, so the dismissal survives a restart. */
   operatorDismissed: askSchema.shape.retryableDelivery,
+  /** The folder the agent was asked about, so a dismissal matches only that folder after a restart. */
+  startupFolder: askSchema.shape.machine.optional(),
   reviewWriteStarted: askSchema.shape.retryableDelivery,
   reviewHostCounters: askSchema.shape.retryableDelivery,
   reviewClaimConflict: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
@@ -67,10 +69,10 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
 type StoredAsk = ReturnType<typeof storedAskSchema.parse>;
 export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
-/** A start-up ask the operator dismissed: its start and the words it was worded from. */
-export type DismissedStartupAsk = NonNullable<OperatorAsk["startup"]> & Readonly<{ body: string }>;
+/** A start-up ask the operator dismissed: its start, the words it was worded from, and its folder. */
+export type DismissedStartupAsk = NonNullable<OperatorAsk["startup"]> & Readonly<{ body: string; folder: string | undefined }>;
 export type StartupAskPost = Readonly<{ id: string; machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
-  startup: NonNullable<OperatorAsk["startup"]> }>;
+  startup: NonNullable<OperatorAsk["startup"]>; folder?: string | undefined }>;
 /** `hostNumber` belongs to a host stop only. */
 export type RoleFaultCase = NonNullable<StoredAsk["roleFaultCase"]>;
 export type RoleFaultAsk = Readonly<{ id: string; role: RoleReport["role"]; machine: string; owner: string; hostNumber?: number | undefined }>;
@@ -949,13 +951,13 @@ function readDismissedStartupAsks(db: DatabaseSync): DismissedStartupAsk[] {
     const terminal = `${ask.startup!.nodeId}\0${ask.startup!.agentId}`;
     if (seen.has(terminal)) continue;
     seen.add(terminal);
-    dismissed.push({ ...ask.startup!, body: ask.body });
+    dismissed.push({ ...ask.startup!, body: ask.body, folder: ask.startupFolder });
   }
   return dismissed;
 }
 
 function insertStartupAsk(db: DatabaseSync, post: StartupAskPost): string | undefined {
-  return insertHostAsk(db, post, { startup: post.startup });
+  return insertHostAsk(db, post, { startup: post.startup, ...(post.folder === undefined ? {} : { startupFolder: post.folder }) });
 }
 
 function changeCommandAsk(db: DatabaseSync, id: string): void {
@@ -979,7 +981,7 @@ function endFaults(db: DatabaseSync, role: RoleReport["role"], machine: string, 
 }
 
 function insertHostAsk(db: DatabaseSync, { id, machine, owner, crew, title, body }: Omit<StartupAskPost, "startup">,
-  subject: Pick<StoredAsk, "startup" | "command" | "roleFaultOwner" | "roleFaultRole" | "roleFaultHostNumber" | "roleFaultCase" | "pressNotice">): string | undefined {
+  subject: Pick<StoredAsk, "startup" | "startupFolder" | "command" | "roleFaultOwner" | "roleFaultRole" | "roleFaultHostNumber" | "roleFaultCase" | "pressNotice">): string | undefined {
   return askTransaction(db, () => {
     if (openCount(db) >= maxOpen) return "Too many open asks";
     const now = new Date().toISOString();

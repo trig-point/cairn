@@ -21,6 +21,8 @@ const AskContext = createContext<AskSession>({ connection: 0 });
 export const useAskSession = () => useContext(AskContext);
 export const askQueryKey = (connection: number) => ["operator-asks", connection] as const;
 export const ASK_POLL_MILLISECONDS = 15_000;
+/** A start-up card closes on the host's answer, so its detail page re-reads sooner than the list poll. */
+export const STARTUP_ASK_POLL_MILLISECONDS = 3_000;
 
 export function useAskList(client: OperatorAskClient | undefined, connection: number, offset: number, poll = false, pollWhileHidden = false) {
   return useQuery({

@@ -637,6 +637,24 @@ void test("a dismissed card stays dismissed when the watcher is rebuilt over the
   assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking about auto mode");
 });
 
+void test("a dismissed card stays dismissed only for the same folder after a rebuild", async context => {
+  const live = await world(context);
+  live.list(stuck({ cwd: "/tmp/folder-one" }));
+  await live.pass(120_000);
+  const first = live.open()[0]!.id;
+  const dismissed = await live.request({ action: "withdraw", id: first }, OPERATOR);
+  assert.ok(dismissed.type === "operator.ask.result" && dismissed.result.kind === "detail"
+    && dismissed.result.ask.status === "withdrawn", JSON.stringify(dismissed));
+  live.restartSidecar();
+  live.list(stuck({ cwd: "/tmp/folder-one" }));
+  await live.pass(120_000);
+  assert.equal(live.open().length, 0);
+  live.list(stuck({ cwd: "/tmp/folder-two" }));
+  await live.pass(5_000);
+  assert.equal(live.open().length, 1);
+  assert.notEqual(live.open()[0]!.id, first);
+});
+
 void test("a withdrawal that failed is made at the next list, though the agent asks a question by then", async context => {
   const live = await world(context);
   live.list(stuck());
