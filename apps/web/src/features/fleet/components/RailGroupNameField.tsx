@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 
 import { RAIL_GROUP_NAME_MAX_LENGTH } from "../railGroups.ts";
+import { RailGroupsContext } from "../state/useRailGroups.ts";
 import { useConnectionMessage } from "./useConnectionMessage.ts";
 
 export interface RailGroupNameFieldProps {
@@ -15,7 +16,12 @@ export interface RailGroupNameFieldProps {
 export function RailGroupNameField({ initialName, held = false, onSubmit, onCancel }: RailGroupNameFieldProps): React.JSX.Element {
   const [draft, setDraft] = useState(initialName);
   const input = useRef<HTMLInputElement | null>(null);
-  const { notice, allow } = useConnectionMessage<string>(held);
+  const store = useContext(RailGroupsContext);
+  const { notice, allow } = useConnectionMessage<string>(held, () => {
+    if (store === undefined) return !held;
+    const snapshot = store.getSnapshot();
+    return snapshot.writable && snapshot.read.kind === "valid";
+  });
 
   useEffect(() => {
     input.current?.focus();

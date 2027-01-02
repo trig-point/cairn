@@ -77,7 +77,7 @@ function TerminalList({ client, view, feeds, held }: Readonly<{
   const section = useRef<HTMLElement>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [problems, setProblems] = useState<Readonly<Record<string, string>>>({});
-  const { notice, allow } = useConnectionMessage<string>(held);
+  const { notice, allow } = useConnectionMessage<string>(held, client.canSend);
   const [cancelled, setCancelled] = useState<string | null>(null);
   const close = async (id: string, stopUpdate?: true): Promise<void> => {
     setConfirming(null);

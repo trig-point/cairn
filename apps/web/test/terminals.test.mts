@@ -223,6 +223,7 @@ declare global {
       drop: () => Promise<void>;
       reconnect: () => Promise<void>;
       connectPending: () => Promise<void>;
+      connectPendingWithoutHeld: () => Promise<void>;
       fresh: () => Promise<void>;
       connecting: () => Promise<void>;
       pulse: () => Promise<void>;
@@ -930,8 +931,9 @@ void test("terminal actions explain a lost connection without hiding update erro
         protocolVersions: { min: protocolMin, max: protocolMax }, capabilities: [], ownerId: "owner", nodeId: "host-a" });
     };
     let held = false;
+    let retain = false;
     const heldView = { terminals: [row] };
-    const client = { ...bridge.terminals, view: () => bridge.terminals.view() ?? (held ? heldView : undefined) };
+    const client = { ...bridge.terminals, view: () => bridge.terminals.view() ?? (retain ? heldView : undefined) };
     const root = createRoot(document.getElementById("root")!);
     const render = () => root.render(createElement(FleetSourceProvider, { source },
       createElement(TerminalProvider, { value: client }, createElement(TerminalGroup, { feeds, held }))));
@@ -940,15 +942,17 @@ void test("terminal actions explain a lost connection without hiding update erro
       if (request?.type !== "terminal.list.subscribe") throw new Error("Missing terminal list request");
       receive({ type: "terminal.list", requestId: request.requestId, terminals: [row] });
       held = false;
+      retain = false;
       render();
     };
     connect();
     await act(() => render());
     await act(() => reply());
     window.terminalFeedback = {
-      drop: () => act(() => { held = true; bridge.callbacks.onClose({} as CloseEvent); render(); }),
+      drop: () => act(() => { held = true; retain = true; bridge.callbacks.onClose({} as CloseEvent); render(); }),
       reconnect: () => act(() => { connect(); reply(); }),
       connectPending: () => act(() => { connect(); render(); }),
+      connectPendingWithoutHeld: () => act(() => { held = false; connect(); render(); }),
       fresh: () => act(() => reply()),
       connecting: () => act(() => source.setTransportState("connecting")),
       pulse: () => act(() => receive({ type: "agent.feed.status", nodeId: "mac", status: "feed-available" })),
@@ -982,14 +986,14 @@ void test("terminal actions explain a lost connection without hiding update erro
     assert.equal(await group.getByText("Not connected").count(), 1);
     await page.evaluate(() => window.terminalFeedback.bounce());
     assert.equal(await group.getByText("Not connected").count(), 0);
-    await page.evaluate(() => window.terminalFeedback.connectPending());
+    await page.evaluate(() => window.terminalFeedback.connectPendingWithoutHeld());
     await close.click();
-    assert.equal(await group.getByText("Not ready").count(), 1);
+    assert.equal(await group.getByText("Not connected").count(), 1);
     assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
     await page.evaluate(() => window.terminalFeedback.pulse());
-    assert.equal(await group.getByText("Not ready").count(), 1);
+    assert.equal(await group.getByText("Not connected").count(), 1);
     await page.evaluate(() => window.terminalFeedback.fresh());
-    assert.equal(await group.getByText("Not ready").count(), 0);
+    assert.equal(await group.getByText("Not connected").count(), 0);
     await close.click();
     const confirm = group.getByRole("group", { name: "Close build" }).getByRole("button", { name: "Close", exact: true });
     const confirmElement = await confirm.elementHandle();
@@ -1005,10 +1009,10 @@ void test("terminal actions explain a lost connection without hiding update erro
     await page.evaluate(() => window.terminalFeedback.connectPending());
     assert.equal(await group.getByText("Not connected").count(), 0);
     await confirm.click();
-    assert.equal(await group.getByText("Not ready").count(), 1);
+    assert.equal(await group.getByText("Not connected").count(), 1);
     assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 0);
     await page.evaluate(() => window.terminalFeedback.fresh());
-    assert.equal(await group.getByText("Not ready").count(), 0);
+    assert.equal(await group.getByText("Not connected").count(), 0);
     await confirm.click();
     await page.evaluate(() => window.terminalFeedback.refuseClose());
     const stop = group.getByRole("button", { name: "Stop update" });
@@ -1030,11 +1034,11 @@ void test("terminal actions explain a lost connection without hiding update erro
     assert.equal(await stop.count(), 1);
     await page.evaluate(() => window.terminalFeedback.connectPending());
     await stop.click();
-    assert.equal(await group.getByText("Not ready").count(), 1);
+    assert.equal(await group.getByText("Not connected").count(), 1);
     assert.equal(await group.getByText(UPDATE_RUNNING_CLOSE).count(), 1);
     assert.equal(await page.evaluate(() => window.terminalFeedback.closes()), 1);
     await page.evaluate(() => window.terminalFeedback.fresh());
-    assert.equal(await group.getByText("Not ready").count(), 0);
+    assert.equal(await group.getByText("Not connected").count(), 0);
     assert.equal(await stop.count(), 1);
   } finally { await page.close(); }
 });

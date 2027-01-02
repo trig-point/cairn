@@ -902,6 +902,9 @@ async function groupNameAfterDrop(mode: "rename" | "create"): Promise<void> {
         source.markTransportUnavailable();
         source.setTransportState("live");
         store.connect();
+        const field = document.querySelector<HTMLInputElement>('[aria-label="Group name"]');
+        if (field === null) throw new Error("Missing group name field");
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       }),
       fresh: () => harness.act(() => store.receive({
         type: "fleet.rail-groups.snapshot", requestId: sent.at(-1)!.requestId, groups: [group],
@@ -941,13 +944,12 @@ async function groupNameAfterDrop(mode: "rename" | "create"): Promise<void> {
     await field.fill(draft);
     if (mode === "create") {
       await page.evaluate(() => window.nameFieldDrop.pending());
-      await field.press("Enter");
       assert.equal(await field.count(), 1);
       assert.equal(await field.inputValue(), draft);
-      assert.equal(await page.getByText("Not ready").count(), 1);
+      assert.equal(await page.getByText("Not connected").count(), 1);
       assert.equal(await page.evaluate(() => window.nameFieldDrop.sentCount()), 2);
       await page.evaluate(() => window.nameFieldDrop.fresh());
-      assert.equal(await page.getByText("Not ready").count(), 0);
+      assert.equal(await page.getByText("Not connected").count(), 0);
     }
     await field.press("Enter");
     assert.equal(await page.evaluate(() => window.nameFieldDrop.sentCount()), mode === "create" ? 3 : 2);
