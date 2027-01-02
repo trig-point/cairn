@@ -7,8 +7,8 @@
 
   min-width: 0;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--color-surface) 45%, var(--color-bg));
+  border-radius: var(--radius-card);
+  background: var(--color-surface-sunk);
 }
 
 /* The guide line ties every lane to the head above it. */
