@@ -415,7 +415,11 @@ void test("previous conversation reads direct predecessor long after departure a
 
 void test("previous conversation enforces handover bound with real Claude reader after grace, restart, and another departure", async (context) => {
   const folder = await mkdtemp(join(tmpdir(), "cairn-prev-bound-")), asksPath = join(folder, "asks.sqlite"), claudeHome = join(folder, "claude"), asks = openAsks(asksPath), identities = new SenderIdentityStore({ path: join(folder, "senders.sqlite") });
-  context.after(async () => { asks.close(); identities.close(); await rm(folder, { recursive: true, force: true }); });
+  const stores: Array<{ close(): void }> = [asks, identities];
+  context.after(async () => {
+    for (const store of stores) store.close();
+    await rm(folder, { recursive: true, force: true });
+  });
   await mkdir(join(claudeHome, "projects", "work"), { recursive: true });
   const line = (uuid: string, timestamp: string, text: string) => JSON.stringify({ type: "user", uuid, parentUuid: null, timestamp, message: { role: "user", content: text } });
   await writeFile(join(claudeHome, "projects", "work", `${LISTED_SESSION}.jsonl`), `${line("10000000-0000-4000-8000-000000000001", "2026-06-01T11:59:00.000Z", "before handover")}\n${line("10000000-0000-4000-8000-000000000002", "2026-06-01T12:05:00.000Z", "after handover private")}\n`);
@@ -426,7 +430,7 @@ void test("previous conversation enforces handover bound with real Claude reader
     return { reader, handler: previousConversationDisposition({ feed: { getRoster: () => roster }, identities, directPredecessor: harnessSuccessors(() => db).directPredecessor, isHiddenNow: () => false, reader, diagnostics: () => undefined }) };
   };
   const clock = { now: 0 }, live = makeHandler(asks, clock), restarted = openAsks(asksPath);
-  context.after(() => restarted.close());
+  stores.push(restarted);
   live.reader.noteDeparture(MACHINE, "pane-a", LISTED_SESSION, true);
   clock.now += DEFAULT_TRANSCRIPT_DEPARTED_SESSION_GRACE_MILLISECONDS + 60_000;
   live.reader.noteDeparture(MACHINE, "pane-a", "another-session", false);
