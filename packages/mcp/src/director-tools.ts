@@ -1248,6 +1248,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Read your inbox",
 		description: "Reads a page of your inbox. To continue, pass the next cursor with the same box filter.",
 		inputSchema: inboxRead.omit({action: true}),
+		annotations: {readOnlyHint: true},
 	}, input => agentInbox(options, {action: "read", ...input}));
 	registrar.registerTool("agent_inbox_ack", {
 		roles: CAIRN_TOOLS.agent_inbox_ack.listing.roles,

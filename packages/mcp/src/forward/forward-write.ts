@@ -190,6 +190,9 @@ export interface ForwardWriteDeps {
 	readonly log: (line: string) => void;
 }
 
+/** Host-local corpus writes bypass connector operation records and do not deduplicate operation_id. */
+export const CORPUS_WRITE_LOCAL_HONOURS_OPERATION_ID = false as const;
+
 function localWriteOutcome(staleness: StalenessVerdict, callerOperationId: string | undefined): ForwardOutcome {
 	if (staleness.kind === "current") return {outcome: "local"};
 	const code = staleness.kind === "stale" ? "stale-bundle" : "bundle-staleness-unknown";
