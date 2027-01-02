@@ -170,3 +170,20 @@ The lines above use the numbers from before the plan was sorted by the work on D
 - 2027-01-01 | 5.29 | added | split | Retire and close the old agent with proof in its own pull request.
 - 2027-01-01 | 5.30 | added | split | Join the start, handover and close in a recoverable switch.
 - 2027-01-01 | 5.31 | added | operator | Offer Switch harness in the agent's right-click menu.
+- 2027-01-01 | 2.37 | added | bug | Keep web page starts from failing as profile-unverified when a profile read times out on a busy host.
+- 2027-01-01 | 5.32 | added | bug | Show the Bypass mark at once after resuming a Codex conversation into bypass.
+- 2027-01-01 | 5.33 | added | split | Keep one exact agent out of automatic restarts during a harness switch.
+- 2027-01-01 | 5.34 | added | split | End one exact agent mid-turn and prove it is gone for a harness switch.
+- 2027-01-01 | 5.35 | added | split | Start a waiting agent of another kind in the same folder with host recovery.
+- 2027-01-01 | 5.36 | added | split | Point lanes at the new parent after one agent takes over from another.
+- 2027-01-01 | 5.37 | added | split | Move waiting messages and inbox to the new agent after takeover.
+- 2027-01-01 | 5.38 | added | bug | Keep an unconfirmed waiting start in place until it is proven gone.
+- 2027-01-01 | 5.38 | out-of-order | other | Added as done while 5.28 (CAI-8219) is still unticked in this plan.
+- 2027-01-01 | 5.39 | added | bug | Give the real reason when a permission switch is disabled in the agent list.
+- 2027-01-01 | 5.40 | added | operator | Switch a running Codex agent to bypass permissions and back in the same conversation.
+- 2027-01-01 | 5.41 | added | bug | Show the Bypass mark at once after resuming Codex into bypass on the host too.
+- 2027-01-01 | 5.42 | added | bug | Show why a disabled agent list menu entry is off on touch screens.
+- 2027-01-01 | 5.43 | added | operator | Automatically switch an agent to another harness on provider usage exhaustion within operator limits.
+- 2027-01-01 | 12.16 | added | bug | Refuse herdr server stop from an agent pane unless it names its own test server.
+- 2027-01-01 | 13.14 | stalled | other | Run 1 of 3 passed on Jan 1, 2027 for Claude and one of two Codex conversations; runs 2 and 3 wait for two sign-ins on a clean Windows computer.
+- 2027-01-01 | 14.9 | added | other | Spike what one description per agent program would take.

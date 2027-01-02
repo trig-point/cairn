@@ -20,6 +20,9 @@ Run a real project read for 1.2 with a project spanning multiple pages. For 1.3,
   A project whose open tickets all wait for another ticket, an outside event or the operator says so instead of "In progress". One function gives the status to the page, the summary and the command line. It never says Blocked on an old or missing read. Tests: pairs of cases that differ in one fact.
 - [x] 2.9 A project's "Blocked" status and its count of blocked tickets also read the plan's dependencies, not only Linear's links (CAI-6851)
   Split from 6.48. A ticket that waits only for an earlier task, where only the plan says so, counts as able to move today, and the project reads "In progress". Tests: pairs that differ in one fact; an old read of the plan never gives Blocked.
+- [x] 2.10 The Design decisions page keeps a ticket open while it waits for its deploy, as the board does (CAI-8232)
+- [ ] 2.11 When a release is published, the tickets it ships move to the repository's onDeploy status (CAI-8172)
+- [x] 2.12 Cairn can store ticket moves and carry one out in Linear, without doing so yet (CAI-8264)
 
 Tasks 1.2, 1.3, and 2.1 use only completed members for PR checks. Before 1.2 ships, verify that the configured review state IDs belong to their configured Linear teams. Before 2.1 implements ownership, identify the existing assignment sources and settle precedence for conflicting current assignments.
 
@@ -101,6 +104,7 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
   The full text stays in the tooltip, and the colour that marks a waiting box stays. Tests: a known reason; no reason; the list below the map.
 - [x] 3.39 The Tracked work page leaves out what Cairn never recorded (CAI-7448) (merged: #1193)
 - [x] 3.40 Without a Linear key, the board says in one line what to do (CAI-7506) (merged: #1214)
+- [ ] 3.41 The Tracked work page can set and clear a project's own post-merge statuses (CAI-8161)
 
 Tasks 1.2, 1.3 and 2.2 can land after the tasks that read their observations. Until a reader lands, its required read stays unread, so the item shows Not read yet or In review for that step, never a later state.
 
@@ -172,6 +176,7 @@ The order between tasks is recorded only in the Keel block at the end of this fi
   Tests: a refused read, then a good one that reads only what changed; a project whose content could not be read is still read in full; tickets moved from another team are reused; the page shows the newest reason.
 - [x] 7.16 The board reads Linear with far fewer requests, so 20 projects fit the hourly limit and the board stops going stale (CAI-6904) (merged: #726)
   Labels and states are read once for a round of polls, and the light batches ask for 25 tickets a request. Tests: the requests of a quiet round; one missing ticket in a batch leaves the others stored; the host's log names the hour's requests.
+- [x] 7.17 The board reads projects where nothing changed less often when Linear's hour gets tight, and still shows them as current (CAI-8286)
 
 This section holds the Linear connection settings, the webhook and when refresh runs. The page depends on all three.
 
@@ -307,6 +312,8 @@ The first stage of the design from 9.42. The board only shows what it would do: 
   The setting that names the crews whose questions are copied to the director decides these notices too. The notice waits for the project's own orchestrator, and the recipient is checked again when it is typed. Task 11.1 follows the same rule.
 - [x] 11.17 The notices about ready tickets cover tickets without a row, and a crew gets one short message for all of them (CAI-7294)
   Comes before 11.6, the switch to the host's notices.
+- [x] 11.18 Start and API error notices go to the crew they are about, by one shared answer to "which crew works on this project" (CAI-8263)
+- [x] 11.19 A notice about another crew's start, design decision or stopped orchestrator never goes to the director (CAI-8255)
 
 ## 12. Each ticket shows the lane that works on it
 
@@ -367,6 +374,9 @@ The first stage of the design from 9.42. The board only shows what it would do: 
     { "task": "2.7", "ticket": "CAI-5709", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
     { "task": "2.8", "ticket": "CAI-6794", "noPr": null, "dependsOn": ["10.5"], "complexity": "judgment", "gate": "none" },
     { "task": "2.9", "ticket": "CAI-6851", "noPr": null, "dependsOn": ["2.8"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.10", "ticket": "CAI-8232", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.11", "ticket": "CAI-8172", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.12", "ticket": "CAI-8264", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-5279", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.4", "ticket": "CAI-5729", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "3.5", "ticket": "CAI-5714", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
@@ -404,6 +414,7 @@ The first stage of the design from 9.42. The board only shows what it would do: 
     { "task": "3.38", "ticket": "CAI-7089", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.39", "ticket": "CAI-7448", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.40", "ticket": "CAI-7506", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.41", "ticket": "CAI-8161", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5284", "noPr": null, "dependsOn": ["2.2"], "complexity": "mechanical", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5398", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "5.2", "ticket": "CAI-5399", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "mutation" },
@@ -426,6 +437,7 @@ The first stage of the design from 9.42. The board only shows what it would do: 
     { "task": "6.67", "ticket": "CAI-7665", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.15", "ticket": "CAI-6843", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.16", "ticket": "CAI-6904", "noPr": null, "dependsOn": ["7.15"], "complexity": "standard", "gate": "none" },
+    { "task": "7.17", "ticket": "CAI-8286", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
@@ -504,6 +516,8 @@ The first stage of the design from 9.42. The board only shows what it would do: 
     { "task": "11.15", "ticket": "CAI-6620", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.16", "ticket": "CAI-6819", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.17", "ticket": "CAI-7294", "noPr": null, "dependsOn": ["10.11"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.18", "ticket": "CAI-8263", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.19", "ticket": "CAI-8255", "noPr": null, "dependsOn": ["11.18"], "complexity": "standard", "gate": "none" },
     { "task": "12.1", "ticket": "CAI-5427", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.2", "ticket": "CAI-5436", "noPr": "OPS", "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
     { "task": "12.3", "ticket": "CAI-6677", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
