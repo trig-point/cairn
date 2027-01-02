@@ -1064,14 +1064,26 @@ void test("a lost reply to a Cancel says the line was not read and drops the one
 
 void test("two picture Edits pressed right after each other both return when they fit", async () => {
   await withComposer(async (page, box) => {
+    await page.evaluate(() => {
+      const read = Object.getOwnPropertyDescriptor(Blob.prototype, "arrayBuffer")!.value as (this: Blob) => Promise<ArrayBuffer>;
+      const gate = new Promise<void>((resolve) => { (window as unknown as { finishRead: () => void }).finishRead = resolve; });
+      Blob.prototype.arrayBuffer = async function (this: Blob) {
+        document.body.dataset.imageReadStarted = "";
+        await gate;
+        return read.call(this);
+      };
+    });
     await page.getByRole("tab", { name: "Chat" }).click();
-    await box.press("Cancel two with pictures");
+    await page.waitForFunction(() => typeof (window as unknown as { cancelTwoWithPictures?: () => void }).cancelTwoWithPictures === "function");
+    await page.evaluate(() => (window as unknown as { cancelTwoWithPictures: () => void }).cancelTwoWithPictures());
     const editA = page.locator('[data-canceled-edit="pic-a"]');
     const editB = page.locator('[data-canceled-edit="pic-b"]');
     await editA.waitFor();
     await editB.waitFor();
     await editA.click();
+    await page.locator("[data-image-read-started]").waitFor({ state: "attached" });
     await editB.click();
+    await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
     await box.holds("pic A\n\npic B");
     await page.waitForFunction(() => document.querySelectorAll("[data-prompt-attachments] img").length === 2);
     assert.equal(await page.locator("[data-canceled-drafts]").count(), 0);
@@ -1094,7 +1106,8 @@ void test("when the second concurrent picture Edit does not fit it stays and kee
       };
     });
     await page.getByRole("tab", { name: "Chat" }).click();
-    await box.press("Cancel two with pictures");
+    await page.waitForFunction(() => typeof (window as unknown as { cancelTwoWithPictures?: () => void }).cancelTwoWithPictures === "function");
+    await page.evaluate(() => (window as unknown as { cancelTwoWithPictures: () => void }).cancelTwoWithPictures());
     const editA = page.locator('[data-canceled-edit="pic-a"]');
     const editB = page.locator('[data-canceled-edit="pic-b"]');
     await editA.click();
