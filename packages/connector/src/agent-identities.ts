@@ -838,7 +838,7 @@ async function writeStore(path: string, contents: string, options: StoreReplaceO
   }, options);
 }
 
-type FileIdentity = Readonly<{ inode: number; size: number; mtimeMs: number }>;
+type FileIdentity = Readonly<{ inode: bigint; size: bigint; mtimeNs: bigint }>;
 
 /**
  * The binder's synchronous view of the store, re-read only when the file's identity changes, so a
@@ -859,8 +859,8 @@ export class AgentIdentityCache {
   public current(): AgentIdentityStoreRead {
     let identity: FileIdentity | "missing";
     try {
-      const stats = statSync(this.#path);
-      identity = { inode: stats.ino, size: stats.size, mtimeMs: stats.mtimeMs };
+      const stats = statSync(this.#path, { bigint: true });
+      identity = { inode: stats.ino, size: stats.size, mtimeNs: stats.mtimeNs };
     } catch (error: unknown) {
       if (!hasErrorCode(error, "ENOENT")) {
         return this.#settle({ kind: "unreadable", reason: describe(error) }, undefined);
@@ -896,7 +896,7 @@ function sameFileIdentity(left: FileIdentity | "missing", right: FileIdentity | 
   if (left === "missing" || right === "missing") {
     return left === right;
   }
-  return left.inode === right.inode && left.size === right.size && left.mtimeMs === right.mtimeMs;
+  return left.inode === right.inode && left.size === right.size && left.mtimeNs === right.mtimeNs;
 }
 
 function storedOf(record: AgentIdentityRecord): StoredRecord {
