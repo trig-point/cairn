@@ -26,7 +26,7 @@ export const APPROACH_USAGE = "usage: cairn review-panel --mode approach --reque
 const artifactLimit = approachAnswerLimit + 4_096;
 type Routes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 
-export type ApproachList = "approach" | "crucible";
+type ApproachList = "approach" | "crucible";
 const approachMaxSeats = 20;
 export const APPROACH_CALLER_PREFIX = "approach-caller-v1:";
 
