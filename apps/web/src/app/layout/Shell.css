@@ -63,23 +63,23 @@
 }
 
 .cairn-app-bar__menu {
-  z-index: 50;
+  z-index: var(--z-dropdown);
   display: flex;
   width: min(220px, calc(100vw - 16px));
   flex-direction: column;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius);
+  border-radius: var(--radius-card);
   padding: var(--spacing-1);
   color: var(--color-ink);
   background: var(--color-surface);
-  box-shadow: 0 2px 8px var(--color-border-strong);
+  box-shadow: var(--shadow-floating);
 }
 
 .cairn-app-bar__menu-item {
   display: flex;
   min-height: 44px;
   align-items: center;
-  border-radius: var(--radius);
+  border-radius: var(--radius-control);
   padding: 0 var(--spacing-3);
   color: var(--color-ink);
   font-size: var(--step-1);
