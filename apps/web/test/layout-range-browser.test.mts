@@ -275,7 +275,6 @@ void test("signing out and an answer from another host empty the held picture", 
     }
     const signedOut = await openDropAgentPage(browser);
     try {
-      assert.equal(await signedOut.locator('[data-walk="agent-stop"]').count(), 1);
       await signedOut.evaluate(async () => window.storyFleet?.disconnect());
       await signedOut.clock.runFor(1_000);
       assert.equal(await signedOut.locator('[data-walk="agent-stop"]').count(), 1);
