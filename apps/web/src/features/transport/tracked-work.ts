@@ -10,6 +10,7 @@ import {
   trackedWorkRemovedSchema,
   trackedWorkSliceSnapshotSchema,
   trackedWorkSummarySnapshotSchema,
+  trackedWorkWorkflowSavedSchema,
   type ErrorMessage,
   type TrackedWorkOrchestratorSetMessage,
   type TrackedWorkPageGetMessage,
@@ -17,7 +18,9 @@ import {
   type TrackedWorkRemoveMessage,
   type TrackedWorkSliceGetMessage,
   type TrackedWorkSummaryGetMessage,
+  type TrackedWorkWorkflowSetMessage,
 } from "@cairn/contract";
+import type { WorkflowOverride } from "@cairn/contract/tracked-work";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import {
   decodeBoardListTolerant,
@@ -91,6 +94,9 @@ export type TrackedWorkRegisterOutcome =
 
 /** `refused` also covers a save that was never sent. `unknown` was sent and got no answer, so it may have been stored. */
 export type OrchestratorSave = "saved" | "saved-role-missing" | "refused" | "unknown";
+export type WorkflowSave =
+  | Readonly<{ kind: "saved" | "unknown" }>
+  | Readonly<{ kind: "refused"; reason: string | null; fieldPath: string | null }>;
 
 export interface TrackedWorkReader {
   read: () => TrackedWorkReading;
@@ -110,6 +116,8 @@ export interface TrackedWorkReader {
   remove: (itemId: string) => Promise<readonly string[] | null>;
   /** Names the project's orchestrator, or none with null, and reads the page again unless the save was refused. */
   setOrchestrator: (itemId: string, name: string | null) => Promise<OrchestratorSave>;
+  /** Sets or clears the project's post-merge setting and reads the page again unless the save was refused. */
+  setWorkflow: (itemId: string, value: WorkflowOverride | null) => Promise<WorkflowSave>;
   /** One slice of a summary's Completed or PR list. Never rejects: no slice, however it was lost, is `failed`. */
   readSlice: SliceReader;
   /** Never rejects. Unlike a slice it names no page revision, so another selection does not end it. */
@@ -127,6 +135,7 @@ const slicePrefix = "tracked-slice";
 const boardPrefix = "tracked-board";
 const removePrefix = "tracked-remove";
 const orchestratorPrefix = "tracked-orchestrator";
+const workflowPrefix = "tracked-workflow";
 const failedSlice: SliceReply = { kind: "failed" };
 const encoder = new TextEncoder();
 const DEFAULT_REQUEST = encodeRequest({ directors: { scope: "all" }, project: null });
@@ -177,6 +186,12 @@ function orchestratorSaveOutcome(frame: unknown): OrchestratorSave {
   return parsed.data.roleMissing === true ? "saved-role-missing" : "saved";
 }
 
+function workflowSaveOutcome(frame: unknown): WorkflowSave {
+  if (trackedWorkWorkflowSavedSchema.safeParse(frame).success) return { kind: "saved" };
+  const error = errorSchema.safeParse(frame);
+  return error.success ? { kind: "refused", reason: error.data.message, fieldPath: error.data.fieldPath ?? null } : { kind: "refused", reason: null, fieldPath: null };
+}
+
 export function createTrackedWorkReader(send: (text: string) => boolean, now = () => performance.now()) {
   let active = false;
   let connection: "connecting" | "connected" | "offline" = "connecting";
@@ -203,6 +218,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
   } | undefined;
   const removals = new Map<string, { itemId: string; timer: ReturnType<typeof setTimeout>; resolve: (deleted: readonly string[] | null) => void }>();
   const orchestratorSaves = new Map<string, { timer: ReturnType<typeof setTimeout>; resolve: (outcome: OrchestratorSave) => void }>();
+  const workflowSaves = new Map<string, { timer: ReturnType<typeof setTimeout>; resolve: (outcome: WorkflowSave) => void }>();
   const listeners = new Set<() => void>();
 
   function publish(next: TrackedWorkReading): void {
@@ -392,7 +408,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
   }
 
   /** False when the message was not sent, including a send racing a socket close. */
-  function trySend(message: TrackedWorkRemoveMessage | TrackedWorkOrchestratorSetMessage | TrackedWorkSliceGetMessage): boolean {
+  function trySend(message: TrackedWorkRemoveMessage | TrackedWorkOrchestratorSetMessage | TrackedWorkWorkflowSetMessage | TrackedWorkSliceGetMessage): boolean {
     try {
       return connection === "connected" && send(JSON.stringify(message));
     } catch {
@@ -420,6 +436,15 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     orchestratorSaves.delete(requestId);
     save.resolve(outcome);
     if (outcome !== "refused") sendCurrent();
+  }
+
+  function settleWorkflow(requestId: string, outcome: WorkflowSave): void {
+    const save = workflowSaves.get(requestId);
+    if (save === undefined) return;
+    clearTimeout(save.timer);
+    workflowSaves.delete(requestId);
+    save.resolve(outcome);
+    if (outcome.kind !== "refused") sendCurrent();
   }
 
   /** What the host deleted is dropped from the kept pages immediately, so neither a disconnect before the fresh page nor a click can show it. A project that outlived its removed initiative loses its group. */
@@ -455,6 +480,10 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     }
     if ((frame.type === "tracked-work.orchestrator.saved" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${orchestratorPrefix}-`)) {
       settleOrchestrator(requestId, orchestratorSaveOutcome(frame));
+      return true;
+    }
+    if ((frame.type === "tracked-work.workflow.saved" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${workflowPrefix}-`)) {
+      settleWorkflow(requestId, workflowSaveOutcome(frame));
       return true;
     }
     if ((frame.type === "tracked-work.slice.snapshot" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${slicePrefix}-`)) {
@@ -579,6 +608,14 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
         if (!trySend(message)) settleOrchestrator(requestId, "refused");
       });
     },
+    setWorkflow: (itemId, value) => {
+      const requestId = createClientRequestId(workflowPrefix);
+      const message: TrackedWorkWorkflowSetMessage = { type: "tracked-work.workflow.set", requestId, version: "1", itemId, value: value === null ? null : JSON.stringify(value) };
+      return new Promise<WorkflowSave>((resolve) => {
+        workflowSaves.set(requestId, { timer: setTimeout(() => settleWorkflow(requestId, { kind: "unknown" }), TRACKED_WORK_REQUEST_DEADLINE_MS), resolve });
+        if (!trySend(message)) settleWorkflow(requestId, { kind: "refused", reason: null, fieldPath: null });
+      });
+    },
   };
 
   return {
@@ -607,6 +644,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
       settleRegister({ kind: "unknown" });
       for (const requestId of [...removals.keys()]) settleRemove(requestId, null);
       for (const requestId of [...orchestratorSaves.keys()]) settleOrchestrator(requestId, "unknown");
+      for (const requestId of [...workflowSaves.keys()]) settleWorkflow(requestId, { kind: "unknown" });
       if (active) publish({ kind: "disconnected", last: lastPage() });
     },
   };

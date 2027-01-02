@@ -6,7 +6,7 @@ import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { accountWriteGuard } from "../uplink/google-accounts.ts";
-import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type CodexSpeed, type InputLineRows } from "@cairn/contract";
+import { grokModelLimits, isGrokAccount, paidAccountLabel, paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type CodexSpeed, type GrokModelLimits, type InputLineRows } from "@cairn/contract";
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
@@ -48,7 +48,8 @@ import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocat
 import { PaidStartRefusal, paidStartAccount, recordedPaidKey, recordPaidSession, type LaunchAccount } from "../paid-conversations.ts";
 import type { CodexSessionRoute } from "../codex-paid-session.ts";
 import { claudePaidKey, codexPaidKey } from "../model-gateway/paid-panes.ts";
-import { PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
+import { codexGrokRouteFlags } from "../model-gateway/codex-default.ts";
+import { GROK_ROUTE_REFUSAL, PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice, withoutClosingSeparator } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { CodexProfileFileTooLargeError, codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
@@ -513,7 +514,7 @@ export type ActionExecutorOptions = Readonly<{
    * leaves every agent.start unseeded and its reply without the outcome field.
    */
   seedTrust?: (
-    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv; readTrusted?: true; checkOnly?: true }>,
+    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv; codexHome?: string; readTrusted?: true; checkOnly?: true }>,
   ) => Promise<TrustSeedOutcome>;
   switchClaudeSessions?: (() => Promise<ReadonlyMap<number, string> | undefined>) | undefined;
   /** The conversation this agy holds the lock of; undefined where it cannot be read. */
@@ -1276,15 +1277,31 @@ const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
+const GROK_RECORD_UNREADABLE = "The Grok account record for this conversation cannot be read.";
 const PAID_NOT_THIS_AGENT = "Paid conversation: resume it in Cairn Web";
+const GROK_NOT_THIS_AGENT = "Grok conversation: resume it in Cairn Web";
 const PAID_START_UNROUTED = "A paid Codex agent needs its launch route.";
+const GROK_START_UNROUTED = "A Grok agent needs its launch route.";
+const GROK_MODEL_UNSUPPORTED = "The Grok account does not support that model.";
+const GROK_EFFORT_UNSUPPORTED = "That Grok model does not accept that reasoning effort.";
+const GROK_CODEX_ONLY = "The Grok account runs Codex only.";
+
+function grokCodexLaunch(model: string | undefined, effort: AgentEffortLevel | undefined, resumed: boolean):
+  Readonly<{ ok: true; limits: GrokModelLimits; effort: AgentEffortLevel }> | Readonly<{ ok: false; cause: StartRefusalCause }> {
+  const limits = grokModelLimits(model);
+  if (limits === undefined) return { ok: false, cause: GROK_MODEL_UNSUPPORTED };
+  if (effort === undefined) return { ok: true, limits, effort: limits.defaultLevel };
+  if ((limits.levels as readonly string[]).includes(effort)) return { ok: true, limits, effort };
+  return resumed ? { ok: true, limits, effort: limits.defaultLevel } : { ok: false, cause: GROK_EFFORT_UNSUPPORTED };
+}
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
   if (reason.code === "gemini-model-mismatch") return geminiModelMismatchLine(reason.requestedModel, reason.actualModel, reason.agentEnded);
   if ("cause" in reason && (reason.cause === SWITCH_WORDS.open || reason.cause === GATEWAYS_MOVING)) return reason.cause;
-  if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === PAID_NOT_THIS_AGENT
-    || reason.cause?.startsWith("Paid key "))) return reason.cause;
+  if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === GROK_RECORD_UNREADABLE
+    || reason.cause === PAID_NOT_THIS_AGENT || reason.cause === GROK_NOT_THIS_AGENT
+    || reason.cause?.startsWith("Paid key ") || reason.cause?.startsWith("The Grok account "))) return reason.cause;
   if (kind === "muse" && "cause" in reason && isMuseSentence(reason.cause)) return reason.cause;
   if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
     && (Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(reason.cause) || isGeminiModelUnlistedCause(reason.cause))) return reason.cause;
@@ -6106,6 +6123,11 @@ export class ActionExecutor {
     if (!listed.includes(named) && (effort === null || !listed.includes(`${model}-${effort}`))) throw switchRefusal("modelNotServed");
   }
 
+  private async requireStartGatewayModel(asksGateway: boolean, flags: readonly string[], local: LocalResume | undefined): Promise<void> {
+    if (local?.returningModel === true) return;
+    await this.requireInstalledGatewayModel(requireGatewayModel(asksGateway, flags));
+  }
+
   private async requireInstalledGatewayModel(model: string | undefined): Promise<void> {
     if (model === undefined) return;
     const listed = await this.geminiModels?.().catch((error: unknown) => {
@@ -6252,7 +6274,10 @@ export class ActionExecutor {
     const account = this.switchPaidAccount(saved);
     const sinceMs = currentLaunchAtMs(undefined, owner);
     const changed = await this.sessionChange(entry, resume, sinceMs);
-    const { model, effort } = resumedModelAndEffort("codex", {}, owner.launchSettings, { ...changed, newer: sinceMs !== undefined });
+    const { model, effort: resumedEffort } = resumedModelAndEffort("codex", {}, owner.launchSettings, { ...changed, newer: sinceMs !== undefined });
+    const grokChecked = isGrokAccount(account) ? grokCodexLaunch(model, resumedEffort, true) : undefined;
+    if (grokChecked !== undefined && !grokChecked.ok) throw startRefusal(grokChecked.cause);
+    const effort = grokChecked === undefined ? resumedEffort : grokChecked.effort;
     const payload: AgentStartActionPayload = { kind: "codex", name, paneId, workingDirectory: cwd, resumeSessionId: sessionId,
       permissionMode, args: [], ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
       ...(saved.agentRole === undefined ? {} : { agentRole: saved.agentRole }) };
@@ -6459,7 +6484,8 @@ export class ActionExecutor {
       return paidStartAccount(this.paidConversationsPath, saved.sessionId, saved.paidKey);
     } catch (error: unknown) {
       if (!(error instanceof PaidStartRefusal)) throw error;
-      throw switchRefusal(error.recorded === undefined ? "paidUnreadable" : "paidChanged");
+      const grok = isGrokAccount(saved.paidKey) || isGrokAccount(error.recorded);
+      throw switchRefusal(error.recorded === undefined ? (grok ? "grokUnreadable" : "paidUnreadable") : (grok ? "grokChanged" : "paidChanged"));
     }
   }
 
@@ -6532,10 +6558,11 @@ export class ActionExecutor {
 
   private async checkSwitchPaidProcess(saved: SavedSwitch, kind: SwitchedKind, info: unknown): Promise<void> {
     const account = this.switchPaidAccount(saved);
+    const grok = isGrokAccount(account);
     const seenKey = kind === "gemini" || kind === "muse" ? null
-      : await this.switchCheck("paidUnreadable", () => Promise.resolve((kind === "codex" ? codexPaidKey : claudePaidKey)(info)));
+      : await this.switchCheck(grok ? "grokUnreadable" : "paidUnreadable", () => Promise.resolve((kind === "codex" ? codexPaidKey : claudePaidKey)(info)));
     if (seenKey === undefined) throw switchRefusal(kind === "codex" ? "codexLaunchUnreadable" : "launchUnreadable");
-    if (seenKey !== account) throw switchRefusal("paidChanged");
+    if (seenKey !== account) throw switchRefusal(grok || isGrokAccount(seenKey) ? "grokChanged" : "paidChanged");
   }
 
   private async endSwitchTreeOnWindows(entry: PendingAction, saved: SavedSwitch,
@@ -7343,9 +7370,10 @@ export class ActionExecutor {
       : { kind: "claude" as const, sessionId: held.sessionId };
     // After the Claude workspace check above, which compares what was sent with what was verified.
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
+    request = entry.request = this.withGrokLaunch(entry, request, account, resume);
     const launchFlags = buildLaunchFlags(request.payload);
     if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
-    await this.requireInstalledGatewayModel(requireGatewayModel(asksGateway, launchFlags.flags));
+    await this.requireStartGatewayModel(asksGateway, launchFlags.flags, local);
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
@@ -7435,13 +7463,19 @@ export class ActionExecutor {
     return kind === "codex" && this.codexSessionRoute !== undefined ? "unread" : undefined;
   }
 
-  private startAccount(requestId: string,
-    { kind, resumeSessionId, paidKey, relayed, expectedRoute }: AgentStartActionPayload): LaunchAccount {
+  private withGrokLaunch(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    account: LaunchAccount, resume: ResumeTarget | undefined): Extract<ConnectorActionRequestFrame, { action: "agent.start" }> {
+    if (!isGrokAccount(account) || request.payload.kind !== "codex") return request;
+    const checked = grokCodexLaunch(request.payload.model, request.payload.effort, resume !== undefined);
+    if (!checked.ok) throw startRefusal(checked.cause);
+    entry.effortAuto = undefined;
+    return { ...request, payload: { ...request.payload, effort: checked.effort } };
+  }
+
+  private startAccount(requestId: string, payload: AgentStartActionPayload): LaunchAccount {
+    const { kind, resumeSessionId, paidKey, relayed, expectedRoute } = payload;
     const resumed = resumeSessionId !== undefined;
-    if (!resumed && relayed === true && paidKey !== undefined) throw startRefusal("Launch it in Cairn Web");
-    if (resumed && paidKey !== undefined && kind !== "claude" && kind !== "codex") {
-      throw startRefusal("This conversation does not run on that paid key.");
-    }
+    this.refusePaidStartKind(payload, resumed);
     const local = this.localResumes.get(requestId);
     // A resume Cairn makes by itself has no person choosing: it names the key of this agent's own last launch.
     const named = local === undefined ? paidKey : resumedPaidKey(local);
@@ -7449,17 +7483,35 @@ export class ActionExecutor {
     try {
       account = paidStartAccount(this.paidConversationsPath, resumeSessionId, named, this.unreadCodexFile(kind));
     } catch (error: unknown) {
-      if (!(error instanceof PaidStartRefusal)) throw error;
-      if (error.recorded === undefined) this.onDiagnostic(`paid record unreadable for ${resumeSessionId ?? ""}`, error);
-      else if (local !== undefined) {
-        local.paidRefused = true;
-        throw startRefusal(PAID_NOT_THIS_AGENT);
-      } else if (relayed === true && error.recorded !== null) throw startRefusal("Resume it in Cairn Web");
-      throw startRefusal(error.refusal);
+      throw this.paidStartFailure(error, local, named, resumeSessionId, relayed);
     }
     if (resumed && relayed === true && account !== null) throw startRefusal("Resume it in Cairn Web");
-    if (kind === "codex" && paidKey !== undefined && expectedRoute === undefined) throw startRefusal(PAID_START_UNROUTED);
+    if (kind === "codex" && paidKey !== undefined && expectedRoute === undefined) {
+      throw startRefusal(isGrokAccount(paidKey) ? GROK_START_UNROUTED : PAID_START_UNROUTED);
+    }
     return account;
+  }
+
+  private refusePaidStartKind({ kind, paidKey, relayed }: AgentStartActionPayload, resumed: boolean): void {
+    if (paidKey === undefined) return;
+    if (!resumed && relayed === true) throw startRefusal("Launch it in Cairn Web");
+    if (isGrokAccount(paidKey) && kind !== "codex") {
+      throw startRefusal(resumed ? "This conversation does not run on the Grok account." : GROK_CODEX_ONLY);
+    }
+    if (resumed && kind !== "claude" && kind !== "codex") {
+      throw startRefusal("This conversation does not run on that paid key.");
+    }
+  }
+
+  private paidStartFailure(error: unknown, local: LocalResumeAttempt | undefined, named: string | undefined,
+    resumeSessionId: string | undefined, relayed: true | undefined): unknown {
+    if (!(error instanceof PaidStartRefusal)) return error;
+    if (error.recorded === undefined) this.onDiagnostic(`paid record unreadable for ${resumeSessionId ?? ""}`, error);
+    else if (local !== undefined) {
+      local.paidRefused = true;
+      return startRefusal(isGrokAccount(named) || isGrokAccount(error.recorded) ? GROK_NOT_THIS_AGENT : PAID_NOT_THIS_AGENT);
+    } else if (relayed === true && error.recorded !== null) return startRefusal("Resume it in Cairn Web");
+    return startRefusal(error.refusal);
   }
 
   /**
@@ -7479,7 +7531,9 @@ export class ActionExecutor {
       const local = this.localResumes.get(entry.request.requestId);
       if (local === undefined) throw startRefusal(error.refusal);
       local.paidRefused = true;
-      throw startRefusal(PAID_NOT_THIS_AGENT);
+      const grokRefusal = isGrokAccount(named) || isGrokAccount(error.recorded)
+        || (typeof route === "object" && isGrokAccount(route.paidKey));
+      throw startRefusal(grokRefusal ? GROK_NOT_THIS_AGENT : PAID_NOT_THIS_AGENT);
     }
     if (named !== undefined) this.recordCodexSession(sessionId, named);
   }
@@ -7489,7 +7543,7 @@ export class ActionExecutor {
       recordPaidSession(this.paidConversationsPath!, sessionId, account);
     } catch (error: unknown) {
       this.onDiagnostic(`paid record not written for ${sessionId}`, error);
-      throw startRefusal("This paid agent's session could not be recorded.");
+      throw startRefusal(isGrokAccount(account) ? "This Grok agent's session could not be recorded." : "This paid agent's session could not be recorded.");
     }
   }
 
@@ -7498,17 +7552,24 @@ export class ActionExecutor {
     { pinned, resumed }: Readonly<{ pinned: boolean; resumed: boolean }>,
     route: Extract<LaunchRouteOutcome, { accepted: true }>, launchFlags: readonly string[]) {
     if (account === null || payload.kind !== "codex") return { route, launchFlags };
-    if (pinned || payload.profileHandoff !== undefined) throw startRefusal("A paid Codex agent cannot use a pinned profile.");
+    const grok = isGrokAccount(account);
+    if (pinned || payload.profileHandoff !== undefined) {
+      throw startRefusal(grok ? "A Grok agent cannot use a pinned profile." : "A paid Codex agent cannot use a pinned profile.");
+    }
+    const grokLaunch = grok ? grokCodexLaunch(payload.model, payload.effort, resumed) : undefined;
+    if (grokLaunch !== undefined && !grokLaunch.ok) throw startRefusal(grokLaunch.cause);
     const folder = this.paidConversationsPath;
     const model = payload.model === undefined ? undefined : paidModel(account, payload.model);
-    const launch = buildLaunchFlags(model === undefined ? payload : { ...payload, model });
+    const effort = grokLaunch === undefined ? payload.effort : grokLaunch.effort;
+    const launch = buildLaunchFlags(model === undefined ? payload : { ...payload, model, ...(effort === undefined ? {} : { effort }) });
     if (model === undefined || model.includes("'") || !launch.accepted || folder === undefined
       || !resumed && (payload.cairnAgentId === undefined || this.identities === undefined)) {
-      throw startRefusal("A paid Codex agent needs a model and a recorded session.");
+      throw startRefusal(grok ? "A Grok agent needs a model and a recorded session." : "A paid Codex agent needs a model and a recorded session.");
     }
     const recordSession = (sessionId: string): void => this.recordCodexSession(sessionId, account);
+    const grokFlags = grokLaunch === undefined ? [] : codexGrokRouteFlags(grokLaunch.limits);
     // A Codex start is never on the Gemini route, whose outcome is the other kind.
-    return { route: { ...route as StandardLaunchRoute, flags: [...route.flags, "-c", `model='${model}'`], recordSession },
+    return { route: { ...route as StandardLaunchRoute, flags: [...route.flags, ...grokFlags, "-c", `model='${model}'`], recordSession },
       launchFlags: launch.flags };
   }
 
@@ -7520,19 +7581,20 @@ export class ActionExecutor {
       } catch (error: unknown) {
         route.release?.();
         this.onDiagnostic("paid marker", error);
-        throw startRefusal("Cairn could not open the paid key's port.");
+        throw startRefusal(isGrokAccount(account) ? "Cairn could not open the Grok account's port." : "Cairn could not open the paid key's port.");
       }
       return;
     }
     if (route.accepted) route.release?.();
-    throw this.paidRefusal(requestId, route.accepted ? undefined : route);
+    throw this.paidRefusal(account, requestId, route.accepted ? undefined : route);
   }
 
-  private paidRefusal(requestId: string, route?: Extract<LaunchRouteOutcome, { accepted: false }>): ActionRefusalError {
+  private paidRefusal(account: string, requestId: string, route?: Extract<LaunchRouteOutcome, { accepted: false }>): ActionRefusalError {
     const local = this.localResumes.get(requestId);
     if (local !== undefined && route?.gatewayFailure !== "unavailable") local.paidRefused = true;
     if (route !== undefined) return launchRouteRefusal(route, false);
-    return new ActionRefusalError("launch-precondition-failed", PAID_ROUTE_REFUSAL, PAID_ROUTE_REFUSAL);
+    const cause = isGrokAccount(account) ? GROK_ROUTE_REFUSAL : PAID_ROUTE_REFUSAL;
+    return new ActionRefusalError("launch-precondition-failed", cause, cause);
   }
 
   private resolveStartRoute(account: LaunchAccount, entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
@@ -7542,7 +7604,7 @@ export class ActionExecutor {
       workingDirectory, expectedRoute !== undefined || restoring,
       kind === "gemini" ? asksGateway : restoring, extraSettings)
       ?? (account === null ? { accepted: true, flags: [] } satisfies StandardLaunchRoute
-        : { accepted: false, reason: PAID_ROUTE_REFUSAL, gatewayFailure: "configuration" });
+        : { accepted: false, reason: isGrokAccount(account) ? GROK_ROUTE_REFUSAL : PAID_ROUTE_REFUSAL, gatewayFailure: "configuration" });
   }
 
   private asksGeminiGateway(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
@@ -7942,7 +8004,8 @@ export class ActionExecutor {
       own.paidRefused = true;
       throw startRefusal(cause);
     }
-    throw startRefusal(answer === "not-served" ? "This paid key does not serve that model." : "The paid key's model list could not be read.");
+    throw startRefusal(answer === "not-served" ? `${paidAccountLabel(account)} does not serve that model.`
+      : isGrokAccount(account) ? "The Grok account's model list could not be read." : "The paid key's model list could not be read.");
   }
 
   /** An unreadable or slow session never holds up a resume: the saved values apply. */
@@ -8188,7 +8251,7 @@ export class ActionExecutor {
     this.claudeResumePanes.delete(paneId);
     if (held.identity === undefined) return undefined;
     // A pinned profile launches on its own login, never on the gateway.
-    if (account !== null) throw this.paidRefusal(request.requestId);
+    if (account !== null) throw this.paidRefusal(account, request.requestId);
     return { ...held, identity: held.identity };
   }
 
@@ -8573,8 +8636,8 @@ export class ActionExecutor {
     const verifyRoute = verifyMuse ?? probe?.verify;
     const beforeWrite = request.payload.waitingStart === undefined ? verifyRoute : async () => {
       await verifyRoute?.();
-      await this.checkWaitingTrust(entry, request);
       if (kind === "codex") await this.checkWaitingHookTrust(entry, probe, args, launchArgs);
+      else await this.checkWaitingTrust(entry, request);
     };
     const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, beforeWrite);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
@@ -8821,6 +8884,7 @@ export class ActionExecutor {
       : entry.request.action === "agent.start" ? await this.resolvePaneExecutable(entry, entry.request.payload.paneId, "codex") : undefined;
     const check = this.identities?.codexHookTrust;
     if (target?.context === undefined || check === undefined) throw switchRefusal("codexHooksReview");
+    if (entry.request.action === "agent.start") await this.checkWaitingTrust(entry, entry.request, target.context.environment.CODEX_HOME);
     const decision = await check({ ...target.context, executable: target.executable }, args, entry.abort.signal,
       entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
     if (decision.reviewNotNeeded !== true || decision.flags.includes(CODEX_HOOK_TRUST_BYPASS_FLAG)
@@ -10246,15 +10310,24 @@ export class ActionExecutor {
     return waitingTrust ?? (profile === undefined ? await this.seedWorkspaceTrust(request) : "already-trusted");
   }
 
-  private async checkWaitingTrust(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>): Promise<"already-trusted" | undefined> {
+  private async checkWaitingTrust(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    codexHome?: string): Promise<"already-trusted" | undefined> {
     const { kind, paneId, workingDirectory, permissionMode, waitingStart } = request.payload;
     if (waitingStart === undefined) return undefined;
     let folder: unknown;
     const terminalId = await this.readPaneTerminalId(entry, paneId, pane => { folder = pane.cwd; });
     if (terminalId !== waitingStart.terminalId || workingDirectory === undefined || workingDirectory !== folder) throw switchRefusal("folderUnavailable");
     const reason = kind === "codex" ? "codexTrust" : kind === "muse" ? "museTrust" : "trust";
+    if (kind === "codex" && codexHome === undefined) {
+      const probe = this.platform === "win32" ? await this.checkCodexVersion(entry, { kind, pinned: undefined, paneId,
+        terminalId, daemonIdentity: this.daemonSocketIdentity() }) : undefined;
+      const target = this.platform === "win32" ? await this.paneReadingTarget(probe) : await this.resolvePaneExecutable(entry, paneId, "codex");
+      codexHome = target?.context?.environment.CODEX_HOME;
+    }
+    if (kind === "codex" && (codexHome === undefined || !(this.platform === "win32" ? win32.isAbsolute(codexHome) : isAbsolute(codexHome)))) throw switchRefusal(reason);
     const outcome = await this.switchCheck(reason, async () => await this.seedTrust?.({
-      kind, workingDirectory, checkOnly: true, readTrusted: true, ...(permissionMode === undefined ? {} : { permissionMode }),
+      kind, workingDirectory, checkOnly: true, readTrusted: true, ...(codexHome === undefined ? {} : { codexHome }),
+      ...(permissionMode === undefined ? {} : { permissionMode }),
     }));
     if (outcome !== "already-trusted") throw switchRefusal(reason);
     return outcome;

@@ -3,6 +3,7 @@ import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
 
 type GoogleAccountState = "active" | "sign-in-required" | "refused" | "off" | "unknown";
 export type GooglePause = Readonly<{ until: string | null }>;
+export type ActiveCooldown = Readonly<{ scope: "credential" | "model"; modelKey: string | null; reason: string | null; untilMs: number }>;
 /** `name` is the balancer's file name, which can hold an address: it never leaves the gateway machine. */
 export type GoogleAccount = Readonly<{ name: string; state: GoogleAccountState; pause?: GooglePause; stamp: string }>;
 
@@ -32,10 +33,40 @@ export function googleAccountState(entry: Record<string, unknown>): GoogleAccoun
   return entry.status === "active" || entry.status === "refreshing" || entry.quota_blocked === true ? "active" : "unknown";
 }
 
+function cooldownUntilMs(item: Record<string, unknown>, now: number): number {
+  const parsedTime = typeof item.retry_at === "string" ? Date.parse(item.retry_at) : Number.NaN;
+  if (!Number.isNaN(parsedTime)) return parsedTime;
+  const seconds = item.remaining_seconds;
+  return typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds > 0 ? now + seconds * 1_000 : Number.NaN;
+}
+
+/** Unexpired cooldown entries from a credential row. */
+export function activeCooldowns(value: unknown, now: number): ActiveCooldown[] {
+  if (!Array.isArray(value)) return [];
+  const active: ActiveCooldown[] = [];
+  for (const entry of value as unknown[]) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    if (item.scope !== "credential" && item.scope !== "model") continue;
+    const untilMs = cooldownUntilMs(item, now);
+    if (Number.isNaN(untilMs) || untilMs <= now) continue;
+    active.push({
+      scope: item.scope,
+      modelKey: typeof item.model_key === "string" ? item.model_key : null,
+      reason: typeof item.reason === "string" ? item.reason : null,
+      untilMs,
+    });
+  }
+  return active;
+}
+
 /** The quota pause an otherwise active account is in; one whose time has passed is over. */
 export function googleAccountPause(entry: Record<string, unknown>, now: number): GooglePause | undefined {
   if (entry.quota_blocked !== true || googleAccountState(entry) !== "active") return undefined;
-  const until = typeof entry.next_retry_after === "string" ? Date.parse(entry.next_retry_after) : Number.NaN;
+  const retry = typeof entry.next_retry_after === "string" ? Date.parse(entry.next_retry_after) : Number.NaN;
+  const cooldowns = activeCooldowns(entry.cooldowns, now).filter(item => item.scope === "credential" || item.reason === "quota");
+  // next_retry_after can reflect an earlier short timer; prefer the latest account-wide or quota block.
+  const until = cooldowns.length > 0 ? Math.max(Number.isNaN(retry) ? 0 : retry, ...cooldowns.map(item => item.untilMs)) : retry;
   return until <= now ? undefined : { until: Number.isNaN(until) ? null : new Date(until).toISOString() };
 }
 

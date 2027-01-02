@@ -1,3 +1,4 @@
+import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 import type { operatorStartRole } from "../director-role.ts";
 import type { MonotonicClock } from "@cairn/herdr-client";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -42,7 +43,7 @@ import type {
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
-import { isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName, isDirectStartKind, } from "@cairn/contract";
+import { CHECK_AGENT_MODELS, isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName, isDirectStartKind, } from "@cairn/contract";
 import {
   leaseRejectedSchema,
   LEASE_RENEW_CAPABILITY,
@@ -163,9 +164,9 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   startRole?: () => ReturnType<typeof operatorStartRole>;
   killHandler?: SessionKillHandler;
   orchestratorStop?: OrchestratorStop;
-  startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease" | "startEnded">>) | undefined;
+  startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease" | "startEnded" | "currentLaunchGeneration">>) | undefined;
   listStuckStarts?: LaneReservations["listStuckStarts"] | undefined;
-  checkStartPane?: (nodeId: string, paneId: string, fence?: boolean, generation?: number) => Promise<"live" | "missing" | "unknown">;
+  checkStartPane?: (nodeId: string, paneId: string, fence?: boolean, generation?: number, terminalId?: string | null, purpose?: "sweep" | "release") => Promise<"live" | "missing" | "unknown">;
   answerHandler?: QuestionAnswerHandler;
   directoryListingPort?: DirectoryListingPort;
   directoryResolverPort?: DirectoryResolverPort;
@@ -197,8 +198,8 @@ function isSetupSpawn(message: AgentSpawnMessage): boolean {
     && isSetupCheckAgentName(message.name)
     && message.workingDirectory === SETUP_PROBE_DIRECTORY
     && message.parentAgentId === null && message.parentNodeId === undefined
-    && message.resumeSessionId === undefined && message.model === undefined
-    && message.effort === undefined && message.permissionMode === undefined && message.paidKey === undefined;
+    && message.resumeSessionId === undefined && message.model === CHECK_AGENT_MODELS[message.kind].model
+    && message.effort === CHECK_AGENT_MODELS[message.kind].effort && message.permissionMode === undefined && message.paidKey === undefined;
 }
 
 type PaneAttachment = {
@@ -470,6 +471,7 @@ export class FeedLeaseRouterController {
       "tracked-work.register": { kind: "unsupported" },
       "tracked-work.remove": { kind: "unsupported" },
       "tracked-work.orchestrator.set": { kind: "unsupported" },
+      "tracked-work.workflow.set": { kind: "unsupported" },
       "tracked-work.director.request": { kind: "unsupported" },
       "tracked-work.board-setting.request": { kind: "unsupported" },
       "tracked-work.workflow-setting.request": { kind: "unsupported" },
@@ -1581,7 +1583,7 @@ export class FeedLeaseRouterController {
       ...(profileException === undefined ? {} : { profileException }),
       ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
       ...(!setup && !isAutomationConnection(context) && isLiveOperator(context) ? { operator: true as const } : {}),
-      ...(read === undefined ? { profile: null } : { readApprovedProfile: () => read(this.connectionSignal(context)) }),
+      ...(read === undefined ? { profile: null } : { readApprovedProfile: (signal?: AbortSignal) => read(signal === undefined ? this.connectionSignal(context) : AbortSignal.any([signal, this.connectionSignal(context)])) }),
       isCurrent: () => setup
         ? this.isLiveConnection(context) && context.setupHostCurrent?.() === true
         : this.isLiveConnection(context) && this.hasMutationCredential(context),
@@ -2179,6 +2181,23 @@ export class FeedLeaseRouterController {
     return this.startRelease?.startEnded?.(nodeId, startAttemptId) === true ? "Start already ended" : "Reservation unavailable";
   }
 
+  private releaseGeneration(nodeId: string, launch: ReturnType<LaneReservations["launchForRelease"]>) {
+    const waiting = launch !== undefined && (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
+    const generation = waiting ? this.startRelease?.currentLaunchGeneration?.(nodeId) : undefined;
+    return { generation, tokenFields: waiting ? [generation] : [],
+      unchanged: () => !waiting || generation === this.startRelease?.currentLaunchGeneration?.(nodeId) };
+  }
+
+  private async checkReleasePane(nodeId: string, before: ReturnType<LaneReservations["previewStartRelease"]>,
+    launch: ReturnType<LaneReservations["launchForRelease"]>, requiresPaneProof: boolean, proofGeneration: number | undefined): Promise<"live" | "missing" | "unknown"> {
+    const waiting = launch !== undefined && (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
+    const terminalId = waiting ? launch.terminalId : null;
+    return before?.paneId !== undefined && !(waiting && (terminalId === null || proofGeneration === undefined))
+      ? await this.checkStartPane?.(nodeId, before.paneId, launch?.management === 1 && !requiresPaneProof,
+        waiting ? proofGeneration : launch?.generation, terminalId, "release") ?? "unknown"
+      : "unknown";
+  }
+
   private async releaseStartReservation(message: AgentSpawnReleaseMessage, context: RouterHandlerContext): Promise<void> {
     const { requestId, nodeId, startAttemptId, confirmed, confirmationToken } = message;
     const current = () => isLiveOperator(context) || isLiveAutomation(context);
@@ -2193,13 +2212,13 @@ export class FeedLeaseRouterController {
       context.send({ type: "error", requestId, code: "unauthorized", message: "Operator confirmation required" });
       return;
     }
-    const pane = before?.paneId !== undefined
-      ? await this.checkStartPane?.(nodeId, before.paneId, launch?.management === 1 && !requiresPaneProof, launch?.generation) ?? "unknown"
-      : "unknown";
+    const proof = this.releaseGeneration(nodeId, launch);
+    const pane = await this.checkReleasePane(nodeId, before, launch, requiresPaneProof, proof.generation);
     if (!this.requireCurrent(requestId, context, current())) return;
     const reservation = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
     if (reservation === undefined || JSON.stringify(before) !== JSON.stringify(reservation)
-      || JSON.stringify(launch) !== JSON.stringify(this.startRelease?.launchForRelease?.(nodeId, startAttemptId))) {
+      || JSON.stringify(launch) !== JSON.stringify(this.startRelease?.launchForRelease?.(nodeId, startAttemptId))
+      || !proof.unchanged()) {
       context.send({ type: "error", requestId, code: "internal", message: this.unreleasableStart(nodeId, startAttemptId) });
       return;
     }
@@ -2215,7 +2234,8 @@ export class FeedLeaseRouterController {
     const latestExpiry = now + START_RELEASE_CONFIRMATION_MS;
     const expiresAt = confirmed ? Number(confirmationToken?.split(".", 1)[0]) : latestExpiry;
     const signature = createHmac("sha256", this.startReleaseKey)
-      .update(JSON.stringify([previewOwner, nodeId, startAttemptId, reservation, expiresAt, launch?.generation, pane])).digest("hex");
+      .update(JSON.stringify([previewOwner, nodeId, startAttemptId, reservation, expiresAt, launch?.generation, pane,
+        ...proof.tokenFields])).digest("hex");
     const token = `${expiresAt}.${signature}`;
     if (!confirmed) {
       context.send({ type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "confirm",
@@ -2231,7 +2251,7 @@ export class FeedLeaseRouterController {
       return;
     }
     if (this.startRelease?.releaseStart(nodeId, startAttemptId, operator, {
-      paneId: reservation.paneId, pane, generation: launch?.generation, operatorConfirmed: isLiveOperator(context),
+      paneId: reservation.paneId, pane, generation: launch?.generation, proofGeneration: proof.generation, operatorConfirmed: isLiveOperator(context),
     }) !== true) {
       context.send({ type: "error", requestId, code: "internal", message: "Reservation unavailable" });
       return;

@@ -2220,6 +2220,20 @@ export type TrackedWorkOrchestratorSavedMessage = {
   roleMissing?: true | undefined;
 };
 
+export type TrackedWorkWorkflowSetMessage = {
+  type: "tracked-work.workflow.set";
+  requestId: string;
+  version: "1";
+  itemId: string;
+  value: string | null;
+};
+
+export type TrackedWorkWorkflowSavedMessage = {
+  type: "tracked-work.workflow.saved";
+  requestId: string;
+  itemId: string;
+};
+
 export type TrackedWorkLiftedStopsGetMessage = {
   type: "tracked-work.lifted-stops.get";
   requestId: string;
@@ -2832,6 +2846,7 @@ export type AgentRestartsRequestMessage = {
   dismiss?: string | undefined;
   switchId?: string | undefined;
   switchStep?: "start" | "cancel" | undefined;
+  next?: "to" | "from" | undefined;
 };
 
 export type AgentSessionsListMessage = {
@@ -3836,6 +3851,7 @@ export type AgentStateMessage = {
         model: string;
         effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
       } | undefined;
+      next?: "to" | "from" | undefined;
     } | undefined;
     forRole?: true | undefined;
     codexSpeed?: "default" | "priority" | undefined;
@@ -4195,6 +4211,7 @@ export type AgentRestartsResultMessage = {
             model: string;
             effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
           } | undefined;
+          next?: "to" | "from" | undefined;
         } | undefined;
         forRole?: true | undefined;
         codexSpeed?: "default" | "priority" | undefined;
@@ -4960,6 +4977,7 @@ export type ClientMessage =
   | TrackedWorkRegisterMessage
   | TrackedWorkRemoveMessage
   | TrackedWorkOrchestratorSetMessage
+  | TrackedWorkWorkflowSetMessage
   | TrackedWorkLiftedStopsGetMessage
   | DirectorStartupAsksRequestMessage
   | LaneModelSettingsRequestMessage
@@ -5060,6 +5078,7 @@ export type ServerMessage =
   | TrackedWorkRegisteredMessage
   | TrackedWorkRemovedMessage
   | TrackedWorkOrchestratorSavedMessage
+  | TrackedWorkWorkflowSavedMessage
   | TrackedWorkLiftedStopsResultMessage
   | DirectorStartupAsksResultMessage
   | LaneModelSettingsResultMessage

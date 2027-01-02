@@ -52,11 +52,15 @@ async function limitsRig(context: TestContext, files: Entry[] = [askable("a"), a
 /** A balancer in memory: what it lists, how it answers a paste and what each status read says. */
 function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
   const world = {
-    files: held, keys: [] as string[], callback: 200 as number | "lost", statuses: [{ status: "ok" }] as Entry[], saves: google(),
+    files: held, models: {} as Record<string, readonly string[]>, keys: [] as string[], callback: 200 as number | "lost", statuses: [{ status: "ok" }] as Entry[], saves: google(),
     cancel: 200, wall: Date.parse(ASKED), containerId: "c".repeat(64), startedAt: "2026-12-28T10:00:00.000000001Z",
     liveStartedAt: undefined as string | undefined, onCredentials: undefined as (() => Promise<void> | void) | undefined,
     failWrite: false, asks: [] as Parameters<CliproxyManagement>[0][],
     google: (): { status: number; body: string } | Promise<{ status: number; body: string }> => quota(), stopped: false, openError: undefined as Error | undefined, keyUsage: 200, now: 0, asked: null as string | null, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
+  };
+  const modelsReply = (requestPath: string) => {
+    const modelIds = world.models[new URLSearchParams(requestPath.split("?")[1]).get("name") ?? ""];
+    return modelIds === undefined ? { status: 500, body: "{}" } : { status: 200, body: JSON.stringify({ models: modelIds.map((id) => ({ id })) }) };
   };
   let links = 0;
   const answer = async (request: Parameters<CliproxyManagement>[0]) => {
@@ -74,6 +78,7 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
       await world.onCredentials?.();
       return ok({ files: world.files });
     }
+    if (path === "/credentials/models" && request.method === "GET") return modelsReply(request.path);
     if (path === "/observability/usage/api-keys") return ok({}, world.keyUsage);
     if (path === "/config/api-keys/gemini") {
       const entries = world.keys.map((key) => ({ name: `cairn-${machineSecretHash(key)}`, priority: 0, "proxy-url": "direct", "request-retry": 0, models: [{ name: "gemini-helium" }], keys: [{ "api-key": key }] }));
@@ -134,6 +139,107 @@ void test("a Google account is signed in by a pasted address, listed alone under
   assert.deepEqual(await rig.port.write({ balancer: "gemini", op: "remove", handle: listed[0]!.handle }, signal()), { status: "done" });
   assert.deepEqual(await rig.rows(), []);
   assert.equal(rig.world.logged.some((line) => line.includes("list ended")), false, "a list that works is not logged");
+});
+
+void test("paused model families follow each account's offered models and real cooldown end", async (context) => {
+  const shortReset = "2027-01-01T12:10:00.000Z";
+  const neonEnd = "2027-01-03T00:23:00.000Z";
+  const first = google({
+    name: "antigravity-first", quota_blocked: true, disabled: false, requires_sign_in: false,
+    next_retry_after: shortReset,
+    cooldowns: [
+      { scope: "model", model_key: "gemini-4-neon-high", reason: "quota", retry_at: neonEnd, remaining_seconds: 147_120 },
+      { scope: "model", model_key: "gemini-helium-low", reason: "quota", retry_at: neonEnd, remaining_seconds: 147_120 },
+    ],
+  });
+  const second = google({ name: "antigravity-second", quota_blocked: false, disabled: false, requires_sign_in: false });
+  const rig = balancer([first, second]);
+  rig.world.wall = Date.parse("2027-01-01T07:31:00.000Z");
+  rig.world.models = {
+    "antigravity-first": ["gemini-4-neon-high", "gemini-helium-high", "gemini-helium-low"],
+    "antigravity-second": ["gemini-helium-high"],
+  };
+  const blocked = await rig.port.usage(signal());
+  assert.ok(blocked.status === "usage" && blocked.accounts.status === "read");
+  assert.equal(blocked.accounts.rows[0]?.state, "paused");
+  assert.equal(blocked.accounts.rows[0]?.pausedUntil, neonEnd);
+  assert.deepEqual(blocked.pausedModels, [{ family: "neon", until: neonEnd }]);
+  assert.doesNotMatch(JSON.stringify(blocked), /antigravity-/u);
+
+  rig.world.models["antigravity-second"] = ["gemini-4-neon-high", "gemini-helium-high"];
+  const served = await rig.port.usage(signal());
+  assert.ok(served.status === "usage");
+  assert.equal(served.pausedModels, undefined);
+
+  delete rig.world.models["antigravity-second"];
+  const unread = await rig.port.usage(signal());
+  assert.ok(unread.status === "usage");
+  assert.equal(unread.pausedModels, undefined);
+  assert.ok(rig.world.logged.includes("provider accounts: gemini models not read: http-server-error"));
+  assert.doesNotMatch(rig.world.logged.join("\n"), /antigravity-/u);
+
+  const heliumOnly = balancer([
+    google({ name: "antigravity-one", quota_blocked: false, disabled: false, requires_sign_in: false,
+      cooldowns: [{ scope: "model", model_key: "gemini-helium-low", reason: "quota", retry_at: neonEnd, remaining_seconds: 147_120 }] }),
+    google({ name: "antigravity-two", status: "error", quota_blocked: false, disabled: false, requires_sign_in: false }),
+  ]);
+  heliumOnly.world.wall = Date.parse("2027-01-01T07:31:00.000Z");
+  heliumOnly.world.models = {
+    "antigravity-one": ["gemini-helium", "gemini-helium-low", "gemini-helium-high", "gemini-helium-tiered-high"],
+    "antigravity-two": ["gemini-4-neon-high"],
+  };
+  const variant = await heliumOnly.port.usage(signal());
+  assert.ok(variant.status === "usage");
+  assert.deepEqual(variant.pausedModels, [{ family: "helium", until: neonEnd }]);
+
+  heliumOnly.world.models["antigravity-two"] = ["gemini-helium-high"];
+  const withErrorAccount = await heliumOnly.port.usage(signal());
+  assert.ok(withErrorAccount.status === "usage");
+  assert.equal(withErrorAccount.pausedModels, undefined);
+
+  heliumOnly.world.models["antigravity-two"] = ["gemini-4-neon-high"];
+  heliumOnly.world.onCredentials = () => { heliumOnly.world.now += 26_000; };
+  const outOfTime = await heliumOnly.port.usage(signal());
+  assert.ok(outOfTime.status === "usage");
+  assert.equal(outOfTime.pausedModels, undefined);
+  assert.ok(heliumOnly.world.logged.includes("provider accounts: gemini models not read: time-budget"));
+  assert.doesNotMatch(heliumOnly.world.logged.join("\n"), /antigravity-/u);
+
+  const nonQuotaEnd = "2027-01-04T00:00:00.000Z";
+  const nonQuotaRig = balancer([google({
+    name: "antigravity-one", quota_blocked: true, disabled: false, requires_sign_in: false, next_retry_after: shortReset,
+    cooldowns: [
+      { scope: "model", model_key: "gemini-4-neon-high", reason: "transient_error", retry_at: nonQuotaEnd, remaining_seconds: 230_000 },
+      { scope: "model", model_key: "gemini-helium-low", reason: "quota", retry_at: neonEnd, remaining_seconds: 147_120 },
+    ],
+  })]);
+  nonQuotaRig.world.wall = Date.parse("2027-01-01T07:31:00.000Z");
+  nonQuotaRig.world.models = { "antigravity-one": ["gemini-4-neon-high", "gemini-4-neon-low", "gemini-helium-low"] };
+  const partialNonQuota = await nonQuotaRig.port.usage(signal());
+  assert.ok(partialNonQuota.status === "usage" && partialNonQuota.accounts.status === "read");
+  assert.equal(partialNonQuota.accounts.rows[0]?.pausedUntil, neonEnd);
+  assert.deepEqual(partialNonQuota.pausedModels, [{ family: "helium", until: neonEnd }]);
+  nonQuotaRig.world.files = [google({
+    name: "antigravity-one", quota_blocked: false, disabled: false, requires_sign_in: false,
+    cooldowns: [
+      { scope: "model", model_key: "gemini-4-neon-high", reason: "transient_error", retry_at: neonEnd, remaining_seconds: 147_120 },
+      { scope: "model", model_key: "gemini-4-neon-low", reason: "transient_error", retry_at: nonQuotaEnd, remaining_seconds: 230_000 },
+    ],
+  })];
+  const allNonQuota = await nonQuotaRig.port.usage(signal());
+  assert.ok(allNonQuota.status === "usage");
+  assert.deepEqual(allNonQuota.pausedModels, [{ family: "neon", until: nonQuotaEnd }]);
+
+  const ordered = await limitsRig(context, [askable("antigravity-one", {
+    quota_blocked: true, next_retry_after: shortReset,
+    cooldowns: [{ scope: "model", model_key: "gemini-4-neon-high", reason: "quota", retry_at: neonEnd, remaining_seconds: 147_120 }],
+  })]);
+  ordered.world.wall = Date.parse("2027-01-01T07:31:00.000Z");
+  ordered.world.models = { "antigravity-one": ["gemini-4-neon-high"] };
+  await ordered.limits(true);
+  const limitIndex = ordered.world.calls.indexOf("POST /requests/api-call");
+  const modelsIndex = ordered.world.calls.indexOf("GET /credentials/models");
+  assert.ok(limitIndex >= 0 && modelsIndex > limitIndex, ordered.world.calls.join(", "));
 });
 
 void test("each Google account state reads as its row state", async () => {

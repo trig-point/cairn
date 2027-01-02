@@ -1,4 +1,4 @@
-import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, CODEX_SPEEDS } from "./agent-switch.ts";
+import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, CODEX_SPEEDS, SWITCH_MODEL_CHOICES } from "./agent-switch.ts";
 import { PERSON_CHECK_PROOF_MAX } from "./person-check.ts";
 import { ASK_ID_PATTERN, ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
 import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_MAX_WORDS_CHARS, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
@@ -66,6 +66,7 @@ const agentSwitchField = {
     launch: { kind: "object", optional: true, fields: {
       to: { kind: "object", fields: modelPairFields },
       from: { kind: "object", optional: true, fields: modelPairFields },
+      next: { kind: "enum", values: SWITCH_MODEL_CHOICES, optional: true },
     } },
     forRole: { kind: "literal", value: true, optional: true },
     codexSpeed: { ...codexSpeedField, optional: true },
@@ -2532,6 +2533,27 @@ export const wireMessageTable = {
       roleMissing: { kind: "literal", value: true, optional: true },
     },
   },
+  "tracked-work.workflow.set": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.workflow.set" },
+      requestId: usageRequestIdField,
+      version: { kind: "literal", value: "1" },
+      itemId: nonEmptyStringField,
+      /** A `WorkflowOverride` as JSON, or null to clear; the store's schema parses it and names the first invalid field. */
+      value: { kind: "string", nullable: true },
+    },
+  },
+  "tracked-work.workflow.saved": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.workflow.saved" },
+      requestId: usageRequestIdField,
+      itemId: nonEmptyStringField,
+    },
+  },
   "tracked-work.lifted-stops.get": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -3109,6 +3131,7 @@ export const wireMessageTable = {
       // Both, with nodeId: act on that saved switch, then answer with the machine's list.
       switchId: { ...nonEmptyStringField, optional: true },
       switchStep: { kind: "enum", values: ["start", "cancel"], optional: true },
+      next: { kind: "enum", values: SWITCH_MODEL_CHOICES, optional: true },
     },
   },
   // One page of the provider session the feed lists for a pane on that machine, keyed on the

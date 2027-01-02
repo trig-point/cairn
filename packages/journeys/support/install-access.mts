@@ -11,6 +11,7 @@ import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { writeConfigFileAtomically, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
 import { PRODUCT_NAMES } from "@cairn/contract/config-values";
+import { CHECK_AGENT_MODELS } from "@cairn/contract";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { helperFailureLine, isSafeAccessCode, safeDiagnosticLine, redactKnownText, tokenShapedText } from "./install-helper-diagnostic.mts";
 import { captureTargets, saveCapture, startReadinessCapture } from "./install-failure-evidence.mts";
@@ -688,6 +689,11 @@ export function browserFailure(output: string): string {
 
 const BROWSER_PANE_READ_FAILED = "BROWSER_PANE_READ_FAILED";
 export const browserPaneReadFailure = (kind: BrowserAgent): string => `${BROWSER_PANE_READ_FAILED} ${paneName(kind)}`;
+
+export function installedAgentStartArgs(name: string, nodeId: string, kind: BrowserAgent, directory: string, brief: string): string[] {
+  const { model, effort } = CHECK_AGENT_MODELS[kind];
+  return ["lane", "start", name, "--machine", nodeId, "--kind", kind, "--cwd", directory, "--model", model, "--effort", effort, "--brief", brief];
+}
 
 export function installedReadinessEvidence(directory: string, kind: BrowserAgent, browser: boolean) {
   const evidence = process.env.CAIRN_FAILURE_CAPTURE_DIRECTORY;
