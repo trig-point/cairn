@@ -2330,6 +2330,10 @@ void test("post-open catch-up reads a completed PR with a fresh GitHub reader", 
   restarted.link("finished", [cairnPr(7)]);
   await restarted.refresher.start();
   assert.ok(restarted.calls.some((call) => call.numbers.includes(7)));
+  const checkRows = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.ok(checkRows.prepare("SELECT 1 FROM pr_check_episodes WHERE address = ?").get(cairnPr(7)));
+  } finally { checkRows.close(); }
   await restarted.refresher.stop();
 });
 
@@ -2541,8 +2545,12 @@ void test("draft and head changes reset failure confirmation and closed PRs wait
 
 void test("one check wake is logged for a pull request shared by two tickets", async context => {
   let rollup = "PENDING";
+  let replyDelay = 0;
   const readAgent: string[] = [];
-  const run = mergeSetup({ caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply(rollup)),
+  const run = mergeSetup({ caps: { pointsSharePercent: 100 }, status: () => {
+    run.delayReply(replyDelay);
+    return Promise.resolve(statusReply(rollup));
+  },
     checkWakeAgents: () => pull => {
       readAgent.push(`${pull.repository}#${pull.number}`);
       return { state: "worker", agents: [{ name: "app-lane", node: "host" }] };
@@ -2555,9 +2563,11 @@ void test("one check wake is logged for a pull request shared by two tickets", a
   for (const minute of [2, 4, 6, 8, 10, 12, 14, 16, 18]) {
     if (minute === 4 || minute === 8 || minute === 16) rollup = "SUCCESS";
     if (minute === 6 || minute === 12) rollup = "PENDING";
+    replyDelay = minute === 8 ? 1_000 : 0;
     run.tick(minute, 2);
     await run.refresher.idle();
     if (minute < 10) assert.deepEqual(logs(), []);
+    if (minute === 10) assert.equal(logs().length, 1);
   }
   assert.deepEqual(readAgent, [cairnPr(1)]);
   const log = 'Tracked work: PR check wake trig-point/cairn#1 aaaaaaa passed, "app-lane" (log only).';
@@ -5102,7 +5112,8 @@ void test("a class label created after a round is seen by the next one, after a 
 
 void test("a ready outside ticket's links are read on the ready schedule, and the next step goes from not read to that ticket", async () => {
   const stamping = { roster: [], stamping: new Set(["node"]), notReporting: new Map() };
-  const run = mergeSetup({ teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE, status: statusGithub().status, fleet: () => stamping });
+  const path = storePath();
+  const run = mergeSetup({ path, teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE, status: statusGithub().status, fleet: () => stamping });
   planOf(run, OUTSIDE_PLAN.slice(0, 1));
   run.outside.tickets.set("PER-1", "unstarted");
   const waits = new ReadyWaits({ hasTeam: () => true, store: run.store, fleet: () => stamping, now: () => NOW.getTime() });
@@ -5114,6 +5125,15 @@ void test("a ready outside ticket's links are read on the ready schedule, and th
   assert.deepEqual([run.linksAsked, answer()], [[], ["pull-requests-not-read"]]);
   await run.pass(15);
   assert.deepEqual([run.linksAsked, answer()], [[["uuid-PER-1"]], ["uuid-PER-1"]]);
+  run.link("uuid-PER-1", [cairnPr(1)], X, "started", "outside-project");
+  for (const minute of [45, 47, 49]) {
+    run.fireDue(minute);
+    await run.refresher.idle();
+  }
+  const checkRows = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.ok(checkRows.prepare("SELECT 1 FROM pr_check_wakes WHERE address = ?").get(cairnPr(1)));
+  } finally { checkRows.close(); }
   await run.refresher.stop();
 });
 

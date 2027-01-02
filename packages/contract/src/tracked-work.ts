@@ -363,6 +363,7 @@ const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
   headOid: commitId,
   checksActivity: zod.enum(["running", "idle", "unknown"]).optional(),
+  wakeResult: zod.enum(["failed", "passed", "none", "unknown"]).optional(),
   queueStep: zod.enum(QUEUE_STEPS).optional(),
   baseBranch: zod.string().min(1).optional(),
   /** Why `checks` was decided without the commit's workflow runs. */

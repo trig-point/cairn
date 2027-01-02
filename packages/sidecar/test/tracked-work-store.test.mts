@@ -56,7 +56,8 @@ const checkHead = "a".repeat(40);
 const checkSnapshot = { repositoryRef: ref("trig-point/cairn", "github"), state: "open", draft: false, headOid: checkHead } as const;
 function checkRead(store: TrackedWorkStore, minute: number, checks: SourceSnapshot<"pr-status">["checks"],
   checksActivity?: SourceSnapshot<"pr-status">["checksActivity"], overrides: Partial<SourceSnapshot<"pr-status">> = {}, pull = checkPull) {
-  const result = read<"pr-status">({ ...checkSnapshot, checks, ...checksActivity === undefined ? {} : { checksActivity }, ...overrides }, minute);
+  const result = read<"pr-status">({ ...checkSnapshot, checks,
+    ...checksActivity === undefined ? {} : { checksActivity, wakeResult: checks === "pending" ? "unknown" : checks }, ...overrides }, minute);
   return store.commitRefresh(begin(store, pull, { role: "pr-status" }, minute), result);
 }
 
@@ -95,22 +96,22 @@ void test("a migrated head is baseline and a later running episode survives rest
 void test("confirmed failure spends an episode and unknown activity resets the idle pair", context => {
   const store = openStore(scratch(context, () => store.close()));
   const firstFailureAt = at(1);
-  checkRead(store, 1, "pending", "running", { firstFailureAt });
-  assert.deepEqual(checkRead(store, 3, "failed", "unknown", { firstFailureAt }), { kind: "accepted" });
-  assert.deepEqual(checkRead(store, 15, "failed", "running", { firstFailureAt }), { kind: "accepted" });
-  const failedWhileRunning = checkRead(store, 16, "failed", "running", { firstFailureAt });
+  checkRead(store, 0, "failed", "unknown");
+  checkRead(store, 1, "pending", "running", { wakeResult: "failed", draft: true });
+  assert.deepEqual(checkRead(store, 15, "pending", "running", { wakeResult: "failed" }), { kind: "accepted" });
+  const failedWhileRunning = checkRead(store, 16, "pending", "running", { wakeResult: "failed", draft: true });
   assert.equal(failedWhileRunning.kind === "accepted" && failedWhileRunning.checkEvent?.kind === "wake" && failedWhileRunning.checkEvent.waiting, true);
   assert.deepEqual(checkRead(store, 17, "failed", "running", { firstFailureAt }), { kind: "accepted" });
   assert.deepEqual(checkRead(store, 18, "failed", "idle", { firstFailureAt }), { kind: "accepted" });
-  checkRead(store, 20, "pending", "running");
+  assert.deepEqual(checkRead(store, 20, "pending", "running"), { kind: "accepted" }, "a single idle read leaves the earlier episode unfinished");
   const failedAtIdle = checkRead(store, 22, "failed", "idle", { firstFailureAt: at(20) });
   assert.deepEqual(failedAtIdle, { kind: "accepted" }, "this head already has its wake");
   const nextHead = { headOid: "b".repeat(40) };
-  checkRead(store, 26, "none", "idle", nextHead);
+  checkRead(store, 26, "failed", "idle", { ...nextHead, wakeResult: "unknown" });
   checkRead(store, 27, "unknown", "unknown", nextHead);
-  assert.deepEqual(checkRead(store, 28, "none", "idle", nextHead), { kind: "accepted" });
-  const empty = checkRead(store, 30, "none", "idle", nextHead);
-  assert.equal(empty.kind === "accepted" && empty.checkEvent?.kind === "wake" && empty.checkEvent.result, "none");
+  assert.deepEqual(checkRead(store, 28, "failed", "idle", { ...nextHead, wakeResult: "unknown" }), { kind: "accepted" });
+  const unknown = checkRead(store, 30, "failed", "idle", { ...nextHead, wakeResult: "unknown" });
+  assert.equal(unknown.kind === "accepted" && unknown.checkEvent?.kind === "wake" && unknown.checkEvent.result, "unknown");
 });
 
 void test("a failed wake write keeps its status and pending wakes survive closure and unlinking", context => {
@@ -130,13 +131,16 @@ void test("a failed wake write keeps its status and pending wakes survive closur
   raw.exec("CREATE TRIGGER reject_wake BEFORE INSERT ON pr_check_wakes BEGIN SELECT RAISE(ABORT, 'wake rejected'); END");
   const refused = checkRead(store, 5, "passed", "idle");
   assert.equal(refused.kind, "accepted");
+  assert.match(refused.kind === "accepted" ? String(refused.checkError) : "", /wake rejected/u);
   assert.equal(stored(store.readObservation(checkPull, { role: "pr-status" })).latest.readAt, at(5));
   assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_wakes").get()?.count, 0);
   raw.exec("DROP TRIGGER reject_wake");
   assert.equal(checkRead(store, 7, "passed", "idle").kind, "accepted");
   link(completedMember.issueRef, false);
+  store.pruneCheckEpisodes(() => [checkPull]);
   assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 1);
   link(other.issueRef, false);
+  store.pruneCheckEpisodes(() => []);
   assert.equal(raw.prepare("SELECT count(*) AS count FROM pr_check_episodes").get()?.count, 0);
   link(other.issueRef, true);
   checkRead(store, 8, "failed", "idle");

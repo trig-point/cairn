@@ -104,13 +104,12 @@ export type RefreshTicket<Role extends EvidenceRole> = Readonly<{
 }>;
 /** `removed`: the item the read was for is gone, so no ticket was issued. */
 export type BeginResult<Role extends EvidenceRole> = Readonly<{ kind: "begun"; ticket: RefreshTicket<Role> }> | Readonly<{ kind: "removed" }> | Busy;
-type CheckWake = Readonly<{ kind: "wake"; address: string; head: string; episode: number; result: "passed" | "none" | "failed"; waiting: boolean }>;
+type CheckWake = Readonly<{ kind: "wake"; address: string; head: string; episode: number; result: NonNullable<SourceSnapshot<"pr-status">["wakeResult"]>; waiting: boolean }>;
 type CheckEvent = CheckWake | Readonly<{ kind: "restarted"; address: string; head: string; episode: number }>;
-type CheckPhase = "baseline" | "armed" | "running" | "spent" | "finished";
 /** `filled`: this commit stored the item's canonical project ID where it was empty. */
-export type CommitResult = Readonly<{ kind: "accepted"; filled?: true; checkEvent?: CheckEvent }> | Readonly<{ kind: "superseded" | "removed" }> | Busy;
+export type CommitResult = Readonly<{ kind: "accepted"; filled?: true; checkEvent?: CheckEvent; checkError?: unknown }> | Readonly<{ kind: "superseded" | "removed" }> | Busy;
 /** Derived state a project commit may carry; only that commit writes it, never registration or an input update. */
-export type CommitOptions = Readonly<{ canonicalProjectId?: string }>;
+export type CommitOptions = Readonly<{ canonicalProjectId?: string; checkTick?: number }>;
 export type StoredObservation<Role extends EvidenceRole> = Exclude<Observation<Role>, { outcome: "unread" }>;
 export type ClearResult = Readonly<{ kind: "cleared"; before: number; after: number }> | Busy;
 /** A read the store dropped as busy at begin or commit, keyed by `requestKey`. Held in memory only, so a restart drops it. */
@@ -275,46 +274,26 @@ export const MIGRATIONS = [
   ) STRICT;
   CREATE INDEX ticket_moves_by_project ON ticket_moves (connection_id, project_id)`,
   `CREATE TABLE pr_check_episodes (
-    address TEXT PRIMARY KEY, head TEXT NOT NULL, episode INTEGER,
-    phase TEXT NOT NULL CHECK (phase IN ('baseline', 'armed', 'running', 'spent', 'finished')),
-    read_at TEXT NOT NULL, idle_at TEXT,
-    CHECK ((episode IS NOT NULL) = (phase IN ('running', 'spent')))
+    address TEXT NOT NULL, head TEXT NOT NULL, baseline INTEGER NOT NULL CHECK (baseline IN (0, 1)),
+    finished INTEGER NOT NULL CHECK (finished IN (0, 1)), read_at TEXT NOT NULL, tick INTEGER, idle_tick INTEGER, failure_tick INTEGER,
+    PRIMARY KEY (address, head)
   ) STRICT;
   CREATE TABLE pr_check_wakes (
     address TEXT NOT NULL, head TEXT NOT NULL, episode INTEGER NOT NULL,
-    result TEXT NOT NULL CHECK (result IN ('passed', 'none', 'failed')),
+    result TEXT NOT NULL CHECK (result IN ('passed', 'none', 'failed', 'unknown')),
     created_at TEXT NOT NULL, waiting INTEGER NOT NULL CHECK (waiting IN (0, 1)),
-    PRIMARY KEY (address, head, episode)
+    PRIMARY KEY (address, head)
   ) STRICT;
   INSERT OR IGNORE INTO pr_check_episodes
     SELECT lower(json_extract(confirmed_snapshot, '$.repositoryRef.externalId') || substr(external_id, instr(external_id, '#'))),
-      json_extract(confirmed_snapshot, '$.headOid'), NULL, 'baseline',
-      confirmed_read_at, NULL
+      json_extract(confirmed_snapshot, '$.headOid'), 1, 1, confirmed_read_at, NULL, NULL, NULL
     FROM observations WHERE role = 'pr-status' AND instr(external_id, '#') > 0
       AND json_extract(confirmed_snapshot, '$.state') = 'open'
+      AND json_extract(confirmed_snapshot, '$.checks') IN ('passed', 'none', 'failed')
     ORDER BY confirmed_read_at DESC`,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 const RUNNING_FAILURE_WAIT_MS = 15 * 60_000;
-function checkWakeResult(status: SourceSnapshot<"pr-status">, at: number, idleAt: string | null): CheckWake["result"] | undefined {
-  const activity = status.checksActivity;
-  if (status.checks === "failed") {
-    const overdue = status.firstFailureAt !== undefined && at - Date.parse(status.firstFailureAt) >= RUNNING_FAILURE_WAIT_MS;
-    return activity === "idle" || (activity === "running" && overdue) ? "failed" : undefined;
-  }
-  if (idleAt !== null && at - Date.parse(idleAt) >= PR_STATUS_INTERVAL_MS
-    && (status.checks === "passed" || status.checks === "none")) return status.checks;
-  return undefined;
-}
-
-function checkPhaseAfterRead(previous: CheckPhase, activity: SourceSnapshot<"pr-status">["checksActivity"], opening: boolean, result: CheckWake["result"] | undefined): CheckPhase {
-  if (opening) return "running";
-  if (activity === "idle" && result !== undefined) return "finished";
-  if (previous === "running" && result !== undefined) return "spent";
-  if (activity === "idle" && previous !== "running" && previous !== "finished") return "armed";
-  return previous;
-}
-
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
 export const MIRROR_COLUMNS = {
   projectId: "project_id", statusConfirmed: "status_confirmed", updateConfirmed: "update_confirmed", statusSent: "status_sent",
@@ -600,7 +579,6 @@ export class TrackedWorkStore {
     this.#database.prepare("DELETE FROM keel_notices WHERE item_id = ?").run(itemId);
     this.#database.prepare("DELETE FROM ready_waits WHERE item_id = ?").run(itemId);
     this.#database.prepare("DELETE FROM tracked_items WHERE item_id = ?").run(itemId);
-    this.#pruneCheckEpisodes();
     return true;
   }
 
@@ -1013,10 +991,10 @@ export class TrackedWorkStore {
       }
       if (ticket.role === "keel") this.#keelGenerations.set(refKey(ticket.subject), this.keelStamp(ticket.subject) + 1);
       this.#database.prepare(UPSERT_OBSERVATION).run(...OBSERVATION_COLUMNS.map((column) => row[column]));
-      if ((ticket.role === "open-links" || ticket.role === "membership") && result.outcome !== "failed"
-        && row.confirmed_snapshot !== prior?.confirmed_snapshot) this.#pruneCheckEpisodes();
-      const checkEvent = this.#checkEpisode(ticket, attempt.snapshot, result.readAt, result.outcome);
-      if (canonicalProjectId === undefined || ticket.itemId === undefined) return checkEvent === undefined ? { kind: "accepted" } : { kind: "accepted", checkEvent };
+      if (ticket.role === "pr-status" || ticket.role === "merge") {
+        return this.#commitCheckEpisode(ticket, attempt.snapshot, result, options.checkTick);
+      }
+      if (canonicalProjectId === undefined || ticket.itemId === undefined) return { kind: "accepted" };
       const filled = this.#database.prepare("UPDATE tracked_items SET canonical_project_id = ? WHERE item_id = ? AND canonical_project_id IS NULL")
         .run(canonicalProjectId, ticket.itemId).changes === 1;
       return filled ? { kind: "accepted", filled } : { kind: "accepted" };
@@ -1027,69 +1005,70 @@ export class TrackedWorkStore {
     return committed;
   }
 
-  #checkEpisode(ticket: RefreshTicket<EvidenceRole>, snapshot: SourceSnapshot<EvidenceRole> | null, readAt: string, outcome: RefreshResult<EvidenceRole>["outcome"]): CheckEvent | undefined {
-    if (ticket.role !== "pr-status" && ticket.role !== "merge") return;
+  #commitCheckEpisode(ticket: RefreshTicket<EvidenceRole>, snapshot: SourceSnapshot<EvidenceRole> | null, result: RefreshResult<EvidenceRole>, tick?: number): CommitResult {
+    this.#database.exec("SAVEPOINT check_wake");
+    try {
+      const checkEvent = this.#checkEpisode(ticket, snapshot, result.readAt, result.outcome, tick);
+      this.#database.exec("RELEASE check_wake");
+      return checkEvent === undefined ? { kind: "accepted" } : { kind: "accepted", checkEvent };
+    } catch (checkError) {
+      this.#database.exec("ROLLBACK TO check_wake; RELEASE check_wake");
+      return { kind: "accepted", checkError };
+    }
+  }
+
+  #checkEpisode(ticket: RefreshTicket<EvidenceRole>, snapshot: SourceSnapshot<EvidenceRole> | null, readAt: string, outcome: RefreshResult<EvidenceRole>["outcome"], tick = Date.parse(ticket.startedAt)): CheckEvent | undefined {
     const pull = parsePullRequestRef(ticket.subject.externalId);
     if (pull === undefined) return;
-    const pullStatus = snapshot as SourceSnapshot<"pr-status" | "merge"> | null;
+    const status = snapshot as SourceSnapshot<"pr-status" | "merge"> | null;
     const requested = `${pull.repository}#${pull.number}`;
-    const reported = pullStatus === null ? undefined : parsePullRequestRef(`${pullStatus.repositoryRef.externalId}#${pull.number}`);
+    const reported = status === null ? undefined : parsePullRequestRef(`${status.repositoryRef.externalId}#${pull.number}`);
     const address = reported === undefined ? filedAddress(requested, storedRepositoryNames(this)) : `${reported.repository}#${reported.number}`;
-    const prior = this.#observationStatement("SELECT * FROM pr_check_episodes WHERE address = ?").get(address);
-    const at = Date.parse(readAt);
-    const priorAt = prior === undefined ? -Infinity : Date.parse(text(prior.read_at));
-    if (at < priorAt) return;
-    if (outcome === "absent" || (pullStatus !== null && (pullStatus.state !== "open" || pullStatus.archived === true))) {
+    const latest = this.#observationStatement("SELECT * FROM pr_check_episodes WHERE address = ? ORDER BY read_at DESC LIMIT 1").get(address);
+    if (latest !== undefined && Date.parse(readAt) < Date.parse(text(latest.read_at))) return;
+    if (outcome === "absent" || (status !== null && (status.state !== "open" || status.archived === true))) {
       this.#observationStatement("DELETE FROM pr_check_episodes WHERE address = ?").run(address);
-      return;
+    } else if (ticket.role === "pr-status") {
+      if (status !== null && "checksActivity" in status && status.checksActivity !== undefined) {
+        return this.#advanceCheckEpisode(address, status, latest, ticket.sequence, readAt, tick);
+      }
+      this.#observationStatement("UPDATE pr_check_episodes SET idle_tick = NULL, failure_tick = NULL WHERE address = ?").run(address);
     }
-    if (at === priorAt || ticket.role !== "pr-status") return;
-    const status = pullStatus as SourceSnapshot<"pr-status"> | null;
-    if (status?.checksActivity === undefined) {
-      if (prior !== undefined) this.#observationStatement("UPDATE pr_check_episodes SET idle_at = NULL, read_at = ? WHERE address = ?").run(readAt, address);
-      return;
-    }
-    const same = prior?.head === status.headOid ? prior : undefined;
-    return this.#advanceCheckEpisode(address, status, same, ticket.sequence, readAt);
+    return undefined;
   }
 
-  #advanceCheckEpisode(address: string, status: SourceSnapshot<"pr-status">, same: Record<string, SQLOutputValue> | undefined, sequence: number, readAt: string): CheckEvent | undefined {
-    const activity = status.checksActivity;
-    const previous = (same?.phase as CheckPhase | undefined) ?? "armed";
-    const waiting = activity === "running";
-    const restarted = previous === "finished" && waiting;
-    const opening = (previous === "armed" && waiting) || restarted;
-    const previousEpisode = same?.episode as number | null | undefined;
-    const episode = opening ? sequence : previousEpisode ?? null;
-    const quiet = activity === "idle" && (status.checks === "passed" || status.checks === "none");
-    const idleAt = quiet ? nullableText(same?.idle_at ?? null) ?? readAt : null;
-    const result = checkWakeResult(status, Date.parse(readAt), idleAt);
-    const nextPhase = checkPhaseAfterRead(previous, activity, opening, result);
-    const active = nextPhase === "running" || nextPhase === "spent";
-    this.#observationStatement("INSERT OR REPLACE INTO pr_check_episodes VALUES (?, ?, ?, ?, ?, ?)")
-      .run(address, status.headOid, active ? episode : null, nextPhase, readAt, idleAt);
-    if (restarted) return { kind: "restarted", address, head: status.headOid, episode: sequence };
-    if (result === undefined || previous !== "running") return;
-    if (episode === null) throw new Error("A check wake needs an episode");
-    this.#observationStatement(`INSERT INTO pr_check_wakes (address, head, episode, result, created_at, waiting)
-      VALUES (?, ?, ?, ?, ?, ?)`).run(address, status.headOid, episode, result, readAt, Number(waiting));
-    return { kind: "wake", address, head: status.headOid, episode, result, waiting };
+  #advanceCheckEpisode(address: string, status: SourceSnapshot<"pr-status">, latest: Record<string, SQLOutputValue> | undefined, episode: number, readAt: string, tick: number): CheckEvent | undefined {
+    const head = status.headOid;
+    if (typeof latest?.tick === "number" && tick <= latest.tick) return;
+    const same = latest?.head === head ? latest : undefined;
+    const prior = same ?? this.#observationStatement("SELECT baseline, finished FROM pr_check_episodes WHERE address = ? AND head = ?").get(address, head);
+    const waiting = status.checksActivity === "running";
+    const idle = status.checksActivity === "idle";
+    const result = status.wakeResult;
+    const idleTick = idle && result !== undefined ? Number(same?.idle_tick ?? tick) : null;
+    const failureTick = (idle || waiting) && result === "failed" ? Number(same?.failure_tick ?? tick) : null;
+    const failed = failureTick !== null && tick - failureTick >= PR_STATUS_INTERVAL_MS;
+    const finished = idleTick !== null && tick - idleTick >= PR_STATUS_INTERVAL_MS;
+    const restarted = waiting && prior?.finished === 1;
+    const baseline = !waiting && prior?.baseline === 1;
+    this.#observationStatement("INSERT OR REPLACE INTO pr_check_episodes VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(address, head, Number(baseline), Number(finished || (!waiting && prior?.finished === 1)), readAt, tick, idleTick, failureTick);
+    if (restarted) return { kind: "restarted", address, head, episode };
+    const overdue = waiting && failureTick !== null && tick - failureTick >= RUNNING_FAILURE_WAIT_MS;
+    if (baseline || result === undefined || (!finished && !(idle && failed) && !overdue)) return;
+    const written = this.#observationStatement("INSERT OR IGNORE INTO pr_check_wakes VALUES (?, ?, ?, ?, ?, ?)")
+      .run(address, head, episode, result, readAt, Number(waiting));
+    return written.changes === 1 ? { kind: "wake", address, head, episode, result, waiting } : undefined;
   }
 
-  #pruneCheckEpisodes(): void {
-    if (this.#observationStatement("SELECT 1 FROM pr_check_episodes LIMIT 1").get() === undefined) return;
+  public pruneCheckEpisodes(linked: () => readonly ExternalRef[]) {
+    if (this.#observationStatement("SELECT 1 FROM pr_check_episodes LIMIT 1").get() === undefined) return { kind: "pruned" } as const;
     const names = storedRepositoryNames(this);
-    const linked = this.#observationStatement(`SELECT DISTINCT json_extract("link"."value", '$.prRef.externalId') AS address
-      FROM tracked_items AS item
-      JOIN observations AS membership ON membership.role = 'membership' AND membership.connection_id = item.connection_id
-        AND membership.external_id = item.external_id
-      JOIN json_each(membership.confirmed_snapshot, '$.members') AS member
-      JOIN observations AS links ON links.role = 'open-links' AND links.connection_id = json_extract("member"."value", '$.issueRef.connectionId')
-        AND links.external_id = json_extract("member"."value", '$.issueRef.externalId')
-      JOIN json_each(links.confirmed_snapshot, '$.links') AS link
-      WHERE json_extract("member"."value", '$.presence') = 'present'`).all()
-      .map(row => filedAddress(text(row.address).toLowerCase(), names));
-    this.#observationStatement("DELETE FROM pr_check_episodes WHERE address NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify(linked));
+    const kept = [...new Set(linked().map(ref => filedAddress(ref.externalId.toLowerCase(), names)))];
+    return writeTransaction(this.#database, () => {
+      this.#observationStatement("DELETE FROM pr_check_episodes WHERE address NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify(kept));
+      return { kind: "pruned" } as const;
+    });
   }
 
   /** The reads this handle lost to a busy store since their last accepted commit; a copy, so a reader cannot change the record. */
@@ -1133,8 +1112,7 @@ export class TrackedWorkStore {
         this.#cachedObservationRows.delete(evidenceRoleSchema.parse(role));
         drop.run(role, connectionId, externalId);
       }
-      this.#pruneCheckEpisodes();
-      return { kind: "dropped", tickets } as const;
+        return { kind: "dropped", tickets } as const;
     });
   }
 

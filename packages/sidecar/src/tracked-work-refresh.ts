@@ -508,6 +508,7 @@ export class TrackedWorkRefresher {
     this.#catchUpProgress.delete(itemId);
     this.#cancels.get(itemId)?.abort();
     this.#armStatus();
+    this.#pruneCheckEpisodes();
   }
 
   /** Resolves once every read and follow-up in flight has ended. */
@@ -984,6 +985,7 @@ export class TrackedWorkRefresher {
     if (catchUp && membership?.accepted === true && complete && !signal.aborted) { this.#catchUpItems.delete(item.itemId); this.#catchUpProgress.delete(item.itemId); }
     this.#asked.delete(refKey(ref));
     if (signalled !== undefined && !signal.aborted && membership?.accepted === true && this.#coversNamed(ref, new Set(signalled.forcedIssueIds), passAt)) this.#settleSignal(signalled, true);
+    if (!signal.aborted) this.#pruneCheckEpisodes();
     this.#evaluate(item.itemId);
   }
 
@@ -1532,6 +1534,21 @@ export class TrackedWorkRefresher {
     return new Map(items.flatMap((item) => this.#ticketsToRead(item.projectRef).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
   }
 
+  #pruneCheckEpisodes(): void {
+    try {
+      const pruned = this.#store.pruneCheckEpisodes(() => this.#store.withObservationRows(() => {
+        const items = this.#store.listItems();
+        return [...[...this.#linkedPrs(items).values()].map(({ ref }) => ref), ...items.flatMap(({ projectRef }) => [
+          ...this.#unfinishedPulls(projectRef).values(),
+          ...[...this.#mergeGroups(projectRef).values()].map(({ prRef }) => ({ ref: prRef })),
+        ].map(({ ref }) => ref))];
+      }));
+      if (pruned.kind === "busy") this.#diagnostics("Tracked work: PR check cleanup is waiting for the store.");
+    } catch (error) {
+      this.#diagnostics(error);
+    }
+  }
+
   #statusOf(): (ref: ExternalRef) => string | undefined {
     return (ref) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state;
   }
@@ -1763,6 +1780,7 @@ export class TrackedWorkRefresher {
       this.#linkSweeps.set(itemId, sweep);
       return sweep;
     }));
+    if (!this.#shutdown.signal.aborted) this.#pruneCheckEpisodes();
     await this.#judgeWaits();
     if (this.#gridTick === tickAt && this.#nextStatusRead === undefined) this.#queueStatusRead({ tickAt, found: new Set(found.flat()) });
   }
@@ -1882,8 +1900,7 @@ export class TrackedWorkRefresher {
 
   /** Pull requests of unfinished tickets that no tick reads any more: never answered, or last read as open or absent and old enough that no other project's tick covers them. */
   #leftOpenPrs(item: TrackedItem, linked: ReadonlyMap<string, unknown>): [string, Readonly<{ ref: ExternalRef }>][] {
-    const unfinished = presentMembers(this.#store.readObservation(item.projectRef, { role: "membership" })).filter(({ category }) => category !== "completed");
-    const left = new Map(unfinished.flatMap(({ issueRef }) => openLinksFor(this.#store, issueRef).map(({ prRef }) => [refKey(prRef), { ref: prRef }] as const)));
+    const left = this.#unfinishedPulls(item.projectRef);
     const never: [string, Readonly<{ ref: ExternalRef }>][] = [];
     const old = [...left].filter(([key, entry]) => {
       if (linked.has(key)) return false;
@@ -1896,6 +1913,11 @@ export class TrackedWorkRefresher {
     if (never.length === 0 || this.#statusRead !== undefined) return old;
     const ticked = this.#linkedPrs(this.#store.listItems().filter((other) => this.#isActive(other)));
     return [...old, ...never.filter(([key]) => !ticked.has(key))];
+  }
+
+  #unfinishedPulls(projectRef: ExternalRef): Map<string, Readonly<{ ref: ExternalRef }>> {
+    const unfinished = presentMembers(this.#store.readObservation(projectRef, { role: "membership" })).filter(({ category }) => category !== "completed");
+    return new Map(unfinished.flatMap(({ issueRef }) => openLinksFor(this.#store, issueRef).map(({ prRef }) => [refKey(prRef), { ref: prRef }] as const)));
   }
 
   /** A pass asks again about its closed pull requests, since one can be reopened, and about the open ones that no tick reads. */
@@ -1974,7 +1996,7 @@ export class TrackedWorkRefresher {
     if (result.outcome === "failed") this.#diagnostics(`Tracked work: PR status ${ref.externalId}: ${result.failure}.`);
     const begun = this.#begin(ref, { role: "pr-status" }, at.startedAt, at.itemId);
     if (begun.kind !== "begun") return false;
-    const stored = this.#commit(begun.ticket, confirmFailure(result, row, at.confirmAt));
+    const stored = this.#commit(begun.ticket, confirmFailure(result, row, at.confirmAt), { checkTick: at.tickAt });
     if (stored === "dropped") return false;
     if (!sent || (stored !== "accepted" && stored !== "snapshot-rejected")) return true;
     const key = refKey(ref);
@@ -2008,6 +2030,9 @@ export class TrackedWorkRefresher {
     const subject = `${ticket.subject.connectionId}/${ticket.subject.externalId}`;
     if (committed.kind === "busy") this.#diagnostics(`Tracked work: ${subject} ${ticket.role}: the store was busy at commit, so the read was dropped.`);
     if (committed.kind === "accepted" && committed.filled === true) this.#diagnostics(`Tracked work: ${subject} stored its Linear project ID ${options.canonicalProjectId}.`);
+    if (committed.kind === "accepted" && "checkError" in committed) {
+      this.#diagnostics(`Tracked work: PR check wake write failed for ${subject}: ${String(committed.checkError)}`);
+    }
     if (committed.kind === "accepted" && committed.checkEvent !== undefined) {
       const event = committed.checkEvent;
       switch (event.kind) {

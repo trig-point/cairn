@@ -432,11 +432,13 @@ void test("check activity distinguishes mixed results, excluded checks, and inco
     const target = cairn(2710);
     const { result } = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!;
     const snapshot = result.outcome === "read" ? result.snapshot : assert.fail(result.outcome);
-    return [snapshot.checks, snapshot.checksActivity];
+    return [snapshot.checks, snapshot.checksActivity, snapshot.wakeResult];
   };
-  assert.deepEqual(await read([failed, running, ...excluded]), ["failed", "running"]);
-  assert.deepEqual(await read([failed, ...excluded]), ["failed", "idle"]);
-  assert.deepEqual(await read([failed], 2), ["unknown", "unknown"]);
+  assert.deepEqual(await read([failed, running, ...excluded]), ["failed", "running", "failed"]);
+  assert.deepEqual(await read([failed, ...excluded]), ["failed", "idle", "failed"]);
+  const excludedFailure = { ...excluded[1], status: "COMPLETED", conclusion: "FAILURE" };
+  assert.deepEqual(await read([excludedFailure]), ["failed", "idle", "none"]);
+  assert.deepEqual(await read([failed], 2), ["unknown", "unknown", "unknown"]);
 });
 
 // Test contract corrected because: CAI-7633 decides a refused failure from the workflow runs, not the combined state.
@@ -461,7 +463,7 @@ void test("a refusal of single checks has the board read that pull request's wor
   }), ["passed", "passed"]);
 });
 
-void test("a commit's workflow runs are read once until its counts change, and a refused read is named on the status", async () => {
+void test("a commit's workflow runs are refreshed on a status poll and a refusal is named", async () => {
   const head = "71a94eba48f82eff2d42b6eedfc32a96da139b9b";
   const runs = readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8");
   let passed = 25;
@@ -485,18 +487,18 @@ void test("a commit's workflow runs are read once until its counts change, and a
   passed = 26;
   status = 403;
   const refused = await read();
-  assert.deepEqual([first, kept, refused], [["passed", "idle", undefined, 1], ["passed", "idle", undefined, 1], ["failed", "unknown", "workflow runs http-403", 2]]);
+  assert.deepEqual([first, kept, refused], [["passed", "idle", undefined, 1], ["passed", "idle", undefined, 2], ["failed", "unknown", "workflow runs http-403", 3]]);
 });
 
 void test("an answer with a run still going is read again while the counts show nothing running", async () => {
   const head = "71a94eba48f82eff2d42b6eedfc32a96da139b9b";
   const runs = JSON.parse(readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8")) as { workflow_runs: Fields[] };
   const going = structuredClone(runs);
-  Object.assign(going.workflow_runs[0]!, { status: "in_progress", conclusion: null });
+  Object.assign(going.workflow_runs[0]!, { status: "queued", conclusion: null });
   let sent = 0;
-  const { reader } = setup({ respond: (call) => call.query === undefined ? Response.json(sent++ === 0 ? going : runs) : Response.json(answer(call, (body) => {
+  const { reader } = setup({ respond: (call) => call.query === undefined ? Response.json(sent++ === 1 ? going : runs) : Response.json(answer(call, (body) => {
     Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: {
-      state: "FAILURE", contexts: { totalCount: 28, nodes: Array.from({ length: 28 }, () => null), checkRunCountsByState: [{ state: "SUCCESS", count: 25 }, { state: "FAILURE", count: 3 }], statusContextCountsByState: [] },
+      state: "SUCCESS", contexts: { totalCount: 28, nodes: Array.from({ length: 28 }, () => null), checkRunCountsByState: [{ state: "SUCCESS", count: 28 }], statusContextCountsByState: [] },
     } } }] } });
     body.errors = [{ type: "FORBIDDEN", message: "Resource not accessible by personal access token",
       path: ["pr0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] }];
@@ -505,9 +507,9 @@ void test("an answer with a run still going is read again while the counts show 
   const target = cairn(2710);
   const read = async () => {
     const { result } = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!;
-    return [result.outcome === "read" ? [result.snapshot.checks, result.snapshot.checksActivity] : result.outcome, sent];
+    return [result.outcome === "read" ? [result.snapshot.checks, result.snapshot.checksActivity, result.snapshot.wakeResult] : result.outcome, sent];
   };
-  assert.deepEqual([await read(), await read(), await read()], [[["pending", "running"], 1], [["passed", "idle"], 2], [["passed", "idle"], 2]]);
+  assert.deepEqual([await read(), await read(), await read()], [[["passed", "idle", "unknown"], 1], [["passed", "running", "unknown"], 2], [["passed", "idle", "unknown"], 3]]);
 });
 
 const fixtureRuns = readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8");
@@ -558,15 +560,15 @@ void test("a refused run read is not sent again on the next poll, and is after t
   assert.equal(refused.sent.runs, 2);
 });
 
-void test("kept runs are read again after their time although the counts are the same", async () => {
+void test("successful workflow reads are fresh across status polls with identical counts", async () => {
   const kept = refusedSetup(() => new Response(fixtureRuns));
   await kept.read(2710);
   kept.clock.now += WORKFLOW_RUNS_KEPT_MS - 1;
   await kept.read(2710);
-  assert.equal(kept.sent.runs, 1);
+  assert.equal(kept.sent.runs, 2);
   kept.clock.now += 1;
   await kept.read(2710);
-  assert.equal(kept.sent.runs, 2);
+  assert.equal(kept.sent.runs, 3);
 });
 
 void test("a 403 without retry-after pauses the owner's run reads for the secondary limit minimum", async () => {

@@ -555,7 +555,7 @@ export class GitHubMergeReader {
   }
 
   async #send<Role extends PrRole>(query: PrQuery<Role>, owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, chunk: readonly Target[], signal: AbortSignal, time: RunsTime): Promise<Readonly<{ results: ReadonlyMap<string, RefreshResult<Role>>; report: SendReport | null }>> {
-    const posted = await this.#post(owner, access, gated, { query: queryFor(chunk.length, query.role), variables: variablesFor(chunk[0]!.origin, chunk), aliases: chunk.length }, signal, time);
+    const posted = await this.#post(owner, access, gated, { query: queryFor(chunk.length, query.role), variables: variablesFor(chunk[0]!.origin, chunk), aliases: chunk.length, observeActivity: query.role === "pr-status" }, signal, time);
     if ("failure" in posted) return { results: new Map(chunk.map((target) => [refKey(target.ref), failed(posted.failure, this.#now())])), report: null };
     const { data, errors, report, readAt } = posted;
     const answered = chunk.map((target, index) => [target, interpret(query, target, data[`pr${index}`], errors.filter((error) => Array.isArray(error.path) && error.path[0] === `pr${index}`), readAt)] as const);
@@ -571,7 +571,7 @@ export class GitHubMergeReader {
    * credential generation; every other refusal comes back as a failure and changes no gate, so one repository's refusal
    * never stops reads of another.
    */
-  async #post(owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, request: Readonly<{ query: string; variables: Fields; aliases: number }>, signal: AbortSignal, time: RunsTime = runsTime()): Promise<Readonly<{ failure: string }> | Readonly<{ data: Fields; errors: Fields[]; report: SendReport; readAt: Date }>> {
+  async #post(owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, request: Readonly<{ query: string; variables: Fields; aliases: number; observeActivity?: boolean }>, signal: AbortSignal, time: RunsTime = runsTime()): Promise<Readonly<{ failure: string }> | Readonly<{ data: Fields; errors: Fields[]; report: SendReport; readAt: Date }>> {
     const gate = this.#gateFor(owner);
     let response: Response;
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
@@ -624,7 +624,7 @@ export class GitHubMergeReader {
     if (report.remaining !== null && report.limit !== null && report.remaining < report.limit * this.#caps.reservePercent / 100) {
       gate.coolDown(gated, report.resetsAt);
     }
-    await this.#workflowRuns.addTo(owner, access.token, data, errors, time, signal);
+    await this.#workflowRuns.addTo(owner, access.token, data, errors, time, signal, request.observeActivity);
     return { data, errors, report, readAt };
   }
 }
@@ -839,7 +839,7 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
   const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
   const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks, ...pull.archived === true ? { archived: true } : {},
-    checksActivity: read?.activity ?? "unknown",
+    checksActivity: read?.activity ?? "unknown", wakeResult: read?.wakeResult ?? "unknown",
     ...queue,
     ...typeof pull.baseRefName === "string" && pull.baseRefName.length > 0 ? { baseBranch: pull.baseRefName } : {},
     ...read !== undefined && "runsUnread" in read ? { checksUnread: `workflow runs ${read.runsUnread}` } : {},

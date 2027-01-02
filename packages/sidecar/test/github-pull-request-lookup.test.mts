@@ -256,7 +256,7 @@ void test("a job the newer run has not created yet does not leave the replaced r
   });
   const nodes = [run("route", 1, "CANCELLED"), run("ci-result", 1, "FAILURE"), run("route", 2, null)];
   assert.deepEqual(headChecksOf({ state: "FAILURE", contexts: { totalCount: nodes.length, nodes } }),
-    { state: "running", counts: { passed: 0, failed: 0, skipped: 0, running: 1 } });
+    { state: "running", counts: { passed: 0, failed: 0, skipped: 0, running: 1 }, activity: "running", wakeResult: "unknown" });
 });
 
 void test("each way GitHub or the vault can refuse has its own reason", async () => {
