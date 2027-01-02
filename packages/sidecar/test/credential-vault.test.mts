@@ -351,6 +351,45 @@ void test("a vault read begun during a save is dropped when the save confirms, f
   }
 });
 
+void test("lookups while a write runs bypass sharing and read the stored replacement before the write ends", async () => {
+  const updatedToken = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "Fresh".repeat(6);
+  const beforeRows = [{ owner: "kept", expiresAt: null, status: "readable", generation: randomUUID(), token }];
+  const afterRows = [{ owner: "kept", expiresAt: null, status: "readable", generation: randomUUID(), token: updatedToken }];
+  for (const readStartsBeforeWrite of [false, true]) {
+    const manual = createManualVault(JSON.stringify(beforeRows));
+    const shared = shareVaultReads(manual.vault, () => 1_000);
+    let firstLookup: ReturnType<typeof readOwnerAccess>;
+    let saving: Promise<void>;
+    if (readStartsBeforeWrite) {
+      firstLookup = readOwnerAccess(shared, "kept");
+      saving = shared.write(JSON.stringify(afterRows));
+    } else {
+      saving = shared.write(JSON.stringify(afterRows));
+      firstLookup = readOwnerAccess(shared, "kept");
+    }
+    assert.equal(manual.readCount, 1);
+    // Simulates macOS between storing the replacement and completing readback.
+    manual.setStored(JSON.stringify(afterRows));
+    const secondLookup = readOwnerAccess(shared, "kept");
+    assert.equal(manual.readCount, 2);
+    manual.pendingReads[1]!.release();
+    const secondResult = await secondLookup;
+    assert.equal(secondResult.kind === "ready" && secondResult.token === updatedToken, true);
+    manual.pendingWrites.shift()!.confirm();
+    await saving;
+    manual.pendingReads[0]!.release();
+    const firstResult = await firstLookup;
+    assert.equal(firstResult.kind === "ready" && firstResult.token === token, true);
+    const sharedAfterA = readOwnerAccess(shared, "kept");
+    const sharedAfterB = readOwnerAccess(shared, "kept");
+    assert.equal(manual.readCount, 3);
+    manual.pendingReads[2]!.release();
+    const [afterA, afterB] = await Promise.all([sharedAfterA, sharedAfterB]);
+    assert.equal(afterA.kind === "ready" && afterA.token === updatedToken, true);
+    assert.equal(afterB.kind === "ready" && afterB.token === updatedToken, true);
+  }
+});
+
 void test("a dropped read settling or failing never clears a newer running read", async () => {
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown) => { unhandled.push(reason); };

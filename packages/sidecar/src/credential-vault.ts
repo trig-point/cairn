@@ -230,7 +230,7 @@ const SHARED_READ_JOIN_WINDOW_MS = 3_000;
 
 /**
  * Shares one running vault read among callers arriving within 3 s, without keeping anything after it settles.
- * A held write lock or finished write drops the running read so callers after a save start anew.
+ * A held write lock or finished write drops the running read, and reads during an active write bypass sharing.
  */
 export function shareVaultReads(vault: CredentialVault, now?: () => number): CredentialVault;
 export function shareVaultReads(vault: CredentialVault | undefined, now?: () => number): CredentialVault | undefined;
@@ -240,9 +240,11 @@ export function shareVaultReads(
 ): CredentialVault | undefined {
   if (vault === undefined) return undefined;
   let current: Readonly<{ startedAt: number; result: Promise<string | undefined> }> | undefined;
+  let activeWrites = 0;
   return {
     ...vault,
     read() {
+      if (activeWrites > 0) return vault.read();
       const startedAt = now();
       if (current !== undefined && startedAt - current.startedAt < SHARED_READ_JOIN_WINDOW_MS) {
         return current.result;
@@ -262,9 +264,11 @@ export function shareVaultReads(
       return lock;
     },
     async write(value, check) {
+      activeWrites += 1;
       try {
         await vault.write(value, check);
       } finally {
+        activeWrites -= 1;
         current = undefined;
       }
     },
