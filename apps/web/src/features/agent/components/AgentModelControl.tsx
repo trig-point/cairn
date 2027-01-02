@@ -31,6 +31,12 @@ export function AgentModelControl({ offer, reason, model, modelSource, agent, no
     agent={agent} noticeTarget={noticeTarget} />;
 }
 
+function shownGeminiModel(model: string | undefined, agent: AgentRow, models: readonly string[]): string {
+  const base = reportedModel(model) ?? agent.agentSwitch?.launch?.from?.model;
+  const effort = reportedModel(model) !== undefined ? reportedModel(agent.effort) : agent.agentSwitch?.launch?.from?.effort ?? undefined;
+  return base !== undefined && effort !== undefined && models.includes(`${base}-${effort}`) ? `${base}-${effort}` : base ?? "";
+}
+
 function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTarget }: {
   offer: Readonly<{ way: "restart"; models: readonly string[]; routeUnavailable?: string }>;
   reason: string | undefined;
@@ -42,8 +48,8 @@ function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTa
   const restart = useAgentRestart(restartSubjectOf(agent));
   const switchOpen = isOpenSwitch(agent.agentSwitch);
   const switching = agent.agentSwitch?.state === "waiting" || agent.agentSwitch?.state === "starting";
-  const oldModel = reportedModel(model) ?? agent.agentSwitch?.launch?.from?.model;
-  const shown = oldModel ?? "";
+  const shown = shownGeminiModel(model, agent, offer.models);
+  const oldModel = shown === "" ? undefined : shown;
   const changing = agent.agentSwitch?.state !== "stopped" && (restart.busy || switching || modelSource === "unconfirmed");
   const changingText = oldModel === undefined ? "Changing model" : `${oldModel}, changing`;
   const offReason = reason ?? (switchOpen ? "Switch in progress"
@@ -61,7 +67,7 @@ function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTa
         className="border border-border-strong bg-bg px-2 py-1 text-ink disabled:opacity-50" disabled={offReason !== undefined}
         value={shown} onChange={(event) => pick(event.currentTarget.value)}>
         <option value="" disabled>{offer.routeUnavailable ?? "Model unknown"}</option>
-        {shown !== "" && !offer.models.includes(shown) ? <option value={shown}>{shown}</option> : null}
+        {shown !== "" && !offer.models.includes(shown) ? <option value={shown} disabled>{shown}</option> : null}
         {offer.models.map((option) => <option key={option} value={option}>{option}</option>)}
       </select><CommandReason label="Model" reason={offReason} /></div>
       <span className="text-xs text-muted-foreground">Restarts in the same conversation</span>

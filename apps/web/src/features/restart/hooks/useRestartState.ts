@@ -176,6 +176,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const codexSpeed = subject?.codexSpeed;
   const model = subject?.model;
   const effort = subject?.effort;
+  const modelSource = subject?.modelSource;
   const target = useMemo((): RestartTarget | undefined => (
     machine === undefined || agentId === undefined || occurrenceId === undefined
       ? undefined
@@ -192,12 +193,13 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const record = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   // The row remounts on the relaunch, so what to claim back lives in the store, not in this hook.
   useEffect(() => {
-    if (machine === undefined || agentId === undefined || record === undefined || (record.status !== "switching" && !awaitsRow(record))) {
+    if (machine === undefined || agentId === undefined || record === undefined
+      || (record.status !== "switching" && !awaitsRow(record) && !(record.status === "refused" && record.modelPair !== undefined))) {
       return;
     }
-    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass, startedRole, livePermissionMode, codexSpeed, model, effort });
+    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass, startedRole, livePermissionMode, codexSpeed, model, effort, modelSource });
     if (key !== undefined) claimAfterSwitch(leaseTransport, key);
-  }, [agentId, agentSwitch, away, bypass, codexSpeed, effort, leaseTransport, livePermissionMode, machine, model, record, sessionId, startedRole, store]);
+  }, [agentId, agentSwitch, away, bypass, codexSpeed, effort, leaseTransport, livePermissionMode, machine, model, modelSource, record, sessionId, startedRole, store]);
 
   const submit = useCallback((permissionMode: AgentPermissionMode, forRole?: AgentRole): void => {
     if (subject === undefined || target === undefined || leaseKey === undefined) {
@@ -225,7 +227,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
 
   const submitModel = (modelPair: ModelPair): void => {
     if (target === undefined || leaseKey === undefined) return;
-    if (store.begin(target, bypass ? "bypass" : "default", agentKind, agentName, leaseKey, undefined, undefined, modelPair)
+    if (store.begin(target, bypass ? "bypass" : "default", agentKind, agentName, leaseKey, undefined, undefined, modelPair, agentSwitch?.id)
       && !restartTransport.restartAvailable()) store.fail(target, "not-connected");
   };
 

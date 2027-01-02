@@ -552,6 +552,7 @@ void test("The live Gemini agent page switches models via restart, shows route e
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const feedSender = Promise.withResolvers<(message: ServerMessage) => void>();
+    const acted = Promise.withResolvers<Record<string, unknown>>();
     page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
     const nodeId = "machine-a";
     const sessionId = "session-gem";
@@ -579,6 +580,10 @@ void test("The live Gemini agent page switches models via restart, shows route e
           send({ ...baseAgent, geminiRoute: undefined });
           send({ type: "agent.feed.status", nodeId, status: "feed-available", actionCapabilities: [],
             geminiRouteModels: { gateway: ["gemini-helium", "gemini-4-neon-high"], "own-login": ["gemini-4-carbon-high"] } });
+        }
+        if (request.type === "agent.restarts.request" && request.switchStep === "start") {
+          acted.resolve(request);
+          send({ type: "agent.restarts.result", requestId: String(request.requestId), machines: [{ nodeId, state: "listed", entries: [] }] });
         }
         if (request.type === "lease.claim") {
           send({ type: "lease.granted", nodeId, sessionId, requestId: String(request.requestId), ownerId: "operator",
@@ -610,6 +615,7 @@ void test("The live Gemini agent page switches models via restart, shows route e
     assert.equal(await page.getByText("Restarts in the same conversation").isVisible(), true);
     assert.deepEqual(await select.locator("option").allTextContents(),
       ["Model unknown", "gemini-3.8-flash", "gemini-helium", "gemini-4-neon-high"]);
+    assert.equal(await select.locator("option[value=\"gemini-3.8-flash\"]").isDisabled(), true);
     // Points 1, 4, 5, 8: picking sends agent.model.restart, shows <old>, changing, disables control, and names model.
     await select.selectOption("gemini-4-neon-high");
     await notices.getByText("gemini-3.8-flash, changing").waitFor();
@@ -619,15 +625,23 @@ void test("The live Gemini agent page switches models via restart, shows route e
     assert.equal(restart?.model, "gemini-4-neon");
     assert.equal(restart?.effort, "high");
     // Point 7: gone from row marks switch done even while row still shows old model.
-    send({ ...baseAgent, agentSwitch: undefined, modelObservation: { value: "gemini-3.8-flash", source: "live" } });
+    send({ ...baseAgent, agentSwitch: undefined, modelObservation: { value: "gemini-3.8-flash", source: "unconfirmed" } });
     await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("select[aria-label=\"Model\"]")?.disabled === false);
-    // Points 5, 6, 8: Did not come back while away shows Start and Start with <old>, control stays off.
+    // Point 4: split model+effort matches combined offered name without adding a duplicate base option.
+    send({ ...baseAgent, model: "gemini-4-neon", effort: "high", modelObservation: { value: "gemini-4-neon", source: "live" } });
+    await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("select[aria-label=\"Model\"]")?.value === "gemini-4-neon-high");
+    assert.equal(await select.locator("option[value=\"gemini-4-neon\"]").count(), 0);
+    // Points 5, 6, 8: Did not come back while away shows Start and Start with <old>, control stays off, and phone fits without sideways scroll.
+    await page.setViewportSize({ width: 390, height: 844 });
     send({ ...baseAgent, away: true, agentSwitch: { id: "sw-2", permissionMode: "default", state: "stopped",
       launch: { to: { model: "gemini-4-neon", effort: "high" }, from: { model: "gemini-3.8-flash", effort: null } } } });
     await notices.getByText("Did not come back").waitFor();
     assert.equal(await notices.getByRole("button", { name: "Start", exact: true }).isVisible(), true);
-    assert.equal(await notices.getByRole("button", { name: "Start with gemini-3.8-flash", exact: true }).isVisible(), true);
-    assert.equal(await select.isDisabled(), true);
+    const startOld = notices.getByRole("button", { name: "Start with gemini-3.8-flash", exact: true });
+    assert.equal(await startOld.isVisible(), true);
+    assert.equal(await notices.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+    await startOld.click();
+    assert.equal((await acted.promise).next, "from");
   } finally {
     await browser.close();
   }
