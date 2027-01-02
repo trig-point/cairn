@@ -1,6 +1,6 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { parseLinearTarget } from "@cairn/contract";
-import type { ExternalRef } from "@cairn/contract/tracked-work";
+import type { ExternalRef, WorkflowOverride } from "@cairn/contract/tracked-work";
 import { failedReadText, workflowProblemLines, type NamedOrchestrator, type NotReportingReason, type PageActor, type ProjectDetail, type ProjectStatus, type RailEntry, type SummaryDetail, type TrackedWorkPage, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 import { formatEasternDate } from "../../shared/easternTime.ts";
 import { refKey } from "./issuesBottomModel.ts";
@@ -179,4 +179,41 @@ export function projectNoteLines(detail: ProjectDetail, summary: SummaryDetail |
   const problems = workflowProblemLines((summary ?? detail).workflow, detail.noAccess);
   return { noAccess, failedReads: [...failed.map(failedReadText), ...problems.failedReads],
     notes: [...(summary?.notes ?? detail.notes).filter((note) => !listed(note)).map((note) => noteText(note, name)), ...problems.notes] };
+}
+
+const unreadProblem = (workflow: ProjectDetail["workflow"]) =>
+  workflow?.problems.some((problem) => problem.kind === "access" || (problem.kind === "read" && problem.absent !== true)) ?? false;
+
+/** Short label saying where a project's post-merge statuses come from. */
+export function workflowSourceText(workflow: ProjectDetail["workflow"]): string {
+  const source = workflow?.source;
+  const empty = (workflow?.statuses.length ?? 0) === 0;
+  if (source?.kind === "repository") return empty ? `${source.repository} (${unreadProblem(workflow) ? "not read" : "none"})` : source.repository;
+  if (source?.kind === "statuses") return "Project list";
+  if (workflow === undefined) return "Not read";
+  if (empty) return unreadProblem(workflow) ? "Not read" : "None";
+  return "Project repository";
+}
+
+export type WorkflowSaveState =
+  | { readonly kind: "none" | "saving" }
+  | { readonly kind: "saved" | "unknown"; readonly value: WorkflowOverride | null; readonly over: ProjectDetail["workflow"] }
+  | { readonly kind: "refused"; readonly reason: string; readonly fieldPath: string | null };
+
+/** Shows a saved override immediately until a newer page arrives, matching OrchestratorPicker. */
+export function effectiveWorkflow(workflow: ProjectDetail["workflow"], save: WorkflowSaveState): ProjectDetail["workflow"] {
+  if (save.kind !== "saved" || save.over !== workflow) return workflow;
+  if (save.value === null) return undefined;
+  if (save.value.kind === "statuses") return { statuses: [], problems: [], source: save.value };
+  return { statuses: [], problems: [{ kind: "read", text: "Not read" }], source: save.value };
+}
+
+/** Builds a workflow override from form fields, trimming names and omitting blank optional fields. */
+export function workflowDraftValue(draft: Readonly<{ mode: "repository" | "statuses"; repository: string; onMerge: string; statuses: string; onDeploy: string; onVerify: string }>): WorkflowOverride {
+  if (draft.mode === "repository") return { kind: "repository", repository: draft.repository.trim() };
+  const list = draft.statuses.split(/\r?\n/u).map((part) => part.trim()).filter((part) => part !== "");
+  const onDeploy = draft.onDeploy.trim();
+  const onVerify = draft.onVerify.trim();
+  return { kind: "statuses", postMerge: { ...(list.length === 0 ? {} : { statuses: list }), onMerge: draft.onMerge.trim(),
+    ...(onDeploy === "" ? {} : { onDeploy }), ...(onVerify === "" ? {} : { onVerify }) } };
 }

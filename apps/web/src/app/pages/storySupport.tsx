@@ -53,6 +53,7 @@ import {
 } from "../../shared/fleet/fixtureSource.js";
 import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
 import type { FleetHealthReader, OperatorAskClient, TrackedWorkReader, UsageReader } from "../../features/transport/index.ts";
+import { AskNotifier } from "../ask-notifications.tsx";
 import { OperatorAskProvider } from "../operator-asks.tsx";
 import { AuthProvider } from "../auth.js";
 import { AgentRestartsProvider, StuckStartsProvider } from "../../features/fleet/index.ts";
@@ -224,6 +225,7 @@ export function createPageStory(
                         <PaneRecentProvider value={paneRecentTransport}>
                           <FleetSourceProvider source={source}>
                             <OperatorAskProvider client={options.operatorAsks}>
+                              <AskNotifier router={storyRouter} />
                               <StuckStartsProvider value={options.stuckStarts}>
                               <AgentRestartsProvider value={options.agentRestarts}>
                                 <RouterProvider

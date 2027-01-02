@@ -90,6 +90,8 @@ import type {
   TrackedWorkRemovedMessage,
   TrackedWorkOrchestratorSetMessage,
   TrackedWorkOrchestratorSavedMessage,
+  TrackedWorkWorkflowSetMessage,
+  TrackedWorkWorkflowSavedMessage,
   TrackedWorkLiftedStopsGetMessage,
   TrackedWorkLiftedStopsResultMessage,
   DirectorStartupAsksRequestMessage,
@@ -2467,6 +2469,18 @@ export const trackedWorkOrchestratorSavedSchema = zod.object({
   "itemId": zod.string().min(1),
   "roleMissing": zod.literal(true).optional(),
 }).strip();
+export const trackedWorkWorkflowSetSchema = zod.object({
+  "type": zod.literal("tracked-work.workflow.set"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "version": zod.literal("1"),
+  "itemId": zod.string().min(1),
+  "value": zod.string().nullable(),
+}).strict();
+export const trackedWorkWorkflowSavedSchema = zod.object({
+  "type": zod.literal("tracked-work.workflow.saved"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "itemId": zod.string().min(1),
+}).strict();
 export const trackedWorkLiftedStopsGetSchema = zod.object({
   "type": zod.literal("tracked-work.lifted-stops.get"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
@@ -5554,6 +5568,8 @@ export const wireMessageSchemas = {
   "tracked-work.removed": trackedWorkRemovedSchema,
   "tracked-work.orchestrator.set": trackedWorkOrchestratorSetSchema,
   "tracked-work.orchestrator.saved": trackedWorkOrchestratorSavedSchema,
+  "tracked-work.workflow.set": trackedWorkWorkflowSetSchema,
+  "tracked-work.workflow.saved": trackedWorkWorkflowSavedSchema,
   "tracked-work.lifted-stops.get": trackedWorkLiftedStopsGetSchema,
   "tracked-work.lifted-stops.result": trackedWorkLiftedStopsResultSchema,
   "director.startup-asks.request": directorStartupAsksRequestSchema,
@@ -5736,6 +5752,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   trackedWorkRegisterSchema,
   trackedWorkRemoveSchema,
   trackedWorkOrchestratorSetSchema,
+  trackedWorkWorkflowSetSchema,
   trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
   laneModelSettingsRequestSchema,
@@ -5837,6 +5854,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   trackedWorkRegisteredSchema,
   trackedWorkRemovedSchema,
   trackedWorkOrchestratorSavedSchema,
+  trackedWorkWorkflowSavedSchema,
   trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
   laneModelSettingsResultSchema,
@@ -5953,6 +5971,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkRegisterSchema,
   trackedWorkRemoveSchema,
   trackedWorkOrchestratorSetSchema,
+  trackedWorkWorkflowSetSchema,
   trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
   laneModelSettingsRequestSchema,
@@ -6052,6 +6071,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkRegisteredSchema,
   trackedWorkRemovedSchema,
   trackedWorkOrchestratorSavedSchema,
+  trackedWorkWorkflowSavedSchema,
   trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
   laneModelSettingsResultSchema,
@@ -6281,6 +6301,10 @@ type TrackedWorkOrchestratorSetMessageConformance = AssertMutuallyAssignable<Tra
 void (true satisfies TrackedWorkOrchestratorSetMessageConformance);
 type TrackedWorkOrchestratorSavedMessageConformance = AssertMutuallyAssignable<TrackedWorkOrchestratorSavedMessage, zod.infer<typeof trackedWorkOrchestratorSavedSchema>>;
 void (true satisfies TrackedWorkOrchestratorSavedMessageConformance);
+type TrackedWorkWorkflowSetMessageConformance = AssertMutuallyAssignable<TrackedWorkWorkflowSetMessage, zod.infer<typeof trackedWorkWorkflowSetSchema>>;
+void (true satisfies TrackedWorkWorkflowSetMessageConformance);
+type TrackedWorkWorkflowSavedMessageConformance = AssertMutuallyAssignable<TrackedWorkWorkflowSavedMessage, zod.infer<typeof trackedWorkWorkflowSavedSchema>>;
+void (true satisfies TrackedWorkWorkflowSavedMessageConformance);
 type TrackedWorkLiftedStopsGetMessageConformance = AssertMutuallyAssignable<TrackedWorkLiftedStopsGetMessage, zod.infer<typeof trackedWorkLiftedStopsGetSchema>>;
 void (true satisfies TrackedWorkLiftedStopsGetMessageConformance);
 type TrackedWorkLiftedStopsResultMessageConformance = AssertMutuallyAssignable<TrackedWorkLiftedStopsResultMessage, zod.infer<typeof trackedWorkLiftedStopsResultSchema>>;

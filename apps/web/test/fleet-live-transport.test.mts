@@ -2783,6 +2783,30 @@ void test("naming an orchestrator carries roleMissing as saved-role-missing and 
   assert.deepEqual([await saved, reads()], ["saved-role-missing", 2]);
 });
 
+void test("setting a project workflow reads the page again once saved or unanswered, keeps a refusal reason, and refuses unsent when offline", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage()));
+  const reads = () => tracked.sent.filter((payload) => payload.includes('"tracked-work.page.get"')).length;
+  const answer = (reply: object) => tracked.deliver(JSON.stringify({ ...reply, requestId: lastSent(tracked.sent, "tracked-work.workflow.set").requestId }));
+  const repo = { kind: "repository", repository: "example/repo" } as const;
+  const saved = tracked.reader.setWorkflow("tracker", repo);
+  const { requestId, ...message } = lastSent(tracked.sent, "tracked-work.workflow.set");
+  assert.deepEqual(message, { type: "tracked-work.workflow.set", version: "1", itemId: "tracker", value: JSON.stringify(repo) });
+  answer({ type: "tracked-work.workflow.saved", itemId: "tracker" });
+  assert.deepEqual([await saved, reads()], [{ kind: "saved" }, 2]);
+  const refused = tracked.reader.setWorkflow("tracker", repo);
+  assert.equal(answer({ type: "error", code: "validation-failed", message: "bad repository", fieldPath: "repository" }), true);
+  assert.deepEqual([await refused, reads()], [{ kind: "refused", reason: "bad repository", fieldPath: "repository" }, 2]);
+  const unanswered = tracked.reader.setWorkflow("tracker", null);
+  assert.equal((lastSent(tracked.sent, "tracked-work.workflow.set") as { value?: string | null }).value, null);
+  context.mock.timers.tick(TRACKED_WORK_REQUEST_DEADLINE_MS);
+  assert.deepEqual([await unanswered, reads()], [{ kind: "unknown" }, 3]);
+  tracked.disconnect();
+  assert.deepEqual(await tracked.reader.setWorkflow("tracker", null), { kind: "refused", reason: null, fieldPath: null });
+  assert.match(requestId, /^web-tracked-workflow-/u);
+});
+
 void test("CAI-6971: a board read outlives a change of selection, and ends with null on an error reply, a lost connection or a left page", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const tracked = connectedTrackedWork();

@@ -5,6 +5,7 @@ import { chromium, type Browser, type Page } from "playwright";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import type { AgentRestartsClient, MachineRestarts } from "../src/shared/fleet/agent-restarts.ts";
+import type { AgentRow } from "../src/shared/fleet/model.ts";
 
 interface Harness {
   readonly act: (callback: () => void) => void;
@@ -267,6 +268,73 @@ void test("after Start the row reads as switching until the list says otherwise"
   // The held answer is an "off" machine with nothing listed, so the block goes away.
   await page.getByRole("region").waitFor({ state: "detached" });
   assert.equal(await asked(page), "member:read;member:start=id-here;");
+  await page.close();
+});
+
+void test("a replacement switch keeps its own state while an earlier Start settles", async () => {
+  const page = await blankPage();
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/session-replacement-browser-harness.js`) as unknown as Harness;
+    const fixtures = await import(`${origin}/src/shared/fleet/fixtureSource.ts`) as typeof import("../src/shared/fleet/fixtureSource.ts");
+    const snapshot = fixtures.createFixtureSnapshot("allLive");
+    const first = { id: "switch-first", permissionMode: "bypass", state: "stopped", reason: "start-refused" } as const;
+    const second = { id: "switch-second", permissionMode: "bypass", state: "stopped", reason: "start-unconfirmed" } as const;
+    const agent = snapshot.agents.find((candidate) => candidate.name === "invoice-retry")!;
+    const initial: AgentRow = { ...agent, occurrenceId: "example-occurrence", agentKind: "claude", away: true, agentSwitch: first };
+    const withAgent = (current: AgentRow) => ({ ...snapshot, agents: snapshot.agents.map((candidate) => candidate.id === agent.id ? current : candidate) });
+    const source = new fixtures.FixtureFleetSource("allLive", withAgent(initial));
+    document.addEventListener("replace-switch", () => source.push(withAgent({ ...initial, name: "second-switch-row", agentSwitch: second })));
+    const agentRestarts: AgentRestartsClient = (nodeId, _dismiss, action) => {
+      if (action === undefined) return Promise.resolve({ nodeId, state: "off" });
+      document.body.setAttribute(`data-request-${action.switchId}`, "sent");
+      return new Promise((resolve) => {
+        document.addEventListener(`release-${action.switchId}`, () => {
+          const flush = harness.act as unknown as (callback: () => Promise<void>) => Promise<void>;
+          void flush(async () => { resolve({ nodeId, state: "off" }); await Promise.resolve(); })
+            .then(() => { document.body.setAttribute(`data-settled-${action.switchId}`, "yes"); })
+            .catch((error: unknown) => console.error("Could not settle the request", error));
+        }, { once: true });
+      });
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    harness.act(() => harness.createRoot(container).render(harness.createPageStory("/agents/session-invoice-retry", "allLive", {
+      fleetSource: source, agentRestarts,
+    } as never)));
+  }, sharedWebTestServerUrl());
+  const firstNote = page.getByRole("group", { name: "Permission switch of invoice-retry" });
+  await firstNote.getByRole("button", { name: "Start" }).click();
+  await firstNote.getByText("Switching to bypass").waitFor();
+  await page.evaluate(() => { document.dispatchEvent(new Event("replace-switch")); });
+  const note = page.getByRole("group", { name: "Permission switch of second-switch-row" });
+  await note.waitFor();
+  assert.equal(await note.getByRole("status").textContent(), "Start not confirmed");
+  assert.equal(await note.getByRole("button", { name: "Start" }).count(), 1);
+  assert.equal(await note.getByRole("button", { name: "Cancel" }).count(), 1);
+  const menuReason = async () => {
+    await page.locator('[data-agent-name="second-switch-row"]').click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Permissions" }).hover();
+    const item = page.getByRole("menuitem", { name: "Switch to bypass permissions" });
+    await item.waitFor();
+    const reason = await item.getAttribute("title");
+    await page.keyboard.press("Escape");
+    if (await page.locator("[data-rail-row-menu]").count() > 0) await page.keyboard.press("Escape");
+    await page.locator("[data-rail-row-menu]").waitFor({ state: "detached" });
+    return reason;
+  };
+  assert.equal(await menuReason(), "Start not confirmed");
+  await note.getByRole("button", { name: "Start" }).click();
+  await note.getByText("Switching to bypass").waitFor();
+  await page.waitForFunction(() => document.body.getAttribute("data-request-switch-second") === "sent");
+  await page.evaluate(() => { document.dispatchEvent(new Event("release-switch-first")); });
+  await page.waitForFunction(() => document.body.getAttribute("data-settled-switch-first") === "yes");
+  assert.equal(await note.getByRole("status").textContent(), "Switching to bypass");
+  assert.equal(await menuReason(), "Restarting");
+  await page.evaluate(() => { document.dispatchEvent(new Event("release-switch-second")); });
+  await page.waitForFunction(() => document.body.getAttribute("data-settled-switch-second") === "yes");
+  await note.getByText("Start not confirmed").waitFor();
+  assert.equal(await note.getByRole("button", { name: "Cancel" }).count(), 1);
   await page.close();
 });
 
