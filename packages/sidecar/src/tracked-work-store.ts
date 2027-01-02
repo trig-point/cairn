@@ -44,6 +44,7 @@ import {
   type WorkflowOverride,
 } from "@cairn/contract/tracked-work";
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
+import { AGENT_REST_TABLES, AgentRestRecord } from "./agent-rest-record.ts";
 import { filedAddress, storedRepositoryNames } from "./repository-names.ts";
 import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardCommits, readBoardEvidence, readBoardList, readBoardRecord, readBoardSteps, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
 import type { ListedProject } from "./tracked-work-drivers.ts";
@@ -294,6 +295,7 @@ export const MIGRATIONS = [
       AND json_extract(confirmed_snapshot, '$.state') = 'open'
       AND json_extract(confirmed_snapshot, '$.checks') IN ('passed', 'none', 'failed')
     ORDER BY confirmed_read_at DESC`,
+  AGENT_REST_TABLES,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 const RUNNING_FAILURE_WAIT_MS = 15 * 60_000;
@@ -347,6 +349,7 @@ export type TicketMove = TicketMoveKey & Readonly<{
 }>;
 
 export class TrackedWorkStore {
+  readonly agentRests: AgentRestRecord;
   readonly #database: TrackedWorkDatabase;
   readonly #now: () => Date;
   readonly #newItemId: () => string;
@@ -362,6 +365,7 @@ export class TrackedWorkStore {
 
   private constructor(database: TrackedWorkDatabase, options: TrackedWorkStoreOptions) {
     this.#database = database;
+    this.agentRests = new AgentRestRecord(database, operation => writeTransaction(database, operation));
     this.#now = options.now ?? (() => new Date());
     this.#newItemId = options.newItemId ?? randomUUID;
   }

@@ -75,7 +75,8 @@ import { receiptCheckDisposition } from "./receipt-check.ts";
 import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
-import { PullRequestAgents } from "./pull-request-agents.ts";
+import { PullRequestAgents, roleOf } from "./pull-request-agents.ts";
+import { boardRestReason, startAgentRests } from "./agent-rests.ts";
 import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
 import { APP_SURFACE_SQLITE_SUFFIX, DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
@@ -127,7 +128,7 @@ import {
   type CairnConfig, type CairnConfigInput,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { DEFAULT_LOW_DISK_LIMIT, supportedAgentKindFor, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
+import { DEFAULT_LOW_DISK_LIMIT, supportedAgentKindFor, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type AgentStateMessage, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -205,7 +206,7 @@ import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccu
 import { GitHubActionsActivity } from "./github-actions.ts";
 import { mergeSwitchTarget } from "./pull-request-merge-check.ts";
 import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
-import { fleetReader, orchestratorIdle } from "./tracked-work-owners.ts";
+import { fleetReader, orchestratorIdle, stampCheck } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { sessionTokensAsker, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
@@ -280,7 +281,9 @@ import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS, type ShutdownTim
 import { ConnectorUplinkServer, type ConnectorUplinkServerOptions, type UplinkLane } from "./connector-uplink/server.ts";
 import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
 import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
-import { startReviewStamps } from "./tracked-work-review-stamp.ts";
+import { startReviewStamps, type TicketStamps } from "./tracked-work-review-stamp.ts";
+import { confirmedPrStatus } from "./tracked-work-pr-status.ts";
+import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import { LaneAutoClose } from "./router/lane-auto-close.ts";
 import { NOTICE_SENDER, ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
 import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
@@ -1837,6 +1840,7 @@ async function composeStartedSidecar(
   const retries: { current?: ApiErrorRetries } = {};
   const removedBeforeRetries = new Set<string>();
   const startupAsks: { current?: StartupAsks | undefined } = {};
+  let agentRests: ReturnType<typeof startAgentRests> | undefined;
   const fleetReloadEffects: FleetReloadEffects = {
     reconcileLaunches: reconcileRegistryLaunches,
     removeMachine: (nodeId) => {
@@ -2330,6 +2334,7 @@ async function composeStartedSidecar(
   // A message between agents counts as its lane's report, however the host delivers it.
   const { messageSources, messageWaiting } = laneMessages(agentMessages, inboxAttempts);
   void afterOpen(() => { laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources, reservations, leases, input: inputHandler, port: killPort,
+    restClosed: (node, occurrence) => agentRests?.act(node, occurrence, "closed-lane"),
     diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer }); });
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
     options.fenceReadinessClock, options.fenceReadinessTimer);
@@ -2413,6 +2418,8 @@ async function composeStartedSidecar(
   });
   const laneFinishedNotices = startAfterOpen(() => new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources,
     messageWaiting, timer: options.fenceReadinessTimer,
+    restNotice: (node, occurrence) => agentRests?.act(node, occurrence, "notified-parent"),
+    restShellExpired: (node, occurrence, at) => agentRests?.heldShellExpired(node, occurrence, at),
     readApiErrorTurn: (nodeId, occurrenceId) => retries.current?.finishedTurn(nodeId, occurrenceId) ?? "fine" }));
   let acceptingUsage = true;
   const pageOrigin = configuredPageOrigin(config.sidecar, config.tunnel?.browserHostname);
@@ -2588,6 +2595,7 @@ async function composeStartedSidecar(
   });
   void afterOpen(() => { startupAsks.current = startupAsksFor(configuredUplink !== undefined, {
     feed: consumer, asks, reports: reportPrompts, timer: options.fenceReadinessTimer,
+    restAsked: (node, occurrence) => agentRests?.act(node, occurrence, "asked-at-startup"),
     readScreen: (nodeId, paneId, lines) => answerPort.readPane(nodeId, paneId, lines),
     owner: currentAskOwner,
     crew: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
@@ -2673,7 +2681,9 @@ async function composeStartedSidecar(
   void afterOpen(() => { judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, liftedStops, diagnostics); });
   trackedTeams.lacks = trackedWork.lacksTeam;
   void afterOpen(() => { seedRepositories(repositories, trackedWork.access?.store()); });
-  const stopReviewStamps = startAfterOpen(() => startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
+  let restWork: TicketStamps | undefined;
+  const stopReviewStamps = startAfterOpen(() => startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(),
+    feed: { setTicketStamps: stamps => { restWork = stamps; consumer.setTicketStamps(stamps); } },
     staleAfterMs: (connectionId, itemId) => trackedWork.access?.policyFor(connectionId, itemId).staleAfterMs ?? null,
     onError: (error) => diagnostics(error) }));
   const lookupsStopping = new AbortController();
@@ -2695,6 +2705,38 @@ async function composeStartedSidecar(
     successor: successors.successor,
   });
   boardAgents.current = agentsForBoard(pullRequestAgents, configuredUplink);
+  defer(() => {
+    const store = trackedWork.access?.store();
+    if (store === undefined || configuredUplink === undefined) return;
+    const stamp = stampCheck(fleetStampSources);
+    const startupOpen = (node: string, message: AgentStateMessage) =>
+      startupAsks.current?.hasOpenAsk(node, message.agentId, message.occurrenceId) === true;
+    agentRests = startAgentRests({ store: store.agentRests, feed: consumer, onError: diagnostics,
+      shellExpired: (node, message) => laneFinishedNotices()?.shellExpired(node, message) === true,
+      startupOpen,
+      decide: (nodeId, message, at, hasChild) => {
+        const agent = { nodeId, message };
+        const ticket = message.ticket?.status === "known" ? message.ticket.key.toUpperCase() : undefined;
+        const tracked = ticket === undefined ? undefined : restWork?.restWork?.get(ticket);
+        const pulls = pullRequestAgents.restPulls(agent, tracked?.pulls ?? [], stamp(nodeId) === undefined).flatMap(address => {
+          const read = confirmedPrStatus(store.readPullRequestStatus([address]));
+          if (read?.snapshot.state !== "open" || at - Date.parse(read.readAt) > PR_STATUS_MAX_AGE_MS) return [];
+          return [{ ...read.snapshot, address: `${read.snapshot.repositoryRef.externalId}${address.slice(address.lastIndexOf("#"))}`.toLowerCase() }];
+        });
+        const orchestrator = roleOf(agent) === "orchestrator";
+        const ref = stableAgentRef({ ...message, nodeId });
+        const unread = () => ref !== undefined && inbox.hostInbox.openEntriesForWake({ ref }).some(({ entry }) => entry.readAt == null);
+        if (!(orchestrator ? hasChild || unread() : tracked?.started || message.ticketFinished === true || pulls.length > 0)) return;
+        if (startupOpen(nodeId, message)) return "startup-question";
+        if (message.state === "starting") return;
+        if (message.state === "question" || message.state === "blocked") return "permission-question";
+        if (message.lastTurn?.error !== undefined) return "api-error";
+        if (pulls.some(pull => pull.checksActivity === "running")) return "checks-running";
+        if (pulls.some(pull => pull.checksActivity === "idle" && store.agentRests.checksSettled(pull.address, pull.headOid))) return "checks-finished";
+        return (ticket === undefined ? undefined : boardRestReason(store.agentRests.boardStop(ticket))) ?? "no-reason-known";
+      },
+    });
+  });
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
@@ -3152,6 +3194,7 @@ async function composeStartedSidecar(
     path: `${statePath}.api-error-retries.json`,
     feed: consumer, authority: machineAuthority, leases, input: inputHandler,
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
+    restRetried: (node, occurrence) => agentRests?.act(node, occurrence, "retried-api-error"),
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
     log: line => diagnostics(line),
     notices: {
@@ -3216,6 +3259,7 @@ async function composeStartedSidecar(
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.
         // The checkpoint freezes first, so a list arriving after the notices close cannot consume a finish that will not be delivered.
         consumer.freezeTurnCheckpoint();
+        agentRests?.close();
         stopReviewStamps()?.();
         laneFinishedNotices()?.close();
         reviewLine()?.close();

@@ -21,7 +21,8 @@ type ParsedProject = Readonly<{ sequence: number | undefined; rows: ItemEvidence
 /** The board's limit for a connection's reads; null or undefined while none is known. */
 type StaleAfter = (connectionId: string, itemId?: string) => number | null | undefined;
 /** By ticket key: its open pull request, and whether it is done or canceled. A ticket that is not known has no entry. */
-export type TicketStamps = Readonly<{ reviewPullRequests: ReadonlyMap<string, number>; queueWaiting: ReadonlySet<string>; finished: ReadonlyMap<string, boolean> }>;
+export type TicketStamps = Readonly<{ reviewPullRequests: ReadonlyMap<string, number>; queueWaiting: ReadonlySet<string>; finished: ReadonlyMap<string, boolean>;
+  restWork?: ReadonlyMap<string, Readonly<{ started: boolean; pulls: readonly ExternalRef[] }>> }>;
 const NO_STAMPS: TicketStamps = { reviewPullRequests: new Map(), queueWaiting: new Set(), finished: new Map() };
 
 function parsedProject(store: TrackedWorkStore, project: ExternalRef, sequence: number | undefined): ParsedProject {
@@ -51,6 +52,7 @@ function ticketStampReader(staleAfterMs: StaleAfter):
     const kept = new Map<string, ParsedProject>();
     const byTicket = new Map<string, number>();
     const queueWaiting = new Set<string>();
+    const pulls = new Map<string, ExternalRef[]>();
     const entries: Readonly<{ item: TrackedItem; evidence: Pick<ItemEvidence, "membership"> }>[] = [];
     for (const item of store.listItems()) {
       const { projectRef } = item;
@@ -59,7 +61,7 @@ function ticketStampReader(staleAfterMs: StaleAfter):
       const project = earlier !== undefined && earlier.sequence === sequence ? earlier : parsedProject(store, projectRef, sequence);
       kept.set(refKey(projectRef), project);
       entries.push({ item, evidence: { membership: project.rows } });
-      for (const member of withReadPullRequests(project.members, ready)) addOpenPullRequests(byTicket, queueWaiting, store, member, now);
+      for (const member of withReadPullRequests(project.members, ready)) addOpenPullRequests(byTicket, queueWaiting, pulls, store, member, now);
     }
     // The board's own two rules: which read of a ticket counts, and when that read is too old.
     const current = new Set(entries.filter(({ item, evidence }) => {
@@ -67,6 +69,7 @@ function ticketStampReader(staleAfterMs: StaleAfter):
       return limit !== null && limit !== undefined && isCurrentRead(evidence.membership[0], now, limit);
     }).map(({ item }) => item.itemId));
     const finished = new Map<string, boolean>();
+    const restWork = new Map<string, { started: boolean; pulls: readonly ExternalRef[] }>();
     const issues = new Map<string, string>();
     const shared = new Set<string>();
     for (const [ref, { member, itemId }] of newestReads(entries)) {
@@ -74,17 +77,25 @@ function ticketStampReader(staleAfterMs: StaleAfter):
       // A lane carries only the key, so a key that two issues hold says nothing about it.
       if ((issues.get(key) ?? ref) !== ref) shared.add(key);
       issues.set(key, ref);
-      if (current.has(itemId)) finished.set(key, !isOpen(member.category));
+      if (current.has(itemId)) {
+        finished.set(key, !isOpen(member.category));
+        restWork.set(key, { started: member.category === "started", pulls: pulls.get(key) ?? [] });
+      }
     }
-    for (const key of shared) finished.delete(key);
+    for (const key of shared) { finished.delete(key); restWork.delete(key); }
     projects = kept;
-    return { reviewPullRequests: byTicket, queueWaiting, finished };
+    return { reviewPullRequests: byTicket, queueWaiting, finished, restWork };
   };
 }
 
-function addOpenPullRequests(byTicket: Map<string, number>, queueWaiting: Set<string>, store: TrackedWorkStore, { issueRef, key }: KeptMember, now: number): void {
+function addOpenPullRequests(byTicket: Map<string, number>, queueWaiting: Set<string>, pulls: Map<string, ExternalRef[]>, store: TrackedWorkStore, { issueRef, key }: KeptMember, now: number): void {
   for (const { prRef, row } of ticketPrReads(store, issueRef).confirmed?.pullRequests ?? []) {
     const number = inReviewNumber(prRef, row, now);
+    if (number !== undefined) {
+      const refs = pulls.get(key) ?? [];
+      refs.push(prRef);
+      pulls.set(key, refs);
+    }
     if (number !== undefined && number > (byTicket.get(key) ?? 0)) {
       byTicket.set(key, number);
       queueWaiting.delete(key);

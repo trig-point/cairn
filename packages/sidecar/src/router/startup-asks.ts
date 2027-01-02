@@ -76,6 +76,7 @@ type Options = Readonly<{
   inFleet: (nodeId: string) => boolean;
   timer?: FenceReadinessTimer | undefined;
   onError: (error: Error) => void;
+  restAsked?: ((node: string, occurrence: string) => void) | undefined;
 }>;
 
 /** An agent's feed ID is its terminal's ID, so this names one terminal. */
@@ -122,6 +123,9 @@ export const startupAsksFor = (fleet: boolean, options: Options): StartupAsks | 
  * once that agent is ready, a complete list no longer has it, or its machine left. Only the start-up clocks live here.
  */
 export class StartupAsks {
+  hasOpenAsk(node: string, agent: string, occurrence: string): boolean {
+    return this.open.get(key(node, agent))?.occurrenceId === occurrence;
+  }
   private readonly rows = new Map<string, Row>();
   /** The open asks by terminal. Only this class changes them, so a feed message reads no store. */
   private readonly open = new Map<string, OpenAsk>();
@@ -381,7 +385,10 @@ export class StartupAsks {
         body: brief === undefined ? screen : `${screen}. ${BRIEF_WORDS[brief]}`,
         startup: { nodeId, agentId: ask.agentId, occurrenceId: ask.occurrenceId },
       });
-      if (refusal === undefined) this.open.set(key(nodeId, ask.agentId), { ...ask, screen, said: brief });
+      if (refusal === undefined) {
+        this.open.set(key(nodeId, ask.agentId), { ...ask, screen, said: brief });
+        this.options.restAsked?.(nodeId, ask.occurrenceId);
+      }
       return refusal;
     } catch (error: unknown) {
       return error instanceof Error ? error.message : String(error);

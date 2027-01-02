@@ -28,6 +28,9 @@ export const RESTORE_CHANGED_EXIT_CODE = 2;
 const [SQLITE_CORRUPT, SQLITE_NOTADB] = [11, 26];
 
 export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
+  agent_rest_gaps: "The host records when it could not see a machine. A restore puts back the backup's gaps.",
+  agent_rest_sightings: "Each complete roster records when the host last saw its machine. A restore resumes from the saved sightings.",
+  agent_rests: "The host records its observations of resting agents. A restore puts back the backup's rests.",
   board_commits: "The same write keeps each new last commit of an open pull request. A restore puts back the backup's commits, and the next pass adds those that show again.",
   board_entries: "The host writes what the board would do next through saveBoardPass (tracked-work-store.ts) all the time. A restore puts back the backup's entries, and the next pass ends those that no longer hold.",
   board_orders: "The same write keeps the order of each project's ready tickets when it changes. A restore puts back the backup's orders, and the next pass adds the one in force.",

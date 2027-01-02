@@ -64,6 +64,8 @@ const schema = `CREATE TABLE IF NOT EXISTS pull_request_agents (
   since TEXT NOT NULL, said_by TEXT NOT NULL,
   PRIMARY KEY (repository, number)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS pull_request_agents_cairn ON pull_request_agents (cairn_id);
+CREATE INDEX IF NOT EXISTS pull_request_agents_session ON pull_request_agents (session);
 CREATE TABLE IF NOT EXISTS pull_request_author_families (
   repository TEXT NOT NULL, number INTEGER NOT NULL, family TEXT NOT NULL,
   decision_only INTEGER NOT NULL DEFAULT ${SHARED},
@@ -187,6 +189,14 @@ export class PullRequestAgents {
     (options.afterOpen ?? (start => start()))(() => { this.#stopRefresh = options.feed.onRosterComplete(nodeId => this.#refreshListed(nodeId)); });
     // After a restart the entries are refreshed before anybody asks.
     try { if (!this.#closed && existsSync(options.path)) this.#store(); } catch (error) { options.onError(error); }
+  }
+
+  restPulls(agent: Agent, ticketPulls: readonly ExternalRef[], stampsTicket: boolean): readonly string[] {
+    const { cairnId, session } = keysOf(agent);
+    const named = this.#database?.prepare(`SELECT repository, number FROM pull_request_agents
+      WHERE cairn_id = ? OR (session = ? AND (cairn_id IS NULL OR ? IS NULL))`).all(cairnId, session, cairnId) ?? [];
+    const fromTicket = roleOf(agent) === "lane" && stampsTicket ? ticketPulls.map(({ externalId }) => externalId) : [];
+    return [...new Set([...fromTicket, ...named.map(({ repository, number }) => `${String(repository)}#${String(number)}`)])];
   }
 
   authorFamilies(pull: Pull): string[] {

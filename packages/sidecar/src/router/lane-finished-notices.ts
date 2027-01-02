@@ -13,6 +13,8 @@ type Options = Readonly<{
   readApiErrorTurn?: ((nodeId: string, occurrenceId: string) => "pending" | "stopped" | "fine") | undefined;
   now?: (() => Date) | undefined;
   timer?: FenceReadinessTimer | undefined;
+  restNotice?: ((node: string, occurrence: string) => void) | undefined;
+  restShellExpired?: ((node: string, occurrence: string, at: number) => void) | undefined;
 }>;
 
 /** The longest a notice waits for a Claude background shell to end. */
@@ -214,7 +216,8 @@ export class LaneFinishedNotices {
     Object.assign(block, { told, sentAt: at, refused: false });
     this.options.reports.submitNotice(parent.target,
       `Automated notice: lane ${nameOf(state.lane)} on ${state.nodeId} was waiting at a prompt at ${easternStamp(new Date(block.since), this.now())}. The person answers permission questions in ${PRODUCT_NAME}; tell them which agent waits.`,
-      { written: () => undefined, settled: outcome => { if (outcome === "not-written" && block.told === told) block.refused = true; } });
+      { written: () => { if (state.blocked === block) this.options.restNotice?.(state.nodeId, lane.occurrenceId); },
+        settled: outcome => { if (outcome === "not-written" && block.told === told) block.refused = true; } });
   }
 
   private completed(state: LaneState, listed: ListedTurn, at: Date): void {
@@ -256,7 +259,11 @@ export class LaneFinishedNotices {
     // Settled for good: a parent that changes later is not told of this finish.
     if (state.messaged <= (state.told.get(to) ?? -1)) { this.end(finish); return; }
     if (finish.shell === "running") {
-      finish.cancelShellWait ??= this.timer(() => { finish.shell = "expired"; this.decide(state); }, SHELL_HOLD_MS);
+      finish.cancelShellWait ??= this.timer(() => {
+        finish.shell = "expired";
+        this.options.restShellExpired?.(state.nodeId, finish.occurrenceId, this.now().getTime());
+        this.decide(state);
+      }, SHELL_HOLD_MS);
       return;
     }
     finish.held = state.lane !== undefined && this.options.messageWaiting?.(state.nodeId, state.lane) === true;
@@ -264,7 +271,7 @@ export class LaneFinishedNotices {
     this.end(finish);
     state.telling = true;
     this.options.reports.submitNotice(parent.target, this.finishedText(state, parent.target, finish), {
-      written: () => undefined,
+      written: () => { if (state.finish === finish) this.options.restNotice?.(state.nodeId, finish.occurrenceId); },
       settled: outcome => {
         state.telling = false;
         if (outcome === "written") this.raise(state, to, finish.number);
@@ -277,6 +284,11 @@ export class LaneFinishedNotices {
     finish.done = true;
     finish.cancelParentWait?.();
     finish.cancelShellWait?.();
+  }
+
+  shellExpired(node: string, lane: ListedLane): boolean {
+    const finish = this.lanes.get(key(node, agentKey(lane)))?.finish;
+    return finish?.occurrenceId === lane.occurrenceId && finish.shell === "expired";
   }
 
   private raise(state: LaneState, to: string, number: number): void {
