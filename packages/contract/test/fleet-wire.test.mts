@@ -1646,10 +1646,12 @@ void test("waiting agent.start preserves its trust guard and refuses ordinary la
   const start = (extra: Record<string, unknown>) => parseSidecarFrame(JSON.stringify({
     ...validPaneReadinessRequest, action: "agent.start", payload: { ...payload, ...extra },
   }));
-  const accepted = start({});
-  assert.ok(accepted.type === "connector.action.request" && accepted.action === "agent.start");
-  assert.deepEqual(accepted.payload.waitingStart, payload.waitingStart);
-  for (const bad of [{ kind: "gemini" }, { waitingStart: false }, { args: ["--trust-workspace"] }, { workingDirectory: undefined },
+  for (const kind of ["codex", "gemini"]) {
+    const accepted = start({ kind });
+    assert.ok(accepted.type === "connector.action.request" && accepted.action === "agent.start");
+    assert.deepEqual(accepted.payload.waitingStart, payload.waitingStart);
+  }
+  for (const bad of [{ kind: "agy" }, { waitingStart: false }, { args: ["--trust-workspace"] }, { workingDirectory: undefined },
     { agentRole: "director" }, { parentName: "another" }, { resumeSessionId: "session" }, { cairnAgentId: undefined }, { expectedRepository: undefined },
     { attempt: { id: "11111111-1111-4111-8111-111111111111", terminalId: "terminal-a" } }]) {
     assert.throws(() => start(bad), UplinkWireError);

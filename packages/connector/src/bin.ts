@@ -186,6 +186,7 @@ export function createTrustSeeder(
     if (pinnedClaudeEnvironment === undefined && (request.kind === "muse" || request.kind === "gemini")) {
       return await checkRunTrust({
         readTrusted: request.readTrusted,
+        checkOnly: request.checkOnly,
         ...(request.kind === "muse" && request.checkOnly === true && request.readTrusted === true
           ? { museTrustFile: join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "muse", "trust.json") } : {}),
         kind: request.kind,

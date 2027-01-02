@@ -12,8 +12,8 @@ export type RunTrustOptions = Readonly<{
   workingDirectory: string;
   spawnRoot: string | undefined;
   homeDirectory: string;
-  /** Read, never write, agy's own trust of a folder outside the spawn root. Only the restart sweep asks for it. */
   readTrusted?: true | undefined;
+  checkOnly?: true | undefined;
   museTrustFile?: string | undefined;
 }>;
 
@@ -47,36 +47,38 @@ export async function checkRunTrust(options: RunTrustOptions): Promise<TrustSeed
   if (isInsideRoot(canonicalCwd, canonicalHome)) {
     return "not-applicable";
   }
+  if (options.kind === "gemini" && options.checkOnly === true) return await readGeminiTrust(options, canonicalCwd);
   if (options.kind === "muse" && options.museTrustFile !== undefined) {
-    try {
-      const trust = asRecord(JSON.parse(await readFile(options.museTrustFile, "utf8")));
-      const projects = asRecord(trust?.projects);
-      if (trust?.schema_version !== 1 || projects === undefined) return "failed";
-      return Object.entries(projects).some(([folder, entry]) =>
-        isSameDirectory(folder, canonicalCwd) && asRecord(entry)?.decision === "trusted")
-        ? "already-trusted" : "outside-spawn-root";
-    } catch (error: unknown) {
-      if (isMissingFileError(error)) return "outside-spawn-root";
-      throw error;
-    }
+    return await readMuseTrust(options.museTrustFile, canonicalCwd);
   }
-  if (canonicalSpawnRoot === undefined) {
-    return await outsideSpawnRoot(options);
-  }
+  if (canonicalSpawnRoot === undefined) return await readGeminiTrust(options, resolve(options.workingDirectory));
   // An exact spawnRoot match is refused rather than widened, matching Codex trust seeding.
   if (!isInsideRoot(canonicalSpawnRoot, canonicalCwd) || isSameDirectory(canonicalSpawnRoot, canonicalCwd)) {
-    return await outsideSpawnRoot(options);
+    return await readGeminiTrust(options, resolve(options.workingDirectory));
   }
   return "seeded";
 }
 
+async function readMuseTrust(path: string, canonicalCwd: string): Promise<TrustSeedOutcome> {
+  try {
+    const trust = asRecord(JSON.parse(await readFile(path, "utf8")));
+    const projects = asRecord(trust?.projects);
+    if (trust?.schema_version !== 1 || projects === undefined) return "failed";
+    return Object.entries(projects).some(([folder, entry]) =>
+      isSameDirectory(folder, canonicalCwd) && asRecord(entry)?.decision === "trusted")
+      ? "already-trusted" : "outside-spawn-root";
+  } catch (error: unknown) {
+    if (isMissingFileError(error)) return "outside-spawn-root";
+    throw error;
+  }
+}
+
 /** A listed parent does not cover its children in agy 1.6.4, so only the folder itself counts. */
-async function outsideSpawnRoot(options: RunTrustOptions): Promise<TrustSeedOutcome> {
+async function readGeminiTrust(options: RunTrustOptions, folder: string): Promise<TrustSeedOutcome> {
   if (options.kind !== "gemini" || options.readTrusted !== true) return "outside-spawn-root";
   try {
     const contents = await readFile(join(options.homeDirectory, ".gemini", "antigravity-cli", "settings.json"), "utf8");
     const listed: unknown = (JSON.parse(contents) as { trustedWorkspaces?: unknown }).trustedWorkspaces;
-    const folder = resolve(options.workingDirectory);
     return Array.isArray(listed) && listed.some((entry) => typeof entry === "string" && isSameDirectory(entry, folder))
       ? "already-trusted" : "outside-spawn-root";
   } catch (error: unknown) {
