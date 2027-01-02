@@ -101,7 +101,7 @@ function applyHeaderLine(fields: HeaderFields, line: string): boolean {
   if (indexed !== null) {
     if (fields.sawIndex) return false;
     fields.sawIndex = true;
-    fields.indexMode = indexed[1];
+    if (indexed[1] !== undefined) fields.indexMode = indexed[1];
     return true;
   }
   if (/^(?:similarity|dissimilarity) index \d+%$/u.test(line)) return true;
@@ -333,7 +333,7 @@ async function fetchDiffs(
     base === parent ? Promise.resolve(undefined) : get(`compare/${base}...${parent}`, MEDIA.diff),
   ]);
   if (responses.some(reply => reply !== undefined && (!reply.ok || reply.headers.has("link")))) {
-    await Promise.all(responses.map(reply => reply?.body?.cancel()));
+    await Promise.all(responses.map(async reply => { await reply?.body?.cancel(); }));
     return undefined;
   }
   const [reviewedText, deliveredText, betweenText] = await Promise.all(
