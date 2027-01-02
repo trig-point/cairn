@@ -190,7 +190,7 @@ void test("a reconnect checks the build immediately while its new notice waits",
   let notice = applyBuildRevisionResult(null, { kind: "match", revision: currentRevision });
   let reloads = 0;
   const runner = createBuildRevisionRunner({
-    check: async () => ({ kind: "update", revision: deployedRevision }),
+    check: () => Promise.resolve<BuildRevisionCheckResult>({ kind: "update", revision: deployedRevision }),
     onReconnectUpdate: () => { reloads += 1; return false; },
     onResult: (result) => { notice = applyBuildRevisionResult(notice, result); },
   });
