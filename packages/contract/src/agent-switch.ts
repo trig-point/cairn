@@ -1,12 +1,14 @@
 import type { AgentEffortLevel } from "./agent-effort.ts";
+import type { SupportedAgentKind } from "./agent-kinds.ts";
 import type { AgentRole } from "./agent-role.ts";
 import type { AgentPermissionMode } from "./fleet/launch-route.ts";
 import type { ManagedRoute } from "./fleet/spawn-relay.ts";
 
-export type WaitingHarness = "claude" | "codex" | "muse";
+const WAITING_HARNESSES = ["claude", "codex", "muse", "gemini"] as const satisfies readonly SupportedAgentKind[];
+export type WaitingHarness = (typeof WAITING_HARNESSES)[number];
 
 export function isWaitingHarness(kind: string): kind is WaitingHarness {
-  return kind === "claude" || kind === "codex" || kind === "muse";
+  return WAITING_HARNESSES.some(candidate => candidate === kind);
 }
 
 export function isWaitingStartName(name: string): boolean {

@@ -1,6 +1,7 @@
 import { AGENT_SWITCH_REFUSALS, EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_REFUSALS, type StartRefusalCause } from "@cairn/contract/fleet";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -63,6 +64,9 @@ void test("a waiting harness start shares one management slot and recovers a los
   const session = "44444444-4444-4444-8444-444444444444";
   const rule = "─".repeat(80);
   const empty = [rule, " \u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", rule].join("\n");
+  const gemini = (screen: "empty" | "twoline") =>
+    readFile(new URL(`../../connector/test/fixtures/claude-input/agy-1.6.4-${screen}-ansi.txt`, import.meta.url), "utf8");
+  const geminiEmpty = await gemini("empty");
   const cases = [
     { kind: "waiting", screen: empty },
     { kind: "trust", screen: "Trust this folder?" },
@@ -85,6 +89,10 @@ void test("a waiting harness start shares one management slot and recovers a los
     { kind: "wait", screen: "Please trust this repository as a matter of policy." },
     { kind: "wait", screen: "Trust this folder?", wrongIdentity: true },
     { kind: "wait", screen: "", concurrent: true },
+    { kind: "waiting", screen: geminiEmpty, gemini: true },
+    { kind: "wait", screen: await gemini("twoline"), gemini: true },
+    { kind: "wait", screen: geminiEmpty, gemini: true, recorded: false },
+    { kind: "refused", screen: "", gemini: true, oldConnector: true },
   ] as const;
   const checkEarlyAnswer = async (row: (typeof cases)[number], harness: SpawnHarness, handler: SpawnHandler) => {
     if ("concurrent" in row) {
@@ -127,7 +135,8 @@ void test("a waiting harness start shares one management slot and recovers a los
       assert.ok(pool.launches.bind(oldLaunch, source.paneId, source.terminalId));
       assert.ok(pool.launches.arm(oldLaunch, source.paneId, source.cairnAgentId));
       pool.launches.live(oldLaunch, source.paneId, source.terminalId, source.cairnAgentId);
-      const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION,
+      const destination = "gemini" in row ? "gemini" : "codex";
+      const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => "oldConnector" in row ? 63 : CONNECTOR_PROTOCOL_VERSION,
         launchTracking: { reservations: pool, target: () => target } });
       harness.capabilities.add("pane.read");
       const sourceHarness = "codexSource" in row ? "codex" : "claude";
@@ -152,15 +161,21 @@ void test("a waiting harness start shares one management slot and recovers a los
         if (action === "workspace.create") harness.records.emit({ ...listedSource, record: { ...listedSource.record, live_permission_mode: "plan" } });
       };
       if (await checkEarlyAnswer(row, harness, handler)) return;
+      if ("oldConnector" in row) {
+        const refused = await handler.startWaiting(replacementId, source, destination);
+        assert.deepEqual(refused, { kind: "refused", reason: `Upgrade ${PRODUCT_NAME} to start a waiting Gemini agent` });
+        assert.deepEqual(harness.dispatcher.actions, []);
+        return;
+      }
       if ("acknowledged" in row) {
         await checkAcknowledgedStart(harness, handler);
         return;
       }
       harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "deadline" });
       harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "occupied" } });
-      assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "wait");
+      assert.equal((await handler.startWaiting(replacementId, source, destination)).kind, "wait");
       const start = harness.dispatcher.payloads[harness.dispatcher.actions.indexOf("agent.start")] as { name: string };
-      assert.partialDeepStrictEqual(start, { waitingStart: { terminalId: "terminal-1" }, workingDirectory: WORKING_DIRECTORY,
+      assert.partialDeepStrictEqual(start, { kind: destination, waitingStart: { terminalId: "terminal-1" }, workingDirectory: WORKING_DIRECTORY,
         cairnAgentId: newCairnId, permissionMode: "default", agentRole: null, parentAgentId: null, args: [] });
       assert.ok(start.name.startsWith("switch-"));
       assert.throws(() => pool.beginLaunch(target, { agentName: "third-agent", harness: "codex" }), /already has a launch/u);
@@ -175,13 +190,15 @@ void test("a waiting harness start shares one management slot and recovers a los
         assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "refused");
         return;
       }
-      const live = harness.observation({ name: start.name, cwd: "folder" in row ? row.folder : WORKING_DIRECTORY,
-        agent_session: "sessionless" in row ? null : { agent: "codex", source: "herdr:codex", kind: "id", value: session },
+      const daemonKind = "gemini" in row ? "agy" : "codex";
+      const daemonSource = "gemini" in row ? "herdr:antigravity_cli" : "herdr:codex";
+      const live = harness.observation({ name: start.name, cwd: "folder" in row ? row.folder : WORKING_DIRECTORY, agent: daemonKind,
+        agent_session: "sessionless" in row ? null : { agent: daemonKind, source: daemonSource, kind: "id", value: session },
         agent_status: "working" in row ? "working" : "idle",
         ...("recorded" in row ? {} : { cairn_agent_id: "wrongIdentity" in row ? session : newCairnId, cairn_agent_id_status: "bound" }) });
       harness.records.emit(live);
       harness.dispatcher.queue("pane.read", { outcome: "ok", result: { text: row.screen, truncated: false } });
-      const answer = await handler.startWaiting(replacementId, source, "codex");
+      const answer = await handler.startWaiting(replacementId, source, destination);
       assert.equal(answer.kind, row.kind, JSON.stringify(answer));
       if ("wrongIdentity" in row) assert.equal(harness.dispatcher.actions.filter(action => action === "pane.read").length, 0);
       if (answer.kind === "waiting") assert.equal(answer.agent.cairnAgentId, newCairnId);

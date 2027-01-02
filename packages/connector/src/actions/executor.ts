@@ -8712,7 +8712,10 @@ export class ActionExecutor {
     if (receipt === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["receipt-unavailable"]);
     if (!this.supportsGeminiMarkedStart(entry)) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
     const executable = await this.geminiExecutable();
-    const verifyRoute = () => verifyGeminiRoute(route);
+    const verifyRoute = async () => {
+      await verifyGeminiRoute(route);
+      if (request.payload.waitingStart !== undefined) await this.checkWaitingTrust(entry, request);
+    };
     if (this.platform === "win32") {
       const windows = await this.prepareWindowsGeminiStart(entry, request, args, route, executable, repo, announce);
       // The table is read again as the line is written, so a command begun since the first look keeps the pane.
@@ -10323,7 +10326,7 @@ export class ActionExecutor {
     let folder: unknown;
     const terminalId = await this.readPaneTerminalId(entry, paneId, pane => { folder = pane.cwd; });
     if (terminalId !== waitingStart.terminalId || workingDirectory === undefined || workingDirectory !== folder) throw switchRefusal("folderUnavailable");
-    const reason = kind === "codex" ? "codexTrust" : kind === "muse" ? "museTrust" : "trust";
+    const reason = kind === "codex" ? "codexTrust" : kind === "muse" ? "museTrust" : kind === "gemini" ? "geminiTrust" : "trust";
     if (kind === "codex") {
       codexHome ??= await this.readWaitingCodexHome(entry, paneId, terminalId);
       this.assertRunnable(entry);

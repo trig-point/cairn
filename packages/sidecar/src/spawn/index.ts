@@ -1030,7 +1030,7 @@ export class SpawnHandler {
         workingDirectory: request.workingDirectory, permissionMode: request.permissionMode, parentAgentId: null };
       const result = await this.spawn(message, {
         ownerId: "harness-switch", requestId: id, operator: true, waitingStart: request, profile: null, expectedRepository: request.repository,
-        profileException: kind === "muse" ? "muse" : "unmanaged",
+        profileException: kind === "muse" || kind === "gemini" ? kind : "unmanaged",
         checkDecision: (cairnAgentId) => {
           if (cairnAgentId === source.cairnAgentId || !isDeepStrictEqual(readSource(), request)) throw new SpawnDecisionRefusal(
             this.preSendError(message, "spawn-failed", cairnAgentId === source.cairnAgentId
@@ -2924,7 +2924,8 @@ export class SpawnHandler {
 function waitingStartRefusal(result: ErrorMessage): WaitingStartAnswer {
   const reason = result.daemonCode;
   if (reason === AGENT_SWITCH_REFUSALS.codexHooksReview) return { kind: "hooks-review", reason };
-  if (reason === AGENT_SWITCH_REFUSALS.trust || reason === AGENT_SWITCH_REFUSALS.codexTrust || reason === AGENT_SWITCH_REFUSALS.museTrust) {
+  if (reason === AGENT_SWITCH_REFUSALS.trust || reason === AGENT_SWITCH_REFUSALS.codexTrust
+    || reason === AGENT_SWITCH_REFUSALS.museTrust || reason === AGENT_SWITCH_REFUSALS.geminiTrust) {
     return { kind: "trust", reason };
   }
   if (SIGN_IN_START_REFUSALS.some(code => code === reason)) return { kind: "sign-in", reason: result.message };

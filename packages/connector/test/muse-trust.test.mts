@@ -66,6 +66,30 @@ void test("muse trust is seeded for directories strictly inside spawnRoot", asyn
   }), "seeded");
 });
 
+void test("waiting Gemini reads existing trust for the exact folder even inside the spawn root", async context => {
+  const sandbox = await makeSandbox(context);
+  const folder = join(sandbox.spawnRoot, "worktree");
+  const settings = join(sandbox.home, ".gemini", "antigravity-cli", "settings.json");
+  await mkdir(folder);
+  await mkdir(dirname(settings), { recursive: true });
+  const check = (workingDirectory = folder) => checkRunTrust({ kind: "gemini", workingDirectory, spawnRoot: sandbox.spawnRoot,
+    homeDirectory: sandbox.home, readTrusted: true, checkOnly: true });
+  assert.equal(await check(), "outside-spawn-root");
+  assert.equal(await check(sandbox.home), "outside-spawn-root");
+  await writeFile(settings, JSON.stringify({ trustedWorkspaces: [sandbox.spawnRoot] }));
+  assert.equal(await check(), "outside-spawn-root");
+  const contents = JSON.stringify({ trustedWorkspaces: [folder, sandbox.home] });
+  await writeFile(settings, contents);
+  assert.equal(await check(), "already-trusted");
+  assert.equal(await check(sandbox.home), "already-trusted");
+  assert.equal(await readFile(settings, "utf8"), contents);
+  await writeFile(settings, "{}");
+  assert.equal(await check(), "outside-spawn-root");
+  await writeFile(settings, "{");
+  await assert.rejects(check(), SyntaxError);
+  await assert.rejects(check(sandbox.home), SyntaxError);
+});
+
 void test("muse trust refuses exact spawnRoot, outside paths, missing spawnRoot, and home ancestors", async (context) => {
   const sandbox = await makeSandbox(context);
 

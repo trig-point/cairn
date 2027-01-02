@@ -569,6 +569,10 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         () => {
           requester.checkPlacement?.();
           this.requireManagedRoute(nodeId, requester);
+          if (requester.waitingStart !== undefined) {
+            const refusal = this.waitingVersionRefusal(nodeId, options.kind);
+            if (refusal !== undefined) throw new SpawnAdapterFailure(refusal, { dispatch: NOT_DISPATCHED, agentPresent: false });
+          }
           requester.checkDecision?.();
           requester.reservation?.beforeStart(options);
           launch?.arm(options.cairnAgentId);
@@ -725,7 +729,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       const code = actionRefusalCode(result.reason);
       const refusal = code === "launch-precondition-failed" ? waitingLaunchRefusal(cause) : undefined;
       if (refusal !== undefined) return this.rememberWaitingRefusal(entry.launch, refusal);
-      const reason = cause === AGENT_SWITCH_REFUSALS.trust || cause === AGENT_SWITCH_REFUSALS.codexTrust
+      const reason = cause === AGENT_SWITCH_REFUSALS.trust || cause === AGENT_SWITCH_REFUSALS.codexTrust || cause === AGENT_SWITCH_REFUSALS.geminiTrust
         || cause === AGENT_SWITCH_REFUSALS.museTrust || cause === AGENT_SWITCH_REFUSALS.codexHooksReview ? cause : code;
       if (reason !== undefined && (reason !== code || SIGN_IN_START_REFUSALS.some(signIn => signIn === code))) {
         return new SpawnAdapterFailure(reason, { code: reason, agentPresent: false, dispatch: NOT_DISPATCHED });
@@ -1254,10 +1258,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
   public waitingSource(source: HarnessSwitchSource, kind: WaitingHarness): NonNullable<AgentLaunchRecord["waitingStart"]>
     | Extract<WaitingStartAnswer, { reason: string }> {
     const { nodeId, terminalId } = source;
-    const protocol = this.#protocolFor?.(nodeId);
-    if (protocol === undefined || !supportsWaitingStart(protocol) || !this.#capabilitiesFor(nodeId).includes("pane.read")) {
-      return { kind: "refused", reason: "Waiting start unavailable" };
-    }
+    const versionRefusal = this.waitingVersionRefusal(nodeId, kind);
+    if (versionRefusal !== undefined) return { kind: "refused", reason: versionRefusal };
+    if (!this.#capabilitiesFor(nodeId).includes("pane.read")) return { kind: "refused", reason: "Waiting start unavailable" };
     const observed = this.currentRecord(nodeId, terminalId);
     const record = observed?.record;
     if (observed?.generation === undefined || observed.generation !== this.#feedGenerationFor(nodeId)
@@ -1275,6 +1278,13 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     const repository = record.github_repo;
     if (repository === undefined) return { kind: "refused", reason: "Source GitHub access cannot be confirmed" };
     return { source, workingDirectory, permissionMode, repository };
+  }
+
+  private waitingVersionRefusal(nodeId: string, kind: string): string | undefined {
+    const protocol = this.#protocolFor?.(nodeId);
+    if (protocol === undefined) return "Waiting start unavailable";
+    if (supportsWaitingStart(protocol, kind)) return undefined;
+    return kind === "gemini" ? `Upgrade ${PRODUCT_NAME} to start a waiting Gemini agent` : "Waiting start unavailable";
   }
 
   public async inspectWaiting(nodeId: string, launch: LaunchOccupant & { name: string }, kind: WaitingHarness,
