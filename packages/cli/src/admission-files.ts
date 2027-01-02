@@ -3,10 +3,10 @@ import { lstat, mkdir, open } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import type { FleetJoinResultMessage } from "@cairn/contract";
 import { parseRevocationDocument, readRegistrySnapshot, type RegistrySnapshotRead } from "@cairn/contract/fleet-revocation";
-import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, type NativeFileIdentity } from "@cairn/host-service";
+import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, securePrivateDirectory, type NativeFileIdentity, type PrivateDirectoryOptions } from "@cairn/host-service";
 
-/** The host platform and the Windows owner and access-list reader, both replaceable in tests, and what to do with a folder just made. */
-export type ProtectedFilePlatform = Readonly<{ platform?: NodeJS.Platform; inspect?: typeof inspectNativeFile; narrowNew?: ((path: string) => Promise<unknown>) | undefined }>;
+/** The host platform, Windows owner/access reader, and private-directory writer, all replaceable in tests. */
+export type ProtectedFilePlatform = Readonly<{ platform?: NodeJS.Platform; inspect?: typeof inspectNativeFile; secure?: PrivateDirectoryOptions["secure"] }>;
 
 export type AdmissionRefusalReason = NonNullable<FleetJoinResultMessage["refusal"]>;
 type ProtectedFileRefusal = Extract<AdmissionRefusalReason, `Unsafe protected ${string}` | `Protected ${string}`>;
@@ -30,24 +30,31 @@ export class ProtectedFileError extends Error {
   }
 }
 
-export async function qualifyProtectedDirectory(path: string, create = false, host: ProtectedFilePlatform = {}): Promise<void> {
-  if (!isAbsolute(path) || resolve(path) !== path) throw new ProtectedFileError("Unsafe protected path");
+function ancestorsOf(path: string): string[] {
   const ancestors: string[] = [];
   for (let current = path; current !== dirname(current); current = dirname(current)) ancestors.unshift(current);
-  for (const current of ancestors) {
+  return ancestors;
+}
+
+export async function qualifyProtectedDirectory(path: string, create = false, host: ProtectedFilePlatform = {}): Promise<void> {
+  if (!isAbsolute(path) || resolve(path) !== path) throw new ProtectedFileError("Unsafe protected path");
+  const onWindows = windows(host);
+  const secureOptions = host.secure === undefined ? { platform: "win32" as const } : { platform: "win32" as const, secure: host.secure };
+  for (const current of ancestorsOf(path)) {
     let entry;
     let created = false;
     try { entry = await lstat(current); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new ProtectedFileError("Protected directory unreadable");
       if (!create) continue;
-      await mkdir(current, { mode: 0o700 });
+      // On Windows, mkdir in an elevated window defaults the owner to Administrators; securePrivateDirectory sets this user as owner.
+      await (onWindows ? securePrivateDirectory(current, secureOptions) : mkdir(current, { mode: 0o700 }));
       entry = await lstat(current);
       created = true;
-      await host.narrowNew?.(current);
     }
-    if (windows(host)) await assertWindowsDirectory(current, entry, created || current === path, host);
-    else assertQualifiedDirectory(entry, created || current === path);
+    const target = created || current === path;
+    if (onWindows) await assertWindowsDirectory(current, entry, target, host);
+    else assertQualifiedDirectory(entry, target);
   }
 }
 

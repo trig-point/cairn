@@ -1010,6 +1010,27 @@ function windowsHomeLines(environment: Readonly<Record<string, string>>): string
 }
 
 
+// Creates a FileSecurity owned by this user so launchers written from an elevated window still pass strict ownership checks.
+function ownerFileSecurityLines(): string {
+  return `$ownerUser = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  $launcherSecurity = [Security.AccessControl.FileSecurity]::new()
+  $launcherSecurity.SetOwner($ownerUser)
+  $launcherSecurity.SetAccessRuleProtection($true, $false)
+  $launcherSecurity.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($ownerUser, 'FullControl', 'Allow'))`;
+}
+
+function writeOwnedLauncherLines(textExpression: string, createNew: boolean, includeSecurity = false): string {
+  const prefix = includeSecurity ? `${ownerFileSecurityLines()}\n  ` : "";
+  const mode = createNew ? "CreateNew" : "Create";
+  const applyOwner = createNew ? "" : "$stream.SetAccessControl($launcherSecurity)\n    ";
+  return `${prefix}$stream = [IO.FileStream]::new($launcherPath, [IO.FileMode]::${mode}, [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $launcherSecurity)
+  try {
+    ${applyOwner}$writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($true), 1024, $true)
+    try { $writer.Write(${textExpression}); $writer.Flush() } finally { $writer.Dispose() }
+    $stream.Flush($true)
+  } finally { $stream.Dispose() }`;
+}
+
 function taskDefinition(task: PreparedTask, spec: ServiceSpec, replace = false, createNew = false): string {
   const launcherBytes = Buffer.from(task.launcher, "utf8").toString("base64");
   return `$name = ${quote(task.name)}
@@ -1017,16 +1038,21 @@ $launcherPath = ${quote(task.launcherPath)}
 $launcherText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${launcherBytes}'))
 ${windowsTaskXmlPreparation(task.xml)}
 function Write-Launcher {
-  [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($launcherPath)) | Out-Null
+  ${ownerFileSecurityLines()}
+  $launcherDir = [IO.Path]::GetDirectoryName($launcherPath)
+  if (![IO.Directory]::Exists($launcherDir)) {
+    $dirSecurity = [Security.AccessControl.DirectorySecurity]::new()
+    $dirSecurity.SetOwner($ownerUser)
+    $dirSecurity.SetAccessRuleProtection($true, $false)
+    $dirSecurity.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($ownerUser, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+    [IO.Directory]::CreateDirectory($launcherDir, $dirSecurity) | Out-Null
+  }
   ${spec.run.kind === "every" ? `$seed = ${quote(`${task.launcherPath}.interval`)}
   try {
-    $handle = [IO.FileStream]::new($seed, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $handle = [IO.FileStream]::new($seed, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $launcherSecurity)
     try { $bytes = [Text.Encoding]::UTF8.GetBytes(${quote(task.boundary!)}); $handle.Write($bytes, 0, $bytes.Length); $handle.Flush($true) } finally { $handle.Dispose() }
   } catch [IO.IOException] { if ([IO.File]::ReadAllText($seed) -cne ${quote(task.boundary!)}) { throw 'interval seed changed before registration' } }` : ""}
-  ${createNew ? `$stream = [IO.File]::Open($launcherPath, 'CreateNew', 'Write', 'None')
-  $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($true))
-  try { $writer.Write($launcherText) } finally { $writer.Dispose() }`
-    : "[IO.File]::WriteAllText($launcherPath, $launcherText, (New-Object Text.UTF8Encoding $true))"}
+  ${writeOwnedLauncherLines("$launcherText", createNew)}
 }
 function Register-Service {
   Register-ScheduledTask -TaskPath '\\' -TaskName $name -Xml $xml${replace ? " -Force" : ""} | Out-Null
@@ -1164,7 +1190,7 @@ try {
   $step = 'restore-launcher'
   ${previous.launcher === null
     ? "if (Test-Path -LiteralPath $launcherPath) { Remove-Item -LiteralPath $launcherPath -Force }"
-    : `[IO.File]::WriteAllText($launcherPath, (${decode(previous.launcher)}), (New-Object Text.UTF8Encoding $true))`}
+    : writeOwnedLauncherLines(`(${decode(previous.launcher)})`, false, true)}
   ${previous.challenge === undefined ? "" : "$step = 'restore-challenge'\n" + windowsChallengeWrite(task.launcherPath, previous.challenge)}
   ${ownership === undefined ? "" : `$step = 'restore-task'
   Register-ScheduledTask -TaskPath '\\' -TaskName $name -Xml (${decode(previous.xml)}) -Force | Out-Null`}

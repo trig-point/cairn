@@ -314,6 +314,36 @@ await test("a setup check folder the receipt does not show Cairn made is refused
   assert.equal(world.writes(), 0);
 });
 
+await test("an administrator window setup creates the setup check folder owned by this user so a normal window accepts it later", TEST, async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "setup-probe-admin-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, USERPROFILE: root, LOCALAPPDATA: join(root, "local") };
+  const setupContext: SetupContext<SetupAnswers> = { answers: {} as SetupAnswers, environment, platform: "win32", repositoryRoot: root };
+  // Folders created via securePrivateDirectory get this user as owner; plain mkdir in an elevated window defaults to Administrators.
+  const securedOwners = new Map<string, string>();
+  const securedDirectories: string[] = [];
+  let elevated = true;
+  const administratorsSid = "S-1-5-32-544";
+  const step = setupProbeDirectoryStep({
+    inspect: (path): Promise<NativeFileReading> => Promise.resolve({
+      kind: "read", private: true, reparse: false, owner: securedOwners.get(path) ?? administratorsSid, user: SETUP_USER, elevated,
+      realPath: path, identity: { volume: "0A00004F", fileId: "00000000004295A6" },
+      accessList: { present: true, protected: true, entries: [{ type: 0, flags: 0x03, sid: SETUP_USER, mask: 0x1f_01ff }] },
+    }),
+    secure: async (directories) => {
+      for (const directory of directories) {
+        securedDirectories.push(directory);
+        await mkdir(directory, { recursive: true });
+        securedOwners.set(directory, SETUP_USER);
+      }
+    },
+  });
+  await step.action(setupContext, {} as never, new AbortController().signal);
+  elevated = false;
+  assert.deepEqual(await step.check(setupContext, new AbortController().signal), { state: "done-and-ours" });
+  assert.deepEqual(securedDirectories, [join(root, ".cairn"), join(root, ".cairn", "setup-check")]);
+});
+
 /** The receipt lines that name the setup check folder, as written; reading them back would merge a second record into the first. */
 async function probeFolderRecords(environment: ConfigEnvironment, platform: NodeJS.Platform): Promise<unknown[]> {
   const lines = (await readFile(receiptPath(environment, platform)!, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { path?: string; ownership?: string });
@@ -437,7 +467,7 @@ await test("under a spawn root with inherited wide access the made folders are p
   { ...TEST, skip: process.platform !== "win32" }, async context => withWindowsFixturePowerShell(async () => {
     const icacls = async (...given: string[]) => { const run = await runWindowsServiceTool("icacls.exe", given); assert.equal(run.exitCode, 0, run.stdout); return run.stdout; };
     const rules = (folders: string[]) => Promise.all(folders.map(folder => icacls(folder)));
-    const isPrivate = async (path: string) => { const read = await inspectNativeFile(path, "directory"); return read.kind === "read" && read.private; };
+    const isPrivate = async (path: string) => { const read = await inspectNativeFile(path, "directory"); return read.kind === "read" && read.private && read.owner === read.user; };
     for (const older of [false, true]) {
       const world = await installedMachine(context, home => join(home, "agents"));
       const shared = join(world.root!, ".cairn");

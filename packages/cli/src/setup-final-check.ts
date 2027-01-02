@@ -5,7 +5,7 @@ import { createSetupFinalRuntime } from "./setup-final-runtime.ts";
 import { parseSetupPlaneReport, SETUP_PROBE_DIRECTORY, SETUP_TOOL_REPORT_WAIT_MS, type SetupCheckExpectation, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
 import { lstat, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { inspectNativeFile, planPrivateDirectory, protectPrivateDirectory } from "@cairn/host-service";
+import { inspectNativeFile, planPrivateDirectory, protectPrivateDirectory, type PrivateDirectoryOptions } from "@cairn/host-service";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { ConfigResolutionError, loadConfig } from "@cairn/contract/config";
 import { ProtectedFileError, qualifyProtectedDirectory } from "./admission-files.ts";
@@ -29,7 +29,7 @@ export interface SetupFinalOptions {
   onReport?: (report: SetupPlaneReport) => void;
 }
 /** Replaceable in tests; production reads and protects the real folder. */
-type ProbeFolderAccess = Readonly<{ inspect?: typeof inspectNativeFile; protect?: typeof protectPrivateDirectory }>;
+type ProbeFolderAccess = Readonly<{ inspect?: typeof inspectNativeFile; protect?: typeof protectPrivateDirectory; secure?: PrivateDirectoryOptions["secure"] }>;
 
 /** Setup runs this step before the one that writes, repairs or refuses the config, so an unreadable config means the home folder here. */
 async function configuredSpawnRoot(environment: SetupContext["environment"]): Promise<string | undefined> {
@@ -63,10 +63,7 @@ export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFol
   };
   const protect = access.protect ?? protectPrivateDirectory;
   const qualify = async (context: SetupContext<Answers>, create: boolean): Promise<void> => {
-    // A configured folder can pass on wider access than the home folder does, so each folder made under it is narrowed at once.
-    const narrowNew = await configuredSpawnRoot(context.environment) === undefined ? undefined
-      : (made: string) => protect(made, { platform: context.platform });
-    await qualifyProtectedDirectory(await path(context), create, { platform: context.platform, inspect, narrowNew });
+    await qualifyProtectedDirectory(await path(context), create, { platform: context.platform, inspect, ...(access.secure === undefined ? {} : { secure: access.secure }) });
   };
   // Only a folder the receipt says Cairn made is narrowed, and the plan refuses any explicit entry of another account.
   const needsNarrowing = async (context: SetupContext<Answers>): Promise<boolean> => {
