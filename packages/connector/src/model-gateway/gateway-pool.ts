@@ -23,6 +23,7 @@ type DialState = {
   timer: unknown;
   slow: boolean;
   replaced: boolean;
+  noHedge: boolean;
   readonly slot: number;
   readonly openedAtStart: number;
 };
@@ -114,14 +115,6 @@ export class GatewayStreamPool {
     for (const [balancer, opening] of this.filters) (await opening.catch((error: unknown) => { this.reportFilter(balancer, error); }))?.close();
   }
 
-  private missingConnections(): number {
-    let freshDialing = 0;
-    for (const state of this.dials.values()) {
-      if (!state.slow) freshDialing += 1;
-    }
-    return this.target - this.idle.size - freshDialing;
-  }
-
   private clearRedialTimer(): void {
     if (this.redialTimer !== undefined) {
       this.options.clock.clearTimeout(this.redialTimer);
@@ -144,15 +137,27 @@ export class GatewayStreamPool {
   private replenish(): void {
     if (this.stopped) return;
     const dialRoom = poolDialLimit(this.target) - this.idle.size - this.dials.size;
-    const unfilled = Math.max(0, this.target - this.idle.size);
-    const heldBack = Math.min(this.heldSlots.size, unfilled);
-    // Failed dials hold back only their own slots, so slow-dial replacements and serving refills go ahead at once.
-    const missing = Math.min(this.missingConnections() - heldBack, dialRoom);
-    const unreplaced = [...this.dials.values()].filter((state) => state.slow && !state.replaced);
-    for (let dialed = 0; dialed < missing; dialed += 1) {
-      const slowState = unreplaced[dialed];
-      if (slowState !== undefined) slowState.replaced = true;
-      this.openPoolSocket(slowState?.slot ?? (this.nextSlotId += 1));
+    if (dialRoom <= 0 || this.idle.size >= this.target) return;
+    const inFlightSlots = new Set<number>();
+    const hedgeable: DialState[] = [];
+    for (const state of this.dials.values()) {
+      const leftover = state.slow && state.replaced && this.openedCount > state.openedAtStart;
+      if (!leftover) inFlightSlots.add(state.slot);
+      if (state.slow && !state.replaced && !state.noHedge) hedgeable.push(state);
+    }
+    // Count each slot once: either in flight or held back, never both.
+    const unfilled = this.target - this.idle.size;
+    const heldBack = Math.min(this.heldSlots.size, Math.max(0, unfilled - inFlightSlots.size));
+    let budget = dialRoom;
+    for (let dialed = Math.max(0, unfilled - inFlightSlots.size - heldBack); dialed > 0 && budget > 0; dialed -= 1) {
+      this.openPoolSocket(this.nextSlotId += 1);
+      budget -= 1;
+    }
+    for (const slowState of hedgeable) {
+      if (budget <= 0) break;
+      slowState.replaced = true;
+      this.openPoolSocket(slowState.slot);
+      budget -= 1;
     }
   }
 
@@ -173,7 +178,7 @@ export class GatewayStreamPool {
     // The review route takes no query, so only model pools ask the relay to tag their frames.
     if (!review) url.searchParams.set(MODEL_RELAY_CONNECTION_IDS_PARAMETER, "1");
     const socket = relayWebSocket(url, this.options.secret, this.options.clock, this.options.lookup);
-    const state: DialState = { timer: undefined, slow: false, replaced: false, slot, openedAtStart: this.openedCount };
+    const state: DialState = { timer: undefined, slow: false, replaced: false, noHedge: false, slot, openedAtStart: this.openedCount };
     this.dials.set(socket, state);
     state.timer = this.options.clock.setTimeout(() => {
       state.timer = undefined;
@@ -201,7 +206,12 @@ export class GatewayStreamPool {
       this.idle.delete(socket);
       this.serving.delete(socket);
       if (failedDial !== undefined) {
-        const unfilled = Math.max(0, this.target - this.idle.size);
+        const peers = [...this.dials.values()].filter((other) => other.slot === failedDial.slot);
+        if (peers.length > 0) {
+          for (const peer of peers) peer.noHedge = true;
+          return;
+        }
+        const unfilled = this.target - this.idle.size;
         const openedSinceStart = this.openedCount > failedDial.openedAtStart;
         if (unfilled > 0 && !(failedDial.replaced && openedSinceStart)) {
           this.heldSlots.add(failedDial.slot);
