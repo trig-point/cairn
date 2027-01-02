@@ -134,7 +134,7 @@ export class CorpusReader implements CorpusReaderPort {
     }
     this.#activeSectionReads += 1;
     try {
-      return await this.#readSection(nodeId, corpusRoot, protectedPrefixes ?? [], frame, savedScope);
+      return await this.#readSection(nodeId, corpusRoot, protectedPrefixes ?? [], frame, savedScope, options.onDiagnostic);
     } catch (error) {
       if (error instanceof ReadError && error.code === "NOT_FOUND") return corpusSectionNotFound;
       options.onDiagnostic?.("corpus section read failed", error);
@@ -145,13 +145,13 @@ export class CorpusReader implements CorpusReaderPort {
   }
 
   static async #readSection(nodeId: string, corpusRoot: string, protectedPrefixes: readonly string[],
-    frame: CorpusSectionFrame, savedScope: NonNullable<CorpusSectionFrame["scope"]>): Promise<CorpusReadResult> {
+    frame: CorpusSectionFrame, savedScope: NonNullable<CorpusSectionFrame["scope"]>, onDiagnostic: SectionReaderOptions["onDiagnostic"]): Promise<CorpusReadResult> {
     const { createFileCorpusSectionPort, normalizeSectionScope } = await import("@cairn/corpus-core");
     const request = frame.arguments;
     const pathPrefix = "pathPrefix" in request ? request.pathPrefix : undefined;
     const options = { canonicalNodeId: nodeId, protectedPrefixes, corpus: { aidbRoot: corpusRoot } };
     if ("kind" in savedScope) {
-      const port = createFileCorpusSectionPort({ ...options, kind: savedScope.kind, topicSlugs: savedScope.topicSlugs,
+      const port = createFileCorpusSectionPort({ ...options, kind: savedScope.kind, topicSlugs: savedScope.topicSlugs, onDiagnostic,
         ...(pathPrefix === undefined ? {} : { pathPrefix }) });
       return this.#readFromSection(port, frame);
     }

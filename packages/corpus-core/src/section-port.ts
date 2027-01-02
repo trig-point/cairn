@@ -29,7 +29,8 @@ export type FileCorpusSectionOptions = {
 	readonly corpus: CorpusOptions & {aidbRoot: string};
 	readonly embedding?: SearchEmbedding;
 } & ({readonly definition?: CorpusSectionDefinition; readonly kind?: never}
-	| {readonly kind: "topics"; readonly topicSlugs: readonly string[]; readonly pathPrefix?: string});
+	| {readonly kind: "topics"; readonly topicSlugs: readonly string[]; readonly pathPrefix?: string;
+		readonly onDiagnostic?: ((message: string) => void) | undefined});
 export class CorpusSectionValidationError extends Error {
 	readonly code = "validation_failed";
 	constructor() {
@@ -46,9 +47,10 @@ const unchanged = (before: BigIntStats, after: BigIntStats) => sameIdentity(befo
 async function readScopedFile(root: string, path: string, allowed: boolean) {
 	const abs = join(root, path);
 	const before = await lstat(abs, {bigint: true});
-	if (before.isFile() && before.nlink > 1n) return null;
+	if (!before.isFile()) throw notFound();
+	if (before.nlink > 1n) return null;
 	const canonical = await realpath(abs);
-	if (!before.isFile() || relative(root, canonical).split(sep).join("/") !== path) throw notFound();
+	if (relative(root, canonical).split(sep).join("/") !== path) throw notFound();
 	const handle = await open(canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
 	try {
 		const opened = await handle.stat({bigint: true});
@@ -62,18 +64,20 @@ async function readScopedFile(root: string, path: string, allowed: boolean) {
 	}
 }
 
-async function readTopicPaths(root: string, slugs: readonly string[]): Promise<string[]> {
+async function readTopicPaths(root: string, slugs: readonly string[], onDiagnostic: ((message: string) => void) | undefined): Promise<string[]> {
 	const paths: string[] = [];
 	for (const slug of new Set(slugs)) {
 		if (!isValidSlug(slug)) continue;
 		const manifest = `${TOPICS_DIR}/${slug}.md`;
 		try {
 			const file = await readScopedFile(root, manifest, true);
-			if (!file?.body) continue;
+			if (!file?.body) throw incomplete();
 			const topic = parseTopic(manifest, file.body.toString("utf8"), Number(file.mtimeMs));
 			if (topic) for (const path of topic.docs) paths.push(path);
 		} catch (error) {
-			if (!(error instanceof Error)) throw error;
+			const code = error instanceof Error && "code" in error && typeof error.code === "string"
+				&& /^[A-Z][A-Z0-9_]*$/u.test(error.code) ? error.code : "IO_ERROR";
+			if (code !== "ENOENT") onDiagnostic?.(`Could not read corpus topic ${slug} (${code})`);
 		}
 	}
 	return paths;
@@ -92,7 +96,7 @@ export function createFileCorpusSectionPort(options: FileCorpusSectionOptions): 
 
 	async function scopeFor(root: string) {
 		if (options.kind !== "topics") return legacyScope;
-		const paths = await readTopicPaths(root, options.topicSlugs);
+		const paths = await readTopicPaths(root, options.topicSlugs, options.onDiagnostic);
 		return normalizeTopicSectionScope(paths, options.protectedPrefixes, options.canonicalNodeId, options.pathPrefix);
 	}
 

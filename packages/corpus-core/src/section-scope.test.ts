@@ -107,9 +107,10 @@ it("returns the same document error for missing, reserved, escaped, HTML, and sy
 	expect(paths((await port.search(request)).hits)).toEqual([docPath]);
 });
 
-function topicPort(topicSlugs: readonly string[], protectedPrefixes?: readonly string[]) {
+function topicPort(topicSlugs: readonly string[], protectedPrefixes?: readonly string[], onDiagnostic?: (message: string) => void) {
 	return createFileCorpusSectionPort({kind: "topics", canonicalNodeId, topicSlugs, corpus: corpus(),
-		...(protectedPrefixes === undefined ? {} : {protectedPrefixes})});
+		...(protectedPrefixes === undefined ? {} : {protectedPrefixes}),
+		...(onDiagnostic === undefined ? {} : {onDiagnostic})});
 }
 
 const topicManifest = (...docs: string[]) => `---\ntitle: Clothing\ndocs:\n${docs.map((path) => `  - ${path}\n`).join("")}---\n`;
@@ -124,8 +125,10 @@ it("unions picked topic documents and skips malformed entries without granting f
 	await write("_topics/broken.md", "# This file has no topic manifest\n");
 	await write("_topics/empty.md", topicManifest());
 	await mkdir(join(root, "_topics", "unreadable.md"));
-	const port = topicPort(["outerwear", "layers", "broken", "empty", "missing", "unreadable"]);
+	const onDiagnostic = vi.fn<(message: string) => void>();
+	const port = topicPort(["outerwear", "layers", "broken", "empty", "missing", "unreadable"], undefined, onDiagnostic);
 	expect(paths(await port.list())).toEqual([docPath, wrap]);
+	expect(onDiagnostic.mock.calls).toEqual([["Could not read corpus topic unreadable (NOT_FOUND)"]]);
 	expect(paths((await port.search(request)).hits).sort()).toEqual([docPath, wrap]);
 	for (const path of ["folder.md/nested.md", "folder.md", "other.md", "missing.md"]) {
 		await expect(port.get(path)).rejects.toMatchObject(missing);

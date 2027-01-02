@@ -140,19 +140,22 @@ void test("the host uplink serves picked topics with unset protection and refuse
     const picked = "picked.md";
     const other = "other.md";
     await mkdir(join(root, "_topics"));
+    await mkdir(join(root, "_topics", "unreadable.md"));
     for (const path of [picked, other]) {
       await writeFile(join(root, path), "# Fixture document\n");
       await writeFile(join(root, "_topics", path), `---\ndocs:\n  - ${path}\n---\n`);
     }
 
     const peer = await edgeShapedPeer();
+    const diagnostics: string[] = [];
     const connector = shutdownFixture({ uplinkUrl: peer.url, readCorpusSection: (frame) => CorpusReader.callSection({
       canonicalNodeId: "gateway", nodeId: "gateway", corpusRoot: root, protectedPrefixes: undefined,
+      onDiagnostic: (message) => { diagnostics.push(message); },
     }, frame) }, true);
     try {
       connector.start();
       const socket = await peer.awaitConnection();
-      const scope = { kind: "topics", canonicalNodeId: "gateway", topicSlugs: ["picked"] } as const;
+      const scope = { kind: "topics", canonicalNodeId: "gateway", topicSlugs: ["picked", "missing", "unreadable"] } as const;
       async function read(path: string, requestId = path) {
         socket.send(serializeFrame({ type: "corpus.section.get", requestId, scope, arguments: { path } }));
         const reply = () => peer.received.map((text) => parseConnectorFrame(text))
@@ -164,6 +167,7 @@ void test("the host uplink serves picked topics with unset protection and refuse
       }
       const visible = await read(picked);
       assert.equal(visible.outcome === "answered" && APP_SURFACE_SCHEMAS.corpusDocResponse.parse(JSON.parse(visible.text)).path, picked);
+      assert.deepEqual(diagnostics, ["Could not read corpus topic unreadable (NOT_FOUND)"]);
       const denied = await read(other);
       assert.deepEqual(denied, { outcome: "refused", refusal: "NOT_FOUND", message: "No such corpus document" });
       assert.deepEqual(await read("absent.md"), denied);
