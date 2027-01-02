@@ -192,4 +192,3 @@
 - 2027-01-01 | 10.25 | out-of-order | split | The image trial, transfer and cleanup can be verified independently while the default step registry is empty.
 - 2027-01-01 | 16.6 | added | split | Runs Codex agents on the Grok account with Grok model limits and disabled tools.
 - 2027-01-01 | 12.30 | added | bug | An update that left the Gemini container running skipped fetching the Muse usage helper image.
-- 2027-01-01 | 10.29 | out-of-order | other | 10.23 (CAI-8090) landed in #1843 and was left unticked in tasks.md.
