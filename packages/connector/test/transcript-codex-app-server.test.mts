@@ -24,6 +24,7 @@ import {
   readThreadId,
   resolveCodexHome,
   sameCodexHome,
+  sameReadableCodexDirectory,
   type AppServerChild,
   type CodexAppServerOptions,
 } from "../src/transcript/codex/app-server.ts";
@@ -676,6 +677,22 @@ void test("the CODEX_HOME check ignores a trailing separator", async () => {
 void test("on Windows the CODEX_HOME check ignores drive-letter and path case and either separator", async () => {
   assert.equal(await sameCodexHome("D:\\Data\\Codex", "d:/data/CODEX/", "win32"), true);
   assert.equal(await sameCodexHome("D:\\Data\\Codex", "E:\\Data\\Codex", "win32"), false);
+});
+
+void test("waiting Codex resolves both Windows folders before comparing them", async () => {
+  const resolved = new Map([
+    ["C:\\Codex link", "D:\\Data\\Codex"],
+    ["d:/data/CODEX/", "d:/Data/Codex"],
+    ["E:\\Codex", "E:\\Codex"],
+  ]);
+  const readDirectory = (path: string) => {
+    const directory = resolved.get(path);
+    return directory === undefined ? Promise.reject(new Error("folder missing")) : Promise.resolve(directory);
+  };
+  assert.equal(await sameReadableCodexDirectory("C:\\Codex link", "d:/data/CODEX/", "win32", readDirectory), true);
+  assert.equal(await sameReadableCodexDirectory("C:\\Codex link", "E:\\Codex", "win32", readDirectory), false);
+  await assert.rejects(sameReadableCodexDirectory("C:\\Missing", "C:\\Missing", "win32", readDirectory), /folder missing/u);
+  await assert.rejects(sameReadableCodexDirectory("C:relative", "D:\\Data\\Codex", "win32", readDirectory), /absolute Codex folder/u);
 });
 
 void test("the CODEX_HOME check accepts a configured path through a symlink, as codex reports it resolved", {

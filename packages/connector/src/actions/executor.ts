@@ -71,7 +71,7 @@ import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneC
 import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, posix, win32 } from "node:path";
-import { resolveCodexHome, sameCodexHome, type codexAppServerFromConfig } from "../transcript/codex/app-server.ts";
+import { resolveCodexHome, sameCodexHome, sameReadableCodexDirectory, type codexAppServerFromConfig } from "../transcript/codex/app-server.ts";
 import { matchAgyDraft, parseAgyScreen, type AgyDraft, type AgyDraftMismatchReason, type AgyUnclearReason } from "./agy-screen.ts";
 import { runLaneCopyAction } from "../lane-copies/action.ts";
 import type { LaneCopies } from "../lane-copies/lane-copies.ts";
@@ -408,6 +408,7 @@ export type ActionExecutorOptions = Readonly<{
   observesProfileEpoch?: (link: ActionControlLink, identity: AgentProfileIdentity) => boolean;
   refreshProfileEpoch?: (link: ActionControlLink, signal: AbortSignal) => Promise<boolean>;
   authorizeSpawnProfile?: (link: ActionControlLink, requestId: string, identity: AgentProfileIdentity, signal: AbortSignal) => Promise<boolean>;
+  codexThreadHome?: string;
   codexResumeIsLegacy?: (sessionId: string, signal: AbortSignal, remainingMs: () => number) => Promise<boolean>;
   nodeId: string;
   readLaunchProcessClockMs?: () => Promise<number | undefined>;
@@ -1415,6 +1416,7 @@ export class ActionExecutor {
   private readonly commandShell: readonly string[] | undefined;
   private readonly platform: NodeJS.Platform;
   private readonly environment: NodeJS.ProcessEnv;
+  private readonly codexThreadHome: string | undefined;
   private readonly clock: MonotonicClock;
   private readonly wallClock: () => Date;
   private readonly readLaunchProcessClockMs: () => Promise<number | undefined>;
@@ -1581,6 +1583,7 @@ export class ActionExecutor {
     );
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
+    this.codexThreadHome = options.codexThreadHome;
     this.checkedTerminals = options.checkedTerminals ?? new Map<string, string>();
     this.panesWithImageDrafts = options.panesWithImageDrafts ?? new Map<string, PromptDeliveryAgentKind>();
     this.clock = options.clock ?? monotonicNowMs;
@@ -8404,6 +8407,7 @@ export class ActionExecutor {
       return { launch, terminalId: binding.terminal, binding, claim, ...("digest" in source ? { resumeDigest: source.digest } : {}) };
     }
     if (pinned === undefined) return undefined;
+    if (request.payload.waitingStart !== undefined) throw new ActionRefusalError("profile-unverified", "Waiting Codex cannot use a pinned profile.");
     if (pinned.used || pinned.link !== entry.link || pinned.generation !== request.daemonGeneration || pinned.cwd !== workingDirectory
       || kind !== "codex" || resumeSessionId !== undefined || args.length !== 0) {
       throw new ActionRefusalError("profile-unverified", "Codex pin launch does not match the workspace.");
@@ -10320,13 +10324,17 @@ export class ActionExecutor {
     const terminalId = await this.readPaneTerminalId(entry, paneId, pane => { folder = pane.cwd; });
     if (terminalId !== waitingStart.terminalId || workingDirectory === undefined || workingDirectory !== folder) throw switchRefusal("folderUnavailable");
     const reason = kind === "codex" ? "codexTrust" : kind === "muse" ? "museTrust" : "trust";
-    if (kind === "codex" && codexHome === undefined) {
-      const probe = this.platform === "win32" ? await this.checkCodexVersion(entry, { kind, pinned: undefined, paneId,
-        terminalId, daemonIdentity: this.daemonSocketIdentity() }) : undefined;
-      const target = this.platform === "win32" ? await this.paneReadingTarget(probe) : await this.resolvePaneExecutable(entry, paneId, "codex");
-      codexHome = target?.context?.environment.CODEX_HOME;
+    if (kind === "codex") {
+      codexHome ??= await this.switchCheck("codexHomeUnread", async () => {
+        const probe = this.platform === "win32" ? await this.checkCodexVersion(entry, { kind, pinned: undefined, paneId,
+          terminalId, daemonIdentity: this.daemonSocketIdentity() }) : undefined;
+        const target = this.platform === "win32" ? await this.paneReadingTarget(probe) : await this.resolvePaneExecutable(entry, paneId, "codex");
+        return target?.context?.environment.CODEX_HOME;
+      });
+      const sameHome = await this.switchCheck("codexHomeUnread", () =>
+        sameReadableCodexDirectory(codexHome, this.codexThreadHome, this.platform));
+      if (!sameHome) throw switchRefusal("codexHomeMismatch");
     }
-    if (kind === "codex" && (codexHome === undefined || !(this.platform === "win32" ? win32.isAbsolute(codexHome) : isAbsolute(codexHome)))) throw switchRefusal(reason);
     const outcome = await this.switchCheck(reason, async () => await this.seedTrust?.({
       kind, workingDirectory, checkOnly: true, readTrusted: true, ...(codexHome === undefined ? {} : { codexHome }),
       ...(permissionMode === undefined ? {} : { permissionMode }),

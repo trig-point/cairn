@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { realpath } from "node:fs/promises";
+import { opendir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 
@@ -247,9 +247,7 @@ export async function sameCodexHome(
   platform: NodeJS.Platform,
   resolveRealPath: (path: string) => Promise<string> = realpath,
 ): Promise<boolean> {
-  const normalize = platform === "win32"
-    ? (value: string): string => win32.resolve(value).toLowerCase()
-    : (value: string): string => posix.resolve(value);
+  const normalize = (value: string) => normalizeCodexHome(value, platform);
   if (normalize(reported) === normalize(configured)) {
     return true;
   }
@@ -259,6 +257,30 @@ export async function sameCodexHome(
   } catch {
     return false;
   }
+}
+
+function normalizeCodexHome(path: string, platform: NodeJS.Platform): string {
+  return platform === "win32" ? win32.resolve(path).toLowerCase() : posix.resolve(path);
+}
+
+async function readableCodexDirectory(path: string): Promise<string> {
+  const directory = await realpath(path);
+  await (await opendir(directory)).close();
+  return directory;
+}
+
+export async function sameReadableCodexDirectory(
+  pane: string | undefined,
+  connector: string | undefined,
+  platform: NodeJS.Platform,
+  resolveDirectory = readableCodexDirectory,
+): Promise<boolean> {
+  const paths = platform === "win32" ? win32 : posix;
+  if (pane === undefined || connector === undefined || !paths.isAbsolute(pane) || !paths.isAbsolute(connector)) {
+    throw new Error("An absolute Codex folder is required");
+  }
+  const [panePath, connectorPath] = await Promise.all([resolveDirectory(pane), resolveDirectory(connector)]);
+  return normalizeCodexHome(panePath, platform) === normalizeCodexHome(connectorPath, platform);
 }
 
 /** A dying child: waiters race its exit against the bound, which marks it overdue. */
