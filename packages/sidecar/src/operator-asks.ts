@@ -676,11 +676,11 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     const callerOrigin = originFor(context);
     const link = callerOrigin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, callerOrigin).href;
     const signedIn = operator && context.operatorAccess !== undefined;
-    const access = { operator, signedIn, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine,
+    const access = { operator, signedIn, machine, owner, link, delivery, verified, knowsMachine,
       repositoryNames: crews.repositoryNames, stillOperator: () => isLiveOperator(context) };
     const outcome = await saveWithPerson(database, operation, context, access, current);
     if ("code" in outcome) return fail(outcome.code, outcome.message);
-    send({ kind: "detail", link, ask: askDetail(database, outcome.ask, operator && isLiveOperator(context)), ...folder });
+    send({ kind: "detail", link, ask: askDetail(database, outcome.ask, operator && isLiveOperator(context), machine), ...folder });
   }
 
   async function saveWithPerson(database: DatabaseSync, operation: StoredAskOperation, context: RouterHandlerContext,
@@ -719,11 +719,15 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     dispatchAskAnswer(outcome.ask, retry, outcome.attachments);
   }
 
-  function askDetail(database: DatabaseSync, ask: StoredAsk, operator: boolean): OperatorAsk {
+  function askDetail(database: DatabaseSync, ask: StoredAsk, operator: boolean, callerMachine: string | undefined): OperatorAsk {
     const run = askRunFor(latestRun(database, ask.id), operator);
     const refs = operator ? images.refs(database, ask.id) : [];
+    // Another machine must not receive an answer that holds a key, while the poster and operator still read it.
+    const crossMachineKey = !operator && callerMachine !== ask.machine && ask.answer !== null && holdsKey(ask.answer);
     // The rows come from an agent's input line, so only the operator reads them.
-    const shown = operator ? ask : { ...ask, deliveryInputLine: undefined,
+    const shown = operator ? ask : { ...ask,
+      ...(crossMachineKey ? { answer: "Answer withheld, it holds a key" } : {}),
+      deliveryInputLine: undefined,
       directorDelivery: ask.directorDelivery && { ...ask.directorDelivery, deliveryInputLine: undefined } };
     const detail = askSchema.parse({ ...shown, run, answerImages: refs.length > 0 ? refs : undefined, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
     if (detail.directorDelivery?.delivery === "not-delivered" && delivery?.copiesCrew(ask.crew) !== true) {
@@ -890,7 +894,7 @@ function claimReviewApproval(db: DatabaseSync, ask: StoredAsk, names: Repository
   if (known.some(name => claimed.get(name.toLowerCase(), scope.pr, scope.round) !== undefined)) ask.reviewReceipt = "already-approved";
 }
 
-type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string; reviewMachine: string; reviewOwner: string; hostCounters: boolean } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined; stillOperator?: () => boolean; personLive?: (() => boolean) | undefined; decision?: string };
+type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string; reviewMachine: string; reviewOwner: string; hostCounters: boolean } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined; stillOperator?: () => boolean; personLive?: (() => boolean) | undefined; decision?: string };
 type AskFailure = Pick<ErrorMessage, "code" | "message">;
 type AskOutcome = { ask: StoredAsk; changed: boolean; attachments?: EncodedPromptAttachment[] } | AskFailure;
 type StoredAskOperation = Exclude<AskOperation, { action: "list" | "list-decisions" } | AnswerOperation | DirectorOperation>;
@@ -1083,10 +1087,10 @@ function nextAskUpdate(updatedAt: string): string {
 }
 
 function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation: StoredAskOperation, access: AskAccess, sending: boolean): AskOutcome {
-  // Any member may read an ask posted on the host, so an orchestrator elsewhere sees the operator's answer.
-  const hostRead = operation.action === "get" && access.host !== undefined && existing?.machine === access.host;
-  if (existing !== undefined && !access.operator && !hostRead && (existing.machine !== access.machine || access.owner === undefined)) {
-    return { code: "not-found", message: "Ask not found" };
+  // Any paired machine may read any ask, while changes stay with the posting machine or the operator.
+  const machineRead = operation.action === "get" && access.machine !== undefined && access.owner !== undefined;
+  if (existing !== undefined && !access.operator && !machineRead && (existing.machine !== access.machine || access.owner === undefined)) {
+    return { code: "unauthorized", message: "Ask access denied" };
   }
   if (existing?.startup !== undefined && operation.action !== "get") {
     return { code: "validation-failed", message: "Answer in the agent's terminal" };
