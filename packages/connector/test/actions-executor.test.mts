@@ -1052,6 +1052,58 @@ void test("waiting start checks workspace trust, limits permissions and clears t
   assert.equal(world.executor["startEnvironment"](entry, request.payload).CAIRN_AGENT_KIND, undefined);
 });
 
+void test("waiting Windows Codex samples a busy shell again and keeps the busy refusal", async () => {
+  const { client, entry, request, world } = waitingWindowsCodexProbe();
+  for (let sample = 0; sample < 3; sample++) {
+    client.enqueue("pane.process_info", { result: processInfoResult(startupChildProcessInfo()), afterAdmission: () => {
+      if (sample === 2) world.clock.advance(5_000);
+    } });
+  }
+  await assert.rejects(world.executor["checkWaitingTrust"](entry, request), { code: "busy", message: "Agent pane remained busy" });
+  assert.equal(client.calls.filter(call => call.method === "pane.process_info").length, 3);
+  assert.equal(client.calls.some(call => call.method === "pane.send_input"), false);
+});
+
+void test("waiting Windows Codex reports the version of an old Codex", async () => {
+  const { client, entry, request, world } = waitingWindowsCodexProbe();
+  const processInfo = { shell_pid: 4242, foreground_processes: [{ pid: 4242, name: "powershell.exe" }] };
+  for (let sample = 0; sample < MAX_WINDOW_SAMPLES * 2 + 4; sample++) {
+    client.enqueue("pane.process_info", { result: processInfoResult(processInfo) });
+  }
+  const oldVersion = "0.1.0";
+  client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+    const path = /WriteAllText\('([^']+)'/u.exec(String(client.calls.find(call => call.method === "pane.send_input")?.params.text))?.[1] ?? assert.fail("Missing Windows version probe");
+    writeFileSync(path, paneProbeFields("C:\\fixture\\codex.exe", "C:\\fixture", { status: "0", stdout: "codex-cli " + oldVersion }).join("\0"));
+  } });
+  await assert.rejects(world.executor["checkWaitingTrust"](entry, request), {
+    reason: { code: "codex-version-mismatch", requiredVersion: MANAGED_CODEX_VERSION, found: oldVersion },
+  });
+});
+
+void test("waiting Windows Codex keeps a cancelled version probe cancelled", async () => {
+  const { client, entry, request, world } = waitingWindowsCodexProbe();
+  client.enqueue("pane.process_info", { result: processInfoResult(startupChildProcessInfo()), afterAdmission: () => {
+    entry.cancelled = true;
+  } });
+  await assert.rejects(world.executor["checkWaitingTrust"](entry, request), { code: "cancelled" });
+  assert.equal(client.calls.some(call => call.method === "pane.send_input"), false);
+});
+
+function waitingWindowsCodexProbe() {
+  const client = new FakeDaemonClient();
+  const world = actionWorld(client, { ...sampledClock(), platform: "win32", isAdmittedLink: () => true });
+  const cwd = "C:\\fixture";
+  const request = actionRequest("agent.start", { paneId: "pane-a", name: "switch-new", kind: "codex",
+    args: [], workingDirectory: cwd, waitingStart: { terminalId: "terminal-a" } }, "waiting-windows-probe");
+  assert.ok(request.action === "agent.start");
+  for (let sample = 0; sample < MAX_WINDOW_SAMPLES * 2 + 4; sample++) {
+    client.enqueue("pane.get", { result: { pane: { terminal_id: "terminal-a", cwd } } });
+  }
+  const entry = { request, link: world.link, deadline: Deadline.after(CONNECTOR_TEST_HANG_CEILING_MS, world.clock.clock),
+    abort: new AbortController() } as unknown as Parameters<ActionExecutor["checkWaitingTrust"]>[0];
+  return { client, entry, request, world };
+}
+
 function queueWaitingHomeProbe(client: FakeDaemonClient, fields: () => string[], needed: boolean): void {
   if (!needed) return;
   client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
@@ -1160,7 +1212,9 @@ void test("waiting agent.start enforces the repository, workspace and hook check
       JSON.stringify({ row, diagnostics, calls: client.calls.map(call => call.method) }));
     assert.equal(trustReads.length > 0, row.repo === repo && !refusedHomeBeforeThread);
     assert.ok(trustReads.every(input => input.checkOnly === true && input.readTrusted === true && input.workingDirectory === root));
-    if ("laterUntrusted" in row) assert.deepEqual(trustReads.map(input => input.codexHome), [connectorHome, linkedHome]);
+    assert.deepEqual(trustReads.map(input => input.codexHome), Array.from({ length: trustReads.length }, (_, index) =>
+      index > 0 && "laterHome" in row ? row.laterHome : paneHome));
+    if ("laterUntrusted" in row) assert.equal(trustReads.length, 2);
     if (row.cause === "started") {
       assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(diagnostics));
       assert.deepEqual(client.calls.find(call => call.method === "agent.start")?.params.args,

@@ -10325,12 +10325,8 @@ export class ActionExecutor {
     if (terminalId !== waitingStart.terminalId || workingDirectory === undefined || workingDirectory !== folder) throw switchRefusal("folderUnavailable");
     const reason = kind === "codex" ? "codexTrust" : kind === "muse" ? "museTrust" : "trust";
     if (kind === "codex") {
-      codexHome ??= await this.switchCheck("codexHomeUnread", async () => {
-        const probe = this.platform === "win32" ? await this.checkCodexVersion(entry, { kind, pinned: undefined, paneId,
-          terminalId, daemonIdentity: this.daemonSocketIdentity() }) : undefined;
-        const target = this.platform === "win32" ? await this.paneReadingTarget(probe) : await this.resolvePaneExecutable(entry, paneId, "codex");
-        return target?.context?.environment.CODEX_HOME;
-      });
+      codexHome ??= await this.readWaitingCodexHome(entry, paneId, terminalId);
+      this.assertRunnable(entry);
       const sameHome = await this.switchCheck("codexHomeUnread", () =>
         sameReadableCodexDirectory(codexHome, this.codexThreadHome, this.platform));
       if (!sameHome) throw switchRefusal("codexHomeMismatch");
@@ -10341,6 +10337,14 @@ export class ActionExecutor {
     }));
     if (outcome !== "already-trusted") throw switchRefusal(reason);
     return outcome;
+  }
+
+  private async readWaitingCodexHome(entry: PendingAction, paneId: string, terminalId: string): Promise<string | undefined> {
+    const target = this.platform === "win32"
+      ? await this.paneReadingTarget(await this.checkCodexVersion(entry, { kind: "codex", pinned: undefined, paneId,
+        terminalId, daemonIdentity: this.daemonSocketIdentity() }))
+      : await this.resolvePaneExecutable(entry, paneId, "codex");
+    return target?.context?.environment.CODEX_HOME;
   }
 
   private async seedWorkspaceTrust(
