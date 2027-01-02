@@ -834,7 +834,11 @@ void test("app agent uplink pins controls, scopes corpus reads and persists reda
     const done = { type: "turn_done", turnId: "turn", reason: "completed" } as const; emit(member, { ...done, turnId: "unrelated" }); assert.equal(member.isClosed(), false);
     member.send({ type: "connector.app-agent.corpus", requestId: "read", ...fenced, request: { type: "corpus.section.list", arguments: {} } });
     assert.equal((await member.nextRead("read")).result.outcome, "answered");
-    assert.deepEqual(canonical.received.filter(frame => frame.type === "corpus.section.list").map(frame => [frame.scope?.allowedPrefixes, frame.arguments]), [[["granted"], {}]]);
+    const sectionReads = canonical.received.filter(frame => frame.type === "corpus.section.list").map(frame => {
+      assert.ok(frame.scope !== null && !("kind" in frame.scope));
+      return [frame.scope.allowedPrefixes, frame.arguments];
+    });
+    assert.deepEqual(sectionReads, [[["granted"], {}]]);
     emit(member, { type: "tool_call", turnId: "turn", callId: "call", name: "tool", args: {}, expiresAt: at }); await app.dispatch(owner, { action: "app-agent.tool.result", payload: { conversationId, turnId: "turn", callId: "call", response: { ok: true, result: "ok" } } });
     emit(member, { type: "question", turnId: "turn", questionId: "question", prompt: "Choose", mode: "single", options: [], allowFreeText: true, expiresAt: at }); await app.dispatch(owner, { action: "app-agent.question.answer", payload: { conversationId, turnId: "turn", questionId: "question", response: { freeText: "answer" } } });
     for (const delta of [APP_KEY_PREFIX + "abc ", APP_KEY_PREFIX, "abc"]) emit(member, { type: "text_delta", turnId: "turn", delta });
