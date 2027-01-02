@@ -25,8 +25,7 @@ async function capacityMatchesSettings(): Promise<boolean> {
   try {
     const answer = await readSavedReviewModelSettings(process.env);
     settingsReadReported = false;
-    if (answer.status === "not-set") return true;
-    return answer.status === "saved-copy" && (answer.copy.status === "not-set" || sameReviewCapacityRoster(answer.copy.document));
+    return answer?.status === "saved-copy" && (answer.copy.status === "not-set" || sameReviewCapacityRoster(answer.copy.document));
   } catch (error) {
     if (!settingsReadReported && !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
       settingsReadReported = true;

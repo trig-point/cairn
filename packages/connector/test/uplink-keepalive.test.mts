@@ -1,4 +1,5 @@
 import { defaultReviewModelSettings, REVIEW_MODEL_SETTINGS_CACHE_PREFIX } from "@cairn/contract";
+import { readReviewModelSettings } from "../src/model-settings-reader.ts";
 import { authorizedReviewCapacity } from "../src/uplink/review-capacity-worker.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -782,17 +783,57 @@ void test("a model or effort change invalidates capacity measured with the defau
   const state = dirname(resolveFleetStatePath(undefined, environment));
   mkdirSync(state, { recursive: true, mode: 0o700 });
   const config = buildMemberInstallConfig({ nodeId, uplinkUrl, environment, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "fixture" });
+  assert.equal((await authorizedReviewCapacity(service)).calibration, null, "no configuration");
   writeFileSync(join(root, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
+  assert.equal((await authorizedReviewCapacity(service)).calibration, null, "no cached settings");
   const cache = join(state, `${REVIEW_MODEL_SETTINGS_CACHE_PREFIX}${hash(JSON.stringify(new URL(LANE_UPLINK_PATH, uplinkUrl).href))}.json`);
   const defaults = defaultReviewModelSettings();
   const readAt = new Date().toISOString();
   const save = (document: typeof defaults) => writeFileSync(cache, JSON.stringify({ status: "saved-copy", copy: {
     status: "fresh", revision: "a".repeat(64), readAt, savedAt: readAt, previous: null, savedBy: "fixture", document,
   } }), { mode: 0o600 });
+  writeFileSync(cache, JSON.stringify({ status: "saved-copy", copy: { status: "not-set", revision: "unset", readAt, previous: null } }), { mode: 0o600 });
+  assert.deepEqual((await authorizedReviewCapacity(service)).calibration, measurement, "confirmed unset");
+  writeFileSync(cache, "{invalid", { mode: 0o600 });
+  assert.equal((await authorizedReviewCapacity(service)).calibration, null, "invalid saved copy");
   save(defaults);
   assert.deepEqual((await authorizedReviewCapacity(service)).calibration, measurement);
   save({ ...defaults, full: defaults.full.map(row => row.provider === "codex" ? { ...row, effort: "high" } : row) });
   const capacity = await authorizedReviewCapacity(service);
   assert.equal(capacity.calibration, null);
   assert.equal(capacity.activity?.activePanelCount, 0);
+});
+
+
+void test("a silent settings host distinguishes a missing saved copy from an invalid one", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-copy-")));
+  const environment = { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: root, XDG_STATE_HOME: root };
+  const server = new WebSocketServer({ host: LOOPBACK_HOST, port: 0 });
+  context.after(async () => {
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  });
+  server.on("connection", socket => socket.close(1000, "no settings answer"));
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const uplinkUrl = `ws://${LOOPBACK_HOST}:${address.port}`;
+  const config = buildMemberInstallConfig({ nodeId: CREDENTIAL.nodeId, uplinkUrl, environment, repositoryRoot: root,
+    nodeProgram: process.execPath, connectorLabel: "fixture" });
+  assert.ok(config.connector);
+  mkdirSync(dirname(config.connector.uplink.credentialPath), { recursive: true, mode: 0o700 });
+  writeFileSync(config.connector.uplink.credentialPath, JSON.stringify(CREDENTIAL), { mode: 0o600 });
+  mkdirSync(join(root, "cairn"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
+  const missing = await readReviewModelSettings(environment, () => undefined);
+  assert.equal(missing.status, "unreadable");
+  assert.match(missing.error, /no saved copy yet/u);
+  const state = dirname(resolveFleetStatePath(undefined, environment));
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  const hash = createHash("sha256").update(JSON.stringify(new URL(LANE_UPLINK_PATH, uplinkUrl).href)).digest("hex");
+  writeFileSync(join(state, `${REVIEW_MODEL_SETTINGS_CACHE_PREFIX}${hash}.json`), "{invalid", { mode: 0o600 });
+  const invalid = await readReviewModelSettings(environment, () => undefined);
+  assert.equal(invalid.status, "unreadable");
+  assert.match(invalid.error, /saved copy is invalid/u);
 });

@@ -245,7 +245,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup defaults to this computer and confirms saved answers. cairn open gets a sign-in code. Setup can print a five-minute device permit. Setup reports built-in reviewers if Settings cannot be read. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. Reviews read Settings once from the host or a saved copy. Full and fast panels report full setup. Unusable pool keys block admission. Admission saves seats and source. Retries replay before Settings. Local gateway unpack locks installation through volume flush and stopped container staging.",
+      "details": "Setup defaults to this computer and confirms saved answers. cairn open gets a sign-in code. Setup can print a five-minute device permit. Setup reports built-in reviewers if Settings cannot be read. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. Reviews read Settings once from the host or a saved copy. Panels report the enabled full setup. Unusable pool keys block runnable seats. Admission saves seats and source. Retries replay before Settings. Local gateway unpack locks installation through volume flush and stopped container staging.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",

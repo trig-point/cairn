@@ -92,7 +92,9 @@ async function readHost(kind: SettingsKind, endpoint: PlaneEndpoint, signal: Abo
 async function savedAnswer(path: string, legacy: string, kind: SettingsKind, log: (line: string) => void): Promise<Answer> {
   try { return (await readCopy(path, kind)).answer; }
   catch (error) {
-    if (kind === "lane" && error instanceof Error && "code" in error && error.code === "ENOENT") return (await readCopy(legacy, kind)).answer;
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return kind === "lane" ? (await readCopy(legacy, kind)).answer : unreadable("Host did not answer and there is no saved copy yet");
+    }
     log(`Saved model settings could not be read (${error instanceof Error ? error.name : typeof error})`);
     return unreadable("Host did not answer and the saved copy is invalid");
   }
@@ -113,7 +115,7 @@ function settingsCopyPath(environment: NodeJS.ProcessEnv, prefix: string, identi
 
 /** Capacity refreshes without waiting for a network read. */
 export async function readSavedReviewModelSettings(environment: NodeJS.ProcessEnv) {
-  if (await noCairn(environment)) return { status: "not-set" } as const;
+  if (await noCairn(environment)) return undefined;
   const config = await loadConfig({ environment, onWarning: () => undefined });
   if (!config.connector) throw new Error("Connector uplink is missing");
   const url = new URL(LANE_UPLINK_PATH, config.connector.uplink.url).href;

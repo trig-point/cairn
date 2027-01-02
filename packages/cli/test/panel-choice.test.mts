@@ -438,5 +438,24 @@ void test("automatic review uses the saved fast roster instead of the host's old
   assert.deepEqual(fixture.sent[0]?.arguments.fastSeatIds, expected);
   assert.equal(fixture.sent[0]?.arguments.modelSettings?.source, "host");
   assert.deepEqual(fixture.sent[0]?.arguments.setUp?.map(row => row.seatId).sort(),
-    [...fullPanelIds, "codex-gpt-6.1-terra", "opus", "hydrogen-agy", expected[0]].sort());
+    [...fullPanelIds, "codex-gpt-6.1-terra", "opus", "hydrogen-agy"].sort());
+});
+
+
+void test("automatic review checks the timeout against the fast reviewers it will launch", posix, async context => {
+  const { auto, beforeGrant, prompt } = await autoFixture(context);
+  const defaults = defaultReviewModelSettings();
+  const gateway = defaults.full.find(row => row.provider === "gateway" && row.on);
+  assert.ok(gateway);
+  const document = { ...defaults, full: defaults.fast, fast: [...defaults.fast, gateway] };
+  const readAt = "2027-01-01T00:00:00.000Z";
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:9/v1";
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prompt;
+  const result = await auto("fast-timeout", {
+    openAdmission: beforeGrant(() => assert.fail("Review reached admission grant")),
+    readSettings: () => Promise.resolve({ status: "fresh", revision: "a".repeat(64), savedAt: readAt,
+      readAt, savedBy: "fixture", previous: null, notOffered: [], document }),
+  }, "--timeout-ms", "1200001");
+  assert.deepEqual([result.exitCode, result.output], [2, []]);
+  assert.match(result.said, /--timeout-ms must be between 1 and 1200000/u);
 });
