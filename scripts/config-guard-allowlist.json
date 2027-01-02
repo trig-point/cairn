@@ -2147,5 +2147,17 @@
         "reason": "The spec names the one host a Claude relay stream may reach"
       }
     ]
+  ],
+  [
+    "packages/sidecar/test/readiness-checks.test.mts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "avatars\u002egithubusercontent\u002ecom"
+        ],
+        "reason": "GitHub avatar URLs in the readiness fixtures name the integration that wrote a status"
+      }
+    ]
   ]
 ]

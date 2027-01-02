@@ -15,10 +15,14 @@ const CI = required(["ci-result", ACTIONS]);
 let checkIds = 100;
 const check = (name: string, conclusion: string | null, run?: readonly [id: number, attempt?: number, workflow?: number], app = ACTIONS, databaseId = ++checkIds) => ({
   __typename: "CheckRun", databaseId, name, status: conclusion === null ? "IN_PROGRESS" : "COMPLETED", conclusion,
-  checkSuite: { app: { databaseId: app }, workflowRun: run === undefined ? null : { databaseId: run[0], runAttempt: run[1] ?? 1, event: "pull_request", workflow: { databaseId: run[2] ?? 1 } } },
+  checkSuite: { app: { databaseId: app, ...(app === ACTIONS ? { slug: "github-actions" } : {}) }, workflowRun: run === undefined ? null : { databaseId: run[0], runAttempt: run[1] ?? 1, event: "pull_request", workflow: { databaseId: run[2] ?? 1 } } },
 });
 const mergify = (conclusion: string | null) => check("Mergify Merge Queue", conclusion, undefined, MERGIFY);
 const status = (context: string, state: string) => ({ __typename: "StatusContext", context, state });
+const statusFrom = (context: string, state: string, app: number, login: string) => ({
+  __typename: "StatusContext", context, state, avatarUrl: `https://avatars.githubusercontent.com/in/${app}?s=40&v=4`, creator: { login },
+});
+const statusBy = (context: string, state: string, login: string) => ({ __typename: "StatusContext", context, state, creator: { login } });
 const workflowRun = (id: number, state: "completed" | "queued" = "completed", attempt = 1, workflow = 1) =>
   ({ id, run_attempt: attempt, workflow_id: workflow, event: "pull_request", status: state });
 
@@ -118,6 +122,13 @@ const rows: readonly (readonly [string, Commit, string, BranchChecks?, boolean?]
   ["a required name nothing reports while a run is going", { runs: [[workflowRun(1, "queued")]] }, "running"],
   ["the name from another app than the rule's", { contexts: [[check("ci-result", "SUCCESS", undefined, 5)]] }, "missing"],
   ["a status under a rule that names an app", { contexts: [[status("ci-result", "SUCCESS")]] }, "not-read"],
+  ["the right app's green status, proven by its creator avatar", { contexts: [[statusFrom("ci-result", "SUCCESS", ACTIONS, "github-actions")]] }, "passed"],
+  ["the right app's green status, proven by its creator slug", { contexts: [[check("guardrails", "SUCCESS", [1]), statusBy("ci-result", "SUCCESS", "github-actions")]], runs: [[workflowRun(1)]] }, "passed"],
+  ["another writer's status under a rule that names an app", { contexts: [[statusFrom("ci-result", "SUCCESS", 999, "someone-else")]] }, "not-read"],
+  ["the right app's red status stays red", { contexts: [[statusFrom("ci-result", "FAILURE", ACTIONS, "github-actions")]] }, "failed"],
+  ["the right app's pending status stays running", { contexts: [[statusFrom("ci-result", "PENDING", ACTIONS, "github-actions")]] }, "running"],
+  ["a green check run and a red proven status of one name", { contexts: [[OLD_PASS, statusFrom("ci-result", "FAILURE", ACTIONS, "github-actions")]], runs: [[workflowRun(1)]] }, "failed"],
+  ["a red check run and a green proven status of one name", { contexts: [[check("ci-result", "FAILURE", [1]), statusFrom("ci-result", "SUCCESS", ACTIONS, "github-actions")]], runs: [[workflowRun(1)]] }, "failed"],
   ["a failed check the branch does not require", { contexts: [[OLD_PASS, check("optional", "FAILURE", [1])]], runs: [[workflowRun(1)]] }, "passed"],
   ["a skipped required check", { contexts: [[check("ci-result", "SKIPPED", [1])]], runs: [[workflowRun(1)]] }, "skipped"],
   ["a neutral required check", { contexts: [[check("ci-result", "NEUTRAL", [1])]], runs: [[workflowRun(1)]] }, "neutral"],
@@ -311,4 +322,22 @@ void test("Judged checks carry the newest checkRun and workflowRun IDs and omit 
   const queuedRerun = await judge({ contexts: [[OLD_PASS]], runs: [[workflowRun(1, "queued", 2)]] });
   assert.ok("checks" in queuedRerun);
   assert.deepEqual(queuedRerun.checks, [{ name: "ci-result", app: ACTIONS, answer: "running" }]);
+});
+
+void test("CAI-8145: a status counts for an app-named check only when GitHub proves its creator is that app", async () => {
+  const checksOf = async (commit: Commit) => {
+    const answer = await judge(commit);
+    assert.ok("checks" in answer);
+    return answer.checks;
+  };
+  assert.deepEqual(await checksOf({ contexts: [[statusFrom("ci-result", "SUCCESS", ACTIONS, "github-actions")]] }),
+    [{ name: "ci-result", app: ACTIONS, answer: "passed" }]);
+  assert.deepEqual(await checksOf({ contexts: [[check("guardrails", "SUCCESS", [1]), statusBy("ci-result", "SUCCESS", "github-actions")]], runs: [[workflowRun(1)]] }),
+    [{ name: "ci-result", app: ACTIONS, answer: "passed" }]);
+  assert.deepEqual(await checksOf({ contexts: [[statusFrom("ci-result", "SUCCESS", 999, "someone-else")]] }),
+    [{ name: "ci-result", app: ACTIONS, answer: "not-read", reason: "status-writer-unknown" }]);
+  assert.deepEqual(await checksOf({ contexts: [[status("ci-result", "SUCCESS")]] }),
+    [{ name: "ci-result", app: ACTIONS, answer: "not-read", reason: "status-writer-unknown" }]);
+  assert.deepEqual(await checksOf({ contexts: [[statusBy("ci-result", "SUCCESS", "someone-else")]] }),
+    [{ name: "ci-result", app: ACTIONS, answer: "not-read", reason: "status-writer-unknown" }]);
 });

@@ -14,7 +14,7 @@ export type CheckConclusion = keyof typeof CHECK_VERDICTS;
 /** The fields both pull request readers select on a commit's `statusCheckRollup`. */
 export const CHECK_ROLLUP_FIELDS = `state contexts(first: 100) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename
   ... on CheckRun { databaseId name title status conclusion checkSuite { app { slug databaseId } workflowRun { databaseId runAttempt event workflow { id } } } }
-  ... on StatusContext { context state } } }`;
+  ... on StatusContext { context state avatarUrl creator { login avatarUrl } } } }`;
 
 export type HeadChecks =
   | Readonly<{ state: "none" | "unknown" }>
@@ -29,8 +29,15 @@ export type WorkflowRunRef = Readonly<{ id: number; attempt: number; workflow: n
  * A check run of the head commit; `run` only for one that a workflow made. `superseded`: GitHub no longer lists it
  * among the latest jobs of its run.
  */
-export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; answer: RequiredCheckAnswer; title?: string | null; conclusion?: CheckConclusion; run?: WorkflowRunRef; superseded?: boolean }>;
-export type CommitStatus = Readonly<{ name: string; answer: RequiredCheckAnswer }>;
+export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; appSlug?: string; answer: RequiredCheckAnswer; title?: string | null; conclusion?: CheckConclusion; run?: WorkflowRunRef; superseded?: boolean }>;
+/** `creator` is the login GitHub names as the status's writer. `creatorApp` is the integration id in that writer's avatar URL, present only for an app writer. */
+export type CommitStatus = Readonly<{ name: string; answer: RequiredCheckAnswer; creator?: string; creatorApp?: number }>;
+
+const integrationAppOf = (value: unknown): number | undefined => {
+  const id = typeof value === "string" ? /^https:\/\/avatars\.githubusercontent\.com\/in\/(\d+)(?:[?#]|$)/u.exec(value)?.[1] : undefined;
+  const parsed = id === undefined ? undefined : Number(id);
+  return parsed !== undefined && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+};
 
 const checkTitle = (value: unknown): Readonly<{ title?: string }> => typeof value === "string" ? { title: value } : {};
 /** External merge queues recognized from their head check run: present means a queue is active, running means in it. */
@@ -53,25 +60,44 @@ function answerOf(state: unknown): RequiredCheckAnswer | undefined {
   return typeof state === "string" && Object.hasOwn(CHECK_VERDICTS, state) ? CHECK_VERDICTS[state as keyof typeof CHECK_VERDICTS] : undefined;
 }
 
+/** One status of a commit as GitHub names its writer, or undefined when one part cannot be read. */
+const statusOf = (context: Fields): CommitStatus | undefined => {
+  const answer = answerOf(context.state);
+  if (answer === undefined || typeof context.context !== "string") return undefined;
+  const creator = fields(context.creator);
+  const creatorApp = integrationAppOf(context.avatarUrl) ?? integrationAppOf(creator?.avatarUrl);
+  return { name: context.context, answer,
+    ...(typeof creator?.login === "string" ? { creator: creator.login } : {}),
+    ...(creatorApp === undefined ? {} : { creatorApp }) };
+};
+
+/** One check run of a commit, or undefined when one part cannot be read. */
+const checkRunOf = (context: Fields): CommitCheckRun | undefined => {
+  const answer = answerOf(context.status === "COMPLETED" ? context.conclusion : context.status);
+  if (answer === undefined || typeof context.name !== "string" || typeof context.databaseId !== "number") return undefined;
+  const suite = fields(context.checkSuite);
+  const appFields = fields(suite?.app);
+  const made = fields(suite?.workflowRun);
+  const run = made === undefined ? undefined : runRef(made.databaseId, made.runAttempt, fields(made.workflow)?.databaseId, made.event);
+  if (made !== undefined && run === undefined) return undefined;
+  return { id: context.databaseId, name: context.name, app: typeof appFields?.databaseId === "number" ? appFields.databaseId : null,
+    ...(typeof appFields?.slug === "string" ? { appSlug: appFields.slug } : {}), answer, ...checkTitle(context.title), ...run === undefined ? {} : { run },
+    ...(context.status === "COMPLETED" && { conclusion: context.conclusion as CheckConclusion }) };
+};
+
 /** Adds one page's checks and statuses; false if one of them cannot be read. */
 export function addContexts(nodes: readonly unknown[], runs: CommitCheckRun[], statuses: CommitStatus[]): boolean {
   for (const node of nodes) {
     const context = fields(node);
     if (context?.__typename === "StatusContext") {
-      const answer = answerOf(context.state);
-      if (answer === undefined || typeof context.context !== "string") return false;
-      statuses.push({ name: context.context, answer });
+      const status = statusOf(context);
+      if (status === undefined) return false;
+      statuses.push(status);
       continue;
     }
-    const answer = answerOf(context?.status === "COMPLETED" ? context.conclusion : context?.status);
-    if (answer === undefined || typeof context?.name !== "string" || typeof context.databaseId !== "number") return false;
-    const suite = fields(context.checkSuite);
-    const app = fields(suite?.app)?.databaseId;
-    const made = fields(suite?.workflowRun);
-    const run = made === undefined ? undefined : runRef(made.databaseId, made.runAttempt, fields(made.workflow)?.databaseId, made.event);
-    if (made !== undefined && run === undefined) return false;
-    runs.push({ id: context.databaseId, name: context.name, app: typeof app === "number" ? app : null, answer, ...checkTitle(context.title), ...run === undefined ? {} : { run },
-      ...(context.status === "COMPLETED" && { conclusion: context.conclusion as CheckConclusion }) });
+    const run = context === undefined ? undefined : checkRunOf(context);
+    if (run === undefined) return false;
+    runs.push(run);
   }
   return true;
 }
