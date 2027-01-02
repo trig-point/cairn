@@ -2175,6 +2175,38 @@ void test("only a closed pane, read through the connector, settles a consumed st
   assert.deepEqual(outcomes, ["starting: held", "shell: held", "moved-from: held", "closed: gone"]);
 });
 
+void test("checkPaneGone and settlementProof end a ready running start whose pane is gone without moving", async (context) => {
+  const daemonPanes = [
+    { pane_id: "starting", terminal_id: "term-starting", workspace_id: "w1" },
+    { pane_id: "moved-to", terminal_id: "term-moved", workspace_id: "w2" },
+  ];
+  const harness = await fenceHarness({ withActionExecutor: true, relayReplies: true, daemonResults: {
+    "workspace.list": { type: "workspace_list", workspaces: [] }, "pane.list": { type: "pane_list", panes: daemonPanes } } });
+  context.after(() => harness.stop());
+  const port = new RemoteSpawnPort({ authority: harness.authority, records: { getRoster: () => [] } as never,
+    capabilitiesFor: () => [], callDeadlineMs: 5_000, createdEntryLifetimeMs: TEST_HANG_CEILING_MILLISECONDS } as unknown as ConstructorParameters<typeof RemoteSpawnPort>[0]);
+  const ready = { kind: "ready" as const, attemptId: "att-1", process: "running" as const, sequence: 1, name: "lane" };
+  const outcomes: string[] = [];
+  for (const [paneId, terminalId] of [["starting", "term-starting"], ["moved-from", "term-moved"], ["closed", "term-closed"]] as const) {
+    const pane = { paneId, terminalId, workspaceId: "w1" };
+    const proof = await port.checkPaneGone({ phase: "start", request: { nodeId: HARNESS_NODE_ID }, binding: pane },
+      { isCurrent: () => true, outcome: { kind: "bound", pane, start: "consumed", settlement: ready } });
+    outcomes.push(`${paneId}: ${proof.paneGone === true ? "gone" : "held"}`);
+  }
+  assert.deepEqual(outcomes, ["starting: held", "moved-from: held", "closed: gone"]);
+  const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  context.after(() => { pool.close(); });
+  const hold = beginStart(pool, "ready-gone");
+  hold.finish();
+  await pool.recover(() => Promise.resolve({ isCurrent: () => true, paneGone: true,
+    outcome: { kind: "bound", pane: binding, start: "consumed", settlement: { ...ready, attemptId: "other-attempt" } } }));
+  assert.equal(pool.charge(nodeId), 1);
+  await pool.recover(() => Promise.resolve({ isCurrent: () => true, paneGone: true,
+    outcome: { kind: "bound", pane: binding, start: "consumed", settlement: { ...ready, attemptId: hold.id } } }));
+  assert.equal(pool.charge(nodeId), 0);
+  assert.equal(pool.startEnded(nodeId, hold.id), true);
+});
+
 void test("a running lane without a session keeps one slot across a replaced control connection", async (context) => {
   const rig = await openCloseRig(context, "2026-12-24T12:00:00.000Z");
   const held = () => rig.readFields("req-sessionless").phase;
@@ -2843,4 +2875,101 @@ void test("startup only removes saved holds after the host opens", async context
   assert.ok(row());
   cleanup();
   assert.equal(row(), undefined);
+});
+
+void test("unconfirmedStart matches only the single fitting open start and refuses unreadable storage", async (context) => {
+  const parentRef = { kind: "name" as const, node: nodeId, value: "crew-orch" };
+  const replyFields = { name: "lane", harness: "codex" as const, model: "gpt-6", effort: "high" as const,
+    role: "orchestrator" as const, parentAgentId: "term-parent", parentRef };
+  const stateRow = (overrides: Partial<AgentStateMessage> = {}) => ({
+    nodeId,
+    message: {
+      type: "agent.state" as const, agentId: binding.terminalId, paneId: binding.paneId, name: "Codex",
+      agentName: "lane", agentKind: "codex" as const, sessionId: null, parentAgentId: null, questionId: null,
+      occurrenceId: "occ-1", state: "starting" as const, cairnAgentId: null, cairnAgentIdStatus: "unproven" as const,
+      ...overrides,
+    },
+  });
+  const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 4 }, loadAllowsStart: () => true }, () => reading(undefined, 0));
+  context.after(() => { pool.close(); });
+  pool.useLaunchGeneration(() => 1);
+  // Management launches count and carry their role, parent and Cairn ID in phase "start".
+  const hold = claim(pool, "req-mgmt").reserve();
+  hold.beforeCreate(replyFields, undefined, undefined, {
+    target: { nodeId, generation: 1, management: true }, record: { agentName: "lane", harness: "codex" },
+  });
+  hold.bind(binding);
+  assert.equal(pool.unconfirmedStart(stateRow()), undefined);
+  pool.observe(nodeId, { position: { sessionId: "feed", sequence: 1 },
+    agents: [{ ...anonymous, occurrenceId: "occ-prev" }], panes: new Set([binding.paneId]), deferred: undefined });
+  hold.beforeStart({ cairnAgentId: "cairn-1" });
+  const expected = { name: "lane", role: "orchestrator", parentAgentId: "term-parent", parentRef, cairnAgentId: "cairn-1" };
+  assert.deepEqual(pool.unconfirmedStart(stateRow()), expected);
+  assert.deepEqual(pool.unconfirmedStart(stateRow({ agentName: undefined, restoredName: "lane" })), expected);
+  // Rejects predecessor, wrong kind, wrong name, conversation on row, and nameless fallback text without evidence.
+  for (const [label, overrides] of [
+    ["predecessor", { occurrenceId: "occ-prev" }],
+    ["wrong kind", { agentKind: "claude" as const }],
+    ["wrong name", { agentName: "other" }],
+    ["conversation on row", { sessionId: "conv-1" }],
+    ["nameless fallback only", { agentName: undefined, name: "lane" }],
+  ] as const) {
+    assert.equal(pool.unconfirmedStart(stateRow(overrides)), undefined, label);
+  }
+  // Nameless row matches current foreground evidence and refuses once a newer observation supersedes it.
+  const foreground = { kind: "codex", name: null, sequence: 2 } as const;
+  const fgObs = { position: { sessionId: "feed", sequence: 2 }, agents: [stateRow({ agentName: undefined }).message],
+    panes: new Set([binding.paneId]), deferred: undefined,
+    foregrounds: new Map([[binding.paneId, { ...binding, ...foreground }]]) };
+  pool.observe(nodeId, fgObs);
+  hold.finish();
+  await pool.recover(() => Promise.resolve({ isCurrent: () => true, launch: { id: hold.id, nodeId, generation: 1 },
+    outcome: { kind: "bound", pane: binding, start: "consumed", foreground,
+      receipt: { ...receipt, expectedSessionId: "pre-minted-session" } } }));
+  assert.deepEqual(pool.unconfirmedStart(stateRow({ agentName: undefined })), expected);
+  pool.observe(nodeId, { ...fgObs, position: { sessionId: "feed", sequence: 3 }, foregrounds: undefined });
+  assert.equal(pool.unconfirmedStart(stateRow({ agentName: undefined })), undefined);
+  // Count first: a second open record on the same pane and terminal refuses even in phase "create".
+  const second = claim(pool, "req-second").reserve();
+  second.beforeCreate(replyFields);
+  second.bind(binding);
+  assert.equal(pool.unconfirmedStart(stateRow()), undefined);
+  second.closed();
+  assert.deepEqual(pool.unconfirmedStart(stateRow()), expected);
+  // Grouping failure strips the requested parent.
+  const ungroupedPool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  context.after(() => { ungroupedPool.close(); });
+  const ungroupedHold = claim(ungroupedPool, "req-ungrouped").reserve();
+  ungroupedHold.beforeCreate(replyFields);
+  ungroupedHold.bind(binding);
+  ungroupedHold.beforeStart({ cairnAgentId: "cairn-2" });
+  ungroupedHold.delivered({ paneId: binding.paneId, agentId: binding.terminalId, sessionId: null, groupingStatus: "ungrouped" });
+  assert.deepEqual(ungroupedPool.unconfirmedStart(stateRow()),
+    { name: "lane", role: "orchestrator", parentAgentId: null, cairnAgentId: "cairn-2" });
+  // Resumed starts and records with a conversation never match.
+  const resumedPool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  context.after(() => { resumedPool.close(); });
+  beginStart(resumedPool, "req-resumed", { resumeSessionId: "conv-old" });
+  assert.equal(resumedPool.unconfirmedStart(stateRow()), undefined);
+  // In phase "live" after relistedSessionless, only live.occurrenceId matches (old pin is refused).
+  const livePool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  let liveClosed = false;
+  context.after(() => { if (!liveClosed) livePool.close(); });
+  const liveHold = claim(livePool, "req-live").reserve();
+  liveHold.beforeCreate(replyFields);
+  liveHold.bind(binding);
+  liveHold.beforeStart({ cairnAgentId: "cairn-3" });
+  const firstRow = stateRow({ occurrenceId: "occ-first" }).message;
+  livePool.observe(nodeId, { position: { sessionId: "feed", sequence: 1 }, agents: [firstRow], panes: new Set([binding.paneId]), deferred: undefined });
+  liveHold.finish({ type: "agent.spawned", requestId: "req-live", nodeId, name: "lane", agentId: binding.terminalId,
+    paneId: binding.paneId, sessionId: null, occurrenceId: "occ-first", parentAgentId: null, groupingStatus: "ungrouped" });
+  livePool.observe(nodeId, { position: { sessionId: "feed", sequence: 2 },
+    agents: [stateRow({ occurrenceId: "occ-relisted" }).message], panes: new Set([binding.paneId]), deferred: undefined });
+  assert.equal(livePool.unconfirmedStart(stateRow({ occurrenceId: "occ-first" })), undefined);
+  assert.deepEqual(livePool.unconfirmedStart(stateRow({ occurrenceId: "occ-relisted" })),
+    { name: "lane", role: "orchestrator", parentAgentId: null, cairnAgentId: "cairn-3" });
+  // Closed storage throws via requireStorage().
+  livePool.close();
+  liveClosed = true;
+  assert.throws(() => livePool.unconfirmedStart(stateRow({ occurrenceId: "occ-relisted" })), ReservationRefused);
 });

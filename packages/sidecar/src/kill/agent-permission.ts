@@ -8,6 +8,7 @@ import type { FeedConsumer } from "../feed/index.ts";
 import { checkNamedDirector, DIRECTOR_REFUSALS, type DirectorCheck } from "../named-director.ts";
 import type { RouterHandlerContext } from "../router/router.ts";
 import { toGroupable, type AgentRoleRef, type SenderIdentityStore } from "../sender-identity.ts";
+import type { UnconfirmedStart } from "../spawn/reservations.ts";
 
 type Roster = Pick<FeedConsumer, "getRoster" | "getUnlistedAgents" | "getFeedStatuses" | "parentRosterUnread" | "absenceProvenFor" | "parentRefAbsent">;
 type RosterRows = ReturnType<Roster["getRoster"]>;
@@ -20,12 +21,14 @@ export type OrchestratorStop = Readonly<{
     crewTakenOff(agents: Parameters<typeof crewTakenOff>[1]): boolean;
   }>;
   identities: DirectorPorts["identities"] & Pick<SenderIdentityStore, "startedByDirector" | "storedRoleForStop">;
+  unconfirmedStart?(row: RosterRows[number]): UnconfirmedStart | undefined;
   machines?(): readonly string[];
 }>;
 export type StopPermission = (Readonly<{ refused: string }> | Readonly<{ actor?: string }>)
   & Readonly<{ action?: "lane-stop" | "orchestrator-stop" }>;
 type StopRefusal = Extract<StopPermission, { refused: string }>;
 const ROLE_RECORD_UNREADABLE = "the role record could not be read";
+const UNPROVEN_TARGET_REFUSAL = `${PRODUCT_NAME} can't tell which agent this is. End it in its terminal, or use Kill in the app`;
 
 export function agentStopPermission(message: AgentKillMessage, context: RouterHandlerContext, feed: Roster,
   ports: OrchestratorStop | undefined, diagnostics: (error: unknown) => void): StopPermission {
@@ -36,17 +39,11 @@ export function agentStopPermission(message: AgentKillMessage, context: RouterHa
   const roster = feed.getRoster();
   const target = roster.findIndex(entry => entry.nodeId === message.nodeId && entry.message.agentId === message.agentId
     && entry.message.occurrenceId === message.occurrenceId && entry.message.paneId === message.paneId);
-  const row = roster[target];
-  if (row === undefined) return { refused: "the target agent list is unavailable" };
-  const refs = agentRefs(toGroupable(row));
-  let role;
-  try {
-    if (identityUnread(row.message.cairnAgentIdStatus)) throw new Error(`${PRODUCT_NAME} agent identity is unavailable`);
-    role = ports === undefined ? row.message.role : ports.identities.storedRoleForStop(refs);
-  } catch (error: unknown) {
-    diagnostics(error);
-    return { refused: ROLE_RECORD_UNREADABLE };
-  }
+  const original = roster[target];
+  if (original === undefined) return { refused: "the target agent list is unavailable" };
+  const resolved = resolveTarget(original, roster, feed, ports, diagnostics);
+  if ("refused" in resolved) return resolved;
+  const { row, role, refs, fromStart, effectiveFeed, effectiveRoster } = resolved;
   const result = permissionForRole(row, role);
   return crewStop ? { ...result, action: role === "orchestrator" ? "orchestrator-stop" : "lane-stop" } : result;
 
@@ -63,14 +60,103 @@ export function agentStopPermission(message: AgentKillMessage, context: RouterHa
       const name = herdrName(row) ?? row.message.name;
       if (/(?:^|[-_])director$/u.test(name.toLowerCase())) return { refused: "cannot stop a director" };
       if (crewStop && checkPorts !== undefined && message.callerPaneId !== undefined) {
-        return directorStopPermission(feed, context, message, message.callerPaneId, checkPorts, diagnostics, { name, role });
+        return directorStopPermission(effectiveFeed, context, message, message.callerPaneId, checkPorts, diagnostics, { name, role });
       }
-      const descendants = descendantsOf([...listedAgents(roster), ...feed.getUnlistedAgents()], target);
+      if (fromStart && (checkPorts === undefined || message.callerPaneId === undefined)) {
+        return { refused: "only the named director can stop an unconfirmed agent" };
+      }
+      const descendants = descendantsOf([...listedAgents(effectiveRoster), ...effectiveFeed.getUnlistedAgents()], target);
       return plainLanePermission(message, name, role, descendants.length > 0);
     }
     if (checkPorts === undefined || message.callerPaneId === undefined) return { refused: "only the named director can stop an orchestrator" };
-    return directorStopPermission(feed, context, message, message.callerPaneId, checkPorts, diagnostics);
+    return directorStopPermission(effectiveFeed, context, message, message.callerPaneId, checkPorts, diagnostics);
   }
+}
+
+type ResolvedTarget = Readonly<{
+  row: RosterRows[number];
+  role: AgentRole | undefined;
+  refs: readonly AgentRoleRef[];
+  fromStart: boolean;
+  effectiveFeed: Roster;
+  effectiveRoster: RosterRows;
+}>;
+
+function resolveTarget(original: RosterRows[number], roster: RosterRows, feed: Roster,
+  ports: OrchestratorStop | undefined, diagnostics: (error: unknown) => void): StopRefusal | ResolvedTarget {
+  const status = original.message.cairnAgentIdStatus;
+  if (status === "store-unreadable") {
+    diagnostics(new Error(`${PRODUCT_NAME} agent identity is unavailable`));
+    return { refused: ROLE_RECORD_UNREADABLE };
+  }
+  if (status !== "unproven") {
+    const refs = agentRefs(toGroupable(original));
+    try {
+      const role = ports === undefined ? original.message.role : ports.identities.storedRoleForStop(refs);
+      return { row: original, role, refs, fromStart: false, effectiveFeed: feed, effectiveRoster: roster };
+    } catch (error: unknown) {
+      diagnostics(error);
+      return { refused: ROLE_RECORD_UNREADABLE };
+    }
+  }
+  let start: UnconfirmedStart | undefined;
+  try {
+    start = ports?.unconfirmedStart?.(original);
+  } catch (error: unknown) {
+    diagnostics(error);
+    return { refused: "the start record could not be read" };
+  }
+  if (start === undefined) return { refused: UNPROVEN_TARGET_REFUSAL };
+  let parentUnreadable: boolean;
+  try {
+    parentUnreadable = original.message.parentLinksUnavailable === true
+      || feed.parentRosterUnread(original.nodeId, original.message.agentId, { includeAway: true });
+  } catch (error: unknown) {
+    diagnostics(error);
+    return { refused: "the fleet roster could not be checked" };
+  }
+  const hasListedParent = original.message.parentRef !== undefined || original.message.parentAgentId !== null;
+  const { role: ignoredRole, ...baseMessage } = original.message;
+  void ignoredRole;
+  // Bound status stays local to this stop check and never mutates the feed row.
+  const identityFields = start.cairnAgentId === undefined
+    ? { cairnAgentId: null, cairnAgentIdStatus: "none" as const }
+    : { cairnAgentId: start.cairnAgentId, cairnAgentIdStatus: "bound" as const };
+  const withIdentity: RosterRows[number] = {
+    nodeId: original.nodeId,
+    message: {
+      ...baseMessage,
+      ...identityFields,
+      ...(herdrName(original) === undefined ? { agentName: start.name } : {}),
+      ...(!parentUnreadable && !hasListedParent && start.parentRef !== undefined
+        ? { parentRef: start.parentRef, parentAgentId: start.parentAgentId } : {}),
+    },
+  };
+  const refs = agentRefs(toGroupable(withIdentity));
+  let savedRole: AgentRole | undefined;
+  try {
+    savedRole = ports === undefined ? original.message.role : ports.identities.storedRoleForStop(refs);
+  } catch (error: unknown) {
+    diagnostics(error);
+    return { refused: ROLE_RECORD_UNREADABLE };
+  }
+  const role = savedRole ?? start.role;
+  const completed: RosterRows[number] = {
+    nodeId: withIdentity.nodeId,
+    message: role === undefined ? withIdentity.message : { ...withIdentity.message, role },
+  };
+  const substitute = (rows: RosterRows): RosterRows => rows.map(entry =>
+    entry.nodeId === completed.nodeId && entry.message.paneId === completed.message.paneId
+      && entry.message.occurrenceId === completed.message.occurrenceId ? completed : entry);
+  const effectiveFeed: Roster = {
+    getRoster: options => substitute(feed.getRoster(options)),
+    getUnlistedAgents: () => feed.getUnlistedAgents(),
+    getFeedStatuses: () => feed.getFeedStatuses(),
+    parentRosterUnread: (nodeId, agentId, options) => feed.parentRosterUnread(nodeId, agentId, options),
+    absenceProvenFor: nodeId => feed.absenceProvenFor(nodeId),
+    parentRefAbsent: ref => feed.parentRefAbsent(ref),
+  };
+  return { row: completed, role, refs, fromStart: true, effectiveFeed, effectiveRoster: substitute(roster) };
 }
 
 function readStopDesignation(ports: OrchestratorStop | undefined, refs: readonly AgentRoleRef[],
@@ -168,11 +254,17 @@ function directorCrewRefusal(ports: OrchestratorStop, { director, agents, caller
   // A departed terminal ID and its display label cannot identify the holder of a removal mark.
   if (departedParentRef?.kind === "id") return refused;
   const crewAgents = chain.filter(index => index !== caller).map(index => agents[index]!);
-  if (crewAgents.some(agent => identityUnread(agent.cairnAgentIdStatus))) return ROLE_RECORD_UNREADABLE;
+  const unreadable = crewAgents.find(agent => identityUnread(agent.cairnAgentIdStatus));
+  if (unreadable !== undefined) {
+    return unreadable.cairnAgentIdStatus === "unproven"
+      ? `${PRODUCT_NAME} can't tell which agent parent ${laneName(unreadable)} is`
+      : ROLE_RECORD_UNREADABLE;
+  }
   try {
     const identities: CrewIdentity[] = crewAgents.map(agent => {
       const refs = agentRefs(agent);
-      const role = ports.identities.storedRoleForStop(refs);
+      const stored = ports.identities.storedRoleForStop(refs);
+      const role = stored ?? (agent === agents[chain[0]!] && lane === undefined ? "orchestrator" : undefined);
       const leadsCrew = role === "orchestrator" || (role === undefined && roleForAgentName(agent.herdrName ?? "") === "orchestrator");
       return { name: leadsCrew ? agent.herdrName : undefined, refs };
     });

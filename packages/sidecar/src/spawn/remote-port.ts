@@ -875,8 +875,10 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     const { binding: pane, request: { nodeId } } = row;
     const { outcome } = proof;
     if (row.phase !== "start" || pane === undefined || outcome.kind !== "bound" || outcome.start !== "consumed") return proof;
-    const unendedMismatch = outcome.settlement?.kind === "model-mismatch" && !outcome.settlement.agentEnded;
-    if (outcome.settlement !== undefined && !unendedMismatch) return proof;
+    const mayBeGone = outcome.settlement === undefined
+      || (outcome.settlement.kind === "model-mismatch" && !outcome.settlement.agentEnded)
+      || (outcome.settlement.kind === "ready" && outcome.settlement.process === "running");
+    if (!mayBeGone) return proof;
     const read = this.#authority.dispatch(nodeId, spawnCaller(nodeId, { ownerId: "sidecar-recovery", requestId: pane.paneId }),
       "terminal.list", { panes: [{ paneId: pane.paneId, terminalId: pane.terminalId }] }, { deadline: this.callDeadline(), mutation: false });
     if (read.kind === "refused") return proof;
