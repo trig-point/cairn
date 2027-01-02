@@ -94,6 +94,8 @@ void test("gateway models have stable companies and new row IDs retain provider,
   assert.deepEqual([...new Set(cases.map(([, company]) => company))].sort(), [...REVIEW_COMPANIES].sort());
   for (const [model, company] of cases) assert.equal(companyOf(model), company, model);
   assert.equal(companyOf("gateway/Ergo-1.0-fast"), "ember");
+  assert.equal(companyOf("paid-grok/grok-4.7"), "xai");
+  assert.equal(companyOf("paid-grok/grok-5-beta"), "xai");
   const seat = reviewSeatIdentity("review", "gateway", "vendor/ember_1:2", "max");
   assert.equal(seat.id, "review.gateway.max.vendor_s_ember_u_1_c_2");
   assert.match(seat.id, /^[a-z0-9][a-z0-9._-]{0,63}$/u);
