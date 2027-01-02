@@ -285,21 +285,25 @@ export class PullRequestAgents {
   }
 
   /** The same rules for the board, from what is stored: it names nobody and asks GitHub nothing. One reader reads the links once. */
-  reader(): (pull: Pull) => PullRequestWorkers {
+  reader(options: Readonly<{ readOnly?: true }> = {}): (pull: Pull) => PullRequestWorkers {
     const fleet = this.#options.fleet();
     const names = this.#names();
-    this.#moveRenamed(names);
+    if (!options.readOnly) this.#moveRenamed(names);
     let links: ReadonlyMap<string, Tickets> | undefined;
     return (pull) => {
       const kept = keptUnder(pull, names);
-      const stored = this.#entry(kept);
+      const stored = !options.readOnly ? this.#entry(kept) : (names.linkOf(kept.repository)?.names ?? [kept.repository])
+        .flatMap(repository => {
+          const row = this.#database?.prepare("SELECT * FROM pull_request_agents WHERE repository = ? AND number = ?").get(oneCase(repository), kept.number);
+          return row === undefined ? [] : [entryOf(row)];
+        }).sort((left, right) => right.since.localeCompare(left.since))[0];
       const entry = stored === undefined ? undefined : this.#currentEntry(stored);
       const named = entry === undefined ? undefined : listed(entry, fleet.roster);
       links ??= this.#links(names);
       const linked = this.#linked(pull, names, links);
       const keys = linked?.keys ?? new Set<string>();
       const ticketLanes = ticketAuthors(keys, fleet);
-      if (linked?.closed !== true) this.#rememberAuthors(kept, named, ticketLanes);
+      if (!options.readOnly && linked?.closed !== true) this.#rememberAuthors(kept, named, ticketLanes);
       return this.#whoWorks({ entry, named, keys, ticketLanes, fleet, unread: undefined });
     };
   }

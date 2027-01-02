@@ -74,7 +74,7 @@
       "name": "GitHub",
       "technology": "GraphQL and REST API",
       "description": "Pull requests, checks and merges for Tracked Work, repository maps, and single pull requests and commits on request.",
-      "details": "Harborwall reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, single lookups, and merged pull requests by branch for lane copies. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host reads public builds and proofs hourly without a token. Each owner has a token in the host's vault. Before recording a rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for maps; the readiness ledger has a share of its own.",
+      "details": "Harborwall reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, single lookups, and merged pull requests by branch for lane copies. When GitHub hides checks, Harborwall reads workflow runs over REST on status polls and on lookups with failing checks. An installed host reads public builds and proofs hourly without a token. Each owner has a token in the host's vault. Before recording a rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for maps; the readiness ledger has a share of its own.",
       "parent": null,
       "pointers": [
         {
@@ -486,7 +486,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
-      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, director checks, lanes, roster, asks and harness switches, decisions, notices, cached readings, candidates, PRs, readiness answers, lifts, rulings, receipt checks. Inboxes: director mail, two orchestrator boxes, send receipts, turn notices, fault reasons, prompt attempts. Reset news, agent messages, senders, workflow changes, presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat, answer images, Keychain vaults, device keys, history, latch, recovery permit.",
+      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, director checks, lanes, roster, asks and harness switches, decisions, notices, readings, candidates, PRs, check episodes and wakes, readiness answers, lifts, rulings, receipt checks. Inboxes: director mail, orchestrator boxes, send receipts, turn notices, fault reasons, prompt attempts. Reset news, agent messages, senders, workflow changes, presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat, answer images, Keychain vaults, device keys, history, latch, recovery permit.",
       "parent": "cairn",
       "pointers": [
         {
@@ -899,7 +899,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds Tracked Work from Linear and GitHub reads and webhooks, moves merged tickets and records PR verification.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, author companies, end reasons, order and commits. Records eligible moves, updates Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and its director, if any, or the director if unknown. Notifies orchestrators, marks lane progress.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, author companies, end reasons, order and commits. Records PR check episodes and wakes; logs who would be woken. Moves eligible tickets in Linear. Refreshes on webhooks. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and its director, or the director if unknown. Notifies orchestrators, marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1864,7 +1864,7 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads PRs, checks, queue, plans and repository workflows",
+      "label": "Reads PRs, checks, runs, queue, plans and repo workflows",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",
