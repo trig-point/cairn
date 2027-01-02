@@ -48,8 +48,8 @@ export const DIRECTOR_MESSAGE_QUESTION_PREFIX = "Answer needed.\n";
 
 type MessageIdentity = Readonly<{ senderKey: string; written: string }>;
 
-export type UrgentAttempt = Readonly<{ id: string; at: string; status: "typed" | "unconfirmed" }>;
-export type DirectorUrgentMeta = Readonly<{
+type UrgentAttempt = Readonly<{ id: string; at: string; status: "typed" | "unconfirmed" }>;
+type DirectorUrgentMeta = Readonly<{
   urgentAttempt?: UrgentAttempt | undefined;
   question?: boolean | undefined;
   senderRole?: AgentRole | undefined;
