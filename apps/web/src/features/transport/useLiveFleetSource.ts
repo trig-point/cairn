@@ -667,7 +667,7 @@ export function createLiveFleetSocketBridge(
           corpusStore.acknowledgeHost(acknowledgement.nodeId);
           if (source.acknowledgeHost(acknowledgement.nodeId)) {
             railGroups?.display.clear();
-            terminals.client.display.clear();
+            terminals.client.display?.clear();
             operatorAsks.client.display.clear();
           }
           onNodeIdChange(acknowledgement.nodeId);

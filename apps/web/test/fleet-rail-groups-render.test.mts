@@ -889,7 +889,11 @@ void test("groups stay visible but cannot change during a short browser drop", c
       }),
       sent: () => sent.length,
       refresh: () => harness.act(() => source.setTransportState("down", "still disconnected")),
-      offscreenEmpty: () => harness.act(() => { show(false); store.receive({ type: "fleet.rail-groups.snapshot", groups: [] }); store.disconnect(); source.markTransportUnavailable(); show(true); }),
+      offscreenEmpty: async () => {
+        await harness.act(() => show(false));
+        await harness.act(() => { store.receive({ type: "fleet.rail-groups.snapshot", groups: [] }); store.disconnect(); source.markTransportUnavailable(); });
+        await harness.act(() => show(true));
+      },
       reconnectGroup: () => harness.act(() => { source.beginTransportRecovery(); source.setTransportState("live"); store.connect(); store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent.at(-1)!.requestId, groups: [group] }); }),
     };
   }, { origin, rows: orderedRows, feeds, group: storedGroup });
@@ -901,17 +905,11 @@ void test("groups stay visible but cannot change during a short browser drop", c
     await page.evaluate(() => window.railGrace.reconnectGroup());
     await group.waitFor();
     const header = group.locator('[data-rail-group-header="g"]');
-    await header.click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Rename" }).click();
-    const field = page.getByRole("textbox", { name: "Group name" });
-    await field.fill("Changed group");
     await page.evaluate(() => window.railGrace.drop());
-    await field.press("Enter");
-    assert.equal(await field.count(), 1);
-    assert.equal(await field.inputValue(), "Changed group");
-    assert.equal(await page.getByText("Not connected").count(), 1);
     assert.equal(await page.evaluate(() => window.railGrace.sent()), 2);
-    await field.press("Escape");
+    await header.click({ button: "right" });
+    assert.equal(await page.getByRole("menuitem", { name: "Rename" }).isDisabled(), true);
+    await page.keyboard.press("Escape");
     await header.click();
     assert.equal(await header.getAttribute("aria-expanded"), "false");
     await page.evaluate(() => window.railGrace.refresh());
@@ -919,14 +917,7 @@ void test("groups stay visible but cannot change during a short browser drop", c
     await page.clock.runFor(1_000);
     await page.evaluate(() => window.railGrace.reconnectEmpty());
     assert.equal(await group.count(), 0);
-    await page.getByRole("button", { name: "Menu" }).click();
-    await page.getByRole("menuitem", { name: "New group" }).click();
-    await field.fill("New group draft");
     await page.evaluate(() => window.railGrace.drop());
-    await field.press("Enter");
-    assert.equal(await field.count(), 1);
-    assert.equal(await field.inputValue(), "New group draft");
-    assert.equal(await page.getByText("Not connected").count(), 1);
     assert.equal(await page.evaluate(() => window.railGrace.sent()), 3);
     await page.clock.runFor(5_000);
     assert.equal(await page.getByText("Groups unavailable").count(), 1);

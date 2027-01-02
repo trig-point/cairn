@@ -16,12 +16,12 @@ function TerminalLink({ id, children }: Readonly<{ id: string; children: React.R
     : <Link className={className} to="/terminals/$terminalId" params={{ terminalId: id }}>{children}</Link>;
 }
 
-function TerminalRow({ terminal, machineName, confirming, problem, disconnected, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
+function TerminalRow({ terminal, machineName, confirming, problem, connectionProblem, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
   terminal: Terminal;
   machineName: string;
   confirming: boolean;
   problem: string | undefined;
-  disconnected: boolean;
+  connectionProblem: string | undefined;
   takeFocus?: boolean;
   onAsk: () => void;
   onClose: () => void;
@@ -50,7 +50,7 @@ function TerminalRow({ terminal, machineName, confirming, problem, disconnected,
         </div>
       )}
       {problem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{problem}</p>}
-      {disconnected ? <p className="m-0 text-step--1 text-caution" role="alert">Not connected</p> : null}
+      {connectionProblem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{connectionProblem}</p>}
       {problem === UPDATE_RUNNING_CLOSE ? <button type="button" className={`${buttonClass} justify-self-start`} onClick={onStop}>Stop update</button> : null}
     </li>
   );
@@ -105,7 +105,8 @@ function TerminalList({ client, view, feeds, held, connected }: Readonly<{
         {view.terminals.map((terminal) => (
           <TerminalRow key={terminal.id} terminal={terminal}
             machineName={feeds.find((feed) => feed.machine === terminal.nodeId)?.machineName ?? terminal.nodeId}
-            confirming={confirming === terminal.id} problem={problems[terminal.id]} disconnected={!connected && disconnectedId === terminal.id}
+            confirming={confirming === terminal.id} problem={problems[terminal.id]}
+            connectionProblem={disconnectedId === terminal.id ? (connected ? "Not ready" : "Not connected") : undefined}
             takeFocus={cancelled === terminal.id}
             onAsk={() => { if (held) { notConnected(terminal.id); return; } setCancelled(null); setConfirming(terminal.id); }}
             onClose={() => tryClose(terminal.id)}

@@ -1,5 +1,5 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
-import type { FleetTransport } from "./model.ts";
+import type { DisplayGrace, FleetTransport } from "./model.ts";
 import { useOptionalFleetSource } from "./source.ts";
 
 export class DisplayHold<Value> {
@@ -17,7 +17,7 @@ export class DisplayHold<Value> {
   }
 
   update(transport: FleetTransport): void {
-    const grace = transport.displayGrace;
+    const grace: DisplayGrace | undefined = transport.displayGrace;
     if (transport.state !== "live" && this.drop === undefined) this.drop = grace?.drop;
     if ((transport.state !== "live" && grace === undefined)
       || (this.drop !== undefined && grace?.active.includes(this.drop) !== true)) {

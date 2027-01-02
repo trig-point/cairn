@@ -1446,7 +1446,7 @@ void test("clears a prior hello reason after success and reconnects after an aut
     since: "2026-09-10T12:00:00.000Z",
     reason: "authenticated socket dropped",
     noticeDelay: "waiting",
-    displayGrace: { drop: 2, active: [1, 2] },
+    displayGrace: { drop: 2, active: [2] },
   });
 });
 

@@ -180,4 +180,3 @@ void test("a regular build check in flight at reconnect still reloads, and a fai
   assert.deepEqual(reloaded, ["rev-2", "rev-3b", "rev-3", "rev-4"]);
   assert.deepEqual(results.at(-1), { kind: "update", revision: "rev-5" });
 });
-

@@ -397,7 +397,8 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         corpusHostNodeId={sidecarNodeId}
         inboxTransport={inboxTransport}
         claimLease={claimLease}
-          usage={usage}
+        fleetSource={source}
+        usage={usage}
         trackedWork={trackedWork}
         operatorAsks={operatorAsks}
         railGroups={railGroups}
