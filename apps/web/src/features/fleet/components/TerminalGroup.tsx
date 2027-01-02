@@ -2,7 +2,7 @@ import { UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { Link, useRouter } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 
-import { terminalName, useTerminalClient, useTerminalView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
+import { terminalName, useTerminalClient, useTerminalDisplayView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
 import type { MachineFeed } from "../types.js";
 import { useConnectionMessage } from "./useConnectionMessage.ts";
 
@@ -58,13 +58,13 @@ function TerminalRow({ terminal, machineName, confirming, problem, connectionPro
 }
 
 /** The operator's plain terminals. They are not agents, so they have no agent row, state or agent page. */
-export function TerminalGroup({ feeds, held = false }: Readonly<{ feeds: readonly MachineFeed[]; held?: boolean }>): React.JSX.Element | null {
+export function TerminalGroup({ feeds, held: forcedHeld = false }: Readonly<{ feeds: readonly MachineFeed[]; held?: boolean }>): React.JSX.Element | null {
   const client = useTerminalClient();
-  const view = useTerminalView();
+  const { value: view, held } = useTerminalDisplayView();
   if (client === undefined || view === undefined || (view.terminals.length === 0 && view.problem === undefined)) {
     return null;
   }
-  return <TerminalList client={client} view={view} feeds={feeds} held={held} />;
+  return <TerminalList client={client} view={view} feeds={feeds} held={held || forcedHeld} />;
 }
 
 /** Holds what was asked of the rows, so it goes when they do. */

@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 
 import { RAIL_GROUP_NAME_MAX_LENGTH } from "../railGroups.ts";
+import { railGroupsWritable } from "../state/railGroupsStore.ts";
 import { RailGroupsContext } from "../state/useRailGroups.ts";
 import { useConnectionMessage } from "./useConnectionMessage.ts";
 
@@ -19,8 +20,7 @@ export function RailGroupNameField({ initialName, held = false, onSubmit, onCanc
   const store = useContext(RailGroupsContext);
   const { notice, allow } = useConnectionMessage<string>(held, () => {
     if (store === undefined) return !held;
-    const snapshot = store.getSnapshot();
-    return snapshot.writable && snapshot.read.kind === "valid";
+    return railGroupsWritable(store.getSnapshot());
   });
 
   useEffect(() => {

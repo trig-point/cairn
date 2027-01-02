@@ -240,6 +240,7 @@ after(async () => { await browser.close(); }, ceiling);
 
 declare global {
   interface Window {
+    railGrace: { drop: () => Promise<void>; raceDrop: () => Promise<void>; reconnectEmpty: () => Promise<void>; reconnectGroup: () => Promise<void>; sent: () => number; refresh: () => Promise<void>; offscreenEmpty: () => Promise<void>; update: (expanded: boolean) => Promise<void> };
     nameFieldDrop: {
       drop: () => Promise<void>;
       reconnect: () => Promise<void>;
@@ -892,9 +893,13 @@ async function groupNameAfterDrop(mode: "rename" | "create"): Promise<void> {
         harness.createElement(harness.RailWithGroups, { rows, machineFeeds })))));
     window.nameFieldDrop = {
       drop: () => harness.act(() => source.markTransportUnavailable()),
-      reconnect: () => harness.act(() => source.setTransportState("live")),
+      reconnect: () => harness.act(() => {
+        source.setTransportState("live");
+        store.receive({ type: "fleet.rail-groups.snapshot", groups: [group] });
+      }),
       reconnectAndDrop: () => harness.act(() => {
         source.setTransportState("live");
+        store.receive({ type: "fleet.rail-groups.snapshot", groups: [group] });
         source.markTransportUnavailable();
       }),
       pending: () => harness.act(() => {
@@ -958,3 +963,81 @@ async function groupNameAfterDrop(mode: "rename" | "create"): Promise<void> {
 
 void test("rename keeps its draft and explains a lost connection", ceiling, () => groupNameAfterDrop("rename"));
 void test("new group keeps its draft and explains a lost connection", ceiling, () => groupNameAfterDrop("create"));
+
+void test("groups stay visible but cannot change during a short browser drop", ceiling, async () => {
+  const page = await (await browser.newContext()).newPage();
+  await page.clock.install();
+  const origin = sharedWebTestServerUrl();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${origin}/`);
+  await page.evaluate(async ({ origin, rows, feeds, group }) => {
+    const harness = await import(`${origin}/rail-groups-browser-harness.js`) as RailHarness;
+    const { LiveFleetSource } = await import(`${origin}/src/shared/fleet/liveSource.ts`) as typeof import("../src/shared/fleet/liveSource.ts");
+    const { FleetSourceProvider } = await import(`${origin}/src/shared/fleet/source.ts`) as typeof import("../src/shared/fleet/source.ts");
+    const source = new LiveFleetSource({ initialSnapshot: { agents: rows, feeds, departures: [], transport: { state: "live", since: null, reason: null } }, monotonicNow: () => Date.now() });
+    const sent: FleetRailGroupsRequestMessage[] = [];
+    const store = new harness.RailGroupsStore((text) => sent.push(JSON.parse(text) as FleetRailGroupsRequestMessage) > 0,
+      () => ({ getItem: () => null, removeItem: () => undefined }));
+    source.subscribe((snapshot) => store.display.update(snapshot.transport));
+    store.connect();
+    store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups: [group] });
+    const root = harness.createRoot(document.getElementById("root")!);
+    const show = (visible: boolean) => root.render(harness.createElement(FleetSourceProvider, { source },
+      harness.createElement(harness.RailGroupsContext.Provider, { value: store }, visible ? harness.createElement(harness.RailWithGroups, { rows, machineFeeds: feeds }) : null)));
+    await harness.act(() => show(true));
+    window.railGrace = {
+      drop: () => harness.act(() => { store.disconnect(); source.markTransportUnavailable(); }),
+      raceDrop: () => harness.act(() => {
+        const header = document.querySelector<HTMLButtonElement>('[data-rail-group-header="g"]');
+        if (header === null) throw new Error("Missing group header");
+        store.disconnect(); source.markTransportUnavailable(); header.click();
+      }),
+      reconnectEmpty: () => harness.act(() => {
+        source.beginTransportRecovery(); source.setTransportState("live"); store.connect();
+        store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent.at(-1)!.requestId, groups: [] });
+      }),
+      sent: () => sent.length,
+      refresh: () => harness.act(() => source.setTransportState("down", "still disconnected")),
+      update: (expanded) => harness.act(() => store.receive({ type: "fleet.rail-groups.snapshot", groups: [{ ...group, expanded }] })),
+      offscreenEmpty: async () => {
+        await harness.act(() => show(false));
+        await harness.act(() => { store.receive({ type: "fleet.rail-groups.snapshot", groups: [] }); store.disconnect(); source.markTransportUnavailable(); });
+        await harness.act(() => show(true));
+      },
+      reconnectGroup: () => harness.act(() => { source.beginTransportRecovery(); source.setTransportState("live"); store.connect(); store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent.at(-1)!.requestId, groups: [group] }); }),
+    };
+  }, { origin, rows: orderedRows, feeds, group: storedGroup });
+  try {
+    const group = page.locator('[data-rail-group="g"]');
+    await group.waitFor();
+    await page.evaluate(() => window.railGrace.offscreenEmpty());
+    assert.equal(await group.count(), 0);
+    await page.evaluate(() => window.railGrace.reconnectGroup());
+    await group.waitFor();
+    const header = group.locator('[data-rail-group-header="g"]');
+    await page.evaluate(() => window.railGrace.raceDrop());
+    assert.equal(await header.getAttribute("aria-expanded"), "false");
+    assert.equal(await page.evaluate(() => window.railGrace.sent()), 2);
+    await header.click({ button: "right" });
+    assert.equal(await page.getByRole("menuitem", { name: "Rename" }).isDisabled(), true);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => window.railGrace.refresh());
+    assert.equal(await header.getAttribute("aria-expanded"), "false");
+    await page.evaluate(() => window.railGrace.reconnectGroup());
+    assert.equal(await header.getAttribute("aria-expanded"), "false");
+    await header.click();
+    assert.equal(await header.getAttribute("aria-expanded"), "true");
+    await header.click();
+    await page.evaluate(() => window.railGrace.update(false));
+    await page.evaluate(() => window.railGrace.update(true));
+    assert.equal(await header.getAttribute("aria-expanded"), "true");
+    await page.evaluate(() => window.railGrace.drop());
+    await page.clock.runFor(1_000);
+    await page.evaluate(() => window.railGrace.reconnectEmpty());
+    assert.equal(await group.count(), 0);
+    await page.evaluate(() => window.railGrace.drop());
+    assert.equal(await page.evaluate(() => window.railGrace.sent()), 5);
+    await page.clock.runFor(5_000);
+    assert.equal(await page.getByText("Groups unavailable").count(), 1);
+  } finally { await page.context().close(); }
+});

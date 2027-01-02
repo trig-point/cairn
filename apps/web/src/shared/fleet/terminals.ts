@@ -1,4 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
+import { DisplayHold, useDisplayHold } from "./displayHold.ts";
 import type { TerminalListMessage, TerminalOpenMessage } from "@cairn/contract";
 import type { PaneRecentTransportContextValue } from "../../features/recent-history/index.ts";
 import type { MachineFeed } from "./model.ts";
@@ -12,6 +13,7 @@ export type TerminalView = Readonly<{ terminals: readonly Terminal[]; problem?: 
 export interface TerminalClient {
   canSend: () => boolean;
   subscribe: (listener: () => void) => () => void;
+  display?: DisplayHold<NonNullable<TerminalView>>;
   view: () => TerminalView;
   open: (fields: TerminalOpenFields) => Promise<string | null>;
   close: (id: string, stopUpdate?: true) => Promise<string | null>;
@@ -37,4 +39,10 @@ export function useTerminalView(): TerminalView {
   const client = useTerminalClient();
   const view = client?.view ?? noView;
   return useSyncExternalStore(client?.subscribe ?? noSubscription, view, view);
+}
+
+export function useTerminalDisplayView(): Readonly<{ value: TerminalView; held: boolean; connected: boolean }> {
+  const client = useTerminalClient();
+  const view = useTerminalView();
+  return useDisplayHold(view, client?.display);
 }

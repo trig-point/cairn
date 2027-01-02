@@ -91,14 +91,16 @@ void test("a sign-in that ends takes the list away", () => {
 });
 
 void test("a closed terminal leaves the list", async () => {
-  const { sent, client, list, receive, lastId } = connected();
+  const { sent, transport, client, list, receive, lastId } = connected();
   list(ROW);
   const closing = client.close("one");
   assert.deepEqual(sent.at(-1), { type: "terminal.close", requestId: lastId(), id: "one" });
-  list();
   receive({ type: "terminal.closed", requestId: lastId(), id: "one", alreadyGone: false });
   assert.equal(await closing, null);
   assert.deepEqual(client.view(), { terminals: [] });
+  const dropped = { state: "down", since: null, reason: null, displayGrace: { drop: 1, active: [1] } } as const;
+  client.display!.update(dropped); transport.disconnect();
+  assert.deepEqual(client.display!.read(client.view(), dropped).value, { terminals: [] });
 });
 
 void test("an open sends the machine, the folder and the label only", async () => {
@@ -219,6 +221,8 @@ interface PageWire {
 declare global {
   interface Window {
     terminalWire: PageWire;
+    terminalGrace: { drop: () => Promise<void>; reconnect: (rows: unknown[]) => Promise<void>; closes: () => number; refuseClose: () => Promise<void>;
+      show: (visible: boolean) => Promise<void>; update: (rows: unknown[]) => Promise<void>; host: (id: string) => Promise<void>; signOut: () => Promise<void>; connect: () => Promise<void> };
     terminalFeedback: {
       drop: () => Promise<void>;
       reconnect: () => Promise<void>;
@@ -1040,5 +1044,132 @@ void test("terminal actions explain a lost connection without hiding update erro
     await page.evaluate(() => window.terminalFeedback.fresh());
     assert.equal(await group.getByText("Not connected").count(), 0);
     assert.equal(await stop.count(), 1);
+  } finally { await page.close(); }
+});
+
+void test("terminal links and buttons stay in place during a short browser drop", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const page = await browser.newPage();
+  await page.clock.install();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`);
+  await page.evaluate(async ({ origin, row, updateClose, protocolMin, protocolMax }) => {
+    const load = async <Module,>(path: string) => await import(`${origin}${path}`) as Module;
+    const { act, createElement, createRoot } = await load<{
+      act: (callback: () => void) => Promise<void>;
+      createElement: (type: unknown, props?: unknown, ...children: unknown[]) => ReactNode;
+      createRoot: (container: HTMLElement) => { render: (children: ReactNode) => void };
+    }>("/sign-out-shell-browser-harness.js");
+    const { LiveFleetSource } = await load<typeof import("../src/shared/fleet/liveSource.ts")>("/src/shared/fleet/liveSource.ts");
+    const { FleetSourceProvider } = await load<typeof import("../src/shared/fleet/source.ts")>("/src/shared/fleet/source.ts");
+    const { TerminalProvider } = await load<typeof import("../src/shared/fleet/terminals.ts")>("/src/shared/fleet/terminals.ts");
+    const { TerminalGroup } = await load<typeof import("../src/features/fleet/components/TerminalGroup.tsx")>("/src/features/fleet/components/TerminalGroup.tsx");
+    await load("/src/styles.css");
+    const { createLiveFleetSocketBridge } = await load<typeof import("../src/features/transport/useLiveFleetSource.ts")>("/src/features/transport/useLiveFleetSource.ts");
+    const feeds = [{ machine: "mac", feed: "live" as const, since: null }];
+    const source = new LiveFleetSource({ initialSnapshot: { agents: [], feeds, departures: [], transport: { state: "live", since: null, reason: null } }, monotonicNow: () => Date.now() });
+    const sent: ClientMessage[] = [];
+    const send = (text: string) => sent.push(JSON.parse(text) as ClientMessage) > 0;
+    const bridge = createLiveFleetSocketBridge(source, { sendRef: { current: send }, closeForReconnectRef: { current: () => undefined } });
+    const receive = (message: object) => bridge.callbacks.onMessage({ data: JSON.stringify(message) } as MessageEvent);
+    const connect = (nodeId = "host-a") => {
+      bridge.callbacks.onOpen({} as Event, () => true, () => undefined);
+      const hello = sent.findLast((message) => message.type === "hello");
+      if (hello?.type !== "hello") throw new Error("Missing hello");
+      receive({ type: "hello.ack", requestId: hello.requestId, protocolVersion: protocolMax,
+        protocolVersions: { min: protocolMin, max: protocolMax }, capabilities: [], ownerId: "owner", nodeId });
+    };
+    connect();
+    const root = createRoot(document.getElementById("root")!);
+    const show = (visible: boolean) => root.render(createElement(FleetSourceProvider, { source },
+      createElement(TerminalProvider, { value: bridge.terminals }, visible ? createElement(TerminalGroup, { feeds }) : null)));
+    await act(() => show(true));
+    const reply = (rows: unknown[]) => {
+      const request = sent.findLast((message) => message.type === "terminal.list.subscribe");
+      if (request?.type !== "terminal.list.subscribe") throw new Error(`Missing terminal list request: ${sent.map((message) => message.type).join(", ")}; ${JSON.stringify(source.snapshot().transport)}`);
+      receive({ type: "terminal.list", requestId: request.requestId, terminals: rows });
+    };
+    await act(() => reply([row]));
+    window.terminalGrace = {
+      drop: () => act(() => bridge.callbacks.onClose({} as CloseEvent)),
+      reconnect: (rows) => act(() => { if (source.snapshot().transport.state !== "live") connect(); reply(rows); }),
+      closes: () => sent.filter((message) => message.type === "terminal.close").length,
+      show: (visible) => act(() => show(visible)),
+      update: (rows) => act(() => reply(rows)),
+      host: (id) => act(() => connect(id)),
+      signOut: () => act(() => bridge.callbacks.onClose({ code: 1008, reason: "signed-out" } as CloseEvent)),
+      connect: () => act(() => connect()),
+      refuseClose: () => act(() => {
+        const request = sent.findLast((message) => message.type === "terminal.close");
+        if (request?.type !== "terminal.close") throw new Error("Missing terminal close request");
+        receive({ type: "error", requestId: request.requestId, code: "validation-failed", message: updateClose });
+      }),
+    };
+  }, { origin: sharedWebTestServerUrl(), row: ROW, updateClose: UPDATE_RUNNING_CLOSE, protocolMin: PROTOCOL_VERSION_MIN, protocolMax: PROTOCOL_VERSION_MAX });
+  try {
+    const group = page.getByRole("region", { name: "Terminals" });
+    await group.waitFor();
+    const close = group.getByRole("button", { name: "Close build" });
+    const link = group.getByRole("link", { name: /build/u });
+    const linkElement = await link.elementHandle();
+    assert.ok(linkElement !== null);
+    await link.focus();
+    await page.evaluate(() => window.terminalGrace.drop());
+    assert.equal(await group.count(), 1);
+    assert.equal(await linkElement.evaluate((element) => element.isConnected), true);
+    assert.equal(await link.evaluate((element) => document.activeElement === element), true);
+    await close.click();
+    assert.equal(await group.getByRole("group", { name: "Close build" }).count(), 0);
+    assert.equal(await page.evaluate(() => window.terminalGrace.closes()), 0);
+    await page.clock.runFor(1_000);
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await group.waitFor();
+    await page.evaluate(() => window.terminalGrace.drop());
+    await page.clock.runFor(4_000);
+    await page.evaluate(async () => { await window.terminalGrace.connect(); await window.terminalGrace.drop(); });
+    assert.equal(await group.count(), 1);
+    await page.clock.runFor(1_000);
+    assert.equal(await group.count(), 0, "a second drop does not renew an unread list");
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await page.evaluate(() => window.terminalGrace.drop());
+    await page.clock.runFor(4_000);
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await page.evaluate(() => window.terminalGrace.drop());
+    await page.clock.runFor(1_000);
+    assert.equal(await group.count(), 1, "a fresh list starts its own deadline");
+    await page.clock.runFor(4_000);
+    assert.equal(await group.count(), 0);
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await group.waitFor();
+    await close.click();
+    const confirm = group.getByRole("group", { name: "Close build" }).getByRole("button", { name: "Close", exact: true });
+    const confirmElement = await confirm.elementHandle();
+    assert.ok(confirmElement !== null);
+    await confirm.focus();
+    await page.evaluate(() => window.terminalGrace.drop());
+    assert.equal(await confirmElement.evaluate((element) => element.isConnected && document.activeElement === element), true);
+    await page.evaluate(() => window.terminalGrace.reconnect([]));
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await close.click();
+    await group.getByRole("group", { name: "Close build" }).getByRole("button", { name: "Close", exact: true }).click();
+    await page.evaluate(() => window.terminalGrace.refuseClose());
+    const stop = group.getByRole("button", { name: "Stop update" });
+    await stop.waitFor();
+    const stopElement = await stop.elementHandle();
+    assert.ok(stopElement !== null);
+    await stop.focus();
+    await page.evaluate(() => window.terminalGrace.drop());
+    assert.equal(await stopElement.evaluate((element) => element.isConnected && document.activeElement === element), true);
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await group.waitFor();
+    await page.evaluate(async () => { await window.terminalGrace.show(false); await window.terminalGrace.update([]); await window.terminalGrace.drop(); await window.terminalGrace.show(true); });
+    assert.equal(await group.count(), 0, "a list received offscreen replaces the displayed list");
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await group.waitFor();
+    await page.evaluate(async () => { await window.terminalGrace.show(false); await window.terminalGrace.signOut(); await window.terminalGrace.connect(); await window.terminalGrace.drop(); await window.terminalGrace.show(true); });
+    assert.equal(await group.count(), 0, "sign-out clears the last host's list");
+    await page.evaluate((row) => window.terminalGrace.reconnect([row]), ROW);
+    await group.waitFor();
+    await page.evaluate(async () => { await window.terminalGrace.drop(); await window.terminalGrace.host("host-b"); });
+    assert.equal(await group.count(), 0, "a new host clears the previous host's list");
   } finally { await page.close(); }
 });
