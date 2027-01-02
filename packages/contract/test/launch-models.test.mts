@@ -159,3 +159,45 @@ void test("a heartbeat preserves recovered presence and rejects malformed presen
   assert.deepEqual(parseConnectorFrame(JSON.stringify(frame)), frame);
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...frame, agentCliPresence: { claude: "logged-in" } })), UplinkWireError);
 });
+
+void test("geminiRouteModels carries both routes independently and drops invalid entries", () => {
+  const dropped: string[][] = [];
+  const hello = parseConnectorFrame(JSON.stringify({
+    type: "connector.hello", protocolVersion: 26, forkCommit: "commit-a", daemonProtocolVersion: 20,
+    geminiRouteModels: { gateway: ["gemini-helium", "gemini-4-neon"], "own-login": ["gemini-4-neon-high", "gemini-3.8-flash"] },
+  }));
+  assert.deepEqual(hello.type === "connector.hello" ? hello.geminiRouteModels : null, {
+    gateway: ["gemini-helium", "gemini-4-neon"],
+    "own-login": ["gemini-4-neon-high", "gemini-3.8-flash"],
+  });
+  const beat = parseConnectorFrame(JSON.stringify({
+    type: "connector.heartbeat", nonce: "r", sentAtMilliseconds: 1,
+    geminiRouteModels: { gateway: [], "own-login": ["gemini-4-neon-high"], bogus: ["x"] },
+    geminiRouteModelsWithdrawn: true,
+  }), { onLaunchModelsDropped: (entries) => dropped.push([...entries]) });
+  assert.deepEqual(beat.type === "connector.heartbeat" ? beat.geminiRouteModels : null, { "own-login": ["gemini-4-neon-high"] });
+  assert.equal(beat.type === "connector.heartbeat" ? beat.geminiRouteModelsWithdrawn : undefined, true);
+  assert.deepEqual(dropped, [["geminiRouteModels.gateway: empty list", "geminiRouteModels.bogus: unknown route"]]);
+  const type = "agent.feed.status" as const;
+  const status = parseServerMessage({
+    type, status: "feed-available",
+    geminiRouteModels: { gateway: ["gemini-helium"], "own-login": ["gemini-4-neon-high"] },
+  });
+  assert.deepEqual(status.type === type ? status.geminiRouteModels : null, {
+    gateway: ["gemini-helium"], "own-login": ["gemini-4-neon-high"],
+  });
+  assert.throws(() => parseServerMessage({ type, status: "feed-available", geminiRouteModels: { gateway: [] } }));
+});
+
+void test("agent.state accepts gateway, own-login, or absent geminiRoute and rejects other values", () => {
+  const base = { type: "agent.state", agentId: "a1", occurrenceId: "o1", nodeId: "n1", paneId: "p1", name: "g",
+    sessionId: "s1", parentAgentId: null, questionId: null, state: "waiting", idleSeconds: 0,
+    lastMeaningfulOutputAt: null, sidecarNow: "2027-01-01T00:00:00.000Z" };
+  for (const geminiRoute of ["gateway", "own-login"] as const) {
+    const parsed = parseServerMessage({ ...base, geminiRoute });
+    assert.equal(parsed.type === "agent.state" ? parsed.geminiRoute : null, geminiRoute);
+  }
+  const absent = parseServerMessage(base);
+  assert.equal(absent.type === "agent.state" ? "geminiRoute" in absent : true, false);
+  assert.throws(() => parseServerMessage({ ...base, geminiRoute: "unrecorded" }));
+});

@@ -696,6 +696,14 @@ const launchModelsField = {
   } satisfies Readonly<Record<SupportedAgentKind, FieldTable[string]>>,
   optional: true,
 } as const;
+const geminiRouteModelsField = {
+  kind: "object",
+  fields: {
+    gateway: launchModelListField,
+    "own-login": launchModelListField,
+  },
+  optional: true,
+} as const;
 const codexModelEffortsField = {
   kind: "array",
   items: {
@@ -3936,6 +3944,7 @@ export const wireMessageTable = {
       // Whether the machine's config allows a bypass spawn; absent means its connector cannot start one.
       bypass: { kind: "enum", values: ["allowed", "not-allowed"], optional: true },
       launchModels: launchModelsField,
+      geminiRouteModels: geminiRouteModelsField,
       codexModelEfforts: codexModelEffortsField,
       agentCliPresence: {
         kind: "object",
@@ -4137,8 +4146,8 @@ export const wireMessageTable = {
           },
         },
       },
-      // Sent only for a Gemini lane on the gateway, which cannot switch permissions.
-      geminiRoute: { kind: "enum", values: ["gateway"], optional: true },
+      // Confirmed route of a Gemini lane; absent means not known.
+      geminiRoute: { kind: "enum", values: ["gateway", "own-login"], optional: true },
       // The name of the paid key that the agent's conversation is recorded on, whether or not its port works.
       paidKey: { ...nonEmptyStringField, optional: true },
       // A switch is refused: the record cannot be read, or names a key that this agent was not started on.

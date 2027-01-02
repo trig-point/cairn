@@ -3477,6 +3477,10 @@ export type AgentFeedStatusMessage = {
     muse?: Array<string> | undefined;
     gemini?: Array<string> | undefined;
   } | undefined;
+  geminiRouteModels?: {
+    gateway?: Array<string> | undefined;
+    "own-login"?: Array<string> | undefined;
+  } | undefined;
   codexModelEfforts?: Array<{
     model: string;
     efforts: Array<"low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal">;
@@ -3926,7 +3930,7 @@ export type AgentStateMessage = {
       message: string;
     } | undefined;
   } | undefined;
-  geminiRoute?: "gateway" | undefined;
+  geminiRoute?: "gateway" | "own-login" | undefined;
   paidKey?: string | undefined;
   paidRecord?: "unreadable" | "unmatched" | undefined;
   ticket?: ({

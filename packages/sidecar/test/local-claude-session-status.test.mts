@@ -148,7 +148,7 @@ void test("the sidecar's own machine marks its Gemini lane on the gateway, and n
 
   publish?.({ event: "agent.list", agents: lanes });
 
-  assert.deepEqual(listed.map((agent) => agent.gemini_route), ["gateway", undefined]);
+  assert.deepEqual(listed.map((agent) => agent.gemini_route), ["gateway", "own-login"]);
 });
 
 void test("an effort key delivered to the host's own pane is told to the host's readings", async () => {

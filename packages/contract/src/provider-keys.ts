@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AgentEffortLevel } from "./agent-effort.ts";
 import { isGatewayKeyFingerprint } from "./fleet/gateway-keys.ts";
 import { PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_REFUSED, PERSON_CHECK_UNCHANGED } from "./person-check.ts";
 
@@ -37,6 +38,45 @@ export const PAID_MODEL_PREFIX = /^paid-[a-z0-9-]{1,32}\//u;
 export const unpaidModel = (model: string): string => model.replace(PAID_MODEL_PREFIX, "");
 /** The model name that reaches a paid key and no other. */
 export const paidModel = (name: string, model: string): string => `${PAID_KEY_PREFIX}${name}/${unpaidModel(model)}`;
+
+/** The Grok models Codex can run on the Grok account, with each model's limits and effort levels. */
+export const GROK_MODELS = {
+  "grok-4.7": {
+    contextWindow: 500_000,
+    levels: ["low", "medium", "high", "xhigh"],
+    defaultLevel: "high",
+    autoCompactTokenLimit: 180_000,
+  },
+  "grok-5-beta": {
+    contextWindow: 576_000,
+    levels: ["low", "medium", "high", "max"],
+    defaultLevel: "medium",
+    autoCompactTokenLimit: 240_000,
+  },
+} as const satisfies Readonly<Record<string, Readonly<{
+  contextWindow: number;
+  levels: readonly AgentEffortLevel[];
+  defaultLevel: AgentEffortLevel;
+  autoCompactTokenLimit: number;
+}>>>;
+
+export type GrokModelId = keyof typeof GROK_MODELS;
+export type GrokModelLimits = (typeof GROK_MODELS)[GrokModelId];
+
+export function isGrokAccount(account: string | null | undefined): boolean {
+  return account === GROK_ACCOUNT_NAME;
+}
+
+/** How refusals name the account without calling Grok a paid key. */
+export function paidAccountLabel(account: string | null | undefined): "The Grok account" | "This paid key" {
+  return isGrokAccount(account) ? "The Grok account" : "This paid key";
+}
+
+export function grokModelLimits(model: string | undefined): GrokModelLimits | undefined {
+  if (model === undefined) return undefined;
+  const name = unpaidModel(model);
+  return Object.hasOwn(GROK_MODELS, name) ? GROK_MODELS[name as GrokModelId] : undefined;
+}
 
 export const providerKeysRequestSchema = z.union([
   z.strictObject({ balancer: z.enum(["gemini", "claude"]), op: z.literal("list") }),
