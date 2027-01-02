@@ -17,7 +17,6 @@ function rowCanRestart(row: AgentRow): boolean {
 }
 
 function unavailableReason(row: AgentRow, machineFeed: MachineFeed | undefined): string | undefined {
-  if (row.agentKind === "codex") return "Codex can't be switched here yet";
   if (row.isParentStub === true) {
     if (machineFeed?.feed !== "live") return "No live data from this machine";
     return row.isOrphanedParent === true ? "This agent is gone" : "Not available for this agent";
@@ -25,6 +24,11 @@ function unavailableReason(row: AgentRow, machineFeed: MachineFeed | undefined):
   if (!supportsRestart(row)) return "Not available for this agent";
   if (row.occurrenceId === undefined || row.feed !== "live") return "No live data from this machine";
   return undefined;
+}
+
+function codexWaitReason(row: AgentRow): string | undefined {
+  if (row.agentKind !== "codex" || row.livePermissionMode !== undefined) return undefined;
+  return row.sessionId === null ? "No conversation yet" : "Permission mode not read yet";
 }
 
 function switchUnavailableReason(row: AgentRow, restart: AgentRestartControl, startState: SwitchStartState): string | undefined {
@@ -42,13 +46,16 @@ export function restartItem(
   startState: SwitchStartState = { kind: "idle" },
 ): RailRowMenuItem {
   const toBypass = (row.livePermissionMode ?? row.permissionMode) !== "bypass";
-  const blockedBy = unavailableReason(row, machineFeed) ?? switchUnavailableReason(row, restart, startState) ?? (toBypass && machineFeed?.bypass !== "allowed"
-        ? "Bypass not allowed on this machine"
-        : row.sessionId === null
-          ? "No conversation yet"
-          : row.agentKind === "muse" && (machineFeed?.museSwitch !== true || row.livePermissionMode === undefined)
-            ? "Muse permissions unavailable"
-            : undefined);
+  const blockedBy = unavailableReason(row, machineFeed)
+    ?? switchUnavailableReason(row, restart, startState)
+    ?? codexWaitReason(row)
+    ?? (toBypass && machineFeed?.bypass !== "allowed"
+      ? "Bypass not allowed on this machine"
+      : row.sessionId === null
+        ? "No conversation yet"
+        : row.agentKind === "muse" && (machineFeed?.museSwitch !== true || row.livePermissionMode === undefined)
+          ? "Muse permissions unavailable"
+          : undefined);
   return {
     label: toBypass ? RESTART_MENU_LABELS.bypass : RESTART_MENU_LABELS.default,
     onSelect: () => choose(toBypass),

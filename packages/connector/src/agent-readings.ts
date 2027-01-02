@@ -77,7 +77,7 @@ export function createPaneReaders(options: Readonly<{
   const gateway = gatewayRouteDirectories(options.stateRoot);
   const operatorFile = options.agentRoutes?.claude?.settingsFile;
   const codex = new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path,
-    options.openMask, options.codexOffersFast);
+    options.openMask, options.codexOffersFast, { onDiagnostic });
   const readMuseMode = museSessionLaunchReader({ museHome, limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS), seeks: "mode" });
   return {
     paidPanes: new PaidPaneReader({ conversations: paidConversationsPath(options.stateRoot),

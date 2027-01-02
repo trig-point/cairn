@@ -616,6 +616,11 @@ export function switchOpen(saved: SavedSwitch): boolean {
   return saved.state === "waiting" || saved.state === "starting" || saved.state === "stopped";
 }
 
+/** True only for a person's permission switch, never a role, speed or model restart. */
+export function isPermissionSwitch(saved: Pick<SavedSwitch, "forRole" | "codexSpeed" | "launch">): boolean {
+  return saved.forRole !== true && saved.codexSpeed === undefined && saved.launch === undefined;
+}
+
 /** From a sent end until the switch has stopped, the switch cannot be taken back. */
 export function switchInEffect(saved: SavedSwitch): boolean {
   if (saved.state !== "waiting") return saved.state === "starting";

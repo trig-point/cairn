@@ -11,6 +11,7 @@ import { createPaneReaders } from "../src/agent-readings.ts";
 import { museSessionLaunchReader } from "../src/muse-session-launch.ts";
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { CLAUDE_PERMISSION_MODES } from "../src/claude-mode.ts";
+import { codexProcessPermissionMode } from "../src/launch-readback.ts";
 import { CodexPermissionModeReader, LivePermissionModeReader, permissionModeFromRecord } from "../src/live-permission-mode.ts";
 
 void test("the Claude mapping contains every supported harness mode and nothing else", () => {
@@ -530,10 +531,66 @@ void test("Codex reads a mode record more than two MiB from the end", async cont
   const reader = new LivePermissionModeReader({ readClaude: () => Promise.resolve({}), codex, onDiagnostic: () => {} });
   const tail = JSON.stringify({ type: "response_item", payload: "x".repeat(2 * 1024 * 1024) }) + "\n";
   await writeFile(path, tail);
-  assert.equal(await reader.codex(sessionId), undefined);
+  assert.deepEqual([await reader.codex(sessionId), await codex.read(sessionId)], [{ kind: "none" }, undefined]);
   const records = await readFile(new URL("./fixtures/permission-mode/codex-context.jsonl", import.meta.url), "utf8");
   await writeFile(path, records.trimEnd() + "\n" + tail);
-  assert.equal(await reader.codex(sessionId), "bypass");
+  assert.deepEqual([await reader.codex(sessionId), await codex.read(sessionId)], [{ kind: "mode", mode: "bypass" }, "bypass"]);
+});
+
+void test("a failed Codex backfill scan clears only the permission mode and does not rescan on the next pass", async context => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "codex-backfill-fail-")));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7", path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  await mkdir(join(home, "sessions"));
+  const padding = JSON.stringify({ type: "response_item", payload: "x".repeat(2 * 1024 * 1024) }) + "\n";
+  const tail = [
+    { timestamp: "2027-01-01T12:00:05.000Z", type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { model: "gpt-6.2-sol", model_provider_id: "openai", service_tier: "priority" } } },
+    { timestamp: "2027-01-01T12:00:06.000Z", type: "event_msg", payload: { type: "task_complete", turn_id: "turn-1" } },
+  ].map(entry => JSON.stringify(entry)).join("\n") + "\n";
+  await writeFile(path, padding + tail);
+  let scans = 0;
+  const diagnostics: string[] = [];
+  const codex = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) }, home, undefined, () => true, {
+    scan: () => { scans += 1; return Promise.reject(new DOMException("timed out", "TimeoutError")); },
+    onDiagnostic: message => { diagnostics.push(message); },
+  });
+  const first = await codex.readLive(sessionId);
+  assert.deepEqual([first.permissionMode, first.permissionModeAtMs, first.lastTurn?.id, codex.speed(sessionId, 0), scans, diagnostics.length],
+    [undefined, undefined, "turn-1", "priority", 1, 1]);
+  await appendFile(path, `${JSON.stringify({ type: "event_msg", payload: { type: "token_count" } })}\n`);
+  const second = await codex.readLive(sessionId);
+  assert.deepEqual([second.permissionMode, second.lastTurn?.id, codex.speed(sessionId, 0), scans], [undefined, "turn-1", "priority", 1]);
+});
+
+void test("Codex permission records skip speed settings, read Windows read-only as asking, and resolve mode in order", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "codex-mode-order-")));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7", path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  await mkdir(join(home, "sessions"));
+  const codex = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) }, home);
+  const applied = (timestamp: string, thread_settings: Record<string, unknown>) =>
+    `${JSON.stringify({ timestamp, type: "event_msg", payload: { type: "thread_settings_applied", thread_settings } })}\n`;
+  await writeFile(path, applied("2027-01-01T12:00:05.000Z", { approval_policy: "on-request",
+    permission_profile: { type: "managed", file_system: { type: "restricted", write: [] }, network: "restricted" } })
+    + applied("2027-01-01T12:00:10.000Z", { model: "gpt-6.2-sol", service_tier: "priority" }));
+  assert.deepEqual([await codex.readFresh(sessionId), await codex.read(sessionId)], [{ kind: "mode", mode: "default", atMs: Date.parse("2027-01-01T12:00:05.000Z") }, "default"]);
+  await appendFile(path, applied("2027-01-01T12:00:15.000Z", { approval_policy: "on-request", permission_profile: { type: "later" } }));
+  assert.deepEqual(await codex.readFresh(sessionId), { kind: "unread" });
+  const old = { kind: "mode", mode: "default", atMs: 500 } as const, none = { kind: "none" } as const;
+  const resume = (...flags: string[]) => ["codex", ...flags, "resume", sessionId];
+  for (const [record, argv, expected] of [
+    [{ kind: "mode", mode: "bypass", atMs: 1_500 }, undefined, { mode: "bypass", source: "record" }],
+    [{ kind: "unread" }, resume("--yolo"), undefined], [{ kind: "mode", mode: "bypass" }, resume("--yolo"), undefined],
+    [old, resume("--dangerously-bypass-approvals-and-sandbox"), { mode: "bypass", source: "argv" }],
+    [none, resume("--yolo"), { mode: "bypass", source: "argv" }], [none, resume("-a", "never", "-s", "danger-full-access"), { mode: "bypass", source: "argv" }],
+    [none, resume("--ask-for-approval", "on-request", "--sandbox", "workspace-write"), { mode: "default", source: "argv" }],
+    [none, resume("-a=untrusted", "-s=read-only"), { mode: "default", source: "argv" }],
+    [old, resume("-c", "model_reasoning_effort=high"), { mode: "default", source: "older-record" }],
+    [none, resume(), undefined], [old, ["codex", "--yolo", "resume", "other-session"], undefined], [old, ["codex", "--yolo"], undefined], [old, undefined, undefined],
+  ] as const) { assert.deepEqual(codexProcessPermissionMode({ record, argv, sessionId, processStartedAtMs: 1_000, cutAtMs: 1_000 }), expected); }
+  for (const bad of [["-a", "on-request"], ["-s", "workspace-write"], ["-c", "approval_policy=never"], ["-p", "work"], ["-a", "on-failure", "-s", "workspace-write"]]) {
+    assert.equal(codexProcessPermissionMode({ record: old, argv: resume(...bad), sessionId, processStartedAtMs: 1_000, cutAtMs: 1_000 }), undefined, bad.join(" "));
+  }
 });
 
 void test("a Muse switch mode read excludes cached, older and untimed records", async (context) => {

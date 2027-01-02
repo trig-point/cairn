@@ -136,7 +136,9 @@ page and, beside their words, in the **Set role** menu. Hover a symbol for its w
 
 Right-click a row (long-press on a touch screen) for **Rename**, **Assign to orchestrator**, the group items
 below, and **Permissions**, which restarts the agent with **Switch to bypass permissions** or
-**Switch to default permissions**.
+**Switch to default permissions**. For Codex, switching back to default permissions uses Codex's
+"Default" choice (`on-request` approvals with `workspace-write`), which can differ from your own
+settings; on Windows it stays read-only until Codex's own sandbox is set up.
 
 ## Named groups
 

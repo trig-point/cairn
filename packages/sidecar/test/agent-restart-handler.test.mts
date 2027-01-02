@@ -522,9 +522,9 @@ void test("refusals that stop nothing", async (context) => {
     { name: "Claude profile pin", build: () => world({ held: "not-held", snapshot: claudeAgent({
       observed_launch: { source: "observed", profilePinned: true },
     }) }), outcome: "profile-pinned" },
-    { name: "Codex stops before wrap-up", build: () => world({ held: "not-held", snapshot: claudeAgent({ agent: "codex",
+    { name: "Codex with unheld conversation stops before wrap-up", build: () => world({ held: "not-held", snapshot: claudeAgent({ agent: "codex",
       agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: SESSION_ID },
-    }) }), outcome: "unsupported" },
+    }) }), outcome: "no-conversation" },
     { name: "pending Claude launch readback", build: () => {
       const snapshot = { ...claudeAgent() };
       delete snapshot.observed_launch;
@@ -882,14 +882,23 @@ void test("a second browser's first click takes control, waits for the new fence
   assert.deepEqual(switchSteps(target.port), ["save"]);
 });
 
-void test("a Codex agent restarts for its role only, and its permissions can't be switched", async () => {
-  const codex = agent({ agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: SESSION_ID }, started_role: "lane" });
-  const refused = world({ snapshot: codex, storedRoleFor: orchestratorSet });
-  assert.equal(resultOf((await clicked(refused, { permissionMode: "bypass" })).reply).outcome, "unsupported");
-  assert.deepEqual(refused.port.writes(), []);
-  const target = world({ snapshot: codex, storedRoleFor: orchestratorSet });
-  const { saved } = await clicked(target, { forRole: true, permissionMode: "default" });
-  assert.deepEqual(saved[0], { agentRole: "orchestrator", forRole: true, permissionMode: "default" });
+void test("a Codex agent switches permissions in both directions with a waiting role and maps same-mode and pinned profile", async () => {
+  const codex = (live: "default" | "bypass" | undefined) => agent({
+    agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: SESSION_ID },
+    started_role: "lane", ...(live === undefined ? {} : { live_permission_mode: live }),
+  });
+  for (const [live, permissionMode, bypass] of [["default", "bypass", "allowed"], ["bypass", "default", "not-allowed"]] as const) {
+    const target = world({ snapshot: codex(live), bypassFor: () => bypass, storedRoleFor: orchestratorSet });
+    assert.deepEqual((await clicked(target, { permissionMode })).saved[0], { agentRole: "orchestrator", forRole: undefined, permissionMode });
+  }
+  const earlySame = world({ snapshot: codex("bypass") });
+  assert.deepEqual([resultOf((await clicked(earlySame, { permissionMode: "bypass" })).reply).outcome, earlySame.port.writes()], ["same-mode", []]);
+  const lateSame = world({ snapshot: codex(undefined) }); switching(lateSame.port, { step: "save", words: AGENT_SWITCH_REFUSALS.sameMode });
+  assert.equal(resultOf((await clicked(lateSame, { permissionMode: "bypass" })).reply).outcome, "same-mode");
+  const pinned = world({ snapshot: codex("default") }); switching(pinned.port, { step: "save", words: AGENT_SWITCH_REFUSALS.codexProfile });
+  assert.equal(errorOf((await clicked(pinned, { permissionMode: "bypass" })).reply).message, AGENT_SWITCH_REFUSALS.codexProfile);
+  assert.deepEqual((await clicked(world({ snapshot: codex("default"), storedRoleFor: orchestratorSet }), { forRole: true, permissionMode: "default" })).saved[0],
+    { agentRole: "orchestrator", forRole: true, permissionMode: "default" });
 });
 
 void test("a paid Codex restart asks for its session model without consulting Claude accounts", async () => {
