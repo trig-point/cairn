@@ -27,6 +27,7 @@ import { planContainers } from "../src/gateway-move-plan.ts";
 import { readHeldGatewayLaunch, readOldGateway, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
 import { PrivateEnvironment, type GatewayMoveSource } from "../src/gateway-move-source-types.ts";
 import { buildPlan } from "../src/model-gateway-install.ts";
+import { gatewayMoveOpen } from "../src/model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 
 const ID = "a".repeat(64);
@@ -851,6 +852,16 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
       assert.match(gatewayProbeRefusal(checked.refusals).refused, /holds the gateway install lock/u);
     } finally { held.lock.release(); }
   }
+});
+
+void test("source prepare and role refusal report a saved Gemini update by kind without comparing printed text", async () => {
+  const move = { kind: "gemini", step: "creating", oldId: ID, oldImage: "eceasy/cli-proxy-api:v8.1.0", oldDigest: IMAGE,
+    newImage: MODEL_GATEWAY_IMAGES.gemini.reference, newDigest: MODEL_GATEWAY_IMAGES.gemini.repoDigest, accounts: [], keyRequired: true } as const;
+  const source = await read(oldContainer(), { gateway: { ...record, move } });
+  assert.deepEqual(source.refusals, [{ code: "update-unfinished", message: gatewayMoveOpen("gemini").message, details: { gateway: "gemini" } }]);
+  assert.equal(gatewayProbeRefusal(source.refusals).refused, "Finish the gateway update before retrying. Gateway: cliproxyapi.");
+  assert.equal(gatewayRoleRefusal("ignored local text", "gemini").refused, gatewayMoveOpen("gemini").message);
+  assert.notEqual(gatewayRoleRefusal(gatewayMoveOpen("claude").message).refused, gatewayMoveOpen("claude").message);
 });
 
 await finishTests();

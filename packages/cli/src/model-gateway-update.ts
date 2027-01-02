@@ -23,10 +23,7 @@ import {
   normalizePublicCertificateBundle, onPin, readTeamClaudeCa, recordingDockerAdapter, STOP_SIGNALS, TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, terminalLoginPrompt, verifyPinnedImageDigest,
   type ContainerPlan,
 } from "./model-gateway-install.ts";
-import {
-  GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_LABEL, gatewayMoveKind, gatewayMoveOpen, previousGatewayName,
-  type GatewayMove, type GatewayMoveAccount, type ModelGatewayContainerRecord, type UpdatableGatewayKind,
-} from "./model-gateway-record.ts";
+import { GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_LABEL, gatewayMoveKind, gatewayMoveOpen, previousGatewayName, type GatewayMove, type GatewayMoveAccount, type ModelGatewayContainerRecord, type UpdatableGatewayKind } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 
@@ -173,9 +170,7 @@ async function updateUnderLock(argumentsList: readonly string[], context: Gatewa
   try {
     return await withGatewayRecord(context, kind.command, async ({ record, paths, clock, progress }) => {
       const move = record.modelGateway?.move;
-      if (move !== undefined && gatewayMoveKind(move) !== kind.id) {
-        throw new MoveProblem(gatewayMoveOpen(move).message);
-      }
+      if (move !== undefined && gatewayMoveKind(move) !== kind.id) throw new MoveProblem(gatewayMoveOpen(move).message);
       const server = record.modelGateway?.resources.find((entry): entry is ModelGatewayContainerRecord => entry.kind === "container"
         && entry.created && entry.containerId !== undefined && (move === undefined
           // A move left open may name a pin this release no longer lists, so its own IDs find the server.
@@ -325,8 +320,7 @@ export async function whileInterruptible(run: Pick<MoveRun, "signals">, operatio
 
 /** Each step is saved before the Docker call it describes. */
 async function forward(run: MoveRun, start: GatewayMove): Promise<number> {
-  const { adapter } = run.context;
-  const { kind } = run;
+  const { adapter } = run.context, { kind } = run;
   let move = start;
   const step = async (next: Partial<GatewayMove>) => {
     await save(run, { ...move, ...next });
@@ -370,8 +364,7 @@ async function drain(run: MoveRun, id: string): Promise<void> {
 
 /** Two containers never run on one volume, so the old one is read back before the new one exists. */
 async function stopOld(run: MoveRun, id: string): Promise<void> {
-  const { adapter } = run.context;
-  const { kind } = run;
+  const { adapter } = run.context, { kind } = run;
   await docker(adapter, ["container", "update", "--restart", "no", id], `Docker could not change the old ${kind.name}.`);
   await docker(adapter, ["container", "stop", "--time", String(kind.stopGraceSeconds), id], `Docker could not stop the old ${kind.name}.`);
   const stopped = await inspectContainerById(adapter, kind.containerPlan(run, run.server.image), id);
@@ -381,8 +374,7 @@ async function stopOld(run: MoveRun, id: string): Promise<void> {
 }
 
 async function create(run: MoveRun, move: GatewayMove): Promise<string> {
-  const { adapter } = run.context;
-  const { kind } = run;
+  const { adapter } = run.context, { kind } = run;
   const targetImage = moveTargetImage(kind, move);
   const digest = await verifyPinnedImageDigest(adapter, targetImage);
   if (digest !== undefined) throw new MoveProblem(digest);
@@ -534,8 +526,7 @@ async function saveReturning(run: MoveRun, move: GatewayMove): Promise<void> {
 
 /** With the old container gone, the new one is all there is, so it is kept and not removed. */
 async function keptNewServer(run: MoveRun, move: GatewayMove): Promise<boolean> {
-  const { adapter } = run.context;
-  const { kind } = run;
+  const { adapter } = run.context, { kind } = run;
   const { oldThere, newId } = await installWait(run, `looking for the old ${kind.name}`, run.clock, async () => {
     if (await nameOf(adapter, move.oldId) !== "") return { oldThere: true };
     const [found] = await newIds(adapter, move);
@@ -566,8 +557,7 @@ async function containerState(adapter: ModelGatewayDockerAdapter, plan: Containe
 
 /** Sends one graceful stop without repeating on Ctrl+C, waits until down, then removes the container. */
 async function stopAndRemoveNew(run: MoveRun, stopAdapter: ModelGatewayDockerAdapter, move: GatewayMove, id: string): Promise<void> {
-  const { adapter } = run.context;
-  const { kind } = run;
+  const { adapter } = run.context, { kind } = run;
   const plan = kind.containerPlan(run, moveTargetImage(kind, move));
   const initial = await containerState(adapter, plan, id);
   if (initial === "gone") return;
@@ -589,8 +579,7 @@ async function stopAndRemoveNew(run: MoveRun, stopAdapter: ModelGatewayDockerAda
 
 /** False when the old container turns out to be gone too. */
 async function restoreOld(run: MoveRun, move: GatewayMove, stopAdapter: ModelGatewayDockerAdapter): Promise<boolean> {
-  const { adapter } = run.context;
-  const { kind } = run;
+  const { adapter } = run.context, { kind } = run;
   for (const id of await newIds(adapter, move)) await stopAndRemoveNew(run, stopAdapter, move, id);
   if ((await newIds(adapter, move)).length > 0) throw new MoveProblem(`The new ${kind.name} could not be removed.`);
   const name = await nameOf(adapter, move.oldId);
@@ -658,11 +647,7 @@ export function limited(adapter: ModelGatewayDockerAdapter, clock: AdmissionCloc
   const runWithInput: ModelGatewayDockerAdapter["runWithInput"] = adapter.runWithInput === undefined ? undefined
     : (argumentsList, input, signal, output, mode) => withLimit(signal, (limit) => adapter.runWithInput!(argumentsList, input, limit, output, mode));
   const syncWsl = (signal?: AbortSignal) => withLimit(signal, async (limit) => adapter.syncWsl?.(limit));
-  return Object.create(adapter, {
-    run: { value: run, enumerable: true },
-    ...(runWithInput === undefined ? {} : { runWithInput: { value: runWithInput, enumerable: true } }),
-    syncWsl: { value: syncWsl, enumerable: true },
-  }) as ModelGatewayDockerAdapter;
+  return Object.create(adapter, { run: { value: run, enumerable: true }, ...(runWithInput === undefined ? {} : { runWithInput: { value: runWithInput, enumerable: true } }), syncWsl: { value: syncWsl, enumerable: true } }) as ModelGatewayDockerAdapter;
 }
 
 /** With no refusal the caller reads the result back itself. */
@@ -699,10 +684,7 @@ export function survivingSignals(run: Readonly<{ context: Pick<GatewayUpdateCont
       }
     }
   };
-  return Object.create(adapter, {
-    run: { value: call, enumerable: true },
-    ...(runWithInput === undefined ? {} : { runWithInput: { value: runWithInput, enumerable: true } }),
-  }) as ModelGatewayDockerAdapter;
+  return Object.create(adapter, { run: { value: call, enumerable: true }, ...(runWithInput === undefined ? {} : { runWithInput: { value: runWithInput, enumerable: true } }) }) as ModelGatewayDockerAdapter;
 }
 
 async function control(adapter: ModelGatewayDockerAdapter, id: string, operation: "drain" | "undrain"): Promise<boolean> {
