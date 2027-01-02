@@ -584,6 +584,58 @@ Write-Output "progress=$global:downloadProgress,$global:unpackProgress,$Progress
   assert.match(run.stdout, /^progress=SilentlyContinue,SilentlyContinue,Continue\r?$/mu);
 });
 
+void test("CAI-8371: install.ps1 loads Windows PowerShell modules even when PowerShell 7 folders lead PSModulePath", { skip: process.platform !== "win32" }, (context) => {
+  const { root } = fixture(context);
+  const source = join(root, "zip source");
+  const ps7Modules = join(root, "ps7-modules");
+  const utilityName = ["Microsoft", "PowerShell", "Utility"].join(".");
+  const utilityDir = join(ps7Modules, utilityName);
+  mkdirSync(join(source, "scripts"), { recursive: true });
+  mkdirSync(utilityDir, { recursive: true });
+  cpSync(resolve("install.ps1"), join(source, "install.ps1"));
+  writeFileSync(join(source, "scripts", "bootstrap-tools.mts"), "");
+  const fakeVersion = ["7", "0", "0", "0"].join(".");
+  writeFileSync(join(utilityDir, `${utilityName}.psd1`), `@{ ModuleVersion = '${fakeVersion}'; CompatiblePSEditions = @('Core'); CmdletsToExport = @() }\n`);
+  const pwsh7Path = "C:\\Program Files\\PowerShell\\7\\Modules";
+  const prefix = existsSync(pwsh7Path) ? `${pwsh7Path};${ps7Modules}` : ps7Modules;
+  const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  const script = String.raw`$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+$env:LOCALAPPDATA=${quote(root)}
+$env:XDG_STATE_HOME=${quote(join(root, "state"))}
+$env:PROCESSOR_ARCHITECTURE='AMD64'
+$env:PROCESSOR_ARCHITEW6432='AMD64'
+function Invoke-WebRequest { param($Uri,[switch]$UseBasicParsing,$TimeoutSec,$OutFile); [IO.File]::WriteAllText($OutFile,'zip') }
+$before = [Environment]::GetEnvironmentVariable('PSModulePath', 'Process')
+$failed = 0
+try {
+    & ${quote(join(source, "install.ps1"))}
+} catch {
+    $failed = 1
+    [Console]::Error.WriteLine($_.ToString())
+}
+$after = [Environment]::GetEnvironmentVariable('PSModulePath', 'Process')
+Write-Output "caller_same=$($after -ceq $before)"
+[Environment]::SetEnvironmentVariable('PSModulePath', $null, 'Process')
+try {
+    & ${quote(join(source, "install.ps1"))}
+} catch {
+    [Console]::Error.WriteLine("unset-check: $($_.Exception.Message)")
+}
+$afterUnset = [Environment]::GetEnvironmentVariable('PSModulePath', 'Process')
+Write-Output "caller_unset=$($null -eq $afterUnset)"
+exit $failed
+`;
+  const run = runPowerShell("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    env: { ...process.env, PSModulePath: `${prefix};${process.env.PSModulePath ?? ""}` },
+    encoding: "utf8",
+  });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /Node archive checksum failed\./u);
+  assert.doesNotMatch(run.stderr, /Get-FileHash/u);
+  assert.match(run.stdout, /^caller_same=True\r?$/mu);
+  assert.match(run.stdout, /^caller_unset=True\r?$/mu);
+});
+
 
 
 
