@@ -16,6 +16,7 @@ import noTestChildProcessRule from "./eslint-rules/no-test-child-process.mjs";
 import noTestLayoutMatrixRule from "./eslint-rules/no-test-layout-matrix.mjs";
 import noTestSleepRule from "./eslint-rules/no-test-sleep.mjs";
 import noSwallowedErrorRule from "./eslint-rules/no-swallowed-error.mjs";
+import noRoundedInoRule from "./eslint-rules/no-rounded-ino.mjs";
 import webNodeImportClosureRule from "./scripts/web-node-import-closure-rule.mts";
 
 const includeWebBoundaryFixtures =
@@ -42,6 +43,7 @@ const cairnPlugin = {
     "no-internal-module-mock": noInternalModuleMockRule,
     "no-assertion-free-test": noAssertionFreeTestRule,
     "no-swallowed-error": noSwallowedErrorRule,
+    "no-rounded-ino": noRoundedInoRule,
   },
 };
 
