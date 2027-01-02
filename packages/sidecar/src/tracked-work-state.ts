@@ -76,6 +76,7 @@ export type ItemEvidence = Readonly<{
   clearedWorkflowRepository?: boolean;
   workflowTeams?: readonly StoredObservation<"workflow-teams">[];
   ticketMoveProblems?: NonNullable<ProjectDetail["failedReads"]>;
+  releaseProblem?: string | null;
 }>;
 
 export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow" | "workflowRepositories" | "clearedWorkflowRepository">) {

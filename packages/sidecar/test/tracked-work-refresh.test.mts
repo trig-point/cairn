@@ -37,6 +37,7 @@ import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { startTrackedWork, TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
+import { RELEASE_COMPARE_MAX_PAGES } from "../src/tracked-work-releases.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { WebhookStore } from "../src/webhook-store.ts";
 import { busyStoreSetup, holdReadTransaction } from "./support/tracked-work-busy-store.mts";
@@ -660,7 +661,7 @@ const present = ({ id, completedAt, category, classLabels, blockers }: Linked) =
   descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; staleAfterMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
+function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; staleAfterMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; releases?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -738,8 +739,9 @@ function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetRead
   const fetchMerge = githubFetch({ calls, states, failing, limited, unauthorized, keel, workflow, onSend: () => options.onSend?.(store) });
   const reader = new GitHubMergeReader({
     access, now: () => clock, refreshIntervalMs: intervalMs, ...options.caps === undefined ? {} : { caps: options.caps }, readyOwners: () => Promise.resolve(options.readyOwners ?? []),
-    fetchRequest: (url, init) => ((url as string).includes("/branches/") || (typeof init?.body === "string" && init.body.includes("query RequiredChecks"))) && options.required !== undefined ? options.required(url, init)
-      : typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
+    fetchRequest: (url, init) => ((url as string).includes("/compare/") || (typeof init?.body === "string" && init.body.includes("query RepositoryReleases"))) && options.releases !== undefined ? options.releases(url, init)
+      : ((url as string).includes("/branches/") || (typeof init?.body === "string" && init.body.includes("query RequiredChecks"))) && options.required !== undefined ? options.required(url, init)
+        : typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
@@ -1024,8 +1026,8 @@ void test("crowded polls still read a new project and retry a failed project", a
   await run.refresher.stop();
 });
 
-function moveSetup(open = false) {
-  const run = mergeSetup({ keelSource: KEEL_SOURCE, ...(open ? { status: statusGithub().status } : {}) });
+function moveSetup(open = false, releases?: typeof fetch) {
+  const run = mergeSetup({ keelSource: KEEL_SOURCE, ...(open ? { status: statusGithub().status } : {}), ...(releases === undefined ? {} : { releases }) });
   const issueId = "900001";
   const pullRequest = { connectionId: "github-work", externalId: `${KEEL_SOURCE.repository}#49` };
   const key = { issue: { ...projectRef(), externalId: issueId }, trigger: "merge", pullRequest } as const;
@@ -1336,6 +1338,204 @@ void test("expired target omits sourceAt and a deploy trigger row is isolated fr
   await expired.pass(0);
   await expired.pass(31);
   assert.deepEqual([reads, expired.store.ticketMoveState(expired.key)], [0, { kind: "settled", outcome: "target", targetId: expired.targetId }]);
+});
+
+const [REL_C1, REL_C2, REL_C3, REL_C4, REL_C5, REL_H1, REL_S1, REL_C9] = ["1", "2", "3", "4", "5", "a", "b", "9"]
+  .map((hex) => hex.repeat(40)) as [string, string, string, string, string, string, string, string];
+const releaseNode = (id: string, publishedAt: string | null, commitOid: string | null, flags: { isDraft?: boolean; isPrerelease?: boolean } = {}) =>
+  ({ id, isDraft: flags.isDraft ?? false, isPrerelease: flags.isPrerelease ?? false, publishedAt, tagCommit: commitOid === null ? null : { oid: commitOid } });
+const cmpKey = (base: string, head: string, page = 1) => `${base}...${head}@${page}`;
+const cmpOk = (status: string, commits: string[], mergeBase: string, total = commits.length) =>
+  () => Response.json({ status, total_commits: total, merge_base_commit: { sha: mergeBase }, commits: commits.map((sha) => ({ sha })) });
+const RELEASE_WORKFLOW = '{"version":1,"postMerge":{"onMerge":"Queued for release","onDeploy":"Live","deploySource":{"kind":"release"}}}';
+
+function releaseHarness() {
+  const mock = { defaultOid: REL_C1, hasNextPage: false, fail: false, onRelease: undefined as (() => void) | undefined, releaseCalls: 0, nodes: [] as ReturnType<typeof releaseNode>[], compares: new Map<string, () => Response>() };
+  const releaseFetch: typeof fetch = (url, init) => {
+    const href = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+    if (href.includes("/compare/")) {
+      const parsed = new URL(href);
+      const range = parsed.pathname.split("/compare/")[1]!;
+      return Promise.resolve((mock.compares.get(`${range}@${Number(parsed.searchParams.get("page") ?? "1")}`) ?? mock.compares.get(range))?.() ?? new Response("not found", { status: 404 }));
+    }
+    assert.ok(typeof init?.body === "string" && init.body.includes("query RepositoryReleases"));
+    mock.releaseCalls += 1;
+    if (mock.onRelease !== undefined) {
+      const hook = mock.onRelease;
+      mock.onRelease = undefined;
+      hook();
+      return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+    }
+    return Promise.resolve(mock.fail ? new Response("boom", { status: 500 }) : Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4999, resetAt: "2026-12-08T01:00:00Z" },
+      repository: { nameWithOwner: KEEL_SOURCE.repository, databaseId: 1, defaultRevision: { oid: mock.defaultOid }, releases: { pageInfo: { hasNextPage: mock.hasNextPage }, nodes: mock.nodes } } } }));
+  };
+  const run = moveSetup(false, releaseFetch);
+  const repo = KEEL_SOURCE.repository.toLowerCase();
+  run.workflow(RELEASE_WORKFLOW);
+  const hasProblem = (needle: string) => {
+    const { selection } = run.page();
+    return selection.kind === "project" && selection.detail.workflow?.problems.some(({ text }) => text.includes(needle)) === true;
+  };
+  const commitsOf = (id: string) => run.store.releaseCommits(repo, id).map(({ commitOid }) => commitOid);
+  const putCompares = (entries: readonly (readonly [string, () => Response])[]) => {
+    for (const [key, reply] of entries) mock.compares.set(key, reply);
+  };
+  return { mock, releaseFetch, run, repo, hasProblem, commitsOf, putCompares };
+}
+
+void test("release tracking covers seeding, drafts, ordering, branches, rollback, incomplete retry, resets, truncation, and failure isolation", async () => {
+  const { mock, releaseFetch, run, repo, hasProblem, commitsOf, putCompares } = releaseHarness();
+  const seeded = moveSetup(false, releaseFetch);
+  seeded.workflow(RELEASE_WORKFLOW);
+  assert.equal(run.store.releaseRepository(repo), undefined);
+  mock.nodes = [releaseNode("rel-draft", null, REL_C1, { isDraft: true }), releaseNode("rel-pre", "2026-12-01T00:00:00Z", REL_C1, { isPrerelease: true })];
+  await run.enable();
+  assert.deepEqual([run.store.releaseRepository(repo)?.seeded, run.store.releaseRepository(repo)?.baseCommit, run.store.releaseRepository(repo)?.handledIds.size], [true, REL_C1, 0]);
+  assert.equal(run.store.updateInputs(run.addProject("project-2"), 1, { keelSource: KEEL_SOURCE }).kind, "updated");
+  mock.nodes.unshift(releaseNode("rel-1", "2026-12-02T00:00:00Z", REL_C1));
+  const callsBefore = mock.releaseCalls;
+  await run.pass(15);
+  await seeded.pass(0);
+  assert.deepEqual([mock.releaseCalls - callsBefore, run.store.releaseRepository(repo)?.baseCommit, run.store.releaseCommits(repo).length,
+    seeded.store.releaseRepository(repo)?.baseCommit, [...seeded.store.releaseRepository(repo)!.handledIds], seeded.store.releaseCommits(repo)], [2, REL_C1, 0, REL_C1, ["rel-1"], []]);
+  mock.defaultOid = REL_C4;
+  mock.nodes = [releaseNode("rel-draft", "2026-12-04T00:00:00Z", REL_C4), releaseNode("rel-2b", "2026-12-03T00:00:00Z", REL_C3), releaseNode("rel-2a", "2026-12-03T00:00:00Z", REL_C2), releaseNode("rel-1", "2026-12-02T00:00:00Z", REL_C9)];
+  putCompares([[cmpKey(REL_C1, REL_C2), cmpOk("ahead", [REL_C2], REL_C1)], [cmpKey(REL_C4, REL_C2), cmpOk("behind", [], REL_C2, 0)], [cmpKey(REL_C2, REL_C3), cmpOk("ahead", [REL_C3], REL_C2)], [cmpKey(REL_C4, REL_C3), cmpOk("behind", [], REL_C3, 0)], [cmpKey(REL_C3, REL_C4, 1), cmpOk("ahead", [REL_C4], REL_C3, 2)], [cmpKey(REL_C3, REL_C4, 2), cmpOk("ahead", [REL_S1], REL_C3, 2)]]);
+  await run.pass(30);
+  assert.deepEqual([commitsOf("rel-2a"), commitsOf("rel-2b"), commitsOf("rel-draft"), run.store.releaseRepository(repo)?.baseCommit], [[REL_C2], [REL_C3], [REL_C4, REL_S1], REL_C4]);
+  mock.defaultOid = REL_C5;
+  mock.nodes = [releaseNode("rel-same", "2026-12-08T00:00:00Z", REL_C5), releaseNode("rel-back", "2026-12-07T00:00:00Z", REL_C2), releaseNode("rel-side", "2026-12-06T00:00:00Z", REL_S1), releaseNode("rel-hotfix", "2026-12-05T00:00:00Z", REL_H1), releaseNode("rel-2a", "2026-12-03T00:00:00Z", null)];
+  putCompares([[cmpKey(REL_C4, REL_H1), cmpOk("diverged", [REL_H1], REL_C4)], [cmpKey(REL_C5, REL_H1), cmpOk("diverged", [REL_H1], REL_C4)], [cmpKey(REL_C4, REL_S1), cmpOk("ahead", [REL_C5, REL_S1], REL_C4)], [cmpKey(REL_C5, REL_S1), cmpOk("diverged", [REL_S1], REL_C5)], [cmpKey(REL_C4, REL_C5), cmpOk("ahead", [REL_C5], REL_C4)], [cmpKey(REL_C5, REL_C2), cmpOk("behind", [], REL_C2, 0)]]);
+  await run.pass(45);
+  assert.deepEqual([commitsOf("rel-hotfix"), commitsOf("rel-side"), commitsOf("rel-back"), commitsOf("rel-same"), commitsOf("rel-2a"), run.store.releaseRepository(repo)?.baseCommit], [[REL_H1], [REL_C5, REL_S1], [], [], [REL_C2], REL_C5]);
+  mock.defaultOid = REL_C9;
+  mock.nodes = [releaseNode("rel-after", "2026-12-10T00:00:00Z", REL_C9), releaseNode("rel-inc", "2026-12-09T00:00:00Z", REL_C4)];
+  putCompares([[cmpKey(REL_C5, REL_C4, 1), cmpOk("ahead", [REL_C4], REL_C5, 2)], [cmpKey(REL_C5, REL_C4, 2), cmpOk("ahead", [], REL_C5, 2)]]);
+  await run.pass(60);
+  assert.deepEqual([run.store.releaseRepository(repo)?.handledIds.has("rel-inc"), run.store.releaseRepository(repo)?.handledIds.has("rel-after"), hasProblem("incomplete")], [false, false, true]);
+  putCompares([[cmpKey(REL_C5, REL_C4, 2), cmpOk("ahead", [REL_C3], REL_C5, 2)], [cmpKey(REL_C9, REL_C4), cmpOk("behind", [], REL_C4, 0)], [cmpKey(REL_C4, REL_C9), cmpOk("ahead", [REL_C9], REL_C4)]]);
+  await run.pass(75);
+  assert.deepEqual([commitsOf("rel-inc"), commitsOf("rel-after")], [[REL_C3, REL_C4], [REL_C9]]);
+  mock.compares.clear();
+  mock.defaultOid = REL_C1;
+  mock.nodes = [releaseNode("rel-404", "2026-12-11T00:00:00Z", REL_C1)];
+  await run.pass(90);
+  assert.deepEqual([run.store.releaseRepository(repo)?.baseCommit, hasProblem("base commit unknown")], [REL_C1, true]);
+  mock.defaultOid = REL_C2;
+  mock.nodes = [releaseNode("rel-cap", "2026-12-12T00:00:00Z", REL_C2)];
+  mock.compares.set(cmpKey(REL_C1, REL_C2, 1), cmpOk("ahead", [REL_C2], REL_C1, RELEASE_COMPARE_MAX_PAGES * 100 + 1));
+  await run.pass(105);
+  assert.deepEqual([run.store.releaseRepository(repo)?.baseCommit, commitsOf("rel-cap"), hasProblem("page cap")], [REL_C2, [], true]);
+  mock.hasNextPage = true;
+  mock.nodes = [releaseNode("rel-cut", "2026-12-13T00:00:00Z", REL_C2)];
+  await run.pass(120);
+  const truncated = hasProblem("exceeded 100");
+  const webhookCalls = mock.releaseCalls;
+  const { signals, signal } = signalStore(() => NOW);
+  signal(projectRef().externalId, [run.key.issue.externalId]);
+  run.refresher.readSignals(signals);
+  run.fireDue(130);
+  await run.refresher.idle();
+  mock.fail = true;
+  run.merge();
+  await run.pass(200);
+  assert.deepEqual([truncated, mock.releaseCalls, run.write.attempts, hasProblem("GitHub releases not read")], [true, webhookCalls + 1, [run.targetId], true]);
+});
+
+void test("initial release seed chooses the base furthest ahead on the default branch", async () => {
+  const { mock, run, repo, commitsOf, putCompares } = releaseHarness();
+  mock.defaultOid = REL_C3;
+  mock.nodes = [releaseNode("v1.0.1", "2026-12-03T00:00:00Z", REL_H1), releaseNode("v2.0", "2026-12-02T00:00:00Z", REL_C2), releaseNode("v1.0", "2026-12-01T00:00:00Z", REL_C1)];
+  putCompares([
+    [cmpKey(REL_C3, REL_H1), cmpOk("diverged", [REL_H1], REL_C1)], [cmpKey(REL_C3, REL_C2), cmpOk("behind", [], REL_C2, 0)],
+    [cmpKey(REL_C3, REL_C1), cmpOk("behind", [], REL_C1, 0)], [cmpKey(REL_C1, REL_C2), cmpOk("ahead", [REL_C2], REL_C1)],
+    [cmpKey(REL_C2, REL_C3), cmpOk("ahead", [REL_C3], REL_C2)], [cmpKey(REL_C1, REL_C3), cmpOk("ahead", [REL_C2, REL_C3], REL_C1)],
+  ]);
+  await run.enable();
+  assert.equal(run.store.releaseRepository(repo)?.baseCommit, REL_C2);
+  mock.nodes.unshift(releaseNode("v2.1", "2026-12-04T00:00:00Z", REL_C3));
+  await run.pass(15);
+  assert.deepEqual([commitsOf("v2.1"), run.store.releaseRepository(repo)?.baseCommit], [[REL_C3], REL_C3]);
+});
+
+void test("first release after an empty complete list records its commits from the default branch head", async () => {
+  const { mock, run, repo, commitsOf, putCompares } = releaseHarness();
+  mock.defaultOid = REL_C1;
+  await run.enable();
+  assert.equal(run.store.releaseRepository(repo)?.baseCommit, REL_C1);
+  mock.defaultOid = REL_C2;
+  mock.nodes = [releaseNode("v1.0", "2026-12-02T00:00:00Z", REL_C2)];
+  putCompares([[cmpKey(REL_C1, REL_C2), cmpOk("ahead", [REL_C2], REL_C1)]]);
+  await run.pass(15);
+  assert.deepEqual([commitsOf("v1.0"), run.store.releaseRepository(repo)?.baseCommit], [[REL_C2], REL_C2]);
+});
+
+void test("truncated release list never seeds or advances base and keeps the note", async () => {
+  const unseeded = releaseHarness();
+  unseeded.mock.hasNextPage = true;
+  unseeded.mock.nodes = [releaseNode("v1.0", "2026-12-01T00:00:00Z", REL_C1)];
+  await unseeded.run.enable();
+  await unseeded.run.pass(15);
+  assert.deepEqual([unseeded.run.store.releaseRepository(unseeded.repo)?.seeded, unseeded.hasProblem("exceeded 100")], [false, true]);
+  const seeded = releaseHarness();
+  seeded.mock.nodes = [releaseNode("v1.0", "2026-12-01T00:00:00Z", REL_C1)];
+  await seeded.run.enable();
+  seeded.mock.hasNextPage = true;
+  seeded.mock.defaultOid = REL_C2;
+  seeded.mock.nodes = [releaseNode("v9.0", "2026-12-02T00:00:00Z", REL_C2)];
+  await seeded.run.pass(15);
+  await seeded.run.pass(30);
+  assert.deepEqual([seeded.run.store.releaseRepository(seeded.repo)?.baseCommit, seeded.run.store.releaseRepository(seeded.repo)?.handledIds.has("v9.0"), seeded.hasProblem("exceeded 100")], [REL_C1, false, true]);
+});
+
+void test("release base moves to the new default branch when the old base is no longer on it", async () => {
+  const { mock, run, repo, commitsOf, putCompares } = releaseHarness();
+  mock.nodes = [releaseNode("v1.0", "2026-12-01T00:00:00Z", REL_C1)];
+  await run.enable();
+  mock.defaultOid = REL_C4;
+  mock.nodes = [releaseNode("v2.0", "2026-12-02T00:00:00Z", REL_C4), releaseNode("v1.0", "2026-12-01T00:00:00Z", REL_C1)];
+  putCompares([[cmpKey(REL_C1, REL_C4), cmpOk("diverged", [REL_C4], REL_C9)]]);
+  await run.pass(15);
+  assert.deepEqual([commitsOf("v2.0"), run.store.releaseRepository(repo)?.baseCommit], [[REL_C4], REL_C4]);
+});
+
+void test("an uncomparable tag is skipped with a note while transient compare errors retry", async () => {
+  const { mock, run, repo, hasProblem, commitsOf, putCompares } = releaseHarness();
+  mock.nodes = [releaseNode("v1.0", "2026-12-01T00:00:00Z", REL_C1)];
+  await run.enable();
+  mock.defaultOid = REL_C2;
+  mock.nodes = [releaseNode("v2.0", "2026-12-03T00:00:00Z", REL_C2), releaseNode("orphan", "2026-12-02T00:00:00Z", REL_H1), releaseNode("v1.0", "2026-12-01T00:00:00Z", REL_C1)];
+  putCompares([[cmpKey(REL_C1, REL_C2), cmpOk("ahead", [REL_C2], REL_C1)]]);
+  await run.pass(15);
+  await run.pass(30);
+  assert.deepEqual([run.store.releaseRepository(repo)?.handledIds.has("orphan"), commitsOf("orphan"), commitsOf("v2.0"), run.store.releaseRepository(repo)?.baseCommit, hasProblem("could not be compared")], [true, [], [REL_C2], REL_C2, true]);
+  mock.defaultOid = REL_C3;
+  mock.nodes.unshift(releaseNode("v3.0", "2026-12-04T00:00:00Z", REL_C3));
+  putCompares([[cmpKey(REL_C2, REL_C3), () => new Response("err", { status: 500 })]]);
+  await run.pass(45);
+  assert.deepEqual([run.store.releaseRepository(repo)?.handledIds.has("v3.0"), hasProblem("incomplete"), hasProblem("could not be compared")], [false, true, true]);
+  putCompares([[cmpKey(REL_C2, REL_C3), cmpOk("ahead", [REL_C3], REL_C2)]]);
+  await run.pass(60);
+  assert.deepEqual([commitsOf("v3.0"), hasProblem("incomplete"), hasProblem("could not be compared")], [[REL_C3], false, true]);
+});
+
+void test("release sync caps work per pass, allows early ticks, retries after abort, and clears start time without a repo", async () => {
+  const { mock, run, repo, putCompares } = releaseHarness();
+  await run.enable();
+  mock.defaultOid = REL_C2;
+  mock.nodes = [6, 5, 4, 3, 2, 1].map((num) => releaseNode(`v${num}`, `2026-12-0${num}T00:00:00Z`, REL_C2));
+  putCompares([[cmpKey(REL_C1, REL_C2), cmpOk("ahead", [REL_C2], REL_C1)]]);
+  mock.onRelease = () => run.refresher.cancelItem(run.itemId);
+  await run.pass(8);
+  assert.equal(run.store.releaseRepository(repo)?.handledIds.size, 0);
+  await run.pass(9);
+  assert.deepEqual([run.store.releaseRepository(repo)?.handledIds.size, run.store.releaseRepository(repo)?.handledIds.has("v6")], [5, false]);
+  await run.pass(17);
+  assert.equal(run.store.releaseRepository(repo)?.handledIds.has("v6"), true);
+  assert.ok(run.store.deploySourceSince(projectRef()) !== null);
+  assert.equal(run.store.updateInputs(run.itemId, run.store.item(run.itemId)!.version, { keelSource: null }).kind, "updated");
+  await run.pass(32);
+  assert.equal(run.store.deploySourceSince(projectRef()), null);
 });
 
 void test("stopping during a ticket write waits for the send to finish", async () => {

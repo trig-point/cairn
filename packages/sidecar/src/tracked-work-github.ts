@@ -97,6 +97,9 @@ type Failure = Extract<RefreshResult<"merge">, { outcome: "failed" }>;
 export type SingleCall = Readonly<{ query: string; variables: Fields }>;
 /** `record` is false when the failure says nothing about what was asked, as for `KeelFileRead`. */
 export type SingleReply = Readonly<{ failure: string; record: boolean }> | Readonly<{ data: Fields; errors: Fields[]; readAt: Date }>;
+export type RepositoryRelease = Readonly<{ id: string; isDraft: boolean; isPrerelease: boolean; publishedAt: string | null; commitOid: string | null }>;
+export type RepositoryReleasesRead = Readonly<{ outcome: "read"; presentRepository: string; defaultOid: string | null; hasNextPage: boolean; releases: readonly RepositoryRelease[]; readAt: string }>
+  | Readonly<{ outcome: "failed"; failure: string; readAt: string; record: boolean }>;
 
 /**
  * Reads the merge state of pull requests through GitHub's GraphQL API, one alias per PR and one owner per call.
@@ -243,6 +246,18 @@ export class GitHubMergeReader {
     const reply = await this.sendCall(owner, { query: WORKFLOW_QUERY, variables: { owner, name } }, signal);
     return "failure" in reply ? { result: failed(reply.failure, this.#now()), record: reply.record }
       : { result: interpretWorkflow(present, reply.data.repository, reply.errors, reply.readAt, link?.githubId), record: true };
+  }
+
+  async readRepositoryReleases(repository: string, signal: AbortSignal): Promise<RepositoryReleasesRead> {
+    const link = this.#names().linkOf(repository), present = (link?.present ?? repository).toLowerCase(), [owner, name] = present.split("/") as [string, string];
+    const reply = await this.sendCall(owner, { query: RELEASES_QUERY, variables: { owner, name } }, signal);
+    return "failure" in reply ? { outcome: "failed", failure: reply.failure, readAt: this.#now().toISOString(), record: reply.record }
+      : interpretReleases(present, reply.data.repository, reply.errors, reply.readAt, link?.githubId);
+  }
+  compareCommits(repository: string, base: string, head: string, page: number, perPage: number, signal: AbortSignal): Promise<GitHubRestReply> {
+    const present = this.#names().present(repository).toLowerCase();
+    return !REVISION.test(base) || !REVISION.test(head) ? Promise.resolve({ failure: "invalid-commit" })
+      : this.#readRest(present.split("/")[0]!, "contents", `/repos/${present}/compare/${base}...${head}?per_page=${perPage}&page=${page}`, signal, false);
   }
 
   /**
@@ -765,6 +780,10 @@ const WORKFLOW_QUERY = `query RepositoryWorkflow($owner: String!, $name: String!
     }
   }`;
 
+const RELEASES_QUERY = `query RepositoryReleases($owner: String!, $name: String!) { rateLimit { cost limit remaining resetAt }
+  repository(owner: $owner, name: $name) { nameWithOwner databaseId defaultRevision: object(expression: "HEAD") { oid }
+    releases(first: 100, orderBy: { field: CREATED_AT, direction: DESC }) { pageInfo { hasNextPage } nodes { id isDraft isPrerelease publishedAt tagCommit { oid } } } } }`;
+
 export const keelFilePath = (source: KeelSource): string => `${KEEL_CHANGES_PATH}/${source.changeId}/tasks.md`;
 const keelRevision = (source: KeelSource): string => source.ref ?? "HEAD";
 const keelExpression = (source: KeelSource): string => `${keelRevision(source)}:${keelFilePath(source)}`;
@@ -911,6 +930,24 @@ function interpretWorkflow(repositoryName: string, entry: unknown, errors: reado
   try { value = JSON.parse(file.text); } catch (error) { if (error instanceof SyntaxError) return fail("workflow-not-json"); throw error; }
   const parsed = repositoryWorkflowSchema.safeParse(value);
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : fail("workflow-invalid");
+}
+
+function interpretReleases(repositoryName: string, entry: unknown, errors: readonly Fields[], readAt: Date, githubId: number | undefined): RepositoryReleasesRead {
+  const fail = (failure: string): RepositoryReleasesRead => ({ outcome: "failed", failure, readAt: readAt.toISOString(), record: true });
+  const oidOf = (value: unknown): string | null => typeof value === "string" && REVISION.test(value.toLowerCase()) ? value.toLowerCase() : null;
+  const repository = record(entry);
+  if (repository === undefined) return fail(errors.some(isForbidden) ? "forbidden" : UNREADABLE);
+  if (String(repository.nameWithOwner).toLowerCase() !== repositoryName.toLowerCase() || (githubId !== undefined && repository.databaseId !== githubId)) return fail(MISMATCH);
+  if (errors.length > 0) return fail(errors.some(isForbidden) ? "forbidden" : "read-error");
+  const list = record(repository.releases), hasNextPage = record(list?.pageInfo)?.hasNextPage;
+  if (typeof hasNextPage !== "boolean" || !Array.isArray(list?.nodes)) return fail("malformed-response");
+  const releases = list.nodes.map((raw): RepositoryRelease | null => {
+    const node = record(raw);
+    return node === undefined || typeof node.id !== "string" || node.id === "" || typeof node.isDraft !== "boolean" || typeof node.isPrerelease !== "boolean" ? null
+      : { id: node.id, isDraft: node.isDraft, isPrerelease: node.isPrerelease, publishedAt: githubTime(node.publishedAt), commitOid: oidOf(record(node.tagCommit)?.oid) };
+  });
+  return releases.includes(null) ? fail("malformed-response")
+    : { outcome: "read", presentRepository: repositoryName.toLowerCase(), defaultOid: oidOf(record(repository.defaultRevision)?.oid), hasNextPage, releases: releases as RepositoryRelease[], readAt: readAt.toISOString() };
 }
 
 const isPullRequestPath = (error: Fields): boolean => Array.isArray(error.path) && error.path.length === 2 && error.path[1] === "pullRequest";

@@ -71,55 +71,52 @@ const page = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEviden
 const detail = (built: TrackedWorkPage) => (built.selection.kind === "project" ? built.selection.detail : assert.fail(`selection ${built.selection.kind}`));
 
 void test("project workflow preserves status order and checks every project team", () => {
-  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy", "Awaiting proof"], onMerge: "Awaiting deploy", onDeploy: "Awaiting proof", onVerify: "Done" } };
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy", "Awaiting proof"], onMerge: "Awaiting deploy", onDeploy: "Awaiting proof", onVerify: "Done", deploySource: { kind: "release" as const } } };
   const reads = { ...evidence([]), workflow: [row({ role: "workflow", repository: null }, workflow)],
     workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy"] },
       { id: "team-two", name: "Two", states: ["Awaiting proof", "Done"] }] })] };
-  const noSource = { kind: "status", text: ".cairn/workflow.json: onDeploy has no deploySource" };
-  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy", "Awaiting proof", "Done"], problems: [noSource] });
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy", "Awaiting proof", "Done"], problems: [] });
   const manyTeams = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: [] }, { id: "team-two", name: "Two", states: [] }] })] };
-  assert.ok(detail(page([{ item: item("one"), evidence: manyTeams }])).workflow?.problems.slice(0, 3).every((problem) => problem.text.includes("in any team")));
+  assert.ok(detail(page([{ item: item("one"), evidence: manyTeams }])).workflow?.problems.every((problem) => problem.text.includes("in any team")));
   const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy", "Done"] }] })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow,
-    { statuses: ["Awaiting deploy", "Awaiting proof", "Done"], problems: [{ kind: "status", text: '.cairn/workflow.json: no status "Awaiting proof" in the team' }, noSource] });
+    { statuses: ["Awaiting deploy", "Awaiting proof", "Done"], problems: [{ kind: "status", text: '.cairn/workflow.json: no status "Awaiting proof" in the team' }] });
 });
 
 void test("workflow checks each transition status across all project teams", () => {
-  const workflow = { version: 1 as const, postMerge: { statuses: ["Waiting"], onMerge: "Merged", onDeploy: "Deployed", onVerify: "Done" } };
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Waiting"], onMerge: "Merged", onDeploy: "Deployed", onVerify: "Done", deploySource: { kind: "release" as const } } };
   const reads = { ...evidence([]), workflow: [row({ role: "workflow", repository: null }, workflow)],
     workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "one", name: "One", states: ["Waiting", "Merged"] },
       { id: "two", name: "Two", states: ["Deployed", "Done"] }] })] };
-  const noSource = { kind: "status", text: ".cairn/workflow.json: onDeploy has no deploySource" };
-  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow?.problems, [noSource]);
-  const transitionsOnly = { ...reads, workflow: [row({ role: "workflow", repository: null }, { version: 1, postMerge: { onMerge: "Merged", onDeploy: "Deployed", onVerify: "Done" } })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow?.problems, []);
+  const transitionsOnly = { ...reads, workflow: [row({ role: "workflow", repository: null }, { version: 1, postMerge: { onMerge: "Merged", onDeploy: "Deployed", onVerify: "Done", deploySource: { kind: "release" as const } } })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: transitionsOnly }])).workflow?.statuses, ["Merged", "Deployed", "Done"]);
   const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "one", name: "One", states: ["Waiting"] }] })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow?.problems,
-    [...["Merged", "Deployed", "Done"].map((name) => ({ kind: "status", text: `.cairn/workflow.json: no status "${name}" in the team` })), noSource]);
+    ["Merged", "Deployed", "Done"].map((name) => ({ kind: "status", text: `.cairn/workflow.json: no status "${name}" in the team` })));
   const statuses = [...Array(12).keys()].map((index) => `Waiting ${index} ${"x".repeat(100)}`);
   const many = { ...missing, workflow: [row({ role: "workflow", repository: null }, { version: 1, postMerge: { statuses, onMerge: "Merged" } })] };
   assert.equal(detail(page([{ item: item("one"), evidence: many }])).workflow?.problems.length, statuses.length + 1);
 });
 
-void test("workflow setting notes flag deploySource mismatches and unread releases", () => {
+void test("workflow setting notes flag deploySource mismatches and release problems", () => {
   const teams = [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["Queued", "Live", "Done"] }] })];
-  const notesOf = (postMerge: NonNullable<StoredSnapshot<"workflow">["postMerge"]>) =>
-    detail(page([{ item: item("one"), evidence: { ...evidence([]), workflow: [row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge })], workflowTeams: teams } }])).workflow?.problems;
+  const notesOf = (postMerge: NonNullable<StoredSnapshot<"workflow">["postMerge"]>, releaseProblem?: string) =>
+    detail(page([{ item: item("one"), evidence: { ...evidence([]), workflow: [row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge })], workflowTeams: teams, releaseProblem } }])).workflow?.problems;
   assert.deepEqual([notesOf({ onMerge: "Done" }), notesOf({ onMerge: "Queued", onDeploy: "Live" }), notesOf({ onMerge: "Done", deploySource: { kind: "release" } }),
     notesOf({ onMerge: "Done", onDeploy: "Done", deploySource: { kind: "release" } }), notesOf({ onMerge: "Queued", onDeploy: "Live", deploySource: { kind: "deployment", environment: "prod" } }),
-    notesOf({ onMerge: "Queued", onDeploy: "Live", deploySource: { kind: "release" } })], [
+    notesOf({ onMerge: "Queued", onDeploy: "Live", deploySource: { kind: "release" } }, "releases-truncated")], [
     [], [{ kind: "status", text: ".cairn/workflow.json: onDeploy has no deploySource" }], [{ kind: "status", text: ".cairn/workflow.json: deploySource has no onDeploy" }],
     [{ kind: "status", text: ".cairn/workflow.json: onDeploy equals onMerge" }], [{ kind: "status", text: ".cairn/workflow.json: GitHub deployments aren't supported yet" }],
-    [{ kind: "status", text: ".cairn/workflow.json: Releases are not read yet" }]]);
+    [{ kind: "read", text: "GitHub releases list exceeded 100; older unhandled releases may be missing" }]]);
 });
 
 void test("a failed workflow read reports its problem while retaining the confirmed file", () => {
-  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done" } };
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done", deploySource: { kind: "release" as const } } };
   const prior = row({ role: "workflow", repository: null }, workflow);
   const failed = { ...prior, latest: { ...prior.latest, outcome: "failed" as const, failure: "workflow-invalid" } };
   const reads = { ...evidence([]), workflow: [failed], workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy", "Done"] }] })] };
-  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow,
-    { statuses: ["Awaiting deploy", "Done"], problems: [{ kind: "read", text: ".cairn/workflow.json not read: invalid settings or version" }, { kind: "status", text: ".cairn/workflow.json: onDeploy has no deploySource" }] });
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy", "Done"], problems: [{ kind: "read", text: ".cairn/workflow.json not read: invalid settings or version" }] });
   assert.deepEqual(detail(page([{ item: item("one"), evidence: { ...reads, workflow: [row({ role: "workflow", repository: null }, "absent")] } }])).workflow, { statuses: [], problems: [] });
   assert.equal(detail(page([{ item: item("one"), evidence: { ...reads, workflow: [] } }])).workflow, undefined);
 });

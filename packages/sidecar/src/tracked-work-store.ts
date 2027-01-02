@@ -323,6 +323,10 @@ export type TicketMoveState =
 export type TicketMove = TicketMoveKey & Readonly<{
   projectId: string; ticketKey: string; mergedAt: string; revision: string; state: TicketMoveState; addresses?: readonly string[];
 }>;
+export type StoredRelease = Readonly<{ id: string; publishedAt: string; commitOid: string }>;
+export type ReleaseRepositoryState = Readonly<{
+  seeded: boolean; baseCommit: string | null; readAt: string; problem: string | null; handledIds: ReadonlySet<string>;
+}>;
 
 export class TrackedWorkStore {
   readonly #database: TrackedWorkDatabase;
@@ -1328,6 +1332,45 @@ export class TrackedWorkStore {
     return this.#database.prepare(`SELECT 1 FROM ticket_moves JOIN ticket_move_workflows USING (connection_id, project_id)
       WHERE connection_id = ? AND project_id = ? AND trigger = ? AND kind <> 'settled' AND merged_at > first_seen AND decision_at > ? LIMIT 1`)
       .get(project.connectionId, project.externalId, trigger, now - intervalMs * HISTORY_WAIT_INTERVALS) !== undefined;
+  }
+
+  public recordDeploySource(project: ExternalRef, repository: string | null, at: string | null): boolean {
+    return writeTransaction(this.#database, () => (repository === null || at === null
+      ? this.#database.prepare("DELETE FROM deploy_sources WHERE connection_id = ? AND project_id = ?").run(project.connectionId, project.externalId)
+      : this.#database.prepare("INSERT INTO deploy_sources VALUES (?, ?, ?, ?) ON CONFLICT (connection_id, project_id) DO UPDATE SET repository = excluded.repository, since = excluded.since WHERE deploy_sources.repository <> excluded.repository").run(project.connectionId, project.externalId, repository.toLowerCase(), at), true)) === true;
+  }
+  public deploySourceSince(project: ExternalRef): string | null {
+    const row = this.#database.prepare("SELECT since FROM deploy_sources WHERE connection_id = ? AND project_id = ?").get(project.connectionId, project.externalId);
+    return row === undefined ? null : text(row.since);
+  }
+  public releaseRepository(repository: string): ReleaseRepositoryState | undefined {
+    const key = repository.toLowerCase(), row = this.#database.prepare("SELECT * FROM release_repositories WHERE repository = ?").get(key);
+    return row === undefined ? undefined : { seeded: row.seeded === 1, baseCommit: nullableText(row.base_commit), readAt: text(row.read_at), problem: nullableText(row.problem),
+      handledIds: new Set(this.#database.prepare("SELECT release_id FROM handled_releases WHERE repository = ?").all(key).map((entry) => text(entry.release_id))) };
+  }
+  public seedRepositoryReleases(repository: string, baseCommit: string | null, releases: readonly StoredRelease[], readAt: string, problem: string | null): "saved" | "conflict" | "busy" {
+    const key = repository.toLowerCase(), out = writeTransaction(this.#database, () => {
+      if (this.#database.prepare("SELECT seeded FROM release_repositories WHERE repository = ?").get(key)?.seeded === 1) return "conflict" as const;
+      this.#database.prepare("INSERT INTO release_repositories VALUES (?, 1, ?, ?, ?) ON CONFLICT (repository) DO UPDATE SET seeded = 1, base_commit = excluded.base_commit, read_at = excluded.read_at, problem = excluded.problem").run(key, baseCommit, readAt, problem);
+      for (const release of releases) this.#database.prepare("INSERT OR IGNORE INTO handled_releases VALUES (?, ?, ?, ?)").run(key, release.id, release.publishedAt, release.commitOid);
+      return "saved" as const;
+    });
+    return typeof out === "string" ? out : "busy";
+  }
+  public recordHandledRelease(repository: string, expectedBase: string | null, release: StoredRelease, commits: readonly string[], nextBase: string | null, readAt: string, problem: string | null): "saved" | "conflict" | "busy" {
+    const key = repository.toLowerCase(), out = writeTransaction(this.#database, () => {
+      if (this.#database.prepare("UPDATE release_repositories SET base_commit = ?, read_at = ?, problem = ? WHERE repository = ? AND seeded = 1 AND base_commit IS ?").run(nextBase, readAt, problem, key, expectedBase).changes !== 1) return "conflict" as const;
+      this.#database.prepare("INSERT OR IGNORE INTO handled_releases VALUES (?, ?, ?, ?)").run(key, release.id, release.publishedAt, release.commitOid);
+      for (const commit of commits) this.#database.prepare("INSERT OR IGNORE INTO release_commits VALUES (?, ?, ?)").run(key, release.id, commit);
+      return "saved" as const;
+    });
+    return typeof out === "string" ? out : "busy";
+  }
+  public recordReleaseProblem(repository: string, readAt: string, problem: string | null): boolean { return writeTransaction(this.#database, () => (this.#database.prepare("INSERT INTO release_repositories VALUES (?, 0, NULL, ?, ?) ON CONFLICT (repository) DO UPDATE SET read_at = excluded.read_at, problem = excluded.problem").run(repository.toLowerCase(), readAt, problem), true)) === true; }
+  public releaseCommits(repository: string, releaseId?: string): readonly Readonly<{ releaseId: string; commitOid: string }>[] {
+    const rows = releaseId === undefined ? this.#database.prepare("SELECT release_id, commit_oid FROM release_commits WHERE repository = ? ORDER BY release_id, commit_oid").all(repository.toLowerCase())
+      : this.#database.prepare("SELECT release_id, commit_oid FROM release_commits WHERE repository = ? AND release_id = ? ORDER BY commit_oid").all(repository.toLowerCase(), releaseId);
+    return rows.map((row) => ({ releaseId: text(row.release_id), commitOid: text(row.commit_oid) }));
   }
 
   /** Null when the item is not mirrored or its row is withdrawn. */

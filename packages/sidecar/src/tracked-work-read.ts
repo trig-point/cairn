@@ -48,6 +48,7 @@ import { HOST_START_MS } from "./tracked-work-status.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
+import { releaseDeployActive } from "./tracked-work-releases.ts";
 import { keelSourceOf, newestConfirmed, refKey, resolvePostMerge, type ItemEvidence } from "./tracked-work-state.ts";
 import type { ReadDecisionStart } from "./design-decision-start.ts";
 import type { ReadinessStartStore, StartFilter } from "./readiness-start-store.ts";
@@ -94,6 +95,12 @@ export type TrackedWorkAccess = Readonly<{
   startPulls?: EarlierWork["pulls"];
 }>;
 
+function releaseProblemFor(store: TrackedWorkStore, resolved: ReturnType<typeof resolvePostMerge>): Pick<ItemEvidence, "releaseProblem"> {
+  if (!releaseDeployActive(resolved.postMerge) || !resolved.repository) return {};
+  const problem = store.releaseRepository(storedRepositoryNames(store).first(resolved.repository).toLowerCase())?.problem ?? null;
+  return problem === null ? {} : { releaseProblem: problem };
+}
+
 /**
  * The rows one item reads: its project and membership, the link rows at each completed member's current completion in
  * the newest confirmed membership, and the merge rows at the scope each of those links gives. A row stamped under an
@@ -129,8 +136,10 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     ...(workflow.length > 0 ? { workflowRepositories: workflowRepositories(store, item.projectRef) } : {}),
     workflowTeams: store.listObservations("workflow-teams", item.projectRef),
   };
-  const target = resolvePostMerge(item, evidence).postMerge?.onMerge;
-  if (target === undefined || store.moveWorkflowSince(item.projectRef) === null) return evidence;
+  const resolved = resolvePostMerge(item, evidence);
+  const withReleases = { ...evidence, ...releaseProblemFor(store, resolved) };
+  const target = resolved.postMerge?.onMerge;
+  if (target === undefined || store.moveWorkflowSince(item.projectRef) === null) return withReleases;
   const completedOutsideTarget = new Set(members.flatMap((member) => member.presence === "present" && member.category === "completed"
     && member.workflowStateName !== target ? [refKey(member.issueRef)] : []));
   const failures = new Map<string, Set<string>>();
@@ -142,7 +151,7 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     tickets.add(ticketKey);
     failures.set(reason, tickets);
   }
-  return { ...evidence, ticketMoveProblems: [...failures].map(([failure, tickets]) => ({ read: "ticket-move", subject: null, tickets: [...tickets], failure })) };
+  return { ...withReleases, ticketMoveProblems: [...failures].map(([failure, tickets]) => ({ read: "ticket-move", subject: null, tickets: [...tickets], failure })) };
 }
 
 const storedPrStatus = (store: TrackedWorkStore) => (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" });

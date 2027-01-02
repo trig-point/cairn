@@ -98,6 +98,22 @@ void test("ticket moves retain sent and settled outcomes after restart and proje
   assert.equal(reopened.saveTicketMove({ ...move, pullRequest: ref("8", "github") }), true);
 });
 
+void test("deploy source times reset on switch or disable and release writes check base", (context) => {
+  const store = openStore(versionOneCopy(context, MIGRATIONS.length)), projectRef = ref("project"), commitOne = "1".repeat(40), commitTwo = "2".repeat(40);
+  context.after(() => store.close());
+  assert.equal(store.deploySourceSince(projectRef), null);
+  store.recordDeploySource(projectRef, "org/one", at(5));
+  store.recordDeploySource(projectRef, "org/one", at(6));
+  const afterSame = store.deploySourceSince(projectRef);
+  store.recordDeploySource(projectRef, "org/two", at(7));
+  const afterSwitch = store.deploySourceSince(projectRef);
+  store.recordDeploySource(projectRef, null, null);
+  assert.deepEqual([afterSame, afterSwitch, store.deploySourceSince(projectRef),
+    store.seedRepositoryReleases("org/one", commitOne, [{ id: "rel-1", publishedAt: at(1), commitOid: commitOne }], at(2), null),
+    store.recordHandledRelease("org/one", "3".repeat(40), { id: "rel-2", publishedAt: at(3), commitOid: commitTwo }, [commitTwo], commitTwo, at(4), null),
+    store.releaseCommits("org/one"), store.releaseRepository("org/one")?.handledIds.has("rel-2")], [at(5), at(7), null, "saved", "conflict", [], false]);
+});
+
 void test("ticket move writes leave both tables unchanged while the database is busy", (context) => {
   let activeStore: TrackedWorkStore | undefined;
   let activeHolder: DatabaseSync | undefined;
