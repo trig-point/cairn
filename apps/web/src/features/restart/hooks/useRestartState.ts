@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -174,9 +175,6 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const bypass = subject?.bypass ?? false;
   const livePermissionMode = subject?.livePermissionMode;
   const codexSpeed = subject?.codexSpeed;
-  const model = subject?.model;
-  const effort = subject?.effort;
-  const modelSource = subject?.modelSource;
   const target = useMemo((): RestartTarget | undefined => (
     machine === undefined || agentId === undefined || occurrenceId === undefined
       ? undefined
@@ -191,15 +189,23 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     [agentId, machine, store],
   );
   const record = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const seenModelSwitch = useRef<Readonly<{ sessionId: string; id: string }> | undefined>(undefined);
   // The row remounts on the relaunch, so what to claim back lives in the store, not in this hook.
   useEffect(() => {
-    if (machine === undefined || agentId === undefined || record === undefined
-      || (record.status !== "switching" && !awaitsRow(record) && !(record.status === "refused" && record.modelPair !== undefined))) {
-      return;
+    if (machine === undefined || agentId === undefined) return;
+    if (agentKind === "gemini") {
+      const seen = seenModelSwitch.current;
+      if (agentSwitch?.launch !== undefined && agentSwitch.state !== "closed" && sessionId !== null) {
+        seenModelSwitch.current = { sessionId, id: agentSwitch.id };
+      } else if (seen !== undefined && (agentSwitch === undefined || agentSwitch.state === "closed")) {
+        seenModelSwitch.current = undefined;
+        if (sessionId === seen.sessionId) claimAfterSwitch(leaseTransport, { nodeId: machine, sessionId });
+      }
     }
-    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass, startedRole, livePermissionMode, codexSpeed, model, effort, modelSource });
+    if (record === undefined || (record.modelPair === undefined && record.status !== "switching" && !awaitsRow(record))) return;
+    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass, startedRole, livePermissionMode, codexSpeed });
     if (key !== undefined) claimAfterSwitch(leaseTransport, key);
-  }, [agentId, agentSwitch, away, bypass, codexSpeed, effort, leaseTransport, livePermissionMode, machine, model, modelSource, record, sessionId, startedRole, store]);
+  }, [agentId, agentKind, agentSwitch, away, bypass, codexSpeed, leaseTransport, livePermissionMode, machine, record, sessionId, startedRole, store]);
 
   const submit = useCallback((permissionMode: AgentPermissionMode, forRole?: AgentRole): void => {
     if (subject === undefined || target === undefined || leaseKey === undefined) {

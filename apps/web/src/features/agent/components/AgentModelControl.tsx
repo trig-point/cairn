@@ -37,6 +37,14 @@ function shownGeminiModel(model: string | undefined, agent: AgentRow, models: re
   return base !== undefined && effort !== undefined && models.includes(`${base}-${effort}`) ? `${base}-${effort}` : base ?? "";
 }
 
+function geminiNoticeState(agent: AgentRow, restart: ReturnType<typeof useAgentRestart>) {
+  const hasSwitchNote = showsSwitch(agent);
+  const ownModel = restart.record?.modelPair !== undefined;
+  const newerSwitch = hasSwitchNote && (!ownModel || agent.agentSwitch?.id !== restart.record?.previousSwitchId);
+  const notice = ownModel && !newerSwitch ? restart.notice : null;
+  return { notice, showSwitchNote: newerSwitch || (hasSwitchNote && notice === null) };
+}
+
 function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTarget }: {
   offer: Readonly<{ way: "restart"; models: readonly string[]; routeUnavailable?: string }>;
   reason: string | undefined;
@@ -55,8 +63,7 @@ function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTa
   const offReason = reason ?? (switchOpen ? "Switch in progress"
     : restart.busy ? "Changing model"
       : offer.routeUnavailable ?? (offer.models.length === 0 ? "Models unavailable" : undefined));
-  const hasSwitchNote = showsSwitch(agent);
-  const notice = restart.record?.modelPair !== undefined && !hasSwitchNote ? restart.notice : null;
+  const { notice, showSwitchNote } = geminiNoticeState(agent, restart);
   const pick = (chosen: string): void => {
     if (offReason !== undefined) return;
     restart.submitModel(splitGeminiModelPair(chosen));
@@ -74,7 +81,7 @@ function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTa
       {noticeTarget === null ? null : createPortal(<>
         {changing ? <span role="status" data-model-state="" data-outcome="" title={changingText}>{changingText}</span> : null}
         {notice === null ? null : <span role="status" data-model-state="" data-outcome="" title={notice}>{notice}</span>}
-        {hasSwitchNote ? <SwitchNote row={agent} /> : null}
+        {showSwitchNote ? <SwitchNote row={agent} /> : null}
       </>, noticeTarget)}
     </div>
   );
