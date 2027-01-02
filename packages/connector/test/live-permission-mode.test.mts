@@ -11,6 +11,7 @@ import { createPaneReaders } from "../src/agent-readings.ts";
 import { museSessionLaunchReader } from "../src/muse-session-launch.ts";
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { CLAUDE_PERMISSION_MODES } from "../src/claude-mode.ts";
+import { codexProcessPermissionMode } from "../src/launch-readback.ts";
 import { CodexPermissionModeReader, LivePermissionModeReader, permissionModeFromRecord } from "../src/live-permission-mode.ts";
 
 void test("the Claude mapping contains every supported harness mode and nothing else", () => {
@@ -70,7 +71,7 @@ void test("Codex reads appended contexts, holds partial lines and resets replace
     await writeFile(path,defaultContext);
     assert.equal(await reader.read(sessionId),"default");
     await appendFile(path,bypassContext);
-    assert.equal(await reader.read(sessionId),"default");
+    assert.equal(await reader.read(sessionId),undefined);
     await appendFile(path,"\n");
     assert.equal(await reader.read(sessionId),"bypass");
     assert.equal(calls,1);
@@ -346,10 +347,11 @@ void test("a resumed Codex row shows its current permission mode", async (contex
     ["bypass start and older default show Bypass", "bypass", "default", "2027-01-01T11:59:59Z", "same", "bypass", undefined],
     ["working bypass start and older default show Bypass", "bypass", "default", "2027-01-01T11:59:59Z", "same", "bypass", undefined, "working"],
     ["bypass start and newer default show no mark", "bypass", "default", "2027-01-01T12:00:01Z", "same", "default", "default"],
-    ["default start and older bypass show Bypass", undefined, "bypass", "2027-01-01T11:59:59Z", "same", "bypass", "bypass"],
-    ["unknown process start keeps default", "bypass", "default", "2027-01-01T11:59:59Z", "unknown", "default", "default"],
-    ["another conversation's process keeps default", "bypass", "default", "2027-01-01T11:59:59Z", "other", "default", "default"],
-    ["a record without a readable time keeps default", "bypass", "default", "unknown", "same", "default", "default"],
+    ["default start and older bypass show Bypass", undefined, "bypass", "2027-01-01T11:59:59Z", "plain", "bypass", "bypass"],
+    ["hand-started bypass process with older default record shows Bypass", undefined, "default", "2027-01-01T11:59:59Z", "bypass-argv", "bypass", "bypass"],
+    ["unknown process start hides old default", "bypass", "default", "2027-01-01T11:59:59Z", "unknown", "bypass", undefined],
+    ["another conversation's process hides old default", "bypass", "default", "2027-01-01T11:59:59Z", "other", "bypass", undefined],
+    ["a record without a readable time hides default", "bypass", "default", "unknown", "plain", "bypass", undefined],
   ] as const;
   for (const [title, startMode, mode, timestamp, process, shown, liveMode, status = "idle"] of cases) {
     await context.test(title, async () => {
@@ -359,8 +361,10 @@ void test("a resumed Codex row shows its current permission mode", async (contex
       const event = { event: "agent.list", agents: [{ agent: "codex", terminal_id: "term", pane_id: "pane", workspace_id: "work",
         agent_status: status, ...(startMode === undefined ? {} : { permission_mode: startMode }),
         agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }] } satisfies RawFeedEvent;
+      const argv = process === "bypass-argv" ? ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", sessionId]
+        : process === "plain" ? ["codex", "resume", sessionId] : undefined;
       const processes = () => process === "unknown" ? undefined : { process: { pid: 41, startedAtMs: start },
-        listedSession: process === "same" ? sessionId : "another-session" };
+        listedSession: process === "other" ? "another-session" : sessionId, ...(argv === undefined ? {} : { argv }) };
       reader.apply(event, processes);
       await reader.settled();
       const result = reader.apply(event, processes);
@@ -530,10 +534,68 @@ void test("Codex reads a mode record more than two MiB from the end", async cont
   const reader = new LivePermissionModeReader({ readClaude: () => Promise.resolve({}), codex, onDiagnostic: () => {} });
   const tail = JSON.stringify({ type: "response_item", payload: "x".repeat(2 * 1024 * 1024) }) + "\n";
   await writeFile(path, tail);
-  assert.equal(await reader.codex(sessionId), undefined);
+  assert.deepEqual([await reader.codex(sessionId), await codex.read(sessionId)], [{ kind: "none" }, undefined]);
   const records = await readFile(new URL("./fixtures/permission-mode/codex-context.jsonl", import.meta.url), "utf8");
   await writeFile(path, records.trimEnd() + "\n" + tail);
-  assert.equal(await reader.codex(sessionId), "bypass");
+  assert.deepEqual([await reader.codex(sessionId), await codex.read(sessionId)], [{ kind: "mode", mode: "bypass" }, "bypass"]);
+  await appendFile(path, `${JSON.stringify({ type: "turn_context", payload: { approval_policy: "mystery", sandbox_policy: { type: "read-only" } } })}\n${tail}`);
+  assert.deepEqual([await reader.codex(sessionId), await codex.read(sessionId)], [{ kind: "unread" }, undefined]);
+});
+
+void test("Codex mode reading handles order, unfinished lines, waiting bypass switches and failed backfill", async context => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "codex-mode-rules-")));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7";
+  const path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  await mkdir(join(home, "sessions"));
+  const codex = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) }, home);
+  const applied = (timestamp: string, thread_settings: Record<string, unknown>) =>
+    `${JSON.stringify({ timestamp, type: "event_msg", payload: { type: "thread_settings_applied", thread_settings } })}\n`;
+  await writeFile(path, applied("2027-01-01T12:00:05.000Z", { approval_policy: "on-request",
+    permission_profile: { type: "managed", file_system: { type: "restricted", write: [] }, network: "restricted" } })
+    + applied("2027-01-01T12:00:10.000Z", { model: "gpt-6.2-sol", service_tier: "priority" }));
+  assert.deepEqual([await codex.readFresh(sessionId), await codex.read(sessionId)],
+    [{ kind: "mode", mode: "default", atMs: Date.parse("2027-01-01T12:00:05.000Z") }, "default"]);
+  await appendFile(path, "{\"type\":\"event_msg\"");
+  assert.deepEqual([await codex.readFresh(sessionId), await codex.read(sessionId)], [{ kind: "unread" }, undefined]);
+  await appendFile(path, "}\n" + applied("2027-01-01T12:00:12.000Z", { approval_policy: "never", permission_profile: { type: "disabled" } }) + "{\"half\"");
+  assert.deepEqual([await codex.readFresh(sessionId), await codex.read(sessionId)], [{ kind: "unread" }, "bypass"]);
+  const live = new LivePermissionModeReader({ readClaude: () => Promise.resolve({}), codex, onDiagnostic: () => {} });
+  const baseRow = { agent: "codex", terminal_id: "term", pane_id: "pane", workspace_id: "work", agent_status: "idle" as const,
+    agent_session: { agent: "codex", source: "herdr:codex", kind: "id" as const, value: sessionId } };
+  live.apply({ event: "agent.list", agents: [baseRow] });
+  await live.settled();
+  const waiting = live.apply({ event: "agent.list", agents: [{ ...baseRow, agent_switch: { id: "sw-1", permissionMode: "default", state: "waiting" } }] });
+  assert.equal(waiting.event === "agent.list" ? waiting.agents[0]?.live_permission_mode : undefined, "bypass");
+  await live.settled();
+  const old = { kind: "mode", mode: "default", atMs: 500 } as const;
+  const none = { kind: "none" } as const;
+  const resume = (...flags: string[]) => ["codex", ...flags, "resume", sessionId];
+  const check = (record: Parameters<typeof codexProcessPermissionMode>[0]["record"], argv: readonly string[] | undefined) =>
+    codexProcessPermissionMode({ record, argv, sessionId, startedAtMs: 1_000 });
+  for (const [record, argv, expected] of [
+    [{ kind: "mode", mode: "bypass", atMs: 1_500 }, undefined, "bypass"], [{ kind: "unread" }, resume("--yolo"), undefined],
+    [{ kind: "mode", mode: "bypass" }, resume("--yolo"), undefined], [old, resume("--dangerously-bypass-approvals-and-sandbox"), "bypass"],
+    [none, resume("--yolo"), "bypass"], [none, resume("-a", "never", "-s", "danger-full-access"), "bypass"],
+    [none, resume("--ask-for-approval", "on-request", "--sandbox", "workspace-write"), "default"],
+    [none, resume("-a=untrusted", "-s=read-only"), "default"], [old, resume("-c", "model_reasoning_effort=high"), "default"],
+    [none, resume(), undefined], [old, ["codex", "--yolo", "resume", "other"], undefined], [old, ["codex", "--yolo"], undefined], [old, undefined, undefined],
+    [old, resume("-a", "on-request"), undefined], [old, resume("-s", "workspace-write"), undefined],
+    [old, resume("-c", "approval_policy=never"), undefined], [old, resume("-p", "work"), undefined], [old, resume("-a", "on-failure", "-s", "workspace-write"), undefined],
+  ] as const) assert.equal(check(record, argv), expected);
+  const big = JSON.stringify({ type: "response_item", payload: "x".repeat(2 * 1024 * 1024) }) + "\n"
+    + applied("2027-01-01T12:00:20.000Z", { model: "gpt-6.2-sol", model_provider_id: "openai", service_tier: "priority" })
+    + `${JSON.stringify({ timestamp: "2027-01-01T12:00:21.000Z", type: "event_msg", payload: { type: "task_complete", turn_id: "turn-1" } })}\n`;
+  await writeFile(path, big);
+  let scans = 0;
+  const failing = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) }, home, undefined, () => true, {
+    scan: () => { scans += 1; return Promise.reject(new DOMException("timed out", "TimeoutError")); },
+  });
+  for (const step of ["first", "second"] as const) {
+    if (step === "second") await appendFile(path, `${JSON.stringify({ type: "event_msg", payload: { type: "token_count" } })}\n`);
+    const read = await failing.readLive(sessionId);
+    assert.deepEqual([read.permissionMode, read.lastTurn?.id, failing.speed(sessionId, 0), scans], [undefined, "turn-1", "priority", 1]);
+  }
 });
 
 void test("a Muse switch mode read excludes cached, older and untimed records", async (context) => {

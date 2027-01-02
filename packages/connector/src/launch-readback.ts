@@ -398,6 +398,75 @@ export function argvNamesSession(kind: LegacyKind, processInfo: unknown, session
   return argv !== undefined && legacyArgv(kind, argv, harnessArgsStart(argv), sessionId) !== undefined;
 }
 
+export type CodexModeRecord = Readonly<{ kind: "mode"; mode: "bypass" | "default"; atMs?: number | undefined } | { kind: "none" } | { kind: "unread" }>;
+const CODEX_VALUE_FLAGS = new Set(["-m", "--model", "-c", "--config", "-a", "--ask-for-approval", "-s", "--sandbox",
+  "-p", "--profile", "-C", "--cd", "--add-dir", "--enable", "--disable", "--remote", "--remote-auth-token-env", "--env", "-i", "--image", "--local-provider"]);
+const CODEX_PERMISSION_KEYS = new Set(["approval_policy", "approvals_reviewer", "sandbox_mode", "sandbox_policy",
+  "sandbox_workspace_write", "permissions", "permission_profile", "default_permissions", "profile", "profiles"]);
+type CodexArgvScan = { unread: boolean; bypass: boolean; approval?: string | undefined; sandbox?: string | undefined };
+function isCodexPermissionConfig(override: string): boolean {
+  const separator = override.indexOf("=");
+  const root = separator > 0 ? override.slice(0, separator).trim().split(".")[0]?.replace(/^["']|["']$/gu, "").toLowerCase() ?? "" : "";
+  return separator <= 0 || CODEX_PERMISSION_KEYS.has(root);
+}
+function recordCodexFlag(scan: CodexArgvScan, flag: string, inline: string | undefined, next: string | undefined): void {
+  const value = inline ?? next;
+  const missing = value === undefined || (inline === undefined && value.startsWith("-"));
+  if (["-p", "--profile", "--full-auto", "--approve-for-me"].includes(flag)
+    || ((flag === "-c" || flag === "--config") && (missing || isCodexPermissionConfig(value)))) scan.unread = true;
+  else if (flag === "--yolo" || (bypassLaunchFlags("codex")?.includes(flag) ?? false)) {
+    if (inline === undefined) scan.bypass = true; else scan.unread = true;
+  } else if (flag === "-a" || flag === "--ask-for-approval") {
+    if (missing || !["never", "on-request", "untrusted"].includes(value)) scan.unread = true; else scan.approval = value;
+  } else if (flag === "-s" || flag === "--sandbox") {
+    if (missing || !["danger-full-access", "read-only", "workspace-write"].includes(value)) scan.unread = true; else scan.sandbox = value;
+  }
+}
+function resolveCodexArgvScan(scan: CodexArgvScan): CodexModeRecord {
+  if (scan.unread) return { kind: "unread" };
+  if (!scan.bypass && scan.approval === undefined && scan.sandbox === undefined) return { kind: "none" };
+  if (scan.bypass) return scan.approval === undefined && scan.sandbox === undefined ? { kind: "mode", mode: "bypass" } : { kind: "unread" };
+  if (scan.approval === "never" && scan.sandbox === "danger-full-access") return { kind: "mode", mode: "bypass" };
+  return (scan.approval === "on-request" || scan.approval === "untrusted")
+    && (scan.sandbox === "read-only" || scan.sandbox === "workspace-write") ? { kind: "mode", mode: "default" } : { kind: "unread" };
+}
+function parseCodexArgvMode(argv: readonly string[] | undefined, sessionId: string): CodexModeRecord {
+  if (argv === undefined || argv.length === 0) return { kind: "unread" };
+  let inResume = false;
+  let session: string | undefined;
+  const scan: CodexArgvScan = { unread: false, bypass: false };
+  for (let index = harnessArgsStart(argv); index < argv.length;) {
+    const token = argv[index] ?? "";
+    if (token === "--") break;
+    if (!token.startsWith("-")) {
+      if (token === "resume" && !inResume) inResume = true;
+      else if (inResume && session === undefined) session = token;
+      else break;
+      index += 1;
+      continue;
+    }
+    const [flag = "", inline] = /^-[aspc][^=]/u.test(token) ? [token.slice(0, 2), token.slice(2)] : token.split(/=(.*)/su, 2);
+    recordCodexFlag(scan, flag, inline, argv[index + 1]);
+    index += CODEX_VALUE_FLAGS.has(flag) && inline === undefined ? 2 : 1;
+  }
+  return session === sessionId ? resolveCodexArgvScan(scan) : { kind: "unread" };
+}
+
+/** Which permission mode a Codex process runs in: fresh record, then arguments, then older record without flags. */
+export function codexProcessPermissionMode({ record, argv, sessionId, startedAtMs }: Readonly<{
+  record: CodexModeRecord; argv: readonly string[] | undefined; sessionId: string; startedAtMs: number;
+}>): "bypass" | "default" | undefined {
+  if (!Number.isFinite(startedAtMs) || record.kind === "unread") return undefined;
+  if (record.kind === "mode" && (record.atMs === undefined || !Number.isFinite(record.atMs))) return undefined;
+  if (record.kind === "mode" && record.atMs! >= startedAtMs) return record.mode;
+  const parsed = parseCodexArgvMode(argv, sessionId);
+  switch (parsed.kind) {
+    case "mode": return parsed.mode;
+    case "none": return record.kind === "mode" ? record.mode : undefined;
+    case "unread": return undefined;
+  }
+}
+
 export function readLegacyLaunchSettings(kind: LegacyKind, processInfo: unknown, target: { paneId: string; sessionId: string }): SavedLaunchSettings | undefined {
   if (typeof processInfo !== "object" || processInfo === null || !("pane_id" in processInfo) || processInfo.pane_id !== target.paneId) return undefined;
   const argv = harnessArgv(processInfo);

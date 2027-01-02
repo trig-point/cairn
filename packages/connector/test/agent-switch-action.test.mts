@@ -959,13 +959,13 @@ const codexRunning = (over: Partial<AgentSwitchDependencies> = {}): Partial<Agen
   processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
     foreground_processes: [{ pid: 11, argv: ["codex", "--dangerously-bypass-approvals-and-sandbox"] }] }),
   readMode: () => Promise.reject(new Error("Claude's reader is not Codex's")),
-  readCodexMode: () => Promise.resolve("default"),
+  readCodexMode: () => Promise.resolve({ kind: "mode", mode: "default", atMs: 100 }),
   ...over,
 });
 
 void test("a Codex restart for the role saves the mode its newest record says, never what its arguments say", async (t) => {
   for (const mode of ["default", "bypass"] as const) {
-    const { path, deps } = await scratch(t, codexRunning({ readCodexMode: () => Promise.resolve(mode) }));
+    const { path, deps } = await scratch(t, codexRunning({ readCodexMode: () => Promise.resolve({ kind: "mode", mode, atMs: 100 }) }));
     await runAgentSwitch({ ...save, forRole: true, agentRole: "orchestrator", permissionMode: "default" }, deps);
     const read = await readAgentIdentities(path);
     assert.ok(read.kind === "ok");
@@ -978,9 +978,9 @@ void test("a Codex restart for the role saves the mode its newest record says, n
 void test("a Codex switch saves nothing for a mode switch, an unread mode, a pinned profile or a disallowed bypass", async (t) => {
   for (const [over, payload, words, pinned] of [
     [{}, {}, /This connector saves no switch/u, false],
-    [{ readCodexMode: () => Promise.resolve(undefined) }, { forRole: true }, /can't read this agent's permission mode/u, false],
+    [{ readCodexMode: () => Promise.resolve({ kind: "unread" as const }) }, { forRole: true }, /can't read this agent's permission mode/u, false],
     [{ readCodexMode: () => Promise.reject(new Error("unreadable")) }, { forRole: true }, /can't read this agent's permission mode/u, false],
-    [{ readCodexMode: () => Promise.resolve("bypass"), allowBypass: false }, { forRole: true }, /Bypass not allowed here/u, false],
+    [{ readCodexMode: () => Promise.resolve({ kind: "mode" as const, mode: "bypass" as const, atMs: 100 }), allowBypass: false }, { forRole: true }, /Bypass not allowed here/u, false],
     [{}, { forRole: true }, new RegExp(AGENT_SWITCH_REFUSALS.codexProfile, "u"), true],
   ] as const) {
     const { path, deps } = await scratch(t, codexRunning(over));
@@ -1110,7 +1110,7 @@ void test("Muse saves the foreground Muse process and refuses a redundant permis
 
 void test("a Codex speed switch saves its target with the running permission mode", async (context) => {
   const { path, deps } = await scratch(context, codexRunning({
-    readCodexMode: () => Promise.resolve("bypass"),
+    readCodexMode: () => Promise.resolve({ kind: "mode", mode: "bypass", atMs: 100 }),
     codexSpeed: { read: () => Promise.resolve("default"), refusal: () => Promise.resolve(undefined) },
   }));
   const { permissionMode, ...target } = save;
@@ -1125,6 +1125,25 @@ void test("a Codex speed switch saves its target with the running permission mod
   const completed = await readAgentIdentities(path);
   assert.ok(completed.kind === "ok");
   assert.deepEqual(completed.records[0]?.launchSettings, { codexSpeed: "priority", permissionMode: "bypass" });
+});
+
+void test("a Codex permission switch without a sent end closes when its process dies", async context => {
+  for (const endSentAtMs of [undefined, 500] as const) {
+    const { path, deps } = await scratch(context, codexRunning());
+    await saveAgentSwitch(path, {
+      cairnAgentId: deps.newAgentId(), herdrSession: "default", agentKind: "codex", launchSettings: { permissionMode: "default" },
+      tuple: { agent: "codex", source: "herdr:codex", kind: "id", value: "session-1" },
+      switch: { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: "session-1", process: { pid: 11, startedAtMs: 100 },
+        home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }, deadlineAtMs: 10_000, ...(endSentAtMs === undefined ? {} : { endSentAtMs }) },
+    });
+    const settle = { ...listsOf(), identities: deps.identities, processExists: () => false, nowMs: () => 2_000, readBirth: () => Promise.resolve(undefined) };
+    await settleAgentSwitches(settle);
+    await settleAgentSwitches({ ...settle, list: 2 });
+    const read = await readAgentIdentities(path);
+    const saved = read.kind === "ok" ? read.records[0]?.switch : undefined;
+    assert.deepEqual([saved?.state, saved?.reason, saved?.goneAtMs, read.kind === "ok" ? read.records[0]?.launchSettings?.permissionMode : undefined],
+      endSentAtMs === undefined ? ["closed", "cancelled", undefined, "default"] : ["waiting", undefined, 2_000, "default"]);
+  }
 });
 
 void test("Codex speed save refuses unsafe input and unread, unchanged or already switching sessions", async (context) => {

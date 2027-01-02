@@ -20,7 +20,7 @@ import type {
 import type { HerdrRun } from "./herdr-run.ts";
 
 /** The newest reading of a terminal's agent process, and the session that terminal listed when it began. */
-export type ProcessReading = Readonly<{ process: ProcessIdentity; listedSession: string | undefined; readAtMs?: number; bypassLaunch?: boolean }>;
+export type ProcessReading = Readonly<{ process: ProcessIdentity; listedSession: string | undefined; readAtMs?: number; bypassLaunch?: boolean; argv?: readonly string[] }>;
 
 /** Undefined when the terminal has no reading, including one that failed. */
 export type ProcessReadings = (terminalId: string) => ProcessReading | undefined;

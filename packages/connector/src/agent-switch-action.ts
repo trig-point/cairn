@@ -17,7 +17,7 @@ import { museInFront } from "./muse-sessions.ts";
 import { geminiPair, sameGeminiPair } from "./gemini-session-launch.ts";
 import { CLAUDE_PERMISSION_MODES, isKeptClaudeMode, type KeptClaudeMode } from "./claude-mode.ts";
 import { readSettingsSource, type SettingsBypass } from "./claude-settings-launch.ts";
-import { agentProcessId, claudeArgvBypass, flagValues, geminiArgvBypass, geminiLaunch, harnessArgv, harnessCwd, inlineSettings, settingsFilePath } from "./launch-readback.ts";
+import { agentProcessId, claudeArgvBypass, codexProcessPermissionMode, flagValues, geminiArgvBypass, geminiLaunch, harnessArgv, harnessCwd, inlineSettings, settingsFilePath, type CodexModeRecord } from "./launch-readback.ts";
 
 /** The part of the executor's identity port a switch needs, named here so neither file imports the other. */
 type SwitchStore = Readonly<{
@@ -46,8 +46,8 @@ export type AgentSwitchDependencies = Readonly<{
   allowBypass: boolean;
   /** The mode the session runs in now; undefined where it cannot be read. */
   readMode(sessionId: string, processStartedAt?: number): Promise<string | undefined>;
-  /** The mode the newest record of a Codex session says; undefined where none is read. */
-  readCodexMode(sessionId: string): Promise<string | undefined>;
+  /** The newest permission record of a Codex session, or none/unread. */
+  readCodexMode(sessionId: string): Promise<CodexModeRecord | undefined>;
   codexSpeed?: Readonly<{
     read(sessionId: string, startedAtMs: number): Promise<CodexSpeed | undefined>;
     refusal(paneId: string, status: unknown): Promise<keyof typeof WORDS | undefined>;
@@ -396,7 +396,7 @@ type RunningMode = Readonly<{ permissionMode: "bypass" | "default"; keptMode?: K
 async function runningMode(deps: AgentSwitchDependencies, kind: SwitchKind, sessionId: string, info: unknown,
   startedAtMs: number, cwd: string): Promise<RunningMode> {
   const argv = harnessArgv(info);
-  const found = kind === "codex" ? await codexRunningMode(deps, sessionId) : kind === "gemini" ? geminiRunningMode(argv) : await claudeRunningMode(deps, sessionId, argv, harnessCwd(info, process.platform) ?? cwd, startedAtMs);
+  const found = kind === "codex" ? await codexRunningMode(deps, sessionId, argv, startedAtMs) : kind === "gemini" ? geminiRunningMode(argv) : await claudeRunningMode(deps, sessionId, argv, harnessCwd(info, process.platform) ?? cwd, startedAtMs);
   if (found === undefined) throw deps.refuse("launch-precondition-failed", WORDS.modeUnread);
   return found;
 }
@@ -405,13 +405,14 @@ function geminiRunningMode(argv: readonly string[] | undefined): RunningMode | u
   return argv === undefined ? undefined : { permissionMode: geminiArgvBypass(argv) ? "bypass" : "default" };
 }
 
-/** Codex brings its own mode back on a resume, and its arguments only say where it began, so only its record counts. */
-async function codexRunningMode(deps: AgentSwitchDependencies, sessionId: string): Promise<RunningMode | undefined> {
+async function codexRunningMode(deps: AgentSwitchDependencies, sessionId: string, argv: readonly string[] | undefined,
+  startedAtMs: number): Promise<RunningMode | undefined> {
   const recorded = await deps.readCodexMode(sessionId).catch((error: unknown) => {
     deps.onError?.("Could not read the session's mode", error);
     throw deps.refuse("launch-precondition-failed", WORDS.modeUnread);
   });
-  return recorded === "default" || recorded === "bypass" ? { permissionMode: recorded } : undefined;
+  const mode = codexProcessPermissionMode({ record: recorded ?? { kind: "unread" }, argv, sessionId, startedAtMs });
+  return mode === undefined ? undefined : { permissionMode: mode };
 }
 
 /** What Claude recorded, else what its arguments name, else what its settings give those arguments. */
@@ -550,15 +551,16 @@ export async function settleAgentSwitches(deps: SwitchSettleDependencies): Promi
   const open = new Set(stored.records.flatMap((record) => record.switch?.state === "waiting" ? [record.switch.id] : []));
   for (const [id, write] of deps.endWrites ?? []) if (write !== "sending" && !open.has(id)) deps.endWrites?.delete(id);
   for (const kept of [deps.lastReads, deps.seenDead]) for (const id of kept.keys()) if (!open.has(id)) kept.delete(id);
-  for (const saved of stored.records.map((record) => record.switch)) {
+  for (const record of stored.records) {
+    const saved = record.switch;
     if (saved === undefined || saved.state !== "waiting" || saved.goneAtMs !== undefined) continue;
     // One switch's unreadable process or failed write is its own; the others are still settled.
-    try { await settleSwitch(saved, updateSwitch, deps); }
+    try { await settleSwitch(record.agentKind, saved, updateSwitch, deps); }
     catch (error: unknown) { deps.onError("Could not settle a saved switch", error); }
   }
 }
 
-async function settleSwitch(saved: SavedSwitch, updateSwitch: NonNullable<SwitchStore["updateSwitch"]>,
+async function settleSwitch(kind: AgentIdentityRecord["agentKind"], saved: SavedSwitch, updateSwitch: NonNullable<SwitchStore["updateSwitch"]>,
   deps: SwitchSettleDependencies): Promise<void> {
   const write = deps.endWrites?.get(saved.id);
   if (write === "sending") return;
@@ -582,13 +584,14 @@ async function settleSwitch(saved: SavedSwitch, updateSwitch: NonNullable<Switch
       return;
     }
   }
-  let closed = false;
+  let closed: "not-stopped" | "cancelled" | undefined;
   await updateSwitch(saved.id, (current) => {
     if (deps.endWrites?.get(saved.id) === "sending" || !isDeepStrictEqual(current, saved)) return undefined;
-    closed = alive;
-    return alive ? { ...current, state: "closed", reason: "not-stopped" } : { ...current, goneAtMs: deps.nowMs() };
+    const codexPermission = kind === "codex" && current.forRole !== true && current.codexSpeed === undefined && current.launch === undefined;
+    closed = alive ? "not-stopped" : codexPermission && current.endSentAtMs === undefined ? "cancelled" : undefined;
+    return closed === undefined ? { ...current, goneAtMs: deps.nowMs() } : { ...current, state: "closed", reason: closed };
   });
-  if (closed) deps.log?.(`switch ${saved.id}: closed (not-stopped)`);
+  if (closed !== undefined) deps.log?.(`switch ${saved.id}: closed (${closed})`);
 }
 
 type HarnessEndChange = (record: AgentIdentityRecord) => SavedHarnessEnd | null | undefined;

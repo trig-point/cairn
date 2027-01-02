@@ -37,11 +37,16 @@ export const SUCCESS = {
 
 /** Reads newest first; `take` returns true once nothing older can matter. */
 async function scanBackwards(read: (cursor?: JsonlBackwardCursor) => Promise<ReadJsonlBackwardsResult>,
-  signal: AbortSignal | undefined, take: (record: Record<string, unknown> | undefined) => boolean): Promise<void> {
+  signal: AbortSignal | undefined, take: (record: Record<string, unknown> | undefined) => boolean,
+  options?: Readonly<{ rejectHeld?: boolean }>): Promise<void> {
   let cursor: JsonlBackwardCursor | undefined;
   for (;;) {
     signal?.throwIfAborted();
     const page = await read(cursor);
+    if (options?.rejectHeld === true && cursor === undefined && page.heldBytes > 0) {
+      take(undefined);
+      return;
+    }
     for (const { raw } of page.records) {
       let record: Record<string, unknown> | undefined;
       try { record = object(JSON.parse(raw)); }
@@ -169,11 +174,11 @@ export async function codexRolloutSettings(path: string, codexHome: string,
 }
 
 export async function scanCodexRollout(path: string, codexHome: string, sessionId: string, signal: AbortSignal | undefined,
-  take: (record: Record<string, unknown> | undefined) => boolean): Promise<void> {
+  take: (record: Record<string, unknown> | undefined) => boolean, options?: Readonly<{ rejectHeld?: boolean }>): Promise<void> {
   const makeError = (code: ConstructorParameters<typeof JsonlFileReaderError>[0], message: string) => new JsonlFileReaderError(code, message);
   await scanBackwards(async cursor => await readJsonlBackwards({ label: "Codex", homePath: codexHome, sessionId,
     ...(cursor === undefined ? {} : { cursor }), makeError,
-    openSessionFile: async fileSystem => await openRegularJsonlFile(path, fileSystem, "Codex", makeError) }), signal, take);
+    openSessionFile: async fileSystem => await openRegularJsonlFile(path, fileSystem, "Codex", makeError) }), signal, take, options);
 }
 
 /** Muse's session file, read back as far as this launch; an effort no launch can carry reads as `auto`. */

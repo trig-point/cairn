@@ -34,6 +34,8 @@ import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { fakeSource } from "./fake-claude-session-source.mts";
 import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
+import type { CodexModeRecord } from "../src/launch-readback.ts";
+import { settleAgentSwitches } from "../src/agent-switch-action.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
@@ -129,7 +131,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     prompt: (): Promise<PromptState> => Promise.resolve("prompt"),
     mode: undefined as ((startedAt: number) => Promise<string | undefined>) | undefined,
     settings: "none" as "named" | "warns" | "none" | "unread",
-    codexMode: "default" as string | undefined,
+    codexMode: { kind: "mode", mode: "default", atMs: 500 } as CodexModeRecord | undefined,
     codexSpeed: undefined as ((sinceMs: number) => import("@cairn/contract").CodexSpeed | undefined) | undefined,
     museMode: undefined as ((sinceMs: number) => Promise<string | undefined>) | undefined,
   };
@@ -2679,10 +2681,25 @@ void test("a Codex switch is started as a Codex resume with the role and mode, a
 
 void test("a Codex that came back in another mode closes its switch", async (context) => {
   const made = await codexStarted(context);
-  made.state.codexMode = "bypass";
+  made.state.codexMode = { kind: "mode", mode: "bypass", atMs: 500 };
   made.running();
   await made.listed();
   assert.deepEqual(await made.standing(), ["closed", "other-mode", undefined]);
+});
+
+void test("after a machine restart an unsent Codex permission switch closes and resumes in its old mode", async context => {
+  const made = await rig(context, [{ ...codex(), launchSettings: { permissionMode: "default" }, switch: {
+    id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: sessionOf(1),
+    process: { pid: 11, startedAtMs: 100 }, home: { paneId: "w1:p1", terminalId: "new-1", cwd: FOLDER }, deadlineAtMs: 10_000,
+  } }]);
+  const settle = { identities: { herdrSession: "default", read: () => readAgentIdentities(made.path),
+    updateSwitch: (id: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => updateAgentSwitch(made.path, id, change) },
+    list: 1, newestList: () => 1, lastReads: new Map(), seenDead: new Map(), processExists: () => false,
+    readBirth: () => Promise.resolve(undefined), nowMs: () => 2_000, onError: () => {} };
+  await settleAgentSwitches(settle);
+  await settleAgentSwitches({ ...settle, list: 2 });
+  await made.list([codexPane()]);
+  assert.deepEqual(made.state.started.map(entry => [entry.kind, entry.permissionMode]), [["codex", undefined]]);
 });
 
 void test("a Codex speed switch waits for the replacement's tier and closes on a different tier", async (context) => {
