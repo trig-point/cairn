@@ -39,6 +39,7 @@ import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { herdrSocketEntry, removeStaleHerdrSocket, type HerdrSocketState } from "./herdr-socket.ts";
 import { bootstrapRoot, CLI_ONLY_RECEIPT_WRITER } from "@cairn/contract/install-receipt";
 import { applyReplay, loadReceipt, planReplay, previewReplay, removeReceipt, removeReceiptContainers, removeRecordedWindowsHolder, replayRoots, replayWork, type LoadedReceipt, type ReplayBase, type ReplayContext, type ReplayPlan } from "./uninstall-receipt.ts";
+import { recordedGeminiImage } from "./uninstall-gateway-warnings.ts";
 import { createWslHolderManager, wslHolderSpec } from "./setup-readiness-runtime.ts";
 import { withOutsideCommands } from "./outside-command.ts";
 import { createSetupCommandRunner, withLoggedServiceCommands } from "./setup-command-runner.ts";
@@ -531,11 +532,14 @@ async function replayBase(plan: UninstallPlan, context: UninstallContext): Promi
     ? [...plan.protectedRoots, plan.paths.recordPath, plan.paths.lockPath, ...Object.values(installLockDiagnosticPaths(plan.paths.lockPath)),
       ...splitAtLock(plan.state, plan.paths.lockPath)[1].filter(path => path.startsWith(plan.paths.lockPath))]
     : plan.protectedRoots;
+  const gateways = [plan.gateway, ...plan.keptGateways?.map(({ gateway }) => gateway) ?? []];
+  const geminiImage = gateways.map((gateway) => recordedGeminiImage(gateway)).find((image) => image !== undefined);
   return { ...(plan.receiptOnly ? { receiptOnly: true } : {}), protectedRoots, retained: plan.retained, personal: plan.personal === undefined ? undefined : personalPaths(plan.personal, plan.state.kept), kept: plan.state.kept, planned: [...plan.state.remove, ...removablePaths(plan), plan.paths.recordPath],
     roots: replayRoots(plan.paths.home, plan.paths.configHome, plan.paths.stateHome, bootstrapRoot(context.environment, context.platform)),
     deletedKeyIds: plan.deployKeys.map((key) => key.id), retainedDeployKeyIds: plan.retainedDeployKeyIds, corpusRemote: plan.corpusRemote,
     host: plan.record.member === undefined, knownHostsLine: plan.knownHosts === undefined ? undefined : { path: plan.knownHosts.path, line: plan.knownHosts.line },
-    recordedDocker: [plan.gateway, ...plan.keptGateways?.map(({ gateway }) => gateway) ?? []].flatMap((gateway) => gateway?.resources ?? []),
+    recordedDocker: gateways.flatMap((gateway) => gateway?.resources ?? []),
+    ...(geminiImage === undefined ? {} : { recordedGeminiImage: geminiImage }),
     knownServices: [...Object.keys(plan.record.services), ...plan.record.corpusSyncService === undefined ? [] : [serviceName(plan.record.corpusSyncService.target)]],
     bootstrapRoot: bootstrapRoot(context.environment, context.platform),
     launchers: bootstrap === undefined ? undefined : { folder: bootstrap.bin, owned: await ownedLaunchers(bootstrap.tools, context.platform) } };

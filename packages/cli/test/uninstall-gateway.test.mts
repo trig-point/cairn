@@ -492,22 +492,35 @@ void test("uninstall keeps a volume the record gives to its owner, whatever the 
 }));
 
 void test("uninstall names the endpoints in the preview and before removal, only for the Gemini volume", async () => {
+  const helperImages: string[] = [];
   const gemini = (listed: string, config: string, exitCode = 0) => ({
     run: (args: readonly string[]) => Promise.resolve({ exitCode: 0, stdout: args[0] === "info" ? "29.0.0" : args[1] === "ls" ? listed : args[1] === "inspect" ? "1\n" : "" }),
-    runWithInput: (_args: readonly string[], _input: unknown, _signal: unknown, output?: (chunk: string, stream: "stdout") => void) => {
+    runWithInput: (args: readonly string[], _input: unknown, _signal: unknown, output?: (chunk: string, stream: "stdout") => void) => {
+      const entrypoint = args.indexOf("--entrypoint");
+      if (entrypoint >= 0) helperImages.push(args[entrypoint + 2]!);
       output?.(`\0${config}`, "stdout");
       return Promise.resolve({ exitCode });
     },
   }) as unknown as ModelGatewayDockerAdapter;
-  const record = (name: string, created = true) => ({ publicCaPath: "/unused", resources: [{ kind: "volume" as const, name, created }] });
+  const earlier = MODEL_GATEWAY_IMAGES.gemini.earlier[0]!.repoDigest;
+  const record = (name: string, created = true, withImage = true) => ({ publicCaPath: "/unused",
+    ...(withImage && name === "cliproxyapi-data" ? { missingImages: { gemini: earlier } } : {}),
+    resources: [{ kind: "volume" as const, name, created }] });
   const stored = JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "local" }] } });
   const named = "Any Grok account is deleted too. Endpoints and their keys are deleted too: local.";
   const mentions = (lines: readonly string[]) => lines.filter((line) => line.includes("Grok account") || line.includes("ndpoints"));
   const present = gemini("cliproxyapi-data", stored);
   assert.deepEqual(mentions(await previewGateway(record("cliproxyapi-data"), present)), [named]);
+  assert.deepEqual([...new Set(helperImages)], [earlier]);
+  helperImages.length = 0;
   const printed: string[] = [];
   await removeGateway(record("cliproxyapi-data"), present, (line) => printed.push(line), []);
   assert.equal(printed[0], named, printed.join("\n"));
+  assert.deepEqual([...new Set(helperImages)], [earlier]);
+  helperImages.length = 0;
+  assert.deepEqual(mentions(await previewGateway(record("cliproxyapi-data", true, false), present)),
+    ["Any Grok account, endpoints and paid OpenAI keys are deleted too."]);
+  assert.deepEqual(helperImages, []);
   for (const [gateway, adapter, expected] of [
     [record("cliproxyapi-data", false), present, []], [record("codex-lb-data"), present, []],
     [record("cliproxyapi-data"), gemini("", stored), []], [record("cliproxyapi-data"), gemini("cliproxyapi-data", "{}"), ["Any Grok account, endpoints and paid OpenAI keys are deleted too."]],

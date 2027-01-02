@@ -1,4 +1,4 @@
-import { GEMINI_VOLUME, geminiVolumeEndpointLine } from "./uninstall-gateway-warnings.ts";
+import { GEMINI_VOLUME, geminiVolumeEndpointLine, recordedGeminiImage } from "./uninstall-gateway-warnings.ts";
 import type { ProgressContext } from "./install-progress.ts";
 import type { AdmissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
@@ -49,6 +49,8 @@ export type ReplayBase = Readonly<{
   retainedDeployKeyIds?: readonly number[] | undefined;
   /** The install record's containers and volumes. Its owner and ID outrank the receipt and the label, which a copied container carries too. */
   recordedDocker?: readonly ModelGatewayResourceRecord[];
+  /** The Gemini image saved on the install record, used to read endpoint names without pulling the current pin. */
+  recordedGeminiImage?: string;
   /** The known_hosts line today's uninstall removes from its own record, which the replay leaves to it. */
   knownHostsLine: Readonly<{ path: string; line: string }> | undefined;
   /** Services the install record lists, which today's uninstall removes; `bootstrapRoot` holds the Path entries it removes. */
@@ -119,13 +121,16 @@ type Notes = Readonly<{ named: string[]; failures: string[] }>;
 const isWindowsHolder = (entry: ReceiptEntry, platform: NodeJS.Platform) =>
   platform === "win32" && entry.kind === "windows-task" && entry.taskName === WSL_HOLDER_TASK && entry.ownership === "created";
 
+const geminiImageOf = (base: ReplayBase): string | undefined =>
+  base.recordedGeminiImage ?? recordedGeminiImage(base.recordedDocker === undefined ? undefined : { resources: base.recordedDocker });
+
 /** Plans each phase from what is still on the machine; the receipt itself is left out, because it goes last. */
 export async function planReplay(loaded: LoadedReceipt, base: ReplayBase, context: ReplayContext): Promise<ReplayPlan> {
   const entries = loaded.receipt?.entries ?? [];
   const notes: Notes = { named: [], failures: [] };
   const docker = await planDocker(entries, base, context, notes);
   const named = base.recordedDocker?.some(({ name }) => name === GEMINI_VOLUME) === true;
-  const endpointLine = !named && removesGeminiVolume(docker) ? await geminiVolumeEndpointLine(context.docker) : undefined;
+  const endpointLine = !named && removesGeminiVolume(docker) ? await geminiVolumeEndpointLine(context.docker, geminiImageOf(base)) : undefined;
   const lines = await planLines(entries, base, context, notes);
   const segments = await planSegments(entries, base, context, notes);
   const environment = await planUserEnvironment(entries, context, notes);
@@ -382,7 +387,7 @@ export async function applyReplay(plan: ReplayPlan, base: ReplayBase, context: R
     async () => { const before = failures; await operation(); return failures === before; }, result => result);
   await phase("Removing recorded services and containers", async () => {
     if (context.launchd !== undefined) await removeLaunchdServices(plan.services, context.launchd, base.retained, print, left);
-    await removeDocker(plan.docker.filter(entry => !context.reportedDockerLeftovers?.has(leftoverDockerLine(entry.object, entry.name))), context.docker, print, left);
+    await removeDocker(plan.docker.filter(entry => !context.reportedDockerLeftovers?.has(leftoverDockerLine(entry.object, entry.name))), context.docker, print, left, geminiImageOf(base));
   });
   await phase("Undoing recorded shared edits", () => undoSharedEdits(plan, base, context, left));
   await phase("Removing recorded files and folders", () => removeRechecked(plan.state.remove, plan.state.folders, base, print, left));
@@ -444,8 +449,9 @@ async function removeWindowsHolder({ manager, spec }: ReturnType<NonNullable<Rep
 const removesGeminiVolume = (docker: ReplayPlan["docker"]): boolean =>
   docker.some(({ object, name }) => object === "volume" && name === GEMINI_VOLUME);
 
-async function removeDocker(docker: ReplayPlan["docker"], adapter: ReplayContext["docker"], print: (line: string) => void, left: (line: string) => void): Promise<void> {
-  const endpoints = removesGeminiVolume(docker) ? await geminiVolumeEndpointLine(adapter) : undefined;
+async function removeDocker(docker: ReplayPlan["docker"], adapter: ReplayContext["docker"], print: (line: string) => void, left: (line: string) => void,
+  geminiImage?: string): Promise<void> {
+  const endpoints = removesGeminiVolume(docker) ? await geminiVolumeEndpointLine(adapter, geminiImage) : undefined;
   if (endpoints !== undefined) print(endpoints);
   for (const object of ["container", "volume", "image"] as const) for (const entry of docker.filter((item) => item.object === object)) {
     if (object === "volume" && !await volumeStillCairn(entry, adapter, print, left)) continue;

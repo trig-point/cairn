@@ -628,7 +628,7 @@ function fakeContainerCertificateExport(sourceText: string): string | undefined 
 
 /** A pin has one ID however its container was started: by tag, or by tag and digest. */
 const fixtureImageId = (image: string) => {
-  const pin = image.includes(":") && image.includes("@") && !image.startsWith(GEMINI_IMAGE) ? image.slice(0, image.indexOf("@")) : image;
+  const pin = image.includes(":") && image.includes("@") && image.indexOf(":") < image.indexOf("@") ? image.slice(0, image.indexOf("@")) : image;
   return `sha256:${createHash("sha256").update(pin).digest("hex")}`;
 };
 
@@ -2759,7 +2759,7 @@ void test("CAI-3286 case 16: install records only the image it pulled, with the 
 
 function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi", onLogRead?: () => number) {
   const docker = new FakeDockerAdapter();
-  const state = { panelLostAfterWrite: false, page: GEMINI_PAGE_SHA256 as string, steps: [] as string[], secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
+  const state = { helperImages: [] as string[], panelLostAfterWrite: false, page: GEMINI_PAGE_SHA256 as string, steps: [] as string[], secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
   let etag = `"${"a".repeat(64)}"`;
   const expectedProgram = platform === "win32" ? "wsl.exe" : "docker";
   const run: DockerProgramRunner = (program, raw, mode) => {
@@ -2775,13 +2775,15 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi", onLogRea
       if (live === undefined || live.containerId !== args.at(-1)) return Promise.resolve({ exitCode: 1, stdout: "" });
       const stdout = format.includes("cairn.created")
         ? `${live.containerId}|/${name}|${Number(state.owned)}|["ALL"]|["no-new-privileges"]|volume:cliproxyapi-data:/data:true|${live.running}|2026-12-28T10:00:00.000000001Z`
-        : `${live.containerId}|${fixtureImageId(GEMINI_IMAGE)}|true|bridge|/${name}`;
+        : `${live.containerId}|${fixtureImageId(live.image)}|true|bridge|/${name}`;
       return Promise.resolve({ exitCode: 0, stdout });
     }
     return docker.run(args, mode);
   };
   function volumeResult(args: readonly string[], stdin: string, emit: (value: string) => void): DockerCommandResult {
     assert.ok(args.includes("--log-driver") && args.includes("none"));
+    const entrypoint = args.indexOf("--entrypoint");
+    if (entrypoint >= 0) state.helperImages.push(args[entrypoint + 2]!);
     if (args.some(arg => arg.includes("/data/static/management.html"))) return pageResult(args, stdin, emit);
     if (args.at(-1) === "/data/management-secret") state.secret = stdin;
     else if (args.at(-1) === "/data/config.yaml") {
@@ -2839,8 +2841,13 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi", onLogRea
     return true;
   }
   function logsRequest(stdin: string, emit: (value: string) => void): boolean {
-    if (!stdin.includes('/v8/management/config/observability/logs"')) return false;
-    const config = JSON.parse(state.config) as { observability: { logs: unknown } };
+    if (!stdin.includes("/v8/management/config/observability/logs")) return false;
+    const config = JSON.parse(state.config) as { observability: { logs: Record<string, unknown> } };
+    const written = stdin.split("\n").find(line => line.startsWith("data-binary = "));
+    if (written !== undefined && stdin.includes("/logs-max-total-size-mb")) {
+      config.observability.logs["logs-max-total-size-mb"] = JSON.parse(JSON.parse(written.slice("data-binary = ".length)) as string) as number;
+      state.config = JSON.stringify(config);
+    }
     emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${JSON.stringify(config.observability.logs)}`);
     return true;
   }
@@ -3013,6 +3020,7 @@ void test("Gemini setup and repair finish while the optional Muse image pull is 
 
 void test("an update that leaves Gemini running still fetches the Muse usage helper without touching the container", async context => {
   const pin = earlierPin(context, "gemini");
+  pin.keys = false;
   const { adapter, docker } = fakeGemini("darwin");
   const record = emptyRecord();
   const home = await mkdtemp(join(tmpdir(), "cairn-muse-kept-"));
@@ -3873,18 +3881,69 @@ void test("taking Gemini out names the endpoints it deletes, also with the conta
   for (const [names, line] of [[["local", "lab"], "Any Grok account is deleted too. Endpoints and their keys are deleted too: local, lab. Paid OpenAI keys are deleted too: work."],
     [["not a name"], "Any Grok account is deleted too. Any endpoints and their keys are deleted too. Paid OpenAI keys are deleted too: work."]] as const) {
     await withTemporaryDirectory(async (directory) => {
-      const { docker, state, output, run } = await geminiGateway(directory);
+      const { docker, state, output, recordPath, saved, run } = await geminiGateway(directory);
+      const earlier = MODEL_GATEWAY_IMAGES.gemini.earlier[0]!.repoDigest;
+      const record = await saved();
+      record.modelGateway = { ...record.modelGateway!, resources: record.modelGateway!.resources.map((entry) =>
+        entry.kind === "container" && entry.name === "cliproxyapi" ? { ...entry, image: earlier } : entry) };
+      await writeInstallRecord(recordPath, record);
       const config = JSON.parse(state.config) as { "api-keys": Record<string, unknown> };
       config["api-keys"]["openai-compatibility"] = names.map((name) => ({ name }));
       config["api-keys"].codex = [{ prefix: "paid-work" }];
       state.config = JSON.stringify(config);
-      docker.containers.get("cliproxyapi")!.running = false;
+      const live = docker.containers.get("cliproxyapi")!;
+      live.image = earlier;
+      live.running = false;
+      state.helperImages.length = 0;
       assert.equal(await run(["claude", "codex"], { removeGemini: true }), undefined);
+      assert.deepEqual([...new Set(state.helperImages)], [earlier]);
       const warned = output.indexOf(line);
       assert.ok(warned >= 0 && warned < output.indexOf("Removed Docker container cliproxyapi."), output.join("\n"));
     });
   }
 });
+
+void test("a stopped Gemini gateway on v8.1.23 is started on v8.1.23", async () => withTemporaryDirectory(async (directory) => {
+  const { docker, state, recordPath, saved, run } = await geminiGateway(directory);
+  const earlier = MODEL_GATEWAY_IMAGES.gemini.earlier[0]!.repoDigest;
+  const record = await saved();
+  record.modelGateway = { ...record.modelGateway!, resources: record.modelGateway!.resources.map((entry) =>
+    entry.kind === "container" && entry.name === "cliproxyapi" ? { ...entry, image: earlier } : entry) };
+  await writeInstallRecord(recordPath, record);
+  const live = docker.containers.get("cliproxyapi")!;
+  const id = live.containerId;
+  live.image = earlier;
+  live.running = false;
+  docker.missingImages.add(GEMINI_IMAGE);
+  state.helperImages.length = 0;
+  assert.equal(await run(), undefined);
+  assert.equal(live.running, true);
+  assert.equal(live.containerId, id);
+  assert.equal(live.image, earlier);
+  assert.ok(state.helperImages.length > 0 && state.helperImages.every((image) => image === earlier), state.helperImages.join(", "));
+}));
+
+void test("a running Gemini gateway on v8.1.23 gets a missing setting and keeps its container ID", async () => withTemporaryDirectory(async (directory) => {
+  const { docker, state, recordPath, saved, run } = await geminiGateway(directory);
+  const earlier = MODEL_GATEWAY_IMAGES.gemini.earlier[0]!.repoDigest;
+  const record = await saved();
+  record.modelGateway = { ...record.modelGateway!, resources: record.modelGateway!.resources.map((entry) =>
+    entry.kind === "container" && entry.name === "cliproxyapi" ? { ...entry, image: earlier } : entry) };
+  await writeInstallRecord(recordPath, record);
+  const live = docker.containers.get("cliproxyapi")!;
+  const id = live.containerId;
+  live.image = earlier;
+  const config = JSON.parse(state.config) as { observability: { logs: Record<string, unknown> } };
+  delete config.observability.logs["logs-max-total-size-mb"];
+  state.config = JSON.stringify(config);
+  docker.missingImages.add(GEMINI_IMAGE);
+  state.helperImages.length = 0;
+  assert.equal(await run(), undefined);
+  assert.equal(live.containerId, id);
+  assert.equal(live.image, earlier);
+  assert.equal((JSON.parse(state.config) as { observability: { logs: Record<string, unknown> } }).observability.logs["logs-max-total-size-mb"], 12);
+  assert.ok(state.helperImages.length > 0 && state.helperImages.every((image) => image === earlier), state.helperImages.join(", "));
+}));
 
 void test("CAI-6888 an install without Gemini keeps its keys, and a later one takes them up again", async () => withTemporaryDirectory(async (directory) => {
   const { docker, output, saved, run, geminiEntries } = await geminiGateway(directory);
