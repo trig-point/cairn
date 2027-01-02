@@ -702,7 +702,7 @@ void test("the usage read sends no pane ID and returns the summary, then the sna
 	const answer = await call(USAGE);
 	assert.equal(answer.isError, false);
 	const lines = answer.text.split("\n");
-	assert.equal(lines[0], "Claude: nothing to count (left out: 1 plan unknown).");
+	assert.equal(lines[0], "Claude: 0 of 1 accounts can take requests. 1 not known.");
 	assert.match(answer.text, /Codex reset announced · WhenAIReset not read · Data from SI Resets: https:\/\/si-resets.com\//u);
 	assert.deepEqual(JSON.parse(lines.at(-1)!), snapshot);
 	const request = sidecar.connections[0]?.frames.at(-1);

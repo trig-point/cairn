@@ -201,31 +201,31 @@ void test("the largest possible usage snapshot with Gemini windows fits both sna
 
 void test("ACCOUNT_PLANS holds exactly the four priced plans and plan codecs enforce the table", () => {
   assert.deepEqual(ACCOUNT_PLANS, {
-    "codex-promax": { name: "Pro Max", monthlyDollars: 500 },
-    "codex-prolite": { name: "Pro Lite", monthlyDollars: 100 },
-    "claude-max-20x": { name: "Max 20x", monthlyDollars: 200 },
-    "claude-max-5x": { name: "Max 5x", monthlyDollars: 100 },
+    "codex-promax": { name: "Pro Max", monthlyDollars: 500 }, "codex-prolite": { name: "Pro Lite", monthlyDollars: 100 },
+    "claude-max-20x": { name: "Max 20x", monthlyDollars: 200 }, "claude-max-5x": { name: "Max 5x", monthlyDollars: 100 },
   });
-  assert.deepEqual(classifyCodexPlan("promax"), { kind: "priced", id: "codex-promax", name: "Pro Max", monthlyDollars: 500 });
-  assert.deepEqual(classifyCodexPlan("prolite"), { kind: "priced", id: "codex-prolite", name: "Pro Lite", monthlyDollars: 100 });
-  assert.deepEqual(classifyCodexPlan("plus"), { kind: "unknown" });
-  assert.deepEqual(classifyCodexPlan(undefined), { kind: "unknown" });
-  assert.deepEqual(classifyClaudePlan({ organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" }),
-    { kind: "priced", id: "claude-max-20x", name: "Max 20x", monthlyDollars: 200 });
-  assert.deepEqual(classifyClaudePlan({ organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" }),
-    { kind: "priced", id: "claude-max-5x", name: "Max 5x", monthlyDollars: 100 });
-  assert.deepEqual(classifyClaudePlan({ organizationType: "claude_team", rateLimitTier: "default_claude_max_5x", seatTier: "team_tier_1" }),
-    { kind: "unpriced", name: "Team" });
-  assert.deepEqual(classifyClaudePlan({ organizationType: "claude_enterprise", rateLimitTier: "default_claude_zero", seatTier: "enterprise_usage_based" }),
-    { kind: "billed-per-use" });
-  assert.deepEqual(classifyClaudePlan({ organizationType: "claude_enterprise", rateLimitTier: "other" }), { kind: "unknown" });
+  assert.deepEqual([classifyCodexPlan("promax"), classifyCodexPlan("prolite"), classifyCodexPlan("plus"), classifyCodexPlan(undefined)], [
+    { kind: "priced", id: "codex-promax", name: "Pro Max", monthlyDollars: 500 },
+    { kind: "priced", id: "codex-prolite", name: "Pro Lite", monthlyDollars: 100 }, { kind: "unknown" }, { kind: "unknown" },
+  ]);
+  assert.deepEqual([
+    classifyClaudePlan({ organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" }),
+    classifyClaudePlan({ organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" }),
+    classifyClaudePlan({ organizationType: "claude_team", rateLimitTier: "default_claude_max_5x", seatTier: "team_tier_1" }),
+    classifyClaudePlan({ organizationType: "claude_enterprise", rateLimitTier: "default_claude_zero", seatTier: "enterprise_usage_based" }),
+    classifyClaudePlan({ organizationType: "claude_enterprise", rateLimitTier: "other" }),
+  ], [
+    { kind: "priced", id: "claude-max-20x", name: "Max 20x", monthlyDollars: 200 },
+    { kind: "priced", id: "claude-max-5x", name: "Max 5x", monthlyDollars: 100 },
+    { kind: "unpriced", name: "Team" }, { kind: "billed-per-use" }, { kind: "unknown" },
+  ]);
   assert.equal(accountPlanSchema.safeParse({ kind: "priced", id: "codex-promax", name: "Pro Max", monthlyDollars: 100 }).success, false);
   assert.equal(accountPlanSchema.safeParse({ kind: "unpriced", name: "secret-tier" }).success, false);
   assert.equal(accountPlanSchema.safeParse({ kind: "unknown", extra: "x" }).success, false);
-  assert.equal(accountPlanText(classifyClaudePlan({ organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" })), "Max 20x, 200 dollars");
-  assert.equal(accountPlanText(classifyCodexPlan("promax")), "Pro Max, 500 dollars");
-  assert.equal(accountPlanText({ kind: "billed-per-use" }), "billed per use");
-  assert.equal(accountPlanText(undefined), "plan unknown");
+  assert.deepEqual([
+    accountPlanText(classifyClaudePlan({ organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" })),
+    accountPlanText(classifyCodexPlan("promax")), accountPlanText({ kind: "billed-per-use" }), accountPlanText(undefined),
+  ], ["Max 20x, 200 dollars", "Pro Max, 500 dollars", "billed per use", "plan unknown"]);
 });
 
 void test("weightedUsageSentence weights by plan price, reports reset share, excludes non-countable accounts, and hides room for billed-per-use", () => {
@@ -240,28 +240,29 @@ void test("weightedUsageSentence weights by plan price, reports reset share, exc
     { accountState: "active" as const, plan: priced(100), weekly: week(100, "2027-01-02T00:00:00.000Z") },
     { accountState: "active" as const, plan: priced(100), weekly: week(100, "2027-01-04T12:00:00.000Z") },
   ];
-  assert.equal(weightedUsageSentence("Codex", weighted, now, format),
-    "Codex: 64% used, 14% back within a day (weighted by plan price).");
+  assert.equal(weightedUsageSentence(weighted, now, format),
+    "64% used, 14% back within a day (weighted by plan price)");
   const later = [
     { ...weighted[0]!, weekly: week(50, "2027-01-06T12:00:00.000Z") },
     { ...weighted[1]!, weekly: week(100, "2027-01-04T15:30:00.000Z") },
     { ...weighted[2]!, weekly: week(100, "2027-01-05T12:00:00.000Z") },
   ];
-  assert.equal(weightedUsageSentence("Codex", later, now, format),
-    "Codex: 64% used, 14% back at 15:30 (weighted by plan price).");
+  assert.equal(weightedUsageSentence(later, now, format),
+    "64% used, 14% back at 15:30 (weighted by plan price)");
   const withExcluded = [
     ...weighted,
     { accountState: "off" as const, plan: priced(100), weekly: week(0, null) },
     { accountState: "sign-in-required" as const, plan: priced(100), weekly: week(0, null) },
     { accountState: "active" as const, plan: { kind: "billed-per-use" as const }, weekly: week(0, null) },
     { accountState: "active" as const, plan: { kind: "unpriced" as const, name: "Team" as const }, weekly: week(0, null) },
+    { accountState: "active" as const, plan: { kind: "unknown" as const }, weekly: week(0, null) },
     { accountState: "active" as const, plan: priced(100), weekly: { status: "unavailable" as const } },
     { accountState: "active" as const, plan: priced(100), weekly: week(20, null, true) },
   ];
-  assert.equal(weightedUsageSentence("Claude", withExcluded, now, format),
-    "Claude: 64% used, 14% back within a day (weighted by plan price; left out: 1 turned off, 1 without a sign-in, 1 billed per use, 1 plan unknown, 1 missing reading, 1 old reading).");
-  assert.equal(weightedUsageSentence("Claude", withExcluded.slice(3), now, format),
-    "Claude: nothing to count (left out: 1 turned off, 1 without a sign-in, 1 billed per use, 1 plan unknown, 1 missing reading, 1 old reading).");
+  assert.equal(weightedUsageSentence(withExcluded, now, format),
+    "64% used, 14% back within a day (weighted by plan price; left out: 1 turned off, 1 without a sign-in, 1 billed per use, 1 price unknown, 1 plan unknown, 1 missing reading, 1 old reading)");
+  assert.equal(weightedUsageSentence(withExcluded.slice(3), now, format),
+    "plan price: nothing to count (left out: 1 turned off, 1 without a sign-in, 1 billed per use, 1 price unknown, 1 plan unknown, 1 missing reading, 1 old reading)");
   assert.equal(accountRoom({
     provider: "claude", displayLabel: null, observedAt, accountState: "active", plan: { kind: "billed-per-use" },
     fiveHour: { status: "available", percentUsed: 0, resetAt: null, measuredAt: null, stale: false },

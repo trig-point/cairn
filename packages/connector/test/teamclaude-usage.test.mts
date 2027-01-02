@@ -168,67 +168,61 @@ void test("the Usage page leaves out the switched-off placeholder key and no oth
   assert.equal(reading.accounts.length, 2);
 });
 
-void test("reads Claude plan from status first, falls back to stored config for missing plans only, and never leaks secrets", async (context) => {
+void test("caches stored Claude plans for 10 minutes, refreshes for new accounts after 1 minute, keeps plans on failure, and checks pins", async (context) => {
+  let clockNow = now, fallbackCalls = 0, mode: "first" | "second" | "fail" = "first";
   let statusAccounts: unknown[] = [{ ...row, name: "Status Max", organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" }];
-  const { port } = await peer(context, (_request, response) => {
-    response.end(JSON.stringify({ accounts: statusAccounts }));
-  });
-  let fallbackCalls = 0;
-  const storedMap = new Map([
-    ["Stored 5x", { kind: "priced" as const, id: "claude-max-5x" as const, name: "Max 5x", monthlyDollars: 100 }],
-    ["Stored Team", { kind: "unpriced" as const, name: "Team" as const }],
-    ["Stored Zero", { kind: "billed-per-use" as const }],
-  ]);
+  const { port } = await peer(context, (_request, response) => { response.end(JSON.stringify({ accounts: statusAccounts })); });
+  const max5x = { kind: "priced" as const, id: "claude-max-5x" as const, name: "Max 5x", monthlyDollars: 100 };
+  const team = { kind: "unpriced" as const, name: "Team" as const };
   const reader = createTeamClaudeUsageReader(async () => {
     fallbackCalls += 1;
-    if (fallbackCalls === 2) throw new Error("docker unavailable");
-    return storedMap;
+    if (mode === "fail") throw new Error("docker unavailable");
+    return new Map(mode === "first" ? [["Stored 5x", max5x]] : [["Stored 5x", max5x], ["Stored Team", team]]);
   });
-  const witness = await reader({ port }, signal, () => now);
+  const witness = await reader({ port }, signal, () => clockNow);
   assert.ok(witness);
   const fromStatus = await witness.read(signal);
   assert.equal(fallbackCalls, 0);
   assert.ok(fromStatus.status === "available");
   assert.deepEqual(fromStatus.accounts[0]?.plan, { kind: "priced", id: "claude-max-20x", name: "Max 20x", monthlyDollars: 200 });
-
-  statusAccounts = [
-    { ...row, name: "Stored 5x" },
-    { ...row, name: "Stored Team" },
-    { ...row, name: "Stored Zero" },
-    { ...row, name: "Dup" },
-    { ...row, name: "Dup" },
-  ];
-  const fromStored = await witness.read(signal);
+  statusAccounts = [{ ...row, name: "Stored 5x" }];
+  const first = await witness.read(signal);
   assert.equal(fallbackCalls, 1);
-  assert.ok(fromStored.status === "available");
-  assert.deepEqual(fromStored.accounts.map((account) => [account.displayLabel, account.plan]), [
-    ["Dup", { kind: "unknown" }],
-    ["Dup", { kind: "unknown" }],
-    ["Stored 5x", { kind: "priced", id: "claude-max-5x", name: "Max 5x", monthlyDollars: 100 }],
-    ["Stored Team", { kind: "unpriced", name: "Team" }],
-    ["Stored Zero", { kind: "billed-per-use" }],
-  ]);
-
-  const afterFailure = await witness.read(signal);
+  assert.ok(first.status === "available");
+  assert.deepEqual(first.accounts[0]?.plan, max5x);
+  clockNow = now + 2 * 60_000;
+  assert.equal((await witness.read(signal)).status, "available");
+  assert.equal(fallbackCalls, 1);
+  statusAccounts = [{ ...row, name: "Stored 5x" }, { ...row, name: "Stored Team" }];
+  mode = "second";
+  clockNow = now + 30_000;
+  await witness.read(signal);
+  assert.equal(fallbackCalls, 1);
+  clockNow = now + 3 * 60_000;
+  const refreshed = await witness.read(signal);
   assert.equal(fallbackCalls, 2);
-  assert.equal(afterFailure.status, "available");
-
+  assert.ok(refreshed.status === "available");
+  assert.deepEqual(refreshed.accounts.map((account) => account.plan), [max5x, team]);
+  mode = "fail";
+  clockNow = now + 13 * 60_000;
+  const kept = await witness.read(signal);
+  assert.equal(fallbackCalls, 3);
+  assert.ok(kept.status === "available");
+  assert.deepEqual(kept.accounts.map((account) => account.plan), [max5x, team]);
+  clockNow = now + 14 * 60_000;
+  await witness.read(signal);
+  assert.equal(fallbackCalls, 4);
   const containerId = "a".repeat(64);
-  const dockerCalls: string[][] = [];
-  const docker: DockerRunner = async (argumentsList) => {
-    dockerCalls.push([...argumentsList]);
-    if (argumentsList[0] === "container") return { exitCode: 0, stdout: `${containerId} true sha256:img` };
-    if (argumentsList[0] === "image") return { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest]) };
-    return { exitCode: 0, stdout: JSON.stringify({ rows: [
+  const docker: DockerRunner = async (argumentsList) => argumentsList[0] === "container"
+    ? { exitCode: 0, stdout: `${containerId} true sha256:img` }
+    : argumentsList[0] === "image" ? { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest]) }
+    : { exitCode: 0, stdout: JSON.stringify({ rows: [
       { name: "Solo", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
       { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" },
       { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
     ] }) };
-  };
   const plans = await readTeamClaudeStoredPlans(docker, signal);
-  assert.deepEqual(plans?.get("Solo"), { kind: "priced", id: "claude-max-5x", name: "Max 5x", monthlyDollars: 100 });
-  assert.equal(plans?.has("Same"), false);
-  assert.equal(dockerCalls.length, 3);
+  assert.deepEqual([plans?.get("Solo"), plans?.has("Same")], [max5x, false]);
   const unpinned: DockerRunner = async (argumentsList) => argumentsList[0] === "container"
     ? { exitCode: 0, stdout: `${containerId} true sha256:img` }
     : { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.codex.repoDigest]) };
