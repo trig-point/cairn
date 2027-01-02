@@ -93,7 +93,11 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
     const isGemini = pathname.includes(":generateContent") || pathname.includes(":streamGenerateContent");
     const rawBody = req.method === "GET" || req.method === "HEAD" ? undefined : Buffer.concat(chunks);
     const body = rawBody !== undefined && isGemini ? fixGeminiRequest(rawBody) : rawBody;
-    const upstream = await fetch(`${mock.url}${targetPath}`, { method: req.method, headers, ...(body === undefined ? {} : { body }) });
+    const upstream = await fetch(`${mock.url}${targetPath}`, {
+      ...(req.method === undefined ? {} : { method: req.method }),
+      headers,
+      ...(body === undefined ? {} : { body }),
+    });
     const contentType = upstream.headers.get("content-type") ?? "application/json";
     const text = await upstream.text();
     const out = pathname === "/v1/responses" && contentType.includes("text/event-stream")
