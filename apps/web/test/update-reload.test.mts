@@ -166,6 +166,29 @@ void test("open work stops automatic reload with the banner visible, and settled
   draft.held = [{ requestId: "p2", text: "ok", route: "prompt", drafts: [] }];
   assert.equal(isSomethingOpen(isOpen), false, "settled held prompt and lost-photo note do not block reload");
 
+  draft.text = "";
+  draft.canceled = [{ sendId: "c-text", text: "keep across reload", route: "prompt", images: [] }];
+  assert.equal(isSomethingOpen(isOpen), false, "text-only canceled message is carried by keep and restore");
+  const keptStorage = memory();
+  composers.keep(keptStorage);
+  const restoredComposers = new ComposerDrafts(() => new DraftImageList(fakePreviews));
+  restoredComposers.restore(keptStorage);
+  assert.deepEqual(
+    restoredComposers.draftFor({ machine: "m1", paneId: "p1", id: "t1" }).canceled,
+    [{ sendId: "c-text", text: "keep across reload", route: "prompt", images: [] }],
+  );
+  draft.canceled = [{ sendId: "c-pic", text: "with pic", route: "prompt", images: ["data:image/png;base64,AA=="] }];
+  assert.equal(isSomethingOpen(isOpen), true, "canceled message with a picture blocks automatic reload");
+  composers.claim({ machine: "m1", paneId: "p1", id: "t1", occurrenceId: "occ-1" });
+  composers.follow({
+    agents: [],
+    feeds: [{ machine: "m1", feed: "live", since: null }],
+    departures: [{ machine: "m1", sessionId: "s1", agentId: "t1", occurrenceId: "occ-1", name: "a1", reason: "snapshot-absent", paneId: "p1" }],
+    transport: { state: "live", since: null, reason: null },
+  });
+  assert.deepEqual(draft.canceled, [], "releasing the agent clears canceled entries and picture references");
+  draft.canceled = [];
+
   const images = new DraftImageList(fakePreviews, () => Promise.resolve({
     id: "img-1", name: "shot.png", imageType: "png", byteLength: 10, previewUrl: "blob:test", data: "AA==",
   }));

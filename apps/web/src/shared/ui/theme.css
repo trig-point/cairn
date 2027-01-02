@@ -27,14 +27,15 @@
   --popover: var(--color-surface);
   --popover-foreground: var(--color-ink);
   --primary: var(--color-accent);
-  --primary-foreground: var(--color-surface);
+  --primary-foreground: var(--color-accent-fg);
   --secondary: var(--color-bg-sunk);
   --secondary-foreground: var(--color-ink);
   --muted: var(--color-bg-sunk);
   --muted-foreground: var(--color-ink-2);
   --accent: var(--color-accent);
-  --accent-foreground: var(--color-surface);
+  --accent-foreground: var(--color-accent-fg);
   --destructive: var(--color-needs-human);
+  --destructive-foreground: var(--color-destructive-fg);
   --border: var(--color-border);
   --input: var(--color-border-strong);
   --ring: var(--color-accent);
@@ -56,12 +57,25 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-input: var(--input);
   --color-ring: var(--ring);
   --radius-sm: max(0px, calc(var(--radius) - 4px));
   --radius-md: max(0px, calc(var(--radius) - 2px));
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+
+  /* Shared corner, elevation, and code surface mappings from src/styles.css. */
+  --radius-control: var(--radius-control);
+  --radius-card: var(--radius-card);
+  --radius-pill: var(--radius-pill);
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+  --color-code-bg: var(--code-bg);
+  --color-code-fg: var(--code-fg);
+  --color-code-border: var(--code-border);
 }
 
 @layer base {

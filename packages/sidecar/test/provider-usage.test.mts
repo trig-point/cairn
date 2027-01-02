@@ -294,7 +294,8 @@ void test("a Gemini window reads old after 45 minutes or its reset, and a refuse
   const row = { state: "active" as const, pausedUntil: null, counts: null,
     limits: { fiveHour: window(null, at(30)), weekly: window("refused", at(5 * 24 * 60)) } };
   const list = { status: "read" as const, rows: [row] };
-  world.answer = () => Promise.resolve({ status: "usage", accounts: list, keys: { status: "read", rows: [] } });
+  world.answer = () => Promise.resolve({ status: "usage", accounts: list, keys: { status: "read", rows: [] },
+    pausedModels: [{ family: "neon", until: at(30) }] });
   const seen = async (limits: boolean) => {
     await settled();
     const usage = read({ limits });
@@ -303,9 +304,13 @@ void test("a Gemini window reads old after 45 minutes or its reset, and a refuse
     return [fiveHour, weekly].map(one => one === undefined ? "none" : one.status === "available" ? one.stale ? "old" : "current" : one.reason);
   };
   assert.deepEqual(await seen(false), ["none", "none"]);
+  const withPaused = read();
+  assert.deepEqual(withPaused.status === "available" ? withPaused.pausedModels : undefined, [{ family: "neon", until: at(30) }]);
   assert.deepEqual(await seen(true), ["current", "current"]);
   world.now = 30 * 60_000;
   assert.deepEqual(await seen(true), ["old", "current"]);
+  const expired = read();
+  assert.equal(expired.status === "available" ? expired.pausedModels : "wrong", undefined);
   world.now = 45 * 60_000 - 1;
   assert.deepEqual(await seen(true), ["old", "current"]);
   assert.equal(read.cachedResetAccounts().length, 1);

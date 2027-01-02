@@ -26,6 +26,15 @@ type KeptComposerDraft = Readonly<{
   route: string | null;
   terminalId?: string;
   occurrenceIds?: readonly string[];
+  canceled?: readonly CanceledDraft[];
+}>;
+
+/** A canceled message waiting above the box until edited, discarded, or its agent leaves. */
+export type CanceledDraft = Readonly<{
+  sendId: string;
+  text: string;
+  route: string;
+  images: readonly string[];
 }>;
 
 /** A sent message, kept until the machine says whether it refused it. */
@@ -47,12 +56,21 @@ export interface ComposerDraft {
   readonly images: DraftImageList;
   /** Sends not yet settled or returned, oldest first; they settle whenever this pane's composer is open. */
   held: readonly HeldDraft[];
+  /** Canceled messages waiting above the box, oldest first; released with the draft. */
+  canceled: readonly CanceledDraft[];
+  /** Send IDs already returned or discarded on this draft, so each comes back at most once. */
+  readonly canceledReturned: Set<string>;
   /** The text that held a send back, until it is cleared or the next send. */
   inputLine?: InputLineRows | undefined;
   /** What to say about this draft the next time a box shows it. */
   notice?: string | undefined;
   /** The box that shows this draft, while one does; a change from outside it goes through here. */
-  box?: Readonly<{ write(change: (current: string) => string): void; notice(text: string | null): void; inputLine(rows: InputLineRows | undefined): void }> | undefined;
+  box?: Readonly<{
+    write(change: (current: string) => string): void;
+    notice(text: string | null): void;
+    inputLine(rows: InputLineRows | undefined): void;
+    canceled(entries: readonly CanceledDraft[]): void;
+  }> | undefined;
 }
 
 type PaneIdentity = Readonly<Pick<AgentRow, "machine" | "paneId">>;
@@ -105,9 +123,10 @@ export class ComposerDrafts {
     this.#createImages = createImages;
   }
 
-  /** True when a reload would lose attached pictures or an unsettled held send; never for a lost-photo note or settled sends. */
+  /** True when a reload would lose attached pictures, canceled pictures, or an unsettled held send. */
   public holdsUncarried(sendStore?: Readonly<{ get(requestId: string): Readonly<{ status: string }> | undefined }>): boolean {
     return [...this.#drafts.values()].some((draft) => draft.images.snapshot.drafts.length > 0 || draft.images.snapshot.reading
+      || draft.canceled.some((entry) => entry.images.length > 0)
       || draft.held.some((sent) => {
         const status = sendStore?.get(sent.requestId)?.status;
         return status === "sent" || status === "unknown" || status === "failed";
@@ -115,10 +134,18 @@ export class ComposerDrafts {
   }
 
   public keep(storage: Pick<Storage, "setItem">): void {
-    const composers: KeptComposerDraft[] = [...this.#drafts.values()].filter((draft) => draft.text !== "").map(({ paneKey, text, route }) => {
-      const owner = this.#owners.get(paneKey);
-      return { paneKey, text, route, ...(owner === undefined ? {} : { terminalId: owner.terminalId, occurrenceIds: [...owner.occurrenceIds] }) };
-    });
+    const composers: KeptComposerDraft[] = [...this.#drafts.values()]
+      .filter((draft) => draft.text !== "" || draft.canceled.length > 0)
+      .map(({ paneKey, text, route, canceled }) => {
+        const owner = this.#owners.get(paneKey);
+        // Pictures on canceled entries block automatic reload via holdsUncarried, so only text travels here.
+        const keptCanceled = canceled.map(({ sendId, text: entryText, route: entryRoute }) => ({ sendId, text: entryText, route: entryRoute, images: [] }));
+        return {
+          paneKey, text, route,
+          ...(keptCanceled.length === 0 ? {} : { canceled: keptCanceled }),
+          ...(owner === undefined ? {} : { terminalId: owner.terminalId, occurrenceIds: [...owner.occurrenceIds] }),
+        };
+      });
     storage.setItem(KEPT_DRAFTS_KEY, JSON.stringify(composers));
   }
 
@@ -128,9 +155,21 @@ export class ComposerDrafts {
     storage.removeItem(KEPT_DRAFTS_KEY);
     const parsed: unknown = JSON.parse(stored);
     if (!Array.isArray(parsed)) return;
-    for (const { paneKey, text, route, terminalId, occurrenceIds } of parsed as KeptComposerDraft[]) {
-      if (typeof paneKey !== "string" || typeof text !== "string" || text === "") continue;
-      this.#drafts.set(paneKey, { id: this.#nextId, paneKey, photoLost: false, text, route: route ?? null, images: this.#createImages(), held: [] });
+    for (const { paneKey, text, route, terminalId, occurrenceIds, canceled } of parsed as KeptComposerDraft[]) {
+      const keptCanceled: CanceledDraft[] = Array.isArray(canceled)
+        ? (canceled as unknown[]).flatMap((entry) => {
+          if (entry === null || typeof entry !== "object") return [];
+          const { sendId, text: entryText, route: entryRoute } = entry as Record<string, unknown>;
+          return typeof sendId === "string" && typeof entryText === "string" && typeof entryRoute === "string"
+            ? [{ sendId, text: entryText, route: entryRoute, images: [] }]
+            : [];
+        })
+        : [];
+      if (typeof paneKey !== "string" || typeof text !== "string" || (text === "" && keptCanceled.length === 0)) continue;
+      this.#drafts.set(paneKey, {
+        id: this.#nextId, paneKey, photoLost: false, text, route: route ?? null,
+        images: this.#createImages(), held: [], canceled: keptCanceled, canceledReturned: new Set(),
+      });
       this.#nextId += 1;
       if (terminalId !== undefined) this.#owners.set(paneKey, { terminalId, occurrenceIds: new Set(occurrenceIds) });
     }
@@ -155,6 +194,7 @@ export class ComposerDrafts {
     const created: ComposerDraft = {
       id: this.#nextId, paneKey, photoLost: lost !== null,
       text: lost?.text ?? "", route: lost?.route ?? null, images: this.#createImages(), held: [],
+      canceled: [], canceledReturned: new Set(),
     };
     this.#nextId += 1;
     this.#drafts.set(paneKey, created);
@@ -256,6 +296,8 @@ export class ComposerDrafts {
       draft.images.discard(held.drafts);
     }
     draft.held = [];
+    draft.canceled = [];
+    draft.canceledReturned.clear();
     return true;
   }
 }

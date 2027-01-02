@@ -518,7 +518,8 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
         const reading = await instance.probe("gemini", WAIT_MS);
         assert.equal(JSON.stringify(reading).includes(canary), false);
         assert.equal(reading.reachable, attempt.detail === undefined);
-        if (!reading.reachable && attempt.detail !== undefined) assert.match(reading.detail, attempt.detail);
+        if (reading.reachable) assert.deepEqual(reading.models, ["gemini-4-neon"]);
+        else if (attempt.detail !== undefined) assert.match(reading.detail, attempt.detail);
         if (body === '{"models":[]}') {
           assert.equal((await instance.probe("gemini", WAIT_MS, true)).reachable, true, "a paid Codex start needs no Gemini model");
         }

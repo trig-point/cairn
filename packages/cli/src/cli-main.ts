@@ -95,6 +95,7 @@ export const USAGE = [
   AGENT_COMMAND_USAGE,
   AGENT_SEND_USAGE,
   AGENT_INBOX_USAGE,
+  "  cairn agent previous-conversation [--cursor <cursor>] [--json]",
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
   ASK_USAGE,

@@ -87,6 +87,23 @@ export function standInAnswer(messages: Message[], tools: Tool[] = []): Answer {
   return { content: result.split(/\r?\n/u).includes(step.mark) ? step.done : step.failed };
 }
 
+// Built from parts so the pre-build file needs no workspace import and carries no literal token prefix.
+const TOKEN_PATTERNS = new RegExp(`${["github", "pat", ""].join("_")}[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9]+`, "gu");
+const AUTH_HEADER_VALUE = /(Authorization:\s*(?:Basic|Bearer|Cairn)\s+)\S+/giu;
+const ACCESS_TOKEN_URL = /(x-access-token:)[^\s@]+/giu;
+const FAILED_STEP_LINES = 10;
+const FAILED_STEP_CHARS = 500;
+
+/** Single-line log of a failed work step's last output lines, with tokens removed. */
+export function failedStepOutput(messages: Message[], tools: Tool[] = []): string | undefined {
+  const asked = latestAsked(messages), { step, result } = asked ?? {};
+  if (step === undefined || result === undefined || !tools.some(tool => tool.function?.name === "Bash")) return undefined;
+  if (result.split(/\r?\n/u).includes(step.mark)) return undefined;
+  const clean = result.replace(AUTH_HEADER_VALUE, "$1[redacted]").replace(ACCESS_TOKEN_URL, "$1[redacted]").replace(TOKEN_PATTERNS, "[redacted]");
+  const tail = clean.split(/\r?\n/u).map(line => line.trimEnd()).filter(Boolean).slice(-FAILED_STEP_LINES).join("\n").slice(-FAILED_STEP_CHARS);
+  return `STAND_IN_STEP_FAILED ${step.ask} ${JSON.stringify(tail)}`;
+}
+
 /** Top-level keys go first: TOML would read them as part of any table the provisioned file already ends with. */
 export function codexConfig(existing: string, port = STAND_IN_PORT): string {
   const selection = 'model = "stand-in"\nmodel_provider = "standin"\n';
@@ -209,7 +226,7 @@ async function journalCounts(logFile: string, deadline = Date.now() + 30_000): P
   } catch { return undefined; }
 }
 
-/** Starts the stand-in as a child; its log holds request metadata only, because the Mac guest uploads it. Healthy once it reports bound within 30 seconds and GET /health answers. */
+/** Starts the stand-in as a child; its log holds request metadata and redacted failed work step output, because the Mac guest uploads it. Healthy once it reports bound within 30 seconds and GET /health answers. */
 export async function startStandIn(node: string, logFile: string, countsFile: string): Promise<StandIn> {
   const log = await open(logFile, "a", 0o600);
   const child: ChildProcess = spawn(node, [driverPath("stand-in-model"), "serve"], { stdio: ["ignore", log.fd, log.fd, "ipc"], windowsHide: true });
@@ -242,7 +259,11 @@ export async function standInServer(port = STAND_IN_PORT, replyDelay = REPLY_DEL
   mock.on({}, async request => { const kind = standInReply(request.messages.slice(-1)) !== "READY" ? "exact-reply" : standInReply(request.messages) !== "READY" ? "follow-up" : "other";
     console.log(`STAND_IN_REQUEST ${new Date().toISOString()} ${request._endpointType ?? "unknown"} ${kind} chars=${JSON.stringify(request.messages.at(-1)?.content ?? "").length}`);
     const answer = standInAnswer(request.messages, request.tools), called = "toolCalls" in answer ? ` calls ${answer.toolCalls[0]!.name}` : "";
-    await wait(replyDelay); console.log(`STAND_IN_REPLY ${new Date().toISOString()} ${kind}${called}`); return answer; });
+    const failed = failedStepOutput(request.messages, request.tools);
+    await wait(replyDelay);
+    if (failed !== undefined) console.log(failed);
+    console.log(`STAND_IN_REPLY ${new Date().toISOString()} ${kind}${called}`);
+    return answer; });
   return mock;
 }
 
