@@ -17,7 +17,7 @@ type Machine = { agents: Map<string, Seen>; occurrences: Map<string, string>; at
 
 export function startAgentRests({ store, feed, decide, onError, now = Date.now, limit = AGENT_REST_LIMIT_MS, shellExpired, startupOpen }: Readonly<{
   store: AgentRestRecord;
-  feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete">;
+  feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "absenceProvenFor">;
   decide: (node: string, message: AgentStateMessage, at: number, hasChild: boolean) => RestReason | undefined;
   onError: (error: unknown) => void;
   now?: () => number;
@@ -61,6 +61,7 @@ export function startAgentRests({ store, feed, decide, onError, now = Date.now, 
     else store.reassess(id, at, reason === undefined ? Math.min(limit, PASS_MS) : limit, reason !== undefined);
   };
   const finish = (node: string, key: string, row: Seen, at: number) => {
+    if (row.id === undefined) return;
     const current = store.current(node, key);
     if (current === undefined) return;
     const id = Number(current.id);
@@ -70,9 +71,9 @@ export function startAgentRests({ store, feed, decide, onError, now = Date.now, 
     row.id = undefined;
   };
   const observe = (node: string, key: string, row: Seen, at: number) => {
+    if (!resting(node, row.message)) return;
     const previous = store.current(node, key);
     if (previous !== undefined && (row.message.lastTurn === undefined || previous.turn === turn(row.message))) { row.id = Number(previous.id); return; }
-    if (!resting(node, row.message)) return;
     if (previous !== undefined) store.end(Number(previous.id), at);
     const eligible = decide(node, row.message, at, hasChild(node, row.message)) !== undefined;
     row.id = store.begin({ node, agent: key, name: displayNameOf(row.message), turn: turn(row.message) }, at, eligible ? limit : Math.min(limit, PASS_MS), eligible);
@@ -89,10 +90,14 @@ export function startAgentRests({ store, feed, decide, onError, now = Date.now, 
     const machine = machineFor(node);
     const at = now();
     if (machine.at === undefined) {
+      if (!feed.absenceProvenFor(node)) return;
       const present = new Map([...machine.agents].filter(([, row]) => !active(row.message)).map(([key, row]) => [key, row.message.lastTurn?.id ?? null]));
-      store.sight(node, at, true, present);
+      const carried = store.sight(node, at, true, present);
       machine.saved = at;
-      for (const [key, row] of machine.agents) observe(node, key, row, at);
+      for (const [key, row] of machine.agents) {
+        row.id = carried.get(key);
+        if (row.id === undefined) observe(node, key, row, at);
+      }
     } else if (machine.saved === undefined || at - machine.saved >= PASS_MS) {
       store.sight(node, at, false, new Map());
       machine.saved = at;

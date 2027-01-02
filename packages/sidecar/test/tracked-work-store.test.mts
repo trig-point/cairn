@@ -98,7 +98,7 @@ void test("rest recording waits for open work and a finished background run", co
   let list: ((node: string) => void) | undefined;
   const errors: unknown[] = [];
   const journal = startAgentRests({ store: store.agentRests, now: () => now, limit,
-    feed: { subscribe: callback => { listener = callback; return () => { listener = undefined; }; },
+    feed: { absenceProvenFor: () => true, subscribe: callback => { listener = callback; return () => { listener = undefined; }; },
       onRosterComplete: callback => { list = callback; return () => { list = undefined; }; } },
     shellExpired: () => false, onError: error => errors.push(error), decide: () => eligible ? "no-reason-known" : undefined });
   context.after(() => { journal.close(); store.close(); });
@@ -133,11 +133,31 @@ void test("rest recording waits for open work and a finished background run", co
   const ended = readRest("ended").rests;
   assert.equal(ended.length, 1);
   assert.deepEqual(ended.map(rest => [rest.node, rest.name, rest.start, rest.end, rest.actions]), [[nodeId, message.name, start, now, ["notified-parent"]]]);
+  const reads = context.mock.method(store.agentRests, "current");
+  for (const name of ["working", "still working", "working again"]) emit({ state: "running", name });
+  const workingReads = reads.mock.callCount();
   emit({ lastTurn: { id: "turn-one", at: new Date(now).toISOString() } });
   now += limit + 1;
   journal.pass();
   emit({ lastTurn: { id: "turn-two", at: new Date(now).toISOString() } });
   assert.deepEqual(readRest("ended").rests.map(rest => rest.end), [start + limit + 1, now]);
+  const beforeDrop = now;
+  now += 10 * 60_000;
+  list(nodeId);
+  assert.ok(listener);
+  listener({ nodeId, message: { type: "agent.feed.status", status: "feed-unavailable" } });
+  const cut = now;
+  now += 30_000;
+  emit({ lastTurn: { id: "turn-two", at: new Date(beforeDrop).toISOString() } });
+  list(nodeId);
+  now += 5 * 60_000;
+  journal.pass();
+  assert.deepEqual(readRest("open").rests, []);
+  now += 60_000;
+  journal.pass();
+  assert.deepEqual(readRest("open").rests.map(rest => rest.start), [beforeDrop]);
+  assert.deepEqual(readRest().unseen, [{ node: nodeId, start: cut, end: cut + 30_000 }]);
+  assert.equal(workingReads, 0);
   assert.deepEqual(errors, []);
 });
 
@@ -164,6 +184,9 @@ void test("rest recording keeps a continuing rest through restart and marks unse
   record.lost(agent.node, restored);
   assert.equal(record.read(start, restored + 1, "ended").rests[0]?.end, restored);
   assert.deepEqual(record.read(restored, restored + 1).unseen, [{ node: agent.node, start: restored, end: restored + 1 }]);
+  assert.deepEqual(record.read(restored, restored + 1, "open").rests, []);
+  record.sight(agent.node, restored + 1, true, new Map());
+  assert.equal(record.read(start, restored + 2, "ended").rests[0]?.end, restored);
   record.prune(restored + 30 * 24 * 60 * 60_000);
   assert.deepEqual(record.read(start, restored + 1).rests, []);
 });

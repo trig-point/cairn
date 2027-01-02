@@ -26,6 +26,7 @@ export const AGENT_REST_TABLES = `
   CREATE TABLE agent_rest_gaps (node TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER, PRIMARY KEY (node, start_ms)) STRICT;
   CREATE INDEX agent_rest_gaps_ended ON agent_rest_gaps (end_ms);
   CREATE INDEX agent_rest_gaps_started ON agent_rest_gaps (start_ms);
+  CREATE UNIQUE INDEX agent_rest_gaps_open ON agent_rest_gaps (node) WHERE end_ms IS NULL;
   CREATE INDEX board_entries_open_ticket ON board_entries (ticket_key) WHERE kind = 'ticket' AND ended_ms IS NULL;
   CREATE INDEX observations_rest_pull ON observations (lower(external_id), confirmed_sequence) WHERE role = 'pr-status' AND confirmed_outcome = 'read';
 `;
@@ -98,25 +99,30 @@ export class AgentRestRecord {
       AND NOT EXISTS (SELECT 1 FROM json_each(actions) WHERE value = ?)`).run(action, id, action);
   }
 
-  sight(node: string, at: number, firstList: boolean, present: ReadonlyMap<string, string | null>): void {
+  sight(node: string, at: number, firstList: boolean, present: ReadonlyMap<string, string | null>) {
+    const carried = new Map<string, number>();
     this.write(() => {
       const prior = this.database.prepare("SELECT seen_ms FROM agent_rest_sightings WHERE node = ?").get(node);
       if (firstList && prior !== undefined) {
         const seen = Number(prior.seen_ms);
         if (at > seen) this.database.prepare("INSERT OR REPLACE INTO agent_rest_gaps VALUES (?, ?, ?)").run(node, seen, at);
+        else this.database.prepare("DELETE FROM agent_rest_gaps WHERE node = ? AND end_ms IS NULL").run(node);
         for (const row of this.currentOn(node)) {
           const turn = present.get(String(row.agent));
           if (turn !== null && turn !== row.turn) this.end(Number(row.id), seen);
-          else this.pauseDeadline(Number(row.id), Math.max(0, at - seen));
+          else {
+            carried.set(String(row.agent), Number(row.id));
+            this.pauseDeadline(Number(row.id), Math.max(0, at - seen));
+          }
         }
       }
       this.database.prepare("INSERT OR REPLACE INTO agent_rest_sightings VALUES (?, ?)").run(node, at);
     });
+    return carried;
   }
 
   lost(node: string, at: number): void {
     this.write(() => {
-      for (const row of this.currentOn(node)) this.end(Number(row.id), at);
       this.database.prepare("INSERT OR IGNORE INTO agent_rest_gaps VALUES (?, ?, NULL)").run(node, at);
       this.database.prepare("INSERT OR REPLACE INTO agent_rest_sightings VALUES (?, ?)").run(node, at);
     });
@@ -132,14 +138,20 @@ export class AgentRestRecord {
 
   prune(at: number): void {
     this.database.prepare("DELETE FROM agent_rests WHERE end_ms <= ?").run(at - KEEP_MS);
+    this.database.prepare(`DELETE FROM agent_rests WHERE end_ms IS NULL AND node IN
+      (SELECT node FROM agent_rest_gaps WHERE end_ms IS NULL AND start_ms <= ?)`).run(at - KEEP_MS);
     this.database.prepare("DELETE FROM agent_rest_gaps WHERE end_ms <= ?").run(at - KEEP_MS);
   }
 
   read(from: number, to: number, state: "open" | "ended" | "all" = "all") {
-    const rests = this.database.prepare(`SELECT * FROM agent_rests WHERE reason IS NOT NULL AND start_ms < ?
-      AND (end_ms IS NULL OR end_ms > ?) AND (? = 'all' OR (end_ms IS NULL) = (? = 'open')) ORDER BY start_ms`).all(to, from, state, state)
+    const rests = this.database.prepare(`WITH visible AS (
+      SELECT rest.*, coalesce(rest.end_ms, gap.start_ms) AS visible_end FROM agent_rests AS rest
+      LEFT JOIN agent_rest_gaps AS gap ON gap.node = rest.node AND gap.end_ms IS NULL
+      WHERE rest.reason IS NOT NULL AND rest.start_ms < ?
+    ) SELECT * FROM visible WHERE (visible_end IS NULL OR visible_end > ?)
+      AND (? = 'all' OR (visible_end IS NULL) = (? = 'open')) ORDER BY start_ms`).all(to, from, state, state)
       .map(row => ({ id: Number(row.id), node: String(row.node), agent: String(row.agent), name: String(row.name),
-        start: Number(row.start_ms), end: row.end_ms === null ? null : Number(row.end_ms), reason: reasonOf(row.reason), actions: JSON.parse(String(row.actions)) as RestAction[] }));
+        start: Number(row.start_ms), end: row.visible_end === null ? null : Number(row.visible_end), reason: reasonOf(row.reason), actions: JSON.parse(String(row.actions)) as RestAction[] }));
     const counts = Object.fromEntries([...Map.groupBy(rests, rest => rest.reason)].map(([reason, rows]) => [reason, rows.length]));
     const unseen = this.database.prepare("SELECT * FROM agent_rest_gaps WHERE start_ms < ? AND (end_ms IS NULL OR end_ms > ?) ORDER BY start_ms").all(to, from)
       .map(row => ({ node: String(row.node), start: Math.max(from, Number(row.start_ms)), end: Math.min(to, row.end_ms === null ? to : Number(row.end_ms)) }));
