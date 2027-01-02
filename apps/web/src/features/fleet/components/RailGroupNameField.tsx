@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { useOptionalFleetSource } from "../../../shared/fleet/source.ts";
 import { RAIL_GROUP_NAME_MAX_LENGTH } from "../railGroups.ts";
 
 export interface RailGroupNameFieldProps {
@@ -12,12 +13,21 @@ export interface RailGroupNameFieldProps {
 /** A group's name as a text field: Enter saves, Escape or leaving the field cancels. */
 export function RailGroupNameField({ initialName, onSubmit, onCancel }: RailGroupNameFieldProps): React.JSX.Element {
   const [draft, setDraft] = useState(initialName);
+  const [notConnected, setNotConnected] = useState(false);
   const input = useRef<HTMLInputElement | null>(null);
+  const source = useOptionalFleetSource();
+  const subscribe = useCallback((listener: () => void) => source?.subscribe(listener) ?? (() => undefined), [source]);
+  const isConnected = useCallback(() => source === null || source.snapshot().transport.state === "live", [source]);
+  const connected = useSyncExternalStore(subscribe, isConnected, isConnected);
 
   useEffect(() => {
     input.current?.focus();
     input.current?.select();
   }, []);
+
+  useEffect(() => {
+    if (connected) setNotConnected(false);
+  }, [connected]);
 
   return (
     <div className="fleet-rail__row fleet-rail__group-name-row">
@@ -43,6 +53,10 @@ export function RailGroupNameField({ initialName, onSubmit, onCancel }: RailGrou
             return;
           }
           event.preventDefault();
+          if (!isConnected()) {
+            setNotConnected(true);
+            return;
+          }
           const name = draft.trim();
           if (name.length === 0 || name === initialName) {
             onCancel();
@@ -51,6 +65,7 @@ export function RailGroupNameField({ initialName, onSubmit, onCancel }: RailGrou
           onSubmit(name);
         }}
       />
+      {notConnected && !connected ? <span role="alert">Not connected</span> : null}
     </div>
   );
 }
