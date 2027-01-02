@@ -49,12 +49,10 @@ export function connectionForDisplay(phase: ActPhase, live: HeldConnection): Hel
   if (phase === "live") heldConnection = live;
   return phase === "waiting" && heldConnection !== undefined ? heldConnection : live;
 }
-
 export function heldWhileWaiting<T>(held: Map<string, T>, phase: ActPhase, key: string, live: T): T {
   if (phase === "live") held.set(key, live);
   return phase === "waiting" ? held.get(key) ?? live : live;
 }
-
 export function senderForPhase<T>(phase: ActPhase, make: () => T, refuse: T): T {
   return phase === "live" ? make() : refuse;
 }

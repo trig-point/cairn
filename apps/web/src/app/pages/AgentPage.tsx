@@ -279,7 +279,6 @@ function terminalProtocolError(
 }
 
 const heldLeaseStates = new Map<string, LeaseState>();
-
 /** A session command refused in the page's own words while the host is not answering. */
 const refusingCommand: SendCommand = () => Promise.resolve({ outcome: "refused", reason: NOT_CONNECTED_NOTICE });
 
