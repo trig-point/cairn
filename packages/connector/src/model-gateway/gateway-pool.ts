@@ -19,14 +19,24 @@ function poolDialLimit(target: number): number {
   return target * 2;
 }
 
-type DialState = {
-  timer: unknown;
-  slow: boolean;
-  replaced: boolean;
-  noHedge: boolean;
-  readonly slot: number;
-  readonly openedAtStart: number;
+type DialAttempt = Readonly<{
+  socket: WebSocket;
+  startedAt: number;
+}>;
+
+type PoolSlot = {
+  readonly attempts: DialAttempt[];
+  nextDialAt: number;
 };
+
+type PoolSlotsSnapshot = Readonly<{
+  idle: number;
+  dialing: number;
+  target: number;
+  hasTimer: boolean;
+  now: number;
+  slots: readonly Readonly<{ attempts: readonly number[]; nextDialAt: number }>[];
+}>;
 
 /**
  * The balancer probe behind an open settles at three quarters of the relay's open deadline, so a
@@ -72,15 +82,14 @@ export class GatewayStreamPool {
   private readonly dial: BalancerDial;
   private readonly dialLog: RelayDialLog;
   private readonly idle = new Set<WebSocket>();
-  private readonly dials = new Map<WebSocket, DialState>();
-  private readonly heldSlots = new Set<number>();
-  private nextSlotId = 0;
-  private openedCount = 0;
+  private readonly dialing = new Set<WebSocket>();
+  private readonly slotBySocket = new Map<WebSocket, PoolSlot>();
+  private readonly slots: PoolSlot[] = [];
   private readonly serving = new Set<WebSocket>();
   private readonly bridges = new Set<BridgeState>();
   private target: number;
   private readonly filters = new Map<ModelBalancerId, Promise<LaneIngress>>();
-  private redialTimer: unknown;
+  private settleTimer: unknown;
   private redialDelay = POOL_REDIAL_INITIAL_MILLISECONDS;
   private stopped = false;
 
@@ -92,100 +101,114 @@ export class GatewayStreamPool {
   }
 
   public start(): void {
-    this.replenish();
+    this.settle();
   }
 
   public counts(): Readonly<{ idle: number; dialing: number; serving: number; relayPaused: number; heldBytes: number }> {
     let relayPaused = 0;
     for (const bridge of this.bridges) if (bridge.relayPaused()) relayPaused += 1;
-    return { idle: this.idle.size, dialing: this.dials.size, serving: this.serving.size, relayPaused, heldBytes: bridgeCounts(this.bridges).heldBytes };
+    return { idle: this.idle.size, dialing: this.dialing.size, serving: this.serving.size, relayPaused, heldBytes: bridgeCounts(this.bridges).heldBytes };
+  }
+
+  /** Read-only view of open slots for invariant checks. */
+  public slotsSnapshot(): PoolSlotsSnapshot {
+    return {
+      idle: this.idle.size,
+      dialing: this.dialing.size,
+      target: this.target,
+      hasTimer: this.settleTimer !== undefined,
+      now: this.options.clock.now(),
+      slots: this.slots.map((slot) => ({
+        attempts: slot.attempts.map((attempt) => attempt.startedAt),
+        nextDialAt: slot.nextDialAt,
+      })),
+    };
   }
 
   public async stop(): Promise<void> {
     this.stopped = true;
-    this.clearRedialTimer();
-    for (const state of this.dials.values()) {
-      if (state.timer !== undefined) {
-        this.options.clock.clearTimeout(state.timer);
-        state.timer = undefined;
-      }
-    }
-    await terminateRelaySockets([...this.idle, ...this.dials.keys(), ...this.serving]);
-    this.dials.clear();
+    this.clearSettleTimer();
+    for (const slot of this.slots) this.detachSlot(slot);
+    this.slots.length = 0;
+    await terminateRelaySockets([...this.idle, ...this.dialing, ...this.serving]);
     for (const [balancer, opening] of this.filters) (await opening.catch((error: unknown) => { this.reportFilter(balancer, error); }))?.close();
   }
 
-  private clearRedialTimer(): void {
-    if (this.redialTimer !== undefined) {
-      this.options.clock.clearTimeout(this.redialTimer);
-      this.redialTimer = undefined;
+  private clearSettleTimer(): void {
+    if (this.settleTimer !== undefined) {
+      this.options.clock.clearTimeout(this.settleTimer);
+      this.settleTimer = undefined;
     }
-    this.heldSlots.clear();
   }
 
-  private finishDial(socket: WebSocket): DialState | undefined {
-    const state = this.dials.get(socket);
-    if (state === undefined) return undefined;
-    if (state.timer !== undefined) {
-      this.options.clock.clearTimeout(state.timer);
-      state.timer = undefined;
-    }
-    this.dials.delete(socket);
-    return state;
+  private detachSlot(slot: PoolSlot): void {
+    for (const attempt of slot.attempts) this.slotBySocket.delete(attempt.socket);
+    slot.attempts.length = 0;
   }
 
-  private replenish(): void {
+  private removeAttempt(slot: PoolSlot, socket: WebSocket): void {
+    const index = slot.attempts.findIndex((attempt) => attempt.socket === socket);
+    if (index !== -1) slot.attempts.splice(index, 1);
+  }
+
+  private nextSettleTime(now: number): number {
+    let nextWakeAt = Number.POSITIVE_INFINITY;
+    for (const slot of this.slots) {
+      const first = slot.attempts[0];
+      const eligibleAt = slot.attempts.length === 0 ? slot.nextDialAt
+        : slot.attempts.length === 1 && first !== undefined ? Math.max(slot.nextDialAt, first.startedAt + POOL_DIAL_GRACE_MILLISECONDS)
+        : Number.POSITIVE_INFINITY;
+      if (eligibleAt > now) nextWakeAt = Math.min(nextWakeAt, eligibleAt);
+    }
+    return nextWakeAt;
+  }
+
+  private slotCanDial(slot: PoolSlot, now: number, wantCount: number): boolean {
+    if (slot.attempts.length !== wantCount || now < slot.nextDialAt) return false;
+    const first = slot.attempts[0];
+    return wantCount === 0 || (first !== undefined && now >= first.startedAt + POOL_DIAL_GRACE_MILLISECONDS);
+  }
+
+  // Every event converges here: this is the only place that opens a dial or arms the timer.
+  private settle(): void {
     if (this.stopped) return;
-    const dialRoom = poolDialLimit(this.target) - this.idle.size - this.dials.size;
-    if (dialRoom <= 0 || this.idle.size >= this.target) return;
-    const inFlightSlots = new Set<number>();
-    const hedgeable: DialState[] = [];
-    for (const state of this.dials.values()) {
-      const leftover = state.slow && state.replaced && this.openedCount > state.openedAtStart;
-      if (!leftover) inFlightSlots.add(state.slot);
-      if (state.slow && !state.replaced && !state.noHedge) hedgeable.push(state);
+    this.clearSettleTimer();
+    const needed = Math.max(0, this.target - this.idle.size);
+    while (this.slots.length > needed) {
+      const extra = this.slots.pop();
+      if (extra !== undefined) this.detachSlot(extra);
     }
-    // Count each slot once: either in flight or held back, never both.
-    const unfilled = this.target - this.idle.size;
-    const heldBack = Math.min(this.heldSlots.size, Math.max(0, unfilled - inFlightSlots.size));
-    let budget = dialRoom;
-    for (let dialed = Math.max(0, unfilled - inFlightSlots.size - heldBack); dialed > 0 && budget > 0; dialed -= 1) {
-      this.openPoolSocket(this.nextSlotId += 1);
-      budget -= 1;
+    while (this.slots.length < needed) this.slots.push({ attempts: [], nextDialAt: 0 });
+    const now = this.options.clock.now();
+    let dialRoom = poolDialLimit(this.target) - this.idle.size - this.dialing.size;
+    // Give empty slots their initial dial before hedging slow slots so serving refills take room first.
+    for (const wantCount of [0, 1]) {
+      for (const slot of this.slots) {
+        if (dialRoom <= 0) break;
+        if (this.slotCanDial(slot, now, wantCount)) {
+          this.openPoolSocket(slot, now);
+          dialRoom -= 1;
+        }
+      }
     }
-    for (const slowState of hedgeable) {
-      if (budget <= 0) break;
-      slowState.replaced = true;
-      this.openPoolSocket(slowState.slot);
-      budget -= 1;
+    const nextWakeAt = this.nextSettleTime(now);
+    if (Number.isFinite(nextWakeAt)) {
+      this.settleTimer = this.options.clock.setTimeout(() => {
+        this.settleTimer = undefined;
+        this.settle();
+      }, nextWakeAt - now);
     }
   }
 
-  private scheduleRedial(): void {
-    if (this.stopped || this.redialTimer !== undefined) return;
-    const delay = this.redialDelay;
-    this.redialDelay = Math.min(delay * 2, POOL_REDIAL_MAX_MILLISECONDS);
-    this.redialTimer = this.options.clock.setTimeout(() => {
-      this.redialTimer = undefined;
-      this.heldSlots.clear();
-      this.replenish();
-    }, delay);
-  }
-
-  private openPoolSocket(slot: number): void {
+  private openPoolSocket(slot: PoolSlot, startedAt: number): void {
     const review = this.options.reviewAdapterPort !== undefined;
     const url = new URL(review ? MODEL_RELAY_REVIEW_POOL_PATH : MODEL_RELAY_POOL_PATH, this.options.relayUrl);
     // The review route takes no query, so only model pools ask the relay to tag their frames.
     if (!review) url.searchParams.set(MODEL_RELAY_CONNECTION_IDS_PARAMETER, "1");
     const socket = relayWebSocket(url, this.options.secret, this.options.clock, this.options.lookup);
-    const state: DialState = { timer: undefined, slow: false, replaced: false, noHedge: false, slot, openedAtStart: this.openedCount };
-    this.dials.set(socket, state);
-    state.timer = this.options.clock.setTimeout(() => {
-      state.timer = undefined;
-      if (this.stopped || !this.dials.has(socket)) return;
-      state.slow = true;
-      this.replenish();
-    }, POOL_DIAL_GRACE_MILLISECONDS);
+    this.dialing.add(socket);
+    this.slotBySocket.set(socket, slot);
+    slot.attempts.push({ socket, startedAt });
     this.dialLog.watch(socket, "pool");
     socket.once("unexpected-response", (_request, response: IncomingMessage) => {
       this.options.onRefusal?.(refusalOf(response));
@@ -193,33 +216,36 @@ export class GatewayStreamPool {
       socket.terminate();
     });
     socket.once("open", () => {
-      this.finishDial(socket);
-      this.openedCount += 1;
+      this.dialing.delete(socket);
+      const owningSlot = this.slotBySocket.get(socket);
+      this.slotBySocket.delete(socket);
+      if (owningSlot !== undefined) {
+        this.removeAttempt(owningSlot, socket);
+        const slotIndex = this.slots.indexOf(owningSlot);
+        if (slotIndex !== -1) this.slots.splice(slotIndex, 1);
+        this.detachSlot(owningSlot);
+      }
       this.idle.add(socket);
       this.redialDelay = POOL_REDIAL_INITIAL_MILLISECONDS;
-      this.clearRedialTimer();
+      for (const remaining of this.slots) remaining.nextDialAt = 0;
       watchHeartbeats(socket, this.options.clock);
-      this.replenish();
+      this.settle();
     });
     socket.on("close", () => {
-      const failedDial = this.finishDial(socket);
+      const wasDialing = this.dialing.delete(socket);
+      const owningSlot = this.slotBySocket.get(socket);
+      this.slotBySocket.delete(socket);
       this.idle.delete(socket);
       this.serving.delete(socket);
-      if (failedDial !== undefined) {
-        const peers = [...this.dials.values()].filter((other) => other.slot === failedDial.slot);
-        if (peers.length > 0) {
-          for (const peer of peers) peer.noHedge = true;
-          return;
+      if (wasDialing && owningSlot !== undefined) {
+        this.removeAttempt(owningSlot, socket);
+        const now = this.options.clock.now();
+        if (this.slots.includes(owningSlot) && owningSlot.nextDialAt <= now) {
+          owningSlot.nextDialAt = now + this.redialDelay;
+          this.redialDelay = Math.min(this.redialDelay * 2, POOL_REDIAL_MAX_MILLISECONDS);
         }
-        const unfilled = this.target - this.idle.size;
-        const openedSinceStart = this.openedCount > failedDial.openedAtStart;
-        if (unfilled > 0 && !(failedDial.replaced && openedSinceStart)) {
-          this.heldSlots.add(failedDial.slot);
-          this.scheduleRedial();
-        }
-      } else {
-        this.replenish();
       }
+      this.settle();
     });
     const parse: (text: string) => ControlFrame | ReviewControlFrame | undefined = review ? parseReviewControlFrame : parseControlFrame;
     socket.on("message", (data: RawData, isBinary: boolean) => {
@@ -229,11 +255,11 @@ export class GatewayStreamPool {
       if (frame === undefined) return socket.terminate();
       if (frame.type === "welcome" && frame.poolTarget !== this.target) {
         this.target = frame.poolTarget;
-        this.replenish();
+        this.settle();
       } else if (frame.type === "open") {
         this.idle.delete(socket);
         this.serving.add(socket);
-        this.replenish();
+        this.settle();
         if (!isModelOpen(frame)) return this.serve(socket, this.options.reviewAdapterPort);
         const { balancer, streamId, balancerConnectionId } = frame;
         this.admit(socket, balancer, streamId === undefined ? undefined : { streamId, balancerConnectionId });
