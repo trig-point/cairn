@@ -1,7 +1,9 @@
 import { readReviewModelSettings } from "@cairn/connector";
-import type { ReviewModelSettingsAnswer, ReviewSettingsUsed } from "@cairn/contract";
+import { REVIEW_MODEL_SETTINGS_UNSET, type ReviewModelSettingsAnswer, type ReviewSettingsUsed } from "@cairn/contract";
 import { defaultReviewFastSeatIds, enabledReviewSeats, fallbackReviewRoster, resolveReviewRoster } from "@cairn/critic-harness";
-import { defaultReviewSettingsUsed } from "./stored-run.ts";
+
+export const defaultReviewSettingsUsed = (readAt: string) =>
+  ({ source: "default", revision: REVIEW_MODEL_SETTINGS_UNSET, readAt } satisfies ReviewSettingsUsed);
 
 export type ReviewRosterSettings = ReturnType<typeof resolveSettings>;
 
