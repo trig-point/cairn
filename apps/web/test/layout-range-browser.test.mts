@@ -214,8 +214,7 @@ async function openDropAgentPage(browser: Browser) {
     .map((agent) => agent.name === "claude-cairn-orch" ? { ...agent, assignment: "working" as const, occurrenceId: "occurrence-working-one" } : agent);
   const snapshot = {
     ...original, agents,
-    feeds: original.feeds.filter((feed) => ["mac", "jetliner"].includes(feed.machine))
-      .map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true } : feed),
+    feeds: original.feeds.filter((feed) => ["mac", "jetliner"].includes(feed.machine)).map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true } : feed),
   };
   const transcript = { sessionId: "session-claude-cairn-orch", page: transcriptPage([toolItem()], false, "older"), nextPage: transcriptPage([agentItem("Working on the drop.")]) };
   const page = await openDashboardPage(browser, { width: 1280, height: 900 }, {
@@ -267,8 +266,7 @@ void test("signing out and an answer from another host empty the held picture", 
       await page.evaluate(async () => window.storyFleet?.disconnect());
       await page.clock.runFor(6_000);
       assert.equal(await stripItem.getAttribute("data-stale"), "true");
-      await page.evaluate(async () => window.storyFleet?.reconnect());
-      await page.evaluate(async () => window.storyFleet?.answerFromHost("jetliner"));
+      await page.evaluate(async () => { await window.storyFleet?.reconnect(); await window.storyFleet?.answerFromHost("jetliner"); });
       await page.waitForFunction(() => document.querySelector(".needs-you-strip__item")?.getAttribute("data-stale") === "false", undefined, { timeout: 15_000 });
     } finally {
       await closeDashboardPage(page);
