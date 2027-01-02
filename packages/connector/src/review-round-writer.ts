@@ -74,6 +74,7 @@ function prepareDirectory(path: string, directory: string, uid: number): boolean
       if (!current.isDirectory() || current.uid !== uid || (current.mode & 0o022) !== 0) return false;
       if ((current.mode & 0o7777) !== 0o700) fchmodSync(handle, 0o700);
       const verified = lstatSync(directory);
+      // eslint-disable-next-line cairn/no-rounded-ino -- POSIX-only path (O_DIRECTORY | O_NOFOLLOW; win32 returns undefined).
       return verified.isDirectory() && verified.uid === uid && verified.ino === current.ino && verified.dev === current.dev
         && (verified.mode & 0o7777) === 0o700 && absentPathIdentity(path) === directory;
     } finally {

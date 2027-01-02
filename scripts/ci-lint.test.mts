@@ -30,6 +30,14 @@ await test("affected typed lint rejects a floating promise and accepts its await
   assert.equal(accepted.flatMap((entry) => entry.messages).filter((message) => message.ruleId === "@typescript-eslint/no-floating-promises").length, 0);
 });
 
+await test("affected typed lint runs cairn/no-rounded-ino", async () => {
+  const engine = lintEngine("typed");
+  const rejected = await engine.lintText('import type { Stats } from "node:fs";\nexport const read = (stats: Stats) => stats.ino;\n', { filePath: "scripts/ci-lint.mts" });
+  assert.ok(rejected.flatMap((entry) => entry.messages).some((message) => message.ruleId === "cairn/no-rounded-ino" && message.severity === 2));
+  const accepted = await engine.lintText('import type { BigIntStats } from "node:fs";\nexport const read = (stats: BigIntStats) => stats.ino;\n', { filePath: "scripts/ci-lint.mts" });
+  assert.equal(accepted.flatMap((entry) => entry.messages).filter((message) => message.ruleId === "cairn/no-rounded-ino").length, 0);
+});
+
 await test("affected lint keeps a stories file on its tsconfig when CI parses it twice", async () => {
   const [ci, story] = [process.env.CI, "apps/web/src/features/corpus/aidb-view.stories.tsx"];
   process.env.CI = "true";

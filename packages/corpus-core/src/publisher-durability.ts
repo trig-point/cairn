@@ -126,14 +126,17 @@ function lifetimeFileType(stats: Stats): LifetimeFileType | undefined {
 }
 
 function lifetimeIdentity(stats: Stats, type: LifetimeFileType): LifetimeIdentity {
+	// eslint-disable-next-line cairn/no-rounded-ino -- assertPublisherAlive returns immediately on win32.
 	return {dev: stats.dev, ino: stats.ino, type};
 }
 
 function lifetimeIdentityKey(identity: LifetimeIdentity): string {
+	// eslint-disable-next-line cairn/no-rounded-ino -- assertPublisherAlive returns immediately on win32.
 	return `${identity.type}:${identity.dev}:${identity.ino}`;
 }
 
 function sameLifetimeIdentity(left: LifetimeIdentity, right: LifetimeIdentity): boolean {
+	// eslint-disable-next-line cairn/no-rounded-ino -- assertPublisherAlive returns immediately on win32.
 	return left.dev === right.dev && left.ino === right.ino && left.type === right.type;
 }
 

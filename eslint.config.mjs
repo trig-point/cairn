@@ -16,6 +16,7 @@ import noTestChildProcessRule from "./eslint-rules/no-test-child-process.mjs";
 import noTestLayoutMatrixRule from "./eslint-rules/no-test-layout-matrix.mjs";
 import noTestSleepRule from "./eslint-rules/no-test-sleep.mjs";
 import noSwallowedErrorRule from "./eslint-rules/no-swallowed-error.mjs";
+import noRoundedInoRule from "./eslint-rules/no-rounded-ino.mjs";
 import webNodeImportClosureRule from "./scripts/web-node-import-closure-rule.mts";
 
 const includeWebBoundaryFixtures =
@@ -42,6 +43,7 @@ const cairnPlugin = {
     "no-internal-module-mock": noInternalModuleMockRule,
     "no-assertion-free-test": noAssertionFreeTestRule,
     "no-swallowed-error": noSwallowedErrorRule,
+    "no-rounded-ino": noRoundedInoRule,
   },
 };
 
@@ -120,7 +122,22 @@ export default typescriptEslint.config(
     plugins: { cairn: cairnPlugin },
     rules: {
       "cairn/no-swallowed-error": ["error", { allowances: swallowedErrorAllowances }],
+      "cairn/no-rounded-ino": "error",
       "preserve-caught-error": "error",
+    },
+  },
+  {
+    // macOS/Linux-only modules where ino fits within JS safe integer range.
+    files: [
+      "packages/cli/src/herdr-signing/discard.ts",
+      "packages/cli/src/herdr-signing/state.ts",
+      "packages/cli/src/herdr-signing/swap.ts",
+      "packages/cli/src/uninstall-herdr-signing.ts",
+      "packages/connector/src/claude-profile-install.ts",
+      "packages/critic-harness/src/judge-subscription-seat.ts",
+    ],
+    rules: {
+      "cairn/no-rounded-ino": "off",
     },
   },
   {
