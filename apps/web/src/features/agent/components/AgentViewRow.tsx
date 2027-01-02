@@ -102,11 +102,12 @@ function FixedSizeSwitch({ agent, noticeTarget }: { agent: AgentRow; noticeTarge
         className="flex h-7 shrink-0 items-center gap-0.5 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)]"
         title={description}
       >
+        <span className="relative z-10 flex size-4 shrink-0 items-center justify-center in-data-[agent-surface-layout=phone]:before:absolute in-data-[agent-surface-layout=phone]:before:-left-1 in-data-[agent-surface-layout=phone]:before:-right-1 in-data-[agent-surface-layout=phone]:before:top-1/2 in-data-[agent-surface-layout=phone]:before:h-11 in-data-[agent-surface-layout=phone]:before:-translate-y-1/2 in-data-[agent-surface-layout=phone]:before:content-['']">
         <input
           aria-label="Fixed size"
           aria-description={description}
           checked={keepsSize(paneSize)}
-          className="size-4 shrink-0"
+          className="relative z-10 size-4 shrink-0"
           data-fixed-size-toggle
           data-touch-exempt="agent-header"
           // With no readable ID there is nothing to store a press under.
@@ -119,10 +120,11 @@ function FixedSizeSwitch({ agent, noticeTarget }: { agent: AgentRow; noticeTarge
           }}
           type="checkbox"
         />
+        </span>
         <span className="in-data-[agent-surface-layout=phone]:invisible">Fixed size</span>
       </label>
       <Popover>
-        <PopoverTrigger aria-label="About fixed size" title={description} className="size-4 shrink-0 cursor-pointer underline text-step--1 pointer-coarse:size-11 in-data-[agent-surface-layout=phone]:absolute in-data-[agent-surface-layout=phone]:right-0 in-data-[agent-surface-layout=phone]:left-4.5 in-data-[agent-surface-layout=phone]:top-1/2 in-data-[agent-surface-layout=phone]:h-11 in-data-[agent-surface-layout=phone]:w-auto! in-data-[agent-surface-layout=phone]:min-w-11 in-data-[agent-surface-layout=phone]:border-0! in-data-[agent-surface-layout=phone]:bg-transparent! in-data-[agent-surface-layout=phone]:p-0! in-data-[agent-surface-layout=phone]:[&&]:px-0! in-data-[agent-surface-layout=phone]:-translate-y-1/2" type="button"><span className="in-data-[agent-surface-layout=phone]:hidden">?</span><span className="hidden in-data-[agent-surface-layout=phone]:inline">Fixed size</span></PopoverTrigger>
+        <PopoverTrigger aria-label="About fixed size" title={description} className="size-4 shrink-0 cursor-pointer underline text-step--1 pointer-coarse:size-11 in-data-[agent-surface-layout=phone]:absolute in-data-[agent-surface-layout=phone]:right-[-2px] in-data-[agent-surface-layout=phone]:left-[20px] in-data-[agent-surface-layout=phone]:top-1/2 in-data-[agent-surface-layout=phone]:h-11 in-data-[agent-surface-layout=phone]:w-auto! in-data-[agent-surface-layout=phone]:min-w-11 in-data-[agent-surface-layout=phone]:border-0! in-data-[agent-surface-layout=phone]:bg-transparent! in-data-[agent-surface-layout=phone]:p-0! in-data-[agent-surface-layout=phone]:[&&]:px-0! in-data-[agent-surface-layout=phone]:-translate-y-1/2" type="button"><span className="in-data-[agent-surface-layout=phone]:hidden">?</span><span className="hidden in-data-[agent-surface-layout=phone]:inline">Fixed size</span></PopoverTrigger>
         <PopoverContent align="start" className="w-auto p-2 text-step--1">{description}</PopoverContent>
       </Popover></div>
       {notice === undefined || noticeTarget === null ? null : createPortal(

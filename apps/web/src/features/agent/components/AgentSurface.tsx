@@ -95,7 +95,7 @@ import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
 import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentCommandControls } from "./AgentCommandControls.tsx";
-import { AgentModelControl } from "./AgentModelControl.tsx";
+import { AgentModelControl, type ModelSwitchOffer } from "./AgentModelControl.tsx";
 import { restartSubjectOf, useAgentRestart } from "../../restart/index.ts";
 import { commandDisabledReason, type CommandActions, type CompactControl } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
@@ -510,7 +510,7 @@ interface AgentSurfaceBaseProps {
   onCommand?: CommandActions | undefined;
   compact?: CompactControl | undefined;
   /** Absent for a kind with no verified model switch. */
-  modelSwitch?: Readonly<{ send: CommandActions["send"]; models: readonly string[] }> | undefined;
+  modelSwitch?: ModelSwitchOffer | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
   /** False until the page has connected, when input cannot take control. Omitted means true. */

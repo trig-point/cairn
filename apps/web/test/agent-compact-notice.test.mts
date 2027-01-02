@@ -546,3 +546,89 @@ void test("The live agent page passes Compact from the host to the button", asyn
     await browser.close();
   }
 });
+
+void test("The live Gemini agent page switches models via restart, shows route errors, changing state, and switch outcomes", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const feedSender = Promise.withResolvers<(message: ServerMessage) => void>();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    const nodeId = "machine-a";
+    const sessionId = "session-gem";
+    const sent: Array<Record<string, unknown>> = [];
+    const baseAgent = {
+      type: "agent.state" as const, nodeId, sessionId, agentId: "agent-gem", occurrenceId: "occ-gem",
+      paneId: "pane-gem", name: "Gemini test agent", agentKind: "gemini" as const, geminiRoute: "gateway" as const,
+      model: "gemini-3.8-flash", modelObservation: { value: "gemini-3.8-flash", source: "live" as const },
+      state: "waiting" as const, parentAgentId: null, questionId: null, idleSeconds: 1,
+      lastMeaningfulOutputAt: null, sidecarNow: "2027-01-02T05:00:00.000Z",
+    };
+    await page.route(`**${LOCAL_SIGN_IN_PATH}`, (route) => route.fulfill({ json: { mode: "access", person: true } }));
+    await page.routeWebSocket("**/ws", (socket) => {
+      const send = (message: ServerMessage): void => socket.send(JSON.stringify(message));
+      socket.onMessage((raw) => {
+        const request = JSON.parse(String(raw)) as Record<string, unknown>;
+        sent.push(request);
+        if (request.type === "hello") {
+          send({ type: "hello.ack", nodeId, ownerId: "operator", requestId: String(request.requestId),
+            protocolVersion: PROTOCOL_VERSION_MAX, protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+            capabilities: ["agent.compact"] });
+        }
+        if (request.type === "agent.feed.subscribe") {
+          feedSender.resolve(send);
+          send({ ...baseAgent, geminiRoute: undefined });
+          send({ type: "agent.feed.status", nodeId, status: "feed-available", actionCapabilities: [],
+            geminiRouteModels: { gateway: ["gemini-helium", "gemini-4-neon-high"], "own-login": ["gemini-4-carbon-high"] } });
+        }
+        if (request.type === "lease.claim") {
+          send({ type: "lease.granted", nodeId, sessionId, requestId: String(request.requestId), ownerId: "operator",
+            epoch: 1, expiresAt: new Date(Date.now() + 60_000).toISOString(), expiresInMilliseconds: 60_000 });
+        }
+        if (request.type === "agent.model.restart") {
+          send({ type: "agent.model.restart.result", requestId: String(request.requestId), nodeId,
+            agentId: "agent-gem", occurrenceId: "occ-gem", model: String(request.model),
+            effort: request.effort as "high" | null, outcome: "switching", sessionId, switchId: "sw-1" });
+          send({ ...baseAgent, modelObservation: { value: "gemini-3.8-flash", source: "unconfirmed" },
+            agentSwitch: { id: "sw-1", permissionMode: "default", state: "waiting",
+              launch: { to: { model: String(request.model), effort: request.effort as "high" | null },
+                from: { model: "gemini-3.8-flash", effort: null } } } });
+        }
+      });
+    });
+    await page.goto(`${sharedWebTestServerUrl()}/agents/${sessionId}?node=${nodeId}&occurrence=occ-gem`);
+    await page.getByRole("heading", { name: "Gemini test agent" }).waitFor();
+    const select = page.getByRole("combobox", { name: "Model" });
+    const notices = page.locator("[data-agent-notices]");
+    // Point 3: unreadable route disables control and offers no route models.
+    assert.equal(await select.isDisabled(), true);
+    assert.equal(await select.getAttribute("title"), "Route unknown");
+    assert.deepEqual(await select.locator("option").allTextContents(), ["Route unknown", "gemini-3.8-flash"]);
+    // Points 1, 2, 3: confirmed gateway route shows only gateway list and restart notice.
+    const send = await feedSender.promise;
+    send(baseAgent);
+    await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("select[aria-label=\"Model\"]")?.disabled === false);
+    assert.equal(await page.getByText("Restarts in the same conversation").isVisible(), true);
+    assert.deepEqual(await select.locator("option").allTextContents(),
+      ["Model unknown", "gemini-3.8-flash", "gemini-helium", "gemini-4-neon-high"]);
+    // Points 1, 4, 5, 8: picking sends agent.model.restart, shows <old>, changing, disables control, and names model.
+    await select.selectOption("gemini-4-neon-high");
+    await notices.getByText("gemini-3.8-flash, changing").waitFor();
+    assert.equal(await select.isDisabled(), true);
+    assert.equal(await notices.getByText("Switching to gemini-4-neon").isVisible(), true);
+    const restart = sent.find((message) => message.type === "agent.model.restart");
+    assert.equal(restart?.model, "gemini-4-neon");
+    assert.equal(restart?.effort, "high");
+    // Point 7: gone from row marks switch done even while row still shows old model.
+    send({ ...baseAgent, agentSwitch: undefined, modelObservation: { value: "gemini-3.8-flash", source: "live" } });
+    await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("select[aria-label=\"Model\"]")?.disabled === false);
+    // Points 5, 6, 8: Did not come back while away shows Start and Start with <old>, control stays off.
+    send({ ...baseAgent, away: true, agentSwitch: { id: "sw-2", permissionMode: "default", state: "stopped",
+      launch: { to: { model: "gemini-4-neon", effort: "high" }, from: { model: "gemini-3.8-flash", effort: null } } } });
+    await notices.getByText("Did not come back").waitFor();
+    assert.equal(await notices.getByRole("button", { name: "Start", exact: true }).isVisible(), true);
+    assert.equal(await notices.getByRole("button", { name: "Start with gemini-3.8-flash", exact: true }).isVisible(), true);
+    assert.equal(await select.isDisabled(), true);
+  } finally {
+    await browser.close();
+  }
+});

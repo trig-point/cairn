@@ -6,6 +6,7 @@ import { PROTOCOL_VERSION_MIN } from "@cairn/contract";
 import { LeaseStateStore } from "../src/features/lease/state.ts";
 import { restartItem } from "../src/app/pages/restartItem.ts";
 import { awaitsRow, claimAfterSwitch,
+  MODEL_RESTART_OUTCOME_WORDS,
   restartDetail,
   restartNotice,
   RestartStateStore,
@@ -213,6 +214,61 @@ void test("a gateway Gemini agent's menu offers the switch", () => {
     agentKind: "gemini", feed: "live", geminiRoute: "gateway" } as unknown as AgentRow;
   const item = restartItem(row, { bypass: "allowed" } as never, { busy: false } as never, () => undefined);
   assert.deepEqual([item.label, item.disabled], ["Switch to bypass permissions", false]);
+});
+
+void test("MODEL_RESTART_OUTCOME_WORDS covers every model restart outcome with its exact text", () => {
+  assert.deepEqual(MODEL_RESTART_OUTCOME_WORDS, {
+    switching: "Switching",
+    working: "Agent is busy",
+    draft: "Input box is not empty",
+    "background-task": "A background task is running",
+    queued: "A message is queued",
+    question: "A question is waiting",
+    "in-progress": "A switch is already open",
+    "same-pair": "Already runs that model",
+    "model-not-served": "That model is not served here",
+    "models-unread": "Model list unread",
+    "model-not-passed": "The start would not pass the model",
+    "mode-unread": "Cairn can't read this agent's permission mode",
+    "screen-unread": "Input box unreadable",
+    "bypass-not-allowed": "Bypass not allowed here",
+    "no-conversation": "No conversation to resume",
+    "conversation-unreadable": "Conversation unreadable",
+    "conversation-saved-twice": "Conversation saved twice",
+    "no-name": "Give it a name first",
+    unsupported: "Can't switch this agent's model",
+  });
+});
+
+void test("a model restart sends agent.model.restart, shows refusals, and finishes once gone from the row", () => {
+  const store = new RestartStateStore();
+  const { bridge, hello, sentPayloads } = bridgeFixture(store);
+  hello(PROTOCOL_VERSION_MIN);
+  const pair = { model: "gemini-4-neon", effort: "high" as const };
+  assert.equal(store.begin(target, "default", "gemini", "gem", { nodeId: target.nodeId, sessionId: SESSION_ID }, undefined, undefined, pair), true);
+  assert.equal(bridge.sendRestart(target, 3, "default", undefined, undefined, pair), true);
+  const sent = JSON.parse(sentPayloads.at(-1) ?? "null") as Record<string, unknown>;
+  assert.equal(sent.type, "agent.model.restart");
+  assert.equal(sent.model, "gemini-4-neon");
+  assert.equal(sent.effort, "high");
+  assert.equal(store.receive({
+    type: "agent.model.restart.result", requestId: String(sent.requestId), ...target,
+    model: pair.model, effort: pair.effort, outcome: "switching", sessionId: SESSION_ID, switchId: "model-sw-1",
+  }), true);
+  const launch = { to: pair, from: { model: "gemini-3.8-flash", effort: null } };
+  const active = { id: "model-sw-1", permissionMode: "default" as const, state: "starting" as const, launch };
+  assert.equal(store.settleSwitch(target, { sessionId: SESSION_ID, agentSwitch: active, away: undefined, bypass: false }), undefined);
+  // Done as soon as the switch disappears from the row, even while the row still shows the old model.
+  assert.deepEqual(store.settleSwitch(target, { sessionId: SESSION_ID, agentSwitch: undefined, away: undefined, bypass: false }),
+    { nodeId: target.nodeId, sessionId: SESSION_ID });
+  assert.equal(store.get(target)?.status, "restarted");
+  assert.equal(store.begin(target, "default", "gemini", "gem", undefined, undefined, undefined, pair), true);
+  store.markSending(target, "model-refused-1");
+  assert.equal(store.receive({
+    type: "agent.model.restart.result", requestId: "model-refused-1", ...target,
+    model: pair.model, effort: pair.effort, outcome: "model-not-served",
+  }), true);
+  assert.equal(restartNotice(store.get(target)), "That model is not served here");
 });
 
 function recordForSwitch(status: "sending" | "switching") {

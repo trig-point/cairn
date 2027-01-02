@@ -3,13 +3,80 @@ import { createPortal } from "react-dom";
 
 import { modelSwitchCommand } from "@cairn/contract";
 import type { AgentRow } from "../../../shared/fleet/model.ts";
-import type { CommandActions } from "../commandRun.ts";
+import { SwitchNote } from "../../fleet/components/SwitchNote.tsx";
+import { isOpenSwitch, showsSwitch } from "../../fleet/switchWords.ts";
+import { useAgentRestart } from "../../restart/hooks/useRestartState.ts";
+import { restartSubjectOf } from "../../restart/state.ts";
+import { splitGeminiModelPair, type CommandActions } from "../commandRun.ts";
 import { CommandReason } from "./AgentCommandControls.tsx";
 import { modelChangeReducer, reportedModel } from "./modelChange.ts";
+
+export type ModelSwitchOffer =
+  | Readonly<{ send: CommandActions["send"]; models: readonly string[] }>
+  | Readonly<{ way: "restart"; models: readonly string[]; routeUnavailable?: string }>;
 
 /** Picks another model for this session. Key it by the agent's session, so nothing carries over. */
 export function AgentModelControl({ offer, reason, model, modelSource, agent, noticeTarget }: {
   /** Absent where no switch is offered; a run and its notice outlast that. */
+  offer: ModelSwitchOffer | undefined;
+  reason: string | undefined;
+  model: string | undefined;
+  modelSource: AgentRow["modelSource"];
+  agent: Pick<AgentRow, "agentKind" | "assignment" | "liveness" | "questionId" | "background" | "feed"> & Partial<AgentRow>;
+  noticeTarget: HTMLElement | null;
+}): React.JSX.Element | null {
+  if (offer !== undefined && "way" in offer) {
+    return <GeminiModelControl offer={offer} reason={reason} model={model} modelSource={modelSource}
+      agent={agent as AgentRow} noticeTarget={noticeTarget} />;
+  }
+  return <MenuModelControl offer={offer} reason={reason} model={model} modelSource={modelSource}
+    agent={agent} noticeTarget={noticeTarget} />;
+}
+
+function GeminiModelControl({ offer, reason, model, modelSource, agent, noticeTarget }: {
+  offer: Readonly<{ way: "restart"; models: readonly string[]; routeUnavailable?: string }>;
+  reason: string | undefined;
+  model: string | undefined;
+  modelSource: AgentRow["modelSource"];
+  agent: AgentRow;
+  noticeTarget: HTMLElement | null;
+}): React.JSX.Element {
+  const restart = useAgentRestart(restartSubjectOf(agent));
+  const switchOpen = isOpenSwitch(agent.agentSwitch);
+  const switching = agent.agentSwitch?.state === "waiting" || agent.agentSwitch?.state === "starting";
+  const oldModel = reportedModel(model) ?? agent.agentSwitch?.launch?.from?.model;
+  const shown = oldModel ?? "";
+  const changing = agent.agentSwitch?.state !== "stopped" && (restart.busy || switching || modelSource === "unconfirmed");
+  const changingText = oldModel === undefined ? "Changing model" : `${oldModel}, changing`;
+  const offReason = reason ?? (switchOpen ? "Switch in progress"
+    : restart.busy ? "Changing model"
+      : offer.routeUnavailable ?? (offer.models.length === 0 ? "Models unavailable" : undefined));
+  const hasSwitchNote = showsSwitch(agent);
+  const notice = restart.record?.modelPair !== undefined && !hasSwitchNote ? restart.notice : null;
+  const pick = (chosen: string): void => {
+    if (offReason !== undefined) return;
+    restart.submitModel(splitGeminiModelPair(chosen));
+  };
+  return (
+    <div className="ms-1 flex shrink-0 items-center gap-1 in-data-[agent-header-compact]:hidden">
+      <div className="relative"><select aria-label="Model" aria-description={offReason} title={offReason}
+        className="border border-border-strong bg-bg px-2 py-1 text-ink disabled:opacity-50" disabled={offReason !== undefined}
+        value={shown} onChange={(event) => pick(event.currentTarget.value)}>
+        <option value="" disabled>{offer.routeUnavailable ?? "Model unknown"}</option>
+        {shown !== "" && !offer.models.includes(shown) ? <option value={shown}>{shown}</option> : null}
+        {offer.models.map((option) => <option key={option} value={option}>{option}</option>)}
+      </select><CommandReason label="Model" reason={offReason} /></div>
+      <span className="text-xs text-muted-foreground">Restarts in the same conversation</span>
+      {noticeTarget === null ? null : createPortal(<>
+        {changing ? <span role="status" data-model-state="" data-outcome="" title={changingText}>{changingText}</span> : null}
+        {notice === null ? null : <span role="status" data-model-state="" data-outcome="" title={notice}>{notice}</span>}
+        {hasSwitchNote ? <SwitchNote row={agent} /> : null}
+      </>, noticeTarget)}
+    </div>
+  );
+}
+
+function MenuModelControl({ offer, reason, model, modelSource, agent, noticeTarget }: {
   offer: Readonly<{ send: CommandActions["send"]; models: readonly string[] }> | undefined;
   reason: string | undefined;
   model: string | undefined;
