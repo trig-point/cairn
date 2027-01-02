@@ -749,7 +749,7 @@ export type ComposedSidecar = SidecarHandle &
     readFleetOccupancy(maxLoadAgeMs?: number): FleetOccupancyReport;
     readUsageSnapshot(): UsageSnapshot;
     bulkMoves: BulkMoves | undefined;
-    verificationPackets(): Pick<VerificationPacketsStore, "append" | "readForSubject"> | undefined;
+    verificationPackets(): Pick<VerificationPacketsStore, "append" | "readForSubject" | "readRealRuns"> | undefined;
     /**
      * Applies the machine registry of `nextConfig`, or of the config this sidecar was composed from
      * when none is given. Only the registry is re-read: every other key still needs a restart.

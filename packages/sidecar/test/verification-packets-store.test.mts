@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { HOST_STATE, VERIFICATION_PACKETS_SUFFIX } from "@cairn/contract/host-state-list";
-import { digestRef, mintVerificationPacket, type VerificationPayload } from "@cairn/readiness";
+import {
+  digestRef, mintVerificationPacket, REAL_RUN_COMMAND_NOT_PROVEN, REAL_RUN_EXCEPTION_REASON,
+  type VerificationPayload,
+} from "@cairn/readiness";
 import { VerificationPacketsStore } from "../src/verification-packets-store.ts";
 
 const REPLACE_ROWID = `INSERT OR REPLACE INTO verification_packets
@@ -147,4 +150,111 @@ void test("selects the refreshed packet and retains stale evidence by digest", c
     assert.ok(renewed.accepted && renewed.packetDigest !== rerun.packetDigest);
     assert.deepEqual(store.append(payload, { ...identities, invocationId: "run-4" }, clock, true), renewed);
   } finally { store.close(); }
+});
+
+function realRunPayload(
+  stepKey: string,
+  repository: string,
+  headSha: string,
+  source: NonNullable<Extract<VerificationPayload["hostFacts"], { kind: "real_run" }>["source"]>,
+  outcome: VerificationPayload["outcome"] = source.kind === "exception" ? "inconclusive" : "pass",
+  pullNumber = 12,
+): VerificationPayload {
+  return {
+    payloadType: "cairn.readiness.verification-payload/v1", stepKind: "real_run", stepKey,
+    claim: `Real run for ${stepKey}`, outcome,
+    inconclusiveReasons: source.kind === "exception" ? [REAL_RUN_EXCEPTION_REASON] : [],
+    subject: { repository, pullNumber, headSha, baseTip: "base" },
+    ruleVersion: 1, harnessDigest: payload.harnessDigest,
+    scope: { tools: [], excludedChecks: [], excludedPaths: [], assumptions: [],
+      notProven: source.kind === "command" ? [REAL_RUN_COMMAND_NOT_PROVEN] : [] },
+    replay: source.kind === "command"
+      ? { kind: "command", argv: source.argv, cwd: ".", envKeys: [] }
+      : { kind: "host-lookup", target: "real-run", id: `${stepKey}-${headSha}` },
+    evidenceDigests: [], hostFacts: { kind: "real_run", source },
+  };
+}
+
+void test("reads the newest real_run per stepKey across heads and renamed repositories including failures", context => {
+  const { state } = fixture(context);
+  let clock = first;
+  const store = new VerificationPacketsStore(state, () => clock);
+  try {
+    const githubPass = realRunPayload("way-back", "org/old", "head-1", {
+      kind: "github", workflowRepository: "org/ops", workflowFile: ".github/workflows/way-back.yml",
+      runId: 100, attempt: 1, job: "way-back", step: "Run", testedCommit: "head-1", changesWorkflow: false,
+    });
+    const commandPass = realRunPayload("cli-smoke", "org/old", "head-1", {
+      kind: "command", machine: "m1", argv: ["node", "MODE=live"], expectedText: "OK=1",
+      exitCode: 0, outputTail: "OK=1", system: "darwin", homeSet: true, ghSignedIn: false,
+    });
+    const exceptionRun = realRunPayload("release-gate", "org/old", "head-1", {
+      kind: "exception", who: "mike", role: "operator", reason: "emergency",
+    });
+    assert.ok(store.append(githubPass, identities, clock).accepted);
+    assert.ok(store.append(commandPass, identities, clock).accepted);
+    assert.ok(store.append(exceptionRun, identities, clock).accepted);
+    assert.ok(store.append(payload, identities, clock).accepted);
+    assert.ok(store.append(realRunPayload("way-back", "org/old", "head-1", {
+      kind: "exception", who: "mike", role: "operator", reason: "other pr",
+    }, "inconclusive", 99), identities, clock).accepted);
+    clock = "2026-01-02T00:00:00.000Z";
+    const githubPassLater = realRunPayload("way-back", "org/new", "head-2", {
+      kind: "github", workflowRepository: "org/ops", workflowFile: ".github/workflows/way-back.yml",
+      runId: 101, attempt: 1, job: "way-back", step: "Run", testedCommit: "head-2", changesWorkflow: false,
+    }, "pass");
+    const githubFail = realRunPayload("way-back", "org/new", "head-3", {
+      kind: "github", workflowRepository: "org/ops", workflowFile: ".github/workflows/way-back.yml",
+      runId: 102, attempt: 1, job: "way-back", step: "Run", testedCommit: "head-3", changesWorkflow: false,
+    }, "fail");
+    assert.ok(store.append(githubPassLater, identities, clock).accepted);
+    assert.ok(store.append(githubFail, identities, clock).accepted);
+  } finally { store.close(); }
+  const reopened = new VerificationPacketsStore(state, () => clock);
+  try {
+    const found = reopened.readRealRuns(12, ["Org/Old", "Org/New"]);
+    assert.deepEqual(found.map(entry => entry.accepted ? [entry.payload.stepKey, entry.payload.outcome, entry.payload.subject.repository, entry.headSha] : entry.nonEvidence.state), [
+      ["cli-smoke", "pass", "org/old", "head-1"],
+      ["release-gate", "inconclusive", "org/old", "head-1"],
+      ["way-back", "fail", "org/new", "head-3"],
+    ]);
+    clock = "2026-02-02T00:00:00.000Z";
+    assert.deepEqual(reopened.readRealRuns(12, ["org/old", "org/new"]).map(entry => entry.accepted ? "accepted" : entry.nonEvidence.state),
+      ["stale", "stale", "stale"]);
+  } finally { reopened.close(); }
+});
+
+void test("rejects real_run rows whose subject columns disagree with their payload and fails closed when unreadable", context => {
+  const { state, path } = fixture(context);
+  const store = new VerificationPacketsStore(state, () => first);
+  const database = new DatabaseSync(path);
+  try {
+    const insert = database.prepare("INSERT INTO verification_packets VALUES (?, ?, ?, ?, ?, ?, ?, 'host-observed', ?, ?, ?, ?, ?)");
+    const cases: readonly [string, string, number, string, string][] = [
+      ["bad-repo-case", "Org/Repo", 12, "head", "base"],
+      ["bad-repo", "org/other", 12, "head", "base"],
+      ["bad-head", "org/repo", 12, "different-head", "base"],
+      ["bad-base", "org/repo", 12, "head", "different-base"],
+    ];
+    for (const [stepKey, repository, pullNumber, headSha, baseTip] of cases) {
+      const signed = mintVerificationPacket(realRunPayload(stepKey, "org/repo", "head", {
+        kind: "exception", who: "mike", role: "operator", reason: "tamper test",
+      }), { identities, mintedAt: first, observedAt: first });
+      insert.run(signed.packetDigest, "real_run", stepKey, repository, pullNumber, headSha, baseTip,
+        signed.payloadDigest, signed.wireBytes, signed.payloadBytes, first, first);
+    }
+    const mismatchedPull = mintVerificationPacket(realRunPayload("bad-pull", "org/repo", "head", {
+      kind: "exception", who: "mike", role: "operator", reason: "other pull",
+    }, "inconclusive", 99), { identities, mintedAt: first, observedAt: first });
+    insert.run(mismatchedPull.packetDigest, "real_run", "bad-pull", "org/repo", 12, "head", "base",
+      mismatchedPull.payloadDigest, mismatchedPull.wireBytes, mismatchedPull.payloadBytes, first, first);
+    const rejectedRows = store.readRealRuns(12, ["org/repo", "org/other"]);
+    assert.deepEqual(rejectedRows.map(entry => entry.accepted ? "accepted" : entry.nonEvidence.failureClass),
+      ["field-type", "field-type", "field-type", "field-type", "field-type"]);
+    database.exec("DROP TRIGGER verification_packets_no_insert");
+    for (const names of [["org/repo"], []] as const) {
+      const [broken] = store.readRealRuns(12, names);
+      assert.equal(broken?.accepted === false && broken.nonEvidence.failureClass, "storage-unreadable");
+    }
+  } finally { database.close(); store.close(); }
 });

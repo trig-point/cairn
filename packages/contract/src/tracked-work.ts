@@ -1,4 +1,5 @@
 import { z as zod } from "zod";
+import { normalizeRepositoryKey } from "./repository-key.ts";
 import { reviewSettingsUsedSchema } from "./review-model-settings.ts";
 
 const SINGLE_LINE = /^[^\r\n]*$/u;
@@ -7,6 +8,63 @@ const timestamp = zod.iso.datetime({ offset: true });
 const sequence = zod.number().int().positive();
 const nonNegative = zod.number().int().nonnegative();
 const sourceUrl = zod.url({ protocol: /^https$/u });
+
+/** Path matching modes shared by the risk map and first-review policy rules. */
+export const PATH_MATCH_KINDS = ["path", "prefix", "component", "name"] as const;
+export type PathMatchKind = (typeof PATH_MATCH_KINDS)[number];
+
+export function isValidPathPattern(match: PathMatchKind, pattern: string): boolean {
+  if (pattern !== pattern.trim() || pattern.includes("\\")) return false;
+  if (Array.from(pattern).some((character) => character.charCodeAt(0) < 32)) return false;
+  if (match === "prefix" && !pattern.endsWith("/")) return false;
+  const parts = (match === "prefix" ? pattern.slice(0, -1) : pattern).split("/");
+  if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
+  return (match !== "component" && match !== "name") || (parts.length === 1 && !/[![\]{}()#]/u.test(pattern));
+}
+
+const workflowFilePath = label(200).refine(
+  (value) => !/^(?:[/\\]|[A-Za-z]:)/u.test(value) && !value.includes("\\") &&
+    !value.split("/").some((segment) => segment === "" || segment === "." || segment === ".."),
+  "repo-relative workflow file path",
+);
+
+export const firstReviewRequirementSchema = zod.discriminatedUnion("kind", [
+  zod.object({ kind: zod.literal("any") }).strict(),
+  zod.object({ kind: zod.literal("none") }).strict(),
+  zod.object({
+    kind: zod.literal("github"),
+    workflowFile: workflowFilePath,
+    repository: zod.string().refine((value) => normalizeRepositoryKey(value) === value.toLowerCase()).optional(),
+    job: label(200).optional(),
+    step: label(200).optional(),
+  }).strict(),
+]);
+export const firstReviewRuleSchema = zod.object({
+  match: zod.enum(PATH_MATCH_KINDS),
+  pattern: zod.string().min(1).max(500),
+  requirement: firstReviewRequirementSchema,
+}).strict().refine((rule) => isValidPathPattern(rule.match, rule.pattern), { message: "invalid path pattern", path: ["pattern"] });
+export const firstReviewSchema = zod.array(firstReviewRuleSchema);
+export type FirstReviewRequirement = zod.output<typeof firstReviewRequirementSchema>;
+export type FirstReviewRule = zod.output<typeof firstReviewRuleSchema>;
+export type FirstReviewParseResult =
+  | Readonly<{ status: "absent" }>
+  | Readonly<{ status: "valid"; rules: readonly FirstReviewRule[] }>
+  | Readonly<{ status: "invalid"; reason: string }>;
+
+/** Parses `firstReview` apart from `postMerge` so a broken `firstReview` never blocks `postMerge`. */
+export function parseFirstReviewPolicy(value: unknown): FirstReviewParseResult {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return { status: "invalid", reason: "workflow is not an object" };
+  }
+  const workflow = value as Record<string, unknown>;
+  if (workflow.version !== 1) return { status: "invalid", reason: "unsupported workflow version" };
+  if (workflow.firstReview === undefined) return { status: "absent" };
+  const parsed = firstReviewSchema.safeParse(workflow.firstReview);
+  return parsed.success
+    ? { status: "valid", rules: parsed.data }
+    : { status: "invalid", reason: parsed.error.issues[0]?.message ?? "invalid firstReview" };
+}
 
 export const REPOSITORY_WORKFLOW_PATH = ".cairn/workflow.json";
 const REPOSITORY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.+$)[A-Za-z0-9._-]{1,100}$/u;

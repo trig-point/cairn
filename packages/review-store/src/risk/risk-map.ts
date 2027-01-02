@@ -1,14 +1,13 @@
 import { posix } from "node:path";
+import { isValidPathPattern, PATH_MATCH_KINDS, type PathMatchKind } from "@cairn/contract/tracked-work";
 
 export const RISK_MAP_PATH = ".cairn/risk-map.json";
 
 const KINDS = ["auth", "permission", "ci", "data", "concurrency", "money"] as const;
-// "component" matches any folder or file name of the path, "name" only the file's own.
-const MATCHES = ["path", "prefix", "component", "name"] as const;
 
 export type RiskMapEntry = Readonly<{
   kind: (typeof KINDS)[number];
-  match: (typeof MATCHES)[number];
+  match: PathMatchKind;
   pattern: string;
   reason: string;
   addedOn: string;
@@ -28,20 +27,11 @@ const hasOnly = (value: unknown, keys: readonly string[]): value is Fields =>
 const listOf = (value: unknown, shape: RegExp) =>
   value === undefined || (Array.isArray(value) && value.every((item) => typeof item === "string" && shape.test(item)));
 
-function validPattern(match: RiskMapEntry["match"], pattern: string): boolean {
-  if (pattern !== pattern.trim() || pattern.includes("\\")) return false;
-  if (Array.from(pattern).some((character) => character.charCodeAt(0) < 32)) return false;
-  if (match === "prefix" && !pattern.endsWith("/")) return false;
-  const parts = (match === "prefix" ? pattern.slice(0, -1) : pattern).split("/");
-  if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
-  return (match !== "component" && match !== "name") || (parts.length === 1 && !/[![\]{}()#]/u.test(pattern));
-}
-
 function isEntry(value: unknown): value is RiskMapEntry {
   if (!hasOnly(value, ["kind", "match", "pattern", "reason", "addedOn", "notUnder"])) return false;
   const { kind, match, pattern, reason, addedOn, notUnder } = value;
-  return KINDS.some((known) => known === kind) && MATCHES.some((known) => known === match) &&
-    typeof pattern === "string" && validPattern(match as RiskMapEntry["match"], pattern) &&
+  return KINDS.some((known) => known === kind) && PATH_MATCH_KINDS.some((known) => known === match) &&
+    typeof pattern === "string" && isValidPathPattern(match as PathMatchKind, pattern) &&
     typeof reason === "string" && reason.trim() !== "" &&
     typeof addedOn === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(addedOn) && !Number.isNaN(Date.parse(addedOn)) &&
     listOf(notUnder, /^[^/\\][^\\]*\/$/u);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
-import { classifyTransition, COUNTED_ROUND_RESULTS, REVIEW_COUNT_RESULTS, REVIEW_MISSING_LIMITS, pullRequestReview, repositoryWorkflowSchema, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type ReviewRound, type RefreshScope, ticketApproach, type TicketApproach } from "../src/tracked-work.ts";
+import { classifyTransition, COUNTED_ROUND_RESULTS, parseFirstReviewPolicy, PATH_MATCH_KINDS, REVIEW_COUNT_RESULTS, REVIEW_MISSING_LIMITS, pullRequestReview, repositoryWorkflowSchema, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type ReviewRound, type RefreshScope, ticketApproach, type TicketApproach } from "../src/tracked-work.ts";
 
 const ref = (externalId: string, connectionId = "linear-work") => ({ connectionId, externalId });
 const completion = { sourceChangedAt: "2026-12-05T10:00:00.000Z", sequence: 3, startedAt: "2026-12-05T10:01:00.000Z" };
@@ -35,6 +35,32 @@ void test("Repository workflow rejects wrong versions and malformed post-merge s
     { version: 1, postMerge: { ...postMerge, onDeploy: null } }, { version: 1, postMerge: { ...postMerge, onVerify: "" } }]) {
     assert.equal(repositoryWorkflowSchema.safeParse(value).success, false);
   }
+});
+
+void test("firstReview parses path rules apart from postMerge so broken firstReview never blocks postMerge", () => {
+  assert.deepEqual([...PATH_MATCH_KINDS], ["path", "prefix", "component", "name"]);
+  const postMerge = { onMerge: "Done" };
+  const rules = [
+    { match: "prefix", pattern: "proof/", requirement: { kind: "github", workflowFile: ".github/workflows/way-back.yml", repository: "trig-point/cairn-install-ops", job: "way-back", step: "Run" } },
+    { match: "path", pattern: "scripts/release.mts", requirement: { kind: "github", workflowFile: ".github/workflows/release.yml" } },
+    { match: "component", pattern: "*auth*", requirement: { kind: "any" } },
+    { match: "name", pattern: "*.md", requirement: { kind: "none" } },
+  ] as const;
+  assert.deepEqual(parseFirstReviewPolicy({ version: 1, postMerge }), { status: "absent" });
+  assert.deepEqual(parseFirstReviewPolicy({ version: 1, postMerge, firstReview: rules }), { status: "valid", rules });
+  assert.deepEqual(parseFirstReviewPolicy({ version: 1, postMerge: "broken", firstReview: rules }), { status: "valid", rules });
+  assert.deepEqual(repositoryWorkflowSchema.parse({ version: 1, postMerge, firstReview: rules }), { version: 1, postMerge });
+  assert.deepEqual(repositoryWorkflowSchema.parse({ version: 1, postMerge, firstReview: "broken" }), { version: 1, postMerge });
+  for (const broken of [
+    null, { version: 2, firstReview: rules }, { version: 1, firstReview: null }, { version: 1, firstReview: "bad" },
+    { version: 1, firstReview: [{ match: "segment", pattern: "src", requirement: { kind: "any" } }] },
+    { version: 1, firstReview: [{ match: "prefix", pattern: "src", requirement: { kind: "any" } }] },
+    { version: 1, firstReview: [{ match: "path", pattern: " src/a.ts ", requirement: { kind: "any" } }] },
+    { version: 1, firstReview: [{ match: "path", pattern: "../a.ts", requirement: { kind: "any" } }] },
+    { version: 1, firstReview: [{ match: "path", pattern: "a.ts", requirement: { kind: "github", workflowFile: "/abs.yml" } }] },
+    { version: 1, firstReview: [{ match: "path", pattern: "a.ts", requirement: { kind: "github", workflowFile: "a.yml", repository: "bad" } }] },
+    { version: 1, firstReview: [{ match: "path", pattern: "a.ts", requirement: { kind: "any", extra: true } }] },
+  ]) assert.equal(parseFirstReviewPolicy(broken).status, "invalid");
 });
 
 void test("CAI-5369: equal scopes share one key whatever their key order or deploy revision order", () => {

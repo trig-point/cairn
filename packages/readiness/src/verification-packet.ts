@@ -8,20 +8,30 @@ import { mintPacket, type PacketMintInput } from "./packet/statement.ts";
 import { decodeUtf8Strict, encodeUtf8 } from "./packet/text-codec.ts";
 
 export const VERIFICATION_PAYLOAD_TYPE = "cairn.readiness.verification-payload/v1";
+export const REAL_RUN_COMMAND_NOT_PROVEN = "the host saw only this machine's message";
+export const REAL_RUN_EXCEPTION_REASON = "real-run-exception";
 const MAX_BYTES = 64 * 1024;
 const MAX_ARRAY = 256;
 const MAX_DEPTH = 6;
-const safeText = (value: string) => !value.includes("\0") && !holdsKey(value) && !/(?:^|[^A-Za-z_0-9-])[A-Za-z_][A-Za-z_0-9]*=\S/u.test(value);
+const safeNoKey = (value: string) => !value.includes("\0") && !holdsKey(value);
+const safeText = (value: string) => safeNoKey(value) && !/(?:^|[^A-Za-z_0-9-])[A-Za-z_][A-Za-z_0-9]*=\S/u.test(value);
 const repoRelative = (path: string) =>
   !/^(?:[/\\]|[A-Za-z]:)/u.test(path) && !path.includes("\0") && !path.split(/[/\\]/u).includes("..");
 const INCONCLUSIVE_REASONS = [
   "timeout", "skipped-required", "zero-selected-tests", "missing-tool", "stale-cache", "inference-only", "unverified-receipt",
   "evidence-missing", "truncated-input", "non-evidence", "scope-mismatch", "weakening-detected", "storage-unreadable",
+  REAL_RUN_EXCEPTION_REASON,
 ] as const;
 
 export type VerificationSubject = Readonly<{
   repository: string; pullNumber?: number; headSha: string; baseTip: string; targetBranch?: string;
 }>;
+export type RealRunSource =
+  | Readonly<{ kind: "github"; workflowRepository: string; workflowFile: string; runId: number; attempt: number;
+      job?: string; step?: string; testedCommit: string; changesWorkflow: boolean }>
+  | Readonly<{ kind: "command"; machine: string; argv: readonly string[]; expectedText: string; exitCode: number;
+      outputTail?: string; outputMissingReason?: string; system: string; homeSet: boolean; ghSignedIn: boolean }>
+  | Readonly<{ kind: "exception"; who: string; role: string; reason: string }>;
 type HostFacts =
   | Readonly<{ kind: "review_round"; reviewed: string; mergeBase: string; countVersion: number;
       result: string; runs: readonly Readonly<{ machine: string; runId: string }>[];
@@ -31,7 +41,8 @@ type HostFacts =
       runs: readonly Readonly<{ id: number; workflow?: number; conclusion?: string }>[] }>[] }>
   | Readonly<{ kind: "risk_check"; risk: string; panel: string; lines?: number; limit?: number }>
   | Readonly<{ kind: "repair_check"; result: string; reviewed?: string; machine?: string; receivedAt?: string }>
-  | Readonly<{ kind: "design_decision_check"; result: string; decisionsHash?: string }>;
+  | Readonly<{ kind: "design_decision_check"; result: string; decisionsHash?: string }>
+  | Readonly<{ kind: "real_run"; source: RealRunSource }>;
 
 export type VerificationPayload = Readonly<{
   payloadType: typeof VERIFICATION_PAYLOAD_TYPE;
@@ -58,6 +69,7 @@ export type VerificationPayload = Readonly<{
 
 const text = { type: "string" } as const;
 const number = { type: "float64" } as const;
+const flag = { type: "boolean" } as const;
 const texts = { elements: text };
 const schema: JTDSchemaType<VerificationPayload> = {
   properties: {
@@ -97,11 +109,36 @@ const schema: JTDSchemaType<VerificationPayload> = {
       risk_check: { properties: { risk: text, panel: text }, optionalProperties: { lines: number, limit: number } },
       repair_check: { properties: { result: text }, optionalProperties: { reviewed: text, machine: text, receivedAt: text } },
       design_decision_check: { properties: { result: text }, optionalProperties: { decisionsHash: text } },
+      real_run: { properties: { source: { discriminator: "kind", mapping: {
+        github: {
+          properties: { workflowRepository: text, workflowFile: text, runId: number, attempt: number, testedCommit: text, changesWorkflow: flag },
+          optionalProperties: { job: text, step: text },
+        },
+        command: {
+          properties: { machine: text, argv: texts, expectedText: text, exitCode: number, system: text, homeSet: flag, ghSignedIn: flag },
+          optionalProperties: { outputTail: text, outputMissingReason: text },
+        },
+        exception: { properties: { who: text, role: text, reason: text } },
+      } } } },
     },
   } },
 };
 const checkShape = new Ajv({ ownProperties: true }).compile(schema);
 type VerificationMintInput = Pick<PacketMintInput, "identities" | "mintedAt" | "observedAt">;
+const REAL_RUN_ASSIGN_FIELDS = new Set(["argv", "expectedText", "outputTail"]);
+type CanonicalBranch = "root" | "replay" | "hostFacts" | "source" | "other";
+
+function childBranch(branch: CanonicalBranch, key: string, item: object): CanonicalBranch {
+  if (branch === "root" && (key === "replay" || key === "hostFacts")) return key;
+  if (branch === "hostFacts" && key === "source" && Reflect.get(item, "kind") === "real_run") return "source";
+  return "other";
+}
+
+// Real command outputs and flags often contain NAME=value pairs; secret-key scanning still applies.
+function allowsAssignValue(isRealRun: boolean, branch: CanonicalBranch, key: string, item: object): boolean {
+  if (!isRealRun || Reflect.get(item, "kind") !== "command") return false;
+  return (branch === "replay" && key === "argv") || (branch === "source" && REAL_RUN_ASSIGN_FIELDS.has(key));
+}
 
 function canonical(value: unknown): string {
   const parts: string[] = [];
@@ -111,34 +148,51 @@ function canonical(value: unknown): string {
     if (size > MAX_BYTES) throw new TypeError("Verification payload exceeds 64 KiB");
     parts.push(part);
   };
-  function visit(item: unknown, depth: number): void {
+  const isRealRun = value !== null && typeof value === "object" && Reflect.get(value, "stepKind") === "real_run";
+  function visit(item: unknown, depth: number, allowAssign: boolean, branch: CanonicalBranch): void {
     if (depth > MAX_DEPTH) throw new TypeError("Verification payload is nested too deeply");
-    if (typeof item === "string" && item.length > 0 && item.length <= MAX_BYTES && safeText(item)) {
+    if (typeof item === "string" && item.length > 0 && item.length <= MAX_BYTES && (allowAssign ? safeNoKey(item) : safeText(item))) {
       write(JSON.stringify(item));
+    } else if (typeof item === "boolean") {
+      write(item ? "true" : "false");
     } else if (typeof item === "number" && Number.isSafeInteger(item) && item >= 0 && !Object.is(item, -0)) {
       write(String(item));
     } else if (Array.isArray(item) && item.length <= MAX_ARRAY) {
       write("[");
-      for (let index = 0; index < item.length; index++) {
-        if (index > 0) write(",");
-        visit(item[index], depth + 1);
-      }
+      item.forEach((element, index) => { if (index > 0) write(","); visit(element, depth + 1, allowAssign, "other"); });
       write("]");
     } else if (item !== null && typeof item === "object" && Object.getPrototypeOf(item) === Object.prototype) {
       write("{");
-      for (const [index, key] of Object.keys(item).sort().entries()) {
+      Object.keys(item).sort().forEach((key, index) => {
         if (index > 0) write(",");
         write(JSON.stringify(key));
         write(":");
-        visit(Reflect.get(item, key), depth + 1);
-      }
+        visit(Reflect.get(item, key), depth + 1, allowsAssignValue(isRealRun, branch, key, item), childBranch(branch, key, item));
+      });
       write("}");
     } else {
       throw new TypeError("Invalid verification payload value");
     }
   }
-  visit(value, 0);
+  visit(value, 0, false, "root");
   return parts.join("");
+}
+
+function validRealRun(payload: VerificationPayload): boolean {
+  if (payload.stepKind !== "real_run") return !payload.inconclusiveReasons.includes(REAL_RUN_EXCEPTION_REASON);
+  const { subject, hostFacts, outcome, inconclusiveReasons, scope } = payload;
+  if (subject.targetBranch !== undefined || subject.pullNumber === undefined ||
+    subject.repository !== subject.repository.toLowerCase() || hostFacts?.kind !== "real_run") return false;
+  const { source } = hostFacts;
+  if (source.kind === "github") {
+    return source.runId >= 1 && source.attempt >= 1 && repoRelative(source.workflowFile) &&
+      !inconclusiveReasons.includes(REAL_RUN_EXCEPTION_REASON);
+  }
+  if (source.kind === "command") {
+    return source.argv.length > 0 && (source.outputTail === undefined) !== (source.outputMissingReason === undefined) &&
+      scope.notProven.includes(REAL_RUN_COMMAND_NOT_PROVEN) && !inconclusiveReasons.includes(REAL_RUN_EXCEPTION_REASON);
+  }
+  return outcome === "inconclusive" && inconclusiveReasons.includes(REAL_RUN_EXCEPTION_REASON);
 }
 
 function serializeVerificationPayload(payload: VerificationPayload): Uint8Array {
@@ -163,6 +217,7 @@ function parseVerificationPayload(bytes: Uint8Array): VerificationPayload {
     (acknowledgedEvidenceDigest !== undefined &&
       (parsed.stepKind !== "operator_acknowledgement" || !isDigestRef(acknowledgedEvidenceDigest))) ||
     !parsed.scope.excludedPaths.every(repoRelative) ||
+    !validRealRun(parsed) ||
     (replay.kind === "command" && (!repoRelative(replay.cwd) || !replay.envKeys.every(key => /^[A-Za-z_][A-Za-z_0-9]*$/u.test(key))))) {
     throw new TypeError("Invalid verification payload fields");
   }
