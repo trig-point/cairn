@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { parseFakeModelArgs } from "../src/stand-in-model/bin.ts";
-import { fetchWithTimeout, startFakeModelServer } from "../src/stand-in-model/server.ts";
+import { proxyWithTimeout, startFakeModelServer } from "../src/stand-in-model/server.ts";
 
 const STATUS = "engine: bm25\ndocs: 4\n";
 const TOKEN = "test-random-token";
@@ -96,18 +97,34 @@ void test("Claude ToolSearch and Codex Responses call index_status and pass only
 });
 
 void test("hanging upstream request aborts on a stepped clock and taken port rejects cleanly", async context => {
-  const blocker = createServer(() => { /* intentionally never responds */ });
-  await new Promise<void>(resolve => { blocker.listen(0, "127.0.0.1", resolve); });
-  context.after(() => new Promise<void>(resolve => { blocker.close(() => { resolve(); }); }));
-  const port = (blocker.address() as { port: number }).port;
-  await assert.rejects(() => startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "codex", port }), /EADDRINUSE/u);
-
   let fire: (() => void) | undefined;
-  const clock = { setTimeout: (callback: () => void) => { fire = callback; return 1; }, clearTimeout: () => { /* fake */ } };
-  const pending = fetchWithTimeout(`http://127.0.0.1:${port}/hang`, {}, 1_000, clock);
-  assert.ok(fire !== undefined);
-  fire();
-  await assert.rejects(pending, { name: "AbortError" });
+  let cleared = false;
+  const clock = { setTimeout: (callback: () => void) => { fire = callback; return 1; }, clearTimeout: () => { cleared = true; } };
+  const upstream = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.write('{"part":');
+  });
+  await once(upstream.listen(0, "127.0.0.1"), "listening");
+  const upPort = (upstream.address() as { port: number }).port;
+  const proxy = createServer((req, res) => { void proxyWithTimeout(`http://127.0.0.1:${upPort}${req.url ?? "/"}`, req, res, 1_000, clock); });
+  await once(proxy.listen(0, "127.0.0.1"), "listening");
+  context.after(async () => {
+    for (const srv of [proxy, upstream]) { srv.closeAllConnections(); await once(srv.close(), "close"); }
+  });
+  await assert.rejects(() => startFakeModelServer({ token: TOKEN, passWord: PASS_WORD, kind: "codex", port: upPort }), /EADDRINUSE/u);
+
+  const origDesc = Object.getOwnPropertyDescriptor(Response.prototype, "text")!;
+  const origText = origDesc.value as (this: Response) => Promise<string>;
+  Object.defineProperty(Response.prototype, "text", {
+    ...origDesc,
+    value(this: Response) {
+      assert.equal(cleared, false, "timeout cleared before body read");
+      fire?.();
+      return origText.call(this);
+    },
+  });
+  try { assert.equal((await fetch(`http://127.0.0.1:${(proxy.address() as { port: number }).port}/half`)).status, 504); }
+  finally { Object.defineProperty(Response.prototype, "text", origDesc); }
 });
 
 void test("missing, unknown, or deferred kind, missing token, and equals flags fail without leaking values", () => {

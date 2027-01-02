@@ -16,16 +16,28 @@ const DEFAULT_CLOCK: TimeoutClock = {
   clearTimeout: handle => { clearTimeout(handle as ReturnType<typeof setTimeout>); },
 };
 
-export async function fetchWithTimeout(
-  url: string,
-  init: RequestInit,
-  timeoutMs: number,
-  clock: TimeoutClock = DEFAULT_CLOCK,
-): Promise<Response> {
+export async function proxyWithTimeout(
+  url: string, req: IncomingMessage, res: ServerResponse, timeoutMs: number, clock: TimeoutClock = DEFAULT_CLOCK,
+): Promise<void> {
   const controller = new AbortController();
   const timer = clock.setTimeout(() => { controller.abort(); }, timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await buffer(req);
+    const upstream = await fetch(url, {
+      ...(req.method === undefined ? {} : { method: req.method }),
+      headers: forwardHeaders(req),
+      ...(body === undefined ? {} : { body }),
+      signal: controller.signal,
+    });
+    const contentType = upstream.headers.get("content-type") ?? "application/json";
+    const text = await upstream.text();
+    res.writeHead(upstream.status, { "content-type": contentType, "content-length": Buffer.byteLength(text) });
+    res.end(text);
+  } catch (error) {
+    console.error(`stand-in-model proxy error: ${error instanceof Error ? error.message : String(error)}`);
+    if (res.headersSent) { res.end(); return; }
+    const timedOut = error instanceof Error && error.name === "AbortError";
+    writeJson(res, timedOut ? 504 : 502, { error: { message: timedOut ? "Upstream request timed out" : "Proxy error" } });
   } finally {
     clock.clearTimeout(timer);
   }
@@ -76,25 +88,10 @@ export async function startFakeModelServer(options: FakeModelOptions): Promise<F
       writeJson(res, 404, { error: { message: "Not found" } });
       return;
     }
-    const headers = forwardHeaders(req);
-    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await buffer(req);
-    const upstream = await fetchWithTimeout(`${mock.url}${targetPath}`, {
-      ...(req.method === undefined ? {} : { method: req.method }),
-      headers,
-      ...(body === undefined ? {} : { body }),
-    }, timeoutMs, clock);
-    const contentType = upstream.headers.get("content-type") ?? "application/json";
-    const out = await upstream.text();
-    res.writeHead(upstream.status, { "content-type": contentType, "content-length": Buffer.byteLength(out) });
-    res.end(out);
+    await proxyWithTimeout(`${mock.url}${targetPath}`, req, res, timeoutMs, clock);
   };
   const proxy = createServer((req, res) => {
-    void handleProxy(req, res).catch((error: unknown) => {
-      console.error(`stand-in-model proxy error: ${error instanceof Error ? error.message : String(error)}`);
-      if (res.headersSent) { res.end(); return; }
-      const timedOut = error instanceof Error && error.name === "AbortError";
-      writeJson(res, timedOut ? 504 : 502, { error: { message: timedOut ? "Upstream request timed out" : "Proxy error" } });
-    });
+    void handleProxy(req, res).catch((error: unknown) => { console.error(error); });
   });
 
   try {
