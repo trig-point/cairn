@@ -208,6 +208,7 @@ interface SurfaceTopBarProps {
   killAvailable?: boolean | undefined;
   killBusy?: boolean | undefined;
   takeoverAvailable?: boolean | undefined;
+  controlsUnavailableReason?: string | undefined;
 }
 
 
@@ -253,6 +254,8 @@ interface PromptInputProps {
   keyboardOutcome: KeyboardOutcome | null;
   stopIsPending: boolean;
   stopIsVisible: boolean;
+  /** Drawn but disabled while the keyboard is off, so the composer row keeps its place. */
+  stopIsDrawn?: boolean | undefined;
   onStop?: (() => boolean) | undefined;
   /** The phone sizes the text box to its text; wider screens give it the drag handle's height. */
   phone: boolean;
@@ -659,6 +662,7 @@ function SurfaceTopBar({
   killAvailable = true,
   killBusy = false,
   takeoverAvailable = true,
+  controlsUnavailableReason,
   onBack,
   backCount,
   wide,
@@ -675,7 +679,7 @@ function SurfaceTopBar({
     ? "no session yet"
     : formatTerminalAge(agent.quietSeconds, agent.feed, agent.asOf, agent.quietSecondsUnavailableReason);
   const displayedLeaseState = leaseState ?? legacyLeaseState(leaseOwner, currentUser);
-  const controlsActive = agent.feed === "live" && ownershipControlsAvailable(displayedLeaseState);
+  const controlsActive = agent.feed === "live" && ownershipControlsAvailable(displayedLeaseState) && controlsUnavailableReason === undefined;
   return (
     <AgentTopBar
       onBack={onBack}
@@ -970,6 +974,11 @@ function canControlStop(agent: AgentRow, leaseState: LeaseState | undefined, tak
   return leaseState?.kind === "yours" || (usesGuardedStop(agent.agentKind) && takeoverAvailable === true);
 }
 
+/** Whether Stop has a place on this surface at all, before the keyboard's own reading. */
+function stopHasPlace(agent: AgentRow, feedState: FeedState, leaseState: LeaseState | undefined, takeoverAvailable: boolean | undefined, onStop: (() => boolean) | undefined): boolean {
+  return stopsWithInterrupt(agent) && feedState === "live" && canControlStop(agent, leaseState, takeoverAvailable) && onStop !== undefined;
+}
+
 function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean, visible: boolean): ReactNode {
   if (!visible && !(keyboardOutcome?.kind === "accepted" && keyboardOutcome.notice !== undefined)) return null;
   const text = pending ? "Interrupt pending" : keyboardOutcome?.kind === "accepted" ? keyboardOutcomeNotice(keyboardOutcome) : null;
@@ -1114,6 +1123,7 @@ function PromptInput({
   keyboardOutcome,
   stopIsPending,
   stopIsVisible,
+  stopIsDrawn = stopIsVisible,
   onStop,
   attachmentsAvailable = false,
   machineTakesNoImages,
@@ -1354,8 +1364,8 @@ function PromptInput({
           rows={1}
         />
       </div>
-      {stopIsVisible ? (
-        <button aria-label="stop agent" data-walk="agent-stop" type="button" disabled={stopIsPending} onClick={onStop}>
+      {stopIsDrawn ? (
+        <button aria-label="stop agent" data-walk="agent-stop" type="button" disabled={stopIsPending || !stopIsVisible} onClick={onStop}>
           stop
         </button>
       ) : null}
@@ -1688,11 +1698,8 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   });
   const activeKeyboardOutcome = visibleKeyboardOutcome(keyboardOutcome, useNoticeClock(keyboardOutcome?.at));
   const activeKeyboardNotice = keyboardOutcomeNotice(activeKeyboardOutcome);
-  const stopIsVisible = stopsWithInterrupt(agent)
-    && effectiveFeedState === "live"
-    && canControlStop(agent, leaseState, takeoverAvailable)
-    && keyboardDisabledReason === null
-    && onStop !== undefined;
+  const stopIsDrawn = stopHasPlace(agent, effectiveFeedState, leaseState, takeoverAvailable, onStop);
+  const stopIsVisible = stopIsDrawn && keyboardDisabledReason === null;
   const effectiveTerminal = {
     ...terminal,
     keyboardDisabledReason,
@@ -1746,6 +1753,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       keyboardOutcome={activeKeyboardOutcome}
       stopIsPending={keyboardPendingCount > 0}
       stopIsVisible={stopIsVisible}
+      stopIsDrawn={stopIsDrawn}
       onStop={onStop}
       sendStore={props.sendStore}
       onClearLine={props.onClearLine}
@@ -1775,6 +1783,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     killAvailable,
     killBusy: killStatus?.busy === true,
     takeoverAvailable,
+    controlsUnavailableReason,
   };
   const answer: AnswerFormInput | null = question === null ? null : {
     question,
