@@ -1,10 +1,9 @@
 /*
- * Lost-answer recovery policy for every write tool registered by @cairn/mcp.
- * When a write leaves this process and its answer is lost, callers get "not confirmed"
- * with either the exact reusable ID or the read check, never a blind retry.
+ * Lost-answer recovery policy for every non-read-only tool registered by @cairn/mcp.
+ * Any answer that came back from the host or tool passes through verbatim; "not confirmed"
+ * is emitted only at a transport or handler site where a sent request got no answer.
  */
 import type {CairnToolName} from "@cairn/contract";
-import {CALLER_PANE_REFUSALS} from "@cairn/host-service/plane-client";
 
 import {CORPUS_WRITE_LOCAL_HONOURS_OPERATION_ID} from "./forward/forward-write.ts";
 
@@ -15,7 +14,7 @@ export type WriteRecoveryEntry =
 	| {readonly kind: "without-id"; readonly check: string};
 
 export const READ_ONLY_TOOL_NAMES = [
-	"account_usage_read", "agent_inbox_read", "agents_not_back_read",
+	"account_usage_read", "agents_not_back_read",
 	"aidb_backlinks", "aidb_conventions", "aidb_disposition_lookup", "aidb_find_duplicates",
 	"aidb_get", "aidb_graph", "aidb_recurrence", "aidb_search",
 	"aidb_suggest_bridges", "aidb_suggest_labels", "aidb_suggest_topics_for_content", "aidb_topics",
@@ -32,52 +31,58 @@ type ReadOnlyToolName = (typeof READ_ONLY_TOOL_NAMES)[number];
 type WriteToolName = Exclude<CairnToolName, ReadOnlyToolName>;
 
 const READ_ONLY_TOOL_SET: ReadonlySet<string> = new Set(READ_ONLY_TOOL_NAMES);
-const FORWARDED_OP_RETRY = "On a forwarded write, retry with the exact same operation_id to read its recorded result.";
-const FORWARDED_KNOWLEDGE_RETRY = "On a forwarded write, check or retry with the exact same operation_id.";
+const FORWARDED_OP_RETRY = "On a forwarded write, repeating with the exact same operation_id is safe on the same machine, with the same arguments, while the record is kept.";
 
 export const WRITE_RECOVERY_POLICY = {
 	aidb_write: {kind: "id-bearing", idField: "operation_id", hostLocalHonoursId: CORPUS_WRITE_LOCAL_HONOURS_OPERATION_ID,
-		check: "Check with aidb_get on relative_path (or aidb_search) before retrying.", retryWithId: FORWARDED_OP_RETRY},
+		check: "For a direct-published document, check with aidb_get on relative_path. Staged documents land under _inbox/ and are invisible to aidb_get and aidb_search until promoted; no read tool inspects _inbox/, so check the Inbox in the app before retrying.",
+		retryWithId: FORWARDED_OP_RETRY},
 	aidb_update: {kind: "id-bearing", idField: "operation_id", hostLocalHonoursId: CORPUS_WRITE_LOCAL_HONOURS_OPERATION_ID,
-		check: "Check with aidb_get on relative_path (or inspect the Inbox if staged) before retrying.", retryWithId: FORWARDED_OP_RETRY},
+		check: "For a direct-published or live handoff update, check with aidb_get on relative_path. Staged updates land under _inbox/, which no read tool inspects; check the Inbox in the app before retrying.",
+		retryWithId: FORWARDED_OP_RETRY},
 	aidb_propose_topic: {kind: "id-bearing", idField: "operation_id", hostLocalHonoursId: CORPUS_WRITE_LOCAL_HONOURS_OPERATION_ID,
-		check: "Check with aidb_topics using the topic slug (or inspect the Inbox if staged) before retrying.", retryWithId: FORWARDED_OP_RETRY},
+		check: "For a direct-published topic, check with aidb_topics using slug. Staged topic proposals land under _inbox/, which no read tool inspects; check the Inbox in the app before retrying.",
+		retryWithId: FORWARDED_OP_RETRY},
 	create_handoff: {kind: "id-bearing", idField: "operation_id", hostLocalHonoursId: CORPUS_WRITE_LOCAL_HONOURS_OPERATION_ID,
-		check: "Check with aidb_get on relative_path or handoffs/INDEX.md before retrying.", retryWithId: FORWARDED_OP_RETRY},
+		check: "Check with aidb_get on relative_path or its handoffs/INDEX.md before retrying.",
+		retryWithId: FORWARDED_OP_RETRY},
 	knowledge_record: {kind: "id-bearing", idField: "operation_id", hostLocalHonoursId: CORPUS_WRITE_LOCAL_HONOURS_OPERATION_ID,
-		check: "Check with knowledge_read for the same topic before retrying.", retryWithId: FORWARDED_KNOWLEDGE_RETRY},
+		check: "Check with knowledge_read using the same topic (and written_form when recording a term in a topic) before retrying.",
+		retryWithId: FORWARDED_OP_RETRY},
 	knowledge_name_topic: {kind: "id-bearing", idField: "operation_id", hostLocalHonoursId: CORPUS_WRITE_LOCAL_HONOURS_OPERATION_ID,
-		check: "Check with knowledge_read (list_topics: true) before retrying.", retryWithId: FORWARDED_KNOWLEDGE_RETRY},
-	cockpit_handoff: {kind: "without-id", check: "Open the Cairn cockpit window or inspect the cockpit/handoff pickup directory before retrying."},
-	agent_inbox_ack: {kind: "without-id", check: "Check with agent_inbox_read (or cairn agent inbox read) to see which entries remain unacknowledged."},
+		check: "Check with knowledge_read passing topic (by topic_id, corpus_slug, or the new name, optionally with list_topics: true) before retrying.",
+		retryWithId: FORWARDED_OP_RETRY},
+	cockpit_handoff: {kind: "without-id", check: "No read tool inspects the cockpit handoff queue; check the Cairn cockpit window or the local cockpit/handoff directory before retrying."},
+	agent_inbox_read: {kind: "without-id", check: "Reading marks entries read without acknowledging them; repeating agent_inbox_read with the same box and cursor (or cairn agent inbox read) is safe."},
+	agent_inbox_ack: {kind: "without-id", check: "Check with agent_inbox_read (or cairn agent inbox read) to see which IDs remain unacknowledged; repeating agent_inbox_ack with the same ids is safe."},
 	lane_model_settings_write: {kind: "without-id", check: "Check with lane_model_settings_read to verify the current revision and saved settings before retrying."},
 	review_model_settings_write: {kind: "without-id", check: "Check with review_model_settings_read to verify the current revision and saved settings before retrying."},
-	design_decision: {kind: "without-id", check: "Check with design_decision (action: \"list\") or cairn decision list before retrying."},
-	workflow_change: {kind: "without-id", check: "Check with workflow_change (action: \"list\") or cairn workflow-change list before retrying."},
-	pull_request_agent: {kind: "without-id", check: "Check with pull_request_agent (omitting agent and self) or cairn lane pull-request <number> before retrying."},
-	review_findings_record: {kind: "without-id", check: "Check with review_run_read using the same machine and runId before retrying."},
-	tracked_work_add_project: {kind: "without-id", check: "Check with tracked_work_ready_read (all: true) to see whether the project or initiative is on the board."},
-	tracked_work_set_orchestrator: {kind: "without-id", check: "Check with tracked_work_ready_read (all: true) to verify the project's assigned orchestrator."},
+	design_decision: {kind: "without-id", check: "For add or build, check with design_decision (action: \"list\") or cairn decision list before retrying (do not repeat add with different: true without checking). For pivot, no read tool lists open decision pivot asks; check on the Operator asks page before retrying."},
+	workflow_change: {kind: "without-id", check: "Check with workflow_change (action: \"list\") or cairn workflow-change list to see whether the change was recorded or withdrawn."},
+	pull_request_agent: {kind: "without-id", check: "Check with pull_request_agent (omitting agent and self) or cairn lane pull-request <number> to see who is named."},
+	review_findings_record: {kind: "without-id", check: "Where review_run_read is listed (director or orchestrator), check with review_run_read using machine and runId. Lanes have no review_run_read; repeating review_findings_record with the exact same arguments replaces the recorded list safely."},
+	tracked_work_add_project: {kind: "without-id", check: "For a project, check with tracked_work_ready_read (all: true). An initiative is not listed as a project row before Linear syncs its projects; repeating tracked_work_add_project with the same url changes nothing if already tracked."},
+	tracked_work_set_orchestrator: {kind: "without-id", check: "Check with tracked_work_ready_read (all: true) to verify the project's assigned orchestrator; repeating with the same itemId and name is safe."},
 	tracked_work_board_setting_change: {kind: "without-id", check: "Check with tracked_work_board_setting_read to inspect the current board setting before retrying."},
-	tracked_work_workflow_setting: {kind: "without-id", check: "Check with tracked_work_workflow_setting (passing itemId without value) to read the current setting."},
-	gateway_endpoint_change: {kind: "without-id", check: "Check with gateway_endpoints_read to verify the endpoint state and revision before retrying."},
-	agents_not_back_dismiss: {kind: "without-id", check: "Check with agents_not_back_read (with machine) to see whether the agent or switch is still listed."},
-	repository_renamed: {kind: "without-id", check: "Check with review_run_read or review_report_read to verify whether the renamed history is linked."},
-	repository_forget: {kind: "without-id", check: "Check with review_run_read or review_report_read to verify whether the former name was removed."},
+	tracked_work_workflow_setting: {kind: "without-id", check: "Check with tracked_work_workflow_setting (passing itemId without value) to read the current post-merge setting."},
+	gateway_endpoint_change: {kind: "without-id", check: "Check with gateway_endpoints_read to verify the endpoint's name, enabled state, and revision before retrying."},
+	agents_not_back_dismiss: {kind: "without-id", check: "Check with agents_not_back_read (with machine) to see whether the agent entry or switch is still listed."},
+	repository_renamed: {kind: "without-id", check: "No read tool lists recorded repository rename links; repeating repository_renamed with the same from and to is safe and reports if already recorded."},
+	repository_forget: {kind: "without-id", check: "No read tool lists recorded repository rename links; repeating repository_forget with the same name is safe and reports if already removed."},
 	review_repair: {kind: "id-bearing", idField: "requestId", hostLocalHonoursId: true,
-		check: "Check with review_run_read for the repository and head commit to see whether repair finished.",
+		check: "Check with review_run_read (repository and head) for a stored pass or fail, or repeat review_repair with the exact same requestId.",
 		retryWithId: "Repeat review_repair with the exact same requestId to retrieve that run's answer."},
-	review_risk_wrong: {kind: "without-id", check: "Check with review_report_read for that date (or review_risk_read) to verify whether the correction landed."},
+	review_risk_wrong: {kind: "without-id", check: "Check with review_report_read for that daily report's date to see whether the correction was recorded or taken back (review_risk_read does not show it)."},
 	agent_command: {kind: "id-bearing", idField: "sendId", hostLocalHonoursId: true,
-		check: "Check with fleet_agents_read before taking further action.",
-		retryWithId: "Repeat agent_command with the exact same sendId to query the host's recorded outcome."},
+		check: "No read tool confirms whether the command was typed into the target session; do not send a new command without the same sendId.",
+		retryWithId: "Repeat agent_command with the exact same sendId to query the host's recorded outcome without typing again."},
 	agent_send: {kind: "id-bearing", idField: "id", hostLocalHonoursId: true,
-		check: "Check with agent_inbox_read or repeat only with the same message ID.",
-		retryWithId: "Repeat agent_send only with the exact same text, options, and id to check delivery."},
-	director_agent_stop: {kind: "without-id", check: "Check with fleet_agents_read (or cairn agent list) to see whether the agent is still running."},
-	director_role_set: {kind: "without-id", check: "Check with fleet_agents_read (or tracked_work_ready_read) to verify the agent's current role."},
-	director_pane_size: {kind: "without-id", check: "Check with director_pane_size (action: \"read\") to inspect the terminal size setting."},
-	director_crew_set: {kind: "without-id", check: "Check with directed_crews_read to see whether the crew is in your directed list."},
+		check: "No read tool inspects another agent's inbox; do not send again blindly without the same id (confirm with the recipient if no id was recorded).",
+		retryWithId: "Repeat agent_send only with the exact same text, options, and id to check delivery without sending twice."},
+	director_agent_stop: {kind: "without-id", check: "Check with fleet_agents_read (or cairn agent list) to see whether the agent is still listed before trying again."},
+	director_role_set: {kind: "without-id", check: "Check with fleet_agents_read (or cairn agent list --json) to verify the agent's current role before trying again."},
+	director_pane_size: {kind: "without-id", check: "Check with director_pane_size (action: \"read\") for the same agent and machine to inspect the current size setting."},
+	director_crew_set: {kind: "without-id", check: "Check with directed_crews_read to see whether the crew is in your directed list before trying again."},
 } as const satisfies Record<WriteToolName, WriteRecoveryEntry>;
 
 export interface LostAnswerContext {
@@ -97,6 +102,10 @@ export interface LostWriteResult extends ToolTextResult {
 		idField?: WriteIdField; id?: string; hostLocalWithoutId?: true;
 	}>;
 }
+
+export type WriteExchangeOutcome =
+	| {readonly kind: "answered"; readonly result: ToolTextResult}
+	| {readonly kind: "lost"; readonly cause?: string};
 
 /** Returns true when this tool call can mutate state (unknown tools fail closed as writes). */
 export function isWriteInvocation(toolName: string, args?: Readonly<Record<string, unknown>>): boolean {
@@ -126,7 +135,7 @@ export function formatLostWriteAnswer(toolName: string, context: LostAnswerConte
 	const causeText = nonEmptyString(context.cause);
 	const causeSuffix = causeText === undefined ? "" : ` (${causeText})`;
 	if (entry === undefined) {
-		const check = "Check the target state with the matching read tool or cairn CLI before retrying.";
+		const check = "No read check is registered for this tool; verify state before retrying.";
 		return lostWriteResult(
 			`[not-confirmed] ${toolName} was sent, but its answer was lost, so it is not confirmed${causeSuffix}. Do not repeat the write blindly. ${check}`,
 			{outcome: "not-confirmed", tool: toolName, retryableBlindly: false, check},
@@ -154,72 +163,12 @@ export function formatLostWriteAnswer(toolName: string, context: LostAnswerConte
 	);
 }
 
-const UNCONFIRMED_CODES: ReadonlySet<string> = new Set([
-	"not-confirmed", "unconfirmed", "delivery-unconfirmed", "change-unconfirmed", "decision-unconfirmed",
-	"command-unconfirmed", "dismissal-unconfirmed", "no-answer", "invalid-reply",
-	"LIVE_DURABILITY_UNCONFIRMED", "DURABILITY_UNCONFIRMED",
-]);
-
-const CLEAR_REFUSAL_CODES: ReadonlySet<string> = new Set([
-	...Object.keys(CALLER_PANE_REFUSALS),
-	"refused", "invalid", "pane-proof-needed", "not-configured", "host-unreachable", "host-too-old",
-	"validation-failed", "invalid-change", "invalid-name", "invalid-project-address", "invalid-setting",
-	"not-the-director", "no-director-named", "not-signed-in-as-lane", "pane-not-found",
-	"workspace-not-connected", "project-not-found", "machine-not-found", "busy", "unavailable", "changed",
-	"NO_CORPUS", "config-invalid", "config-error", "connector-relay-down", "canonical-unreachable",
-	"not-canonical-machine", "corpus-write-refused", "stale-bundle", "bundle-staleness-unknown",
-	"knowledge-text-refused", "knowledge-recorder-busy", "knowledge-recorder-unavailable",
-	"unknown-topic", "unknown-project", "caller-not-admitted", "wrong-data-host", "operation-denied",
-	"auth", "invalid-request", "stopped", "request-too-large", "unsupported-version", "data-host-unavailable",
-	"CONVENTION_VIOLATION", "SECRET_DETECTED", "NOT_A_HANDOFF", "TOPIC_EXISTS", "HANDOFF_ERROR",
-	"INVALID_PATH", "INVALID_FILENAME", "INVALID_FRONTMATTER", "ALREADY_EXISTS", "NOT_FOUND",
-	"CORPUS_WRITE_REFUSED", "EXPECTED_HASH_REQUIRED", "LIVE_DOC_CONFLICT", "STAGED_DOC_CONFLICT", "STALE_INDEX",
-]);
-
-function extractBracketCode(text: string): string | undefined {
-	return /^\[([A-Za-z0-9_-]+)(?::[^\]]*)?\]/u.exec(text.trimStart())?.[1];
-}
-
-function parseJsonRefusal(text: string): "clear-refusal" | "unconfirmed" | undefined {
-	const trimmed = text.trim();
-	if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return undefined;
-	try {
-		const parsed: unknown = JSON.parse(trimmed);
-		if (typeof parsed !== "object" || parsed === null) return undefined;
-		const record = parsed as Record<string, unknown>;
-		if (record.status !== "refused") return undefined;
-		return typeof record.code === "string" && UNCONFIRMED_CODES.has(record.code) ? "unconfirmed" : "clear-refusal";
-	} catch (error) {
-		console.error("[cairn-mcp] refusal JSON not parsed:", error instanceof Error ? error.name : typeof error);
-		return undefined;
-	}
-}
-
-/** True when an error tool result is a definite refusal that must stay a refusal, never "not confirmed". */
-export function isClearRefusal(result: ToolTextResult): boolean {
-	if (result.isError !== true) return false;
-	const text = result.content.map((part) => part.text).join("\n");
-	const structuredCode = nonEmptyString(result.structuredContent?.code);
-	if (structuredCode !== undefined && UNCONFIRMED_CODES.has(structuredCode)) return false;
-	const bracketCode = extractBracketCode(text);
-	if (bracketCode !== undefined) {
-		if (UNCONFIRMED_CODES.has(bracketCode)) return false;
-		if (bracketCode.startsWith("CONFIG_") || CLEAR_REFUSAL_CODES.has(bracketCode)) return true;
-	}
-	const jsonVerdict = parseJsonRefusal(text);
-	if (jsonVerdict !== undefined) return jsonVerdict === "clear-refusal";
-	if (/^not[- ]confirmed\b/imu.test(text) || /\bClose not confirmed\b/u.test(text)) return false;
-	if (/^refused(?:[: (,]|\b)/imu.test(text) || /^Stop (?:canceled|failed) before sending\./u.test(text.trimStart())) return true;
-	if (/(?:Nothing was sent|Nothing was written|so nothing changed)\./u.test(text)) return true;
-	return structuredCode !== undefined && (structuredCode.startsWith("CONFIG_") || CLEAR_REFUSAL_CODES.has(structuredCode));
-}
-
-/** Keeps non-error answers and clear refusals intact; maps missing or unconfirmed answers to the write policy. */
-export function preserveRefusalOrFormatLostAnswer(
+/** Passes through any answer that arrived from the host or tool verbatim; formats "not confirmed" only on a lost exchange. */
+export function resolveWriteOutcome(
 	toolName: string,
-	result: ToolTextResult | undefined,
+	exchange: WriteExchangeOutcome,
 	context: LostAnswerContext = {},
 ): ToolTextResult {
-	if (result !== undefined && (result.isError !== true || isClearRefusal(result))) return result;
-	return formatLostWriteAnswer(toolName, context);
+	if (exchange.kind === "answered") return exchange.result;
+	return formatLostWriteAnswer(toolName, exchange.cause === undefined ? context : {...context, cause: exchange.cause});
 }

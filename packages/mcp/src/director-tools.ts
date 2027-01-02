@@ -328,7 +328,10 @@ type LinkOperation = Extract<ClientMessage, {type: "repository.rename.request"}>
 function changeLink(options: DirectorToolOptions, operation: LinkOperation) {
 	return readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
 		{type: "repository.rename.request", requestId: randomUUID(), operation}, reply => {
-		if (reply.type === "error") return failure(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "host-too-old" : "refused");
+		if (reply.type === "error") {
+			if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+			return failure(reply.code === "internal" ? "unconfirmed" : "refused");
+		}
 		if (reply.type !== "repository.rename.result") return failure("invalid-reply");
 		return reply.outcome === "done" ? line(reply.reason) : {...line(reply.reason), isError: true as const};
 	}, "unconfirmed");
@@ -1248,7 +1251,6 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Read your inbox",
 		description: "Reads a page of your inbox. To continue, pass the next cursor with the same box filter.",
 		inputSchema: inboxRead.omit({action: true}),
-		annotations: {readOnlyHint: true},
 	}, input => agentInbox(options, {action: "read", ...input}));
 	registrar.registerTool("agent_inbox_ack", {
 		roles: CAIRN_TOOLS.agent_inbox_ack.listing.roles,
