@@ -619,7 +619,7 @@ export function touchLruSession<TState extends { lastReadAt: number }>(
   if (keep !== undefined) {
     for (const [oldestId, oldestState] of sessions) {
       if (sessions.size <= maxSessions) return;
-      if (!keep(oldestState)) sessions.delete(oldestId);
+      if (oldestId !== sessionId && !keep(oldestState)) sessions.delete(oldestId);
     }
   }
   for (const oldest of sessions.keys()) {

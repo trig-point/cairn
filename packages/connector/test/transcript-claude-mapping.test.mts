@@ -1356,5 +1356,18 @@ void test("twenty sessions previewed, nine refreshed and a waiting session kept 
     }
     const afterOthers = await session.reader.read({ sessionId: waitingId, direction: "after", limit: 20, cursor: beforeEviction.cursor, signal });
     assert.deepEqual(afterOthers.waiting, [SENT], "waiting session survives LRU eviction past eight other sessions");
+    for (const extraWaitingId of sessionIds.slice(1, 8)) {
+      await appendFile(join(projectDir, `${extraWaitingId}.jsonl`), `${JSON.stringify(enqueueRecord(extraWaitingId))}\n`);
+      await session.reader.readQueue(extraWaitingId);
+    }
+    const ninthId = sessionIds[8]!;
+    tracked.reset();
+    await session.reader.read({ sessionId: ninthId, direction: "before", limit: 20, signal });
+    const firstBuildReads = tracked.positions.length;
+    assert.equal(session.reader.heldSessions, 8);
+    assert.notEqual(session.reader.droppedKinds(ninthId), undefined, "ninth session stays held after its own read");
+    tracked.reset();
+    await session.reader.read({ sessionId: ninthId, direction: "before", limit: 20, signal });
+    assert.ok(tracked.positions.length < firstBuildReads, "second read of ninth session follows instead of rebuilding");
   });
 });
