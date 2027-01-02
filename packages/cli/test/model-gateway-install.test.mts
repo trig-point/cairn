@@ -3082,6 +3082,7 @@ void test("a Muse helper receipt end error warns without rejecting or failing th
   context.after(() => { process.off("unhandledRejection", onUnhandled); });
   const adapter: ModelGatewayDockerAdapter = {
     run: () => Promise.resolve({ exitCode: 0, stdout: fixtureImageId(CLIPROXY_MUSE_IMAGE) }),
+    hostPath: path => Promise.resolve(path),
   };
   stageMuseHelperImage(adapter, line => { warnings.push(line); }, undefined, () => Promise.reject(new Error("receipt locked")));
   await finishMuseImageStages();

@@ -1003,10 +1003,11 @@ void test("starting the host Muse helper fetch warns instead of throwing when se
     get() { throw new Error("unreadable home"); },
   });
   const record: InstallRecord = {
-    schemaVersion: 1,
+    version: 1,
     agentKinds: ["gemini"],
     services: {},
     pendingRestarts: [],
+    tunnelDigest: null,
     modelGateway: {
       balancers: ["gemini"],
       publicCaPath: resolve("/fixture/ca.pem"),
