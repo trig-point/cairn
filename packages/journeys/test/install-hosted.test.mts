@@ -64,8 +64,18 @@ void test("the installer red control passes only on the elevated refusal", () =>
   assert.equal(refusedElevated({ code: 1, output: "Extract the whole Cairn ZIP first." }), false);
 });
 
-void test("install.ps1 no longer throws the elevated-session refusal", async () => {
-  assert.equal((await readFile(new URL("../../../install.ps1", import.meta.url), "utf8")).includes(ELEVATED_REFUSAL), false);
+void test("install.ps1 no longer throws the elevated-session refusal and sets elevated token default owner to the user", async () => {
+  const script = await readFile(new URL("../../../install.ps1", import.meta.url), "utf8");
+  assert.equal(script.includes(ELEVATED_REFUSAL), false);
+  const ownerIndex = script.indexOf("$identity = [Security.Principal.WindowsIdentity]::GetCurrent()");
+  const createIndex = script.indexOf("[IO.Directory]::CreateDirectory($tools)");
+  assert.ok(ownerIndex > script.indexOf("function Write-StageTiming") && ownerIndex < createIndex);
+  assert.match(script, /IsInRole\('S-1-5-32-544'\)/u);
+  assert.match(script, /SetTokenInformation/u);
+  assert.match(script, /TokenOwner\s*=\s*4/u);
+  assert.match(script, /TokenUser\s*=\s*1/u);
+  assert.match(script, /if \(-not \('CairnTokenOwner' -as \[type\]\)\)/u);
+  assert.match(script, /CAIRN_TOKEN_OWNER_USER/u);
 });
 
 // Journeys may not import CLI source, so the document is held to the keys selectAnswers accepts in packages/cli/src/setup-command.ts.

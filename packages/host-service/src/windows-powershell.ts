@@ -708,6 +708,9 @@ export type SharedPowerShellDependencies = ScriptSessionDependencies & Readonly<
   platform?: NodeJS.Platform;
   now?: () => number;
   report?: (report: SharedPowerShellReport) => void;
+  ensureUserOwner?: boolean;
+  environment?: NodeJS.ProcessEnv;
+  pid?: number;
 }>;
 /** A null store is an isolated scope: no outer scope and no default session. */
 const sharedPowerShell = new AsyncLocalStorage<SharedPowerShell | null>();
@@ -832,13 +835,100 @@ function openSharedPowerShell(dependencies: SharedPowerShellDependencies, backgr
  * Calls with their own runner still start their own process. Elsewhere than Windows it just runs `work`.
  */
 export async function withSharedPowerShell<T>(work: () => Promise<T>, dependencies: SharedPowerShellDependencies = {}): Promise<T> {
-  if ((dependencies.platform ?? process.platform) !== "win32" || sharedPowerShell.getStore()) return work();
+  const platform = dependencies.platform ?? process.platform;
+  if (platform !== "win32" || sharedPowerShell.getStore()) return work();
   const shared = openSharedPowerShell(dependencies);
   try {
-    return await sharedPowerShell.run(shared, work);
+    return await sharedPowerShell.run(shared, async () => {
+      if (dependencies.ensureUserOwner === true) {
+        await ensureWindowsProcessUserOwner({
+          platform,
+          ...(dependencies.environment === undefined ? {} : { environment: dependencies.environment }),
+          ...(dependencies.pid === undefined ? {} : { pid: dependencies.pid }),
+        });
+      }
+      return work();
+    });
   } finally {
     const report = await shared.close();
     dependencies.report?.(report);
+  }
+}
+
+export const WINDOWS_TOKEN_OWNER_ENV = "CAIRN_TOKEN_OWNER_USER";
+
+const TOKEN_OWNER_TYPE = `using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class CairnTokenOwner {
+  const uint ProcessQueryLimitedInformation = 0x1000;
+  const uint TokenQueryAdjustDefault = 0x0088;
+  const uint TokenUser = 1;
+  const uint TokenOwner = 4;
+  const int ErrorInsufficientBuffer = 122;
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, uint infoClass, IntPtr info, uint length, out uint needed);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, uint infoClass, ref IntPtr info, uint length);
+  public static void UseCurrentUser(int pid) {
+    IntPtr process = pid == 0 ? GetCurrentProcess() : OpenProcess(ProcessQueryLimitedInformation, false, pid);
+    if (process == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+    IntPtr token = IntPtr.Zero;
+    IntPtr userBuffer = IntPtr.Zero;
+    try {
+      if (!OpenProcessToken(process, TokenQueryAdjustDefault, out token)) throw new Win32Exception(Marshal.GetLastWin32Error());
+      uint needed = 0;
+      GetTokenInformation(token, TokenUser, IntPtr.Zero, 0u, out needed);
+      int firstError = Marshal.GetLastWin32Error();
+      if (needed == 0 || firstError != ErrorInsufficientBuffer) throw new Win32Exception(firstError);
+      userBuffer = Marshal.AllocHGlobal((int)needed);
+      uint actual = 0;
+      if (!GetTokenInformation(token, TokenUser, userBuffer, needed, out actual)) throw new Win32Exception(Marshal.GetLastWin32Error());
+      IntPtr userSid = Marshal.ReadIntPtr(userBuffer);
+      if (!SetTokenInformation(token, TokenOwner, ref userSid, (uint)IntPtr.Size)) throw new Win32Exception(Marshal.GetLastWin32Error());
+    } finally {
+      if (userBuffer != IntPtr.Zero) Marshal.FreeHGlobal(userBuffer);
+      if (token != IntPtr.Zero) CloseHandle(token);
+      if (pid != 0) CloseHandle(process);
+    }
+  }
+}`;
+
+function windowsProcessUserOwnerScript(pid: number): string {
+  const targetPid = Number.isInteger(pid) && pid > 0 ? pid : 0;
+  return `$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+  if (-not (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole('S-1-5-32-544')) {
+    Emit @{ elevated = $false; updated = $false }
+  } else {
+    if (-not ('CairnTokenOwner' -as [type])) { Add-CairnType -TypeDefinition '${TOKEN_OWNER_TYPE}' }
+    ${targetPid > 0 ? `[CairnTokenOwner]::UseCurrentUser(${String(targetPid)})\n    ` : ""}[CairnTokenOwner]::UseCurrentUser(0)
+    Emit @{ elevated = $true; updated = $true }
+  }
+} catch {
+  Emit @{ status = 'failed'; step = 'token-owner'; message = $_.Exception.Message }
+  exit 1
+} finally {
+  $identity.Dispose()
+}`;
+}
+
+async function ensureWindowsProcessUserOwner(options: Readonly<{
+  pid?: number;
+  environment?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+}>): Promise<void> {
+  if ((options.platform ?? process.platform) !== "win32") return;
+  const environment = options.environment ?? process.env;
+  if (environment[WINDOWS_TOKEN_OWNER_ENV] === "1") return;
+  const outcome = await runScript(undefined, "token-owner", windowsProcessUserOwnerScript(options.pid ?? process.pid));
+  if ("failure" in outcome) {
+    throw new Error(`Could not set the Windows process token owner to the current user: ${outcome.failure.message}`);
+  }
+  if (outcome.answer.elevated === true) {
+    environment[WINDOWS_TOKEN_OWNER_ENV] = "1";
   }
 }
 

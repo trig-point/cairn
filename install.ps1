@@ -24,6 +24,61 @@ function Write-StageTiming([string]$name) {
     }
     $script:stageStart = $now
 }
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$initialTokenOwner = $env:CAIRN_TOKEN_OWNER_USER
+$changedTokenOwner = $false
+try {
+    # Set elevated token default owner to the user so installer and child files stay user-owned.
+    if ((New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole('S-1-5-32-544')) {
+        if (-not ('CairnTokenOwner' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class CairnTokenOwner {
+    const uint ProcessQueryLimitedInformation = 0x1000;
+    const uint TokenQueryAdjustDefault = 0x0088;
+    const uint TokenUser = 1;
+    const uint TokenOwner = 4;
+    const int ErrorInsufficientBuffer = 122;
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, uint infoClass, IntPtr info, uint length, out uint needed);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, uint infoClass, ref IntPtr info, uint length);
+    public static void UseCurrentUser(int pid) {
+        IntPtr process = pid == 0 ? GetCurrentProcess() : OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (process == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        IntPtr token = IntPtr.Zero;
+        IntPtr userBuffer = IntPtr.Zero;
+        try {
+            if (!OpenProcessToken(process, TokenQueryAdjustDefault, out token)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            uint needed = 0;
+            GetTokenInformation(token, TokenUser, IntPtr.Zero, 0u, out needed);
+            int firstError = Marshal.GetLastWin32Error();
+            if (needed == 0 || firstError != ErrorInsufficientBuffer) throw new Win32Exception(firstError);
+            userBuffer = Marshal.AllocHGlobal((int)needed);
+            uint actual = 0;
+            if (!GetTokenInformation(token, TokenUser, userBuffer, needed, out actual)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            IntPtr userSid = Marshal.ReadIntPtr(userBuffer);
+            if (!SetTokenInformation(token, TokenOwner, ref userSid, (uint)IntPtr.Size)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        } finally {
+            if (userBuffer != IntPtr.Zero) Marshal.FreeHGlobal(userBuffer);
+            if (token != IntPtr.Zero) CloseHandle(token);
+            if (pid != 0) CloseHandle(process);
+        }
+    }
+}
+'@
+        }
+        [CairnTokenOwner]::UseCurrentUser(0)
+        $env:CAIRN_TOKEN_OWNER_USER = '1'
+        $changedTokenOwner = $true
+    }
+} finally {
+    $identity.Dispose()
+}
 if (-not [IO.Path]::IsPathRooted($env:LOCALAPPDATA)) { throw 'LOCALAPPDATA must be absolute.' }
 $entry = Join-Path $PSScriptRoot 'scripts\bootstrap-tools.mts'
 if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) { throw 'Extract the whole Cairn ZIP first.' }
@@ -96,6 +151,10 @@ $result = $childResult
     [Console]::Error.WriteLine($_.ToString())
     $result = 1
 } finally {
+    if ((Test-Path Variable:changedTokenOwner) -and $changedTokenOwner) {
+        if ($null -eq $initialTokenOwner) { Remove-Item -LiteralPath Env:CAIRN_TOKEN_OWNER_USER -ErrorAction SilentlyContinue }
+        else { $env:CAIRN_TOKEN_OWNER_USER = $initialTokenOwner }
+    }
     if ($KeepWindowOpen) {
         try {
             if (-not [Console]::IsInputRedirected) {

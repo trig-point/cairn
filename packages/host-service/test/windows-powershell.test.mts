@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { HARNESS_CLIS, harnessVersionIn } from "@cairn/contract/fleet";
@@ -504,4 +506,69 @@ void test("any task whose name begins the same counts while it runs or is queued
 
 void test("the real task list of this computer can be read, and no task has a made-up name", { skip: process.platform !== "win32", timeout: ceiling }, async () => {
   assert.equal(await isAnyTaskRunning("cairn-test-no-such-task-"), false);
+});
+
+void test("withSharedPowerShell sets elevated token default owner once and fails closed", async () => {
+  const seenScripts: string[] = [];
+  let starts = 0;
+  const fakeStart = (answer: Record<string, unknown>, exitCode = 0) => () => {
+    starts += 1;
+    const child = new EventEmitter() as EventEmitter & {
+      stdin: PassThrough;
+      stdout: PassThrough;
+      stderr: PassThrough;
+      kill: () => boolean;
+    };
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => { child.emit("exit"); return true; };
+    let buffered = "";
+    child.stdin.on("data", (chunk: Buffer) => {
+      buffered += chunk.toString("utf8");
+      for (let newline = buffered.indexOf("\n"); newline !== -1; newline = buffered.indexOf("\n")) {
+        const request = JSON.parse(buffered.slice(0, newline)) as { id: number; script: string };
+        buffered = buffered.slice(newline + 1);
+        seenScripts.push(request.script);
+        const frame = { id: request.id, exitCode, stdout: `cairn-task-result:${JSON.stringify(answer)}\n`, stderr: "" };
+        child.stdout.write(`cairn-task-result:${JSON.stringify(frame)}\n`);
+      }
+    });
+    return child;
+  };
+
+  assert.equal(await powershell.withSharedPowerShell(() => Promise.resolve("ok"), {
+    platform: "darwin", ensureUserOwner: true, environment: {}, startProcess: fakeStart({ elevated: true, updated: true }),
+  }), "ok");
+  assert.equal(await powershell.withSharedPowerShell(() => Promise.resolve("ok"), {
+    platform: "win32", ensureUserOwner: true, environment: { [powershell.WINDOWS_TOKEN_OWNER_ENV]: "1" }, startProcess: fakeStart({ elevated: true, updated: true }),
+  }), "ok");
+  assert.equal(starts, 0);
+
+  const elevatedEnv: NodeJS.ProcessEnv = {};
+  assert.equal(await powershell.withSharedPowerShell(() => Promise.resolve("ran"), {
+    platform: "win32", ensureUserOwner: true, pid: 4242, environment: elevatedEnv, startProcess: fakeStart({ elevated: true, updated: true }),
+  }), "ran");
+  assert.equal(elevatedEnv[powershell.WINDOWS_TOKEN_OWNER_ENV], "1");
+  assert.equal(seenScripts.length, 1);
+  assert.match(seenScripts[0]!, /SetTokenInformation/u);
+  assert.match(seenScripts[0]!, /TokenOwner\s*=\s*4/u);
+  assert.match(seenScripts[0]!, /TokenUser\s*=\s*1/u);
+  assert.match(seenScripts[0]!, /UseCurrentUser\(4242\)/u);
+  assert.match(seenScripts[0]!, /UseCurrentUser\(0\)/u);
+
+  const normalEnv: NodeJS.ProcessEnv = {};
+  assert.equal(await powershell.withSharedPowerShell(() => Promise.resolve("normal"), {
+    platform: "win32", ensureUserOwner: true, pid: 4242, environment: normalEnv, startProcess: fakeStart({ elevated: false, updated: false }),
+  }), "normal");
+  assert.equal(normalEnv[powershell.WINDOWS_TOKEN_OWNER_ENV], undefined);
+
+  let workRan = false;
+  await assert.rejects(
+    powershell.withSharedPowerShell(() => { workRan = true; return Promise.resolve("nope"); }, {
+      platform: "win32", ensureUserOwner: true, pid: 4242, environment: {}, startProcess: fakeStart({ status: "failed", step: "token-owner", message: "Access is denied" }, 1),
+    }),
+    /Could not set the Windows process token owner to the current user: Access is denied/u,
+  );
+  assert.equal(workRan, false);
 });
