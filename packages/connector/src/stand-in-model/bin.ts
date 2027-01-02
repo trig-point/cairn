@@ -1,21 +1,35 @@
 import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startFakeModelServer, type FakeModelKind } from "./server.ts";
 
-function parseArgs(argv: readonly string[]): { token: string; passWord: string; kind: FakeModelKind; port: number } {
+const VALID_KINDS = new Set<FakeModelKind>(["claude", "codex", "gemini", "muse"]);
+
+export function parseFakeModelArgs(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): { token: string; passWord: string; kind: FakeModelKind; port: number } {
   const options = new Map<string, string>();
   for (let index = 0; index < argv.length; index += 2) {
     const flag = argv[index];
     const value = argv[index + 1];
-    if (flag === undefined || !flag.startsWith("--") || value === undefined) continue;
+    if (flag === undefined || !flag.startsWith("--") || value === undefined) {
+      throw new Error(`Invalid argument: ${flag ?? ""}`);
+    }
     options.set(flag.slice(2), value);
   }
-  const token = options.get("token") ?? process.env.CAIRN_FAKE_MODEL_TOKEN ?? randomBytes(24).toString("base64url");
-  const passWord = options.get("pass-word") ?? process.env.CAIRN_FAKE_MODEL_PASS_WORD ?? `CAIRN_FAKE_${randomBytes(8).toString("hex")}`;
-  const rawKind = options.get("kind") ?? "codex";
-  const kind: FakeModelKind = rawKind === "claude" || rawKind === "gemini" || rawKind === "muse" ? rawKind : "codex";
+  const rawKind = options.get("kind");
+  if (rawKind === undefined || !VALID_KINDS.has(rawKind as FakeModelKind)) {
+    throw new Error(`--kind must be one of claude, codex, gemini, muse; got ${rawKind ?? "missing"}`);
+  }
+  const token = options.get("token") ?? env.CAIRN_FAKE_MODEL_TOKEN;
+  if (token === undefined || token.trim().length === 0) {
+    throw new Error("Missing required --token (or CAIRN_FAKE_MODEL_TOKEN)");
+  }
+  const passWord = options.get("pass-word") ?? env.CAIRN_FAKE_MODEL_PASS_WORD ?? `CAIRN_FAKE_${randomBytes(8).toString("hex")}`;
   const port = Number(options.get("port") ?? "0");
   if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error(`Invalid port: ${port}`);
-  return { token, passWord, kind, port };
+  return { token, passWord, kind: rawKind as FakeModelKind, port };
 }
 
 function parentAlive(parentPid: number): boolean {
@@ -24,14 +38,13 @@ function parentAlive(parentPid: number): boolean {
     process.kill(parentPid, 0);
     return true;
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "EPERM") return true;
+    if ((error as NodeJS.ErrnoException).code === "EPERM") return true;
     throw error;
   }
 }
 
 async function main(): Promise<void> {
-  const { token, passWord, kind, port } = parseArgs(process.argv.slice(2));
+  const { token, passWord, kind, port } = parseFakeModelArgs(process.argv.slice(2));
   const handle = await startFakeModelServer({ token, passWord, kind, port });
   const parentPid = process.ppid;
   let stopping = false;
@@ -46,8 +59,7 @@ async function main(): Promise<void> {
     try {
       alive = parentAlive(parentPid);
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ESRCH") console.error(error);
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") console.error(error);
     }
     if (!alive) void shutdown().finally(() => { process.exitCode = 0; });
   }, 500);
@@ -59,7 +71,9 @@ async function main(): Promise<void> {
   process.send?.({ ready: true, url: handle.url, port: handle.port });
 }
 
-void main().catch(error => {
-  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = 1;
-});
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void main().catch(error => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  });
+}

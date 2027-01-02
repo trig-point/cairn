@@ -17,7 +17,7 @@ export function isCorpusCheckToolName(toolName: string): boolean {
 export type AgentTestMessage = {
   role: string;
   content: unknown;
-  tool_calls?: { id: string; function?: { name: string } }[];
+  tool_calls?: { id: string; namespace?: string; function?: { name: string; arguments?: string } }[];
   tool_call_id?: string;
 };
 export type AgentTestTool = { namespace?: string; function?: { name?: string } };
@@ -34,13 +34,33 @@ function isTargetToolName(name: string | undefined, tool: string, server: string
     || name === `mcp__${underscored}.${tool}`
     || name === `mcp__${underscored}__${tool}`
     || name === `${server}.${tool}`
-    || name === `${server}__${tool}`
-    || name === tool;
+    || name === `${server}__${tool}`;
+}
+
+function parseJsonObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown> : undefined;
+  } catch (error) {
+    console.error(`agent-test-answer bad json: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
+
+function isTargetAgyCall(rawArgs: string | undefined, tool: string, server: string): boolean {
+  if (rawArgs === undefined) return false;
+  const rec = parseJsonObject(rawArgs);
+  return rec?.ServerName === server && rec?.ToolName === tool;
 }
 
 /** Flattens a string or content-part list from Claude, Codex, Gemini or Muse tool results. */
 export function readToolContent(content: unknown): string {
-  if (typeof content === "string") return content;
+  if (typeof content === "string") {
+    // aimock's Gemini adapter JSON-stringifies `{ output: "..." }` functionResponse objects.
+    const parsed = content.startsWith("{") ? parseJsonObject(content) : undefined;
+    return typeof parsed?.output === "string" ? parsed.output : content;
+  }
   if (Array.isArray(content)) {
     return content.map((part: { text?: unknown }) => typeof part?.text === "string" ? part.text : "").join("\n");
   }
@@ -103,28 +123,29 @@ export function fakeModelTestAnswer(
   if (tools.length === 0) return { content: "READY" };
   let callId: string | undefined;
   let callName: string | undefined;
+  let callTarget = false;
   let toolResult: string | undefined;
   for (const message of messages) {
     if (message.role === "assistant" && message.tool_calls?.[0] !== undefined) {
-      callId = message.tool_calls[0].id;
-      callName = message.tool_calls[0].function?.name;
+      const first = message.tool_calls[0];
+      callId = first.id;
+      const rawName = first.function?.name;
+      callName = first.namespace !== undefined && rawName !== undefined && !rawName.includes(".")
+        ? `${first.namespace}.${rawName}` : rawName;
+      callTarget = isTargetToolName(callName, tool, server)
+        || (callName === AGY_MCP_TOOL && isTargetAgyCall(first.function?.arguments, tool, server));
       toolResult = undefined;
-    } else if (message.role === "tool" && callId !== undefined && message.tool_call_id === callId) {
-      // Only a result from the target tool or agy's MCP wrapper counts; other tools cannot pass.
-      if (callName !== CLAUDE_TOOL_LOADER && (isTargetToolName(callName, tool, server) || callName === AGY_MCP_TOOL)) {
-        toolResult = readToolContent(message.content);
-      }
+    } else if (message.role === "tool" && callId !== undefined && message.tool_call_id === callId && callTarget) {
+      toolResult = readToolContent(message.content);
     }
   }
-  const isTarget = (name: string | undefined) => name !== undefined && name !== CLAUDE_TOOL_LOADER && (isTargetToolName(name, tool, server) || name === AGY_MCP_TOOL);
-  const state: AgentTestCheckState = { called: callName, result: toolResult };
-  // An unapproved or missing tool leaves the latest call without a result; stop instead of looping forever.
-  if (state.result === undefined && isTarget(callName)) return { content: "The tool did not answer." };
-  if (kind === "muse" && state.result === undefined) {
+  // An unapproved or missing target tool leaves no result; stop instead of looping forever.
+  if (toolResult === undefined && callTarget) return { content: "The tool did not answer." };
+  if (kind === "muse" && toolResult === undefined) {
     const codexGroup = `mcp__${server.replaceAll("-", "_")}`;
     const hasDotted = tools.some(({ namespace, function: offer }) =>
       offer?.name === `${codexGroup}.${tool}` || (offer?.name === tool && namespace === codexGroup));
     if (hasDotted) return { toolCalls: [{ name: `${codexGroup}.${tool}`, arguments: "{}" }] };
   }
-  return checkToolAnswer({ server, tool, marker: passWord }, state, tools);
+  return checkToolAnswer({ server, tool, marker: passWord }, { called: callName, result: toolResult }, tools);
 }

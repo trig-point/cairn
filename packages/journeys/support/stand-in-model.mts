@@ -5,14 +5,13 @@ import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { parse as parseToml } from "smol-toml";
-import { checkToolAnswer, readToolContent, type AgentTestAnswer, type AgentTestMessage, type AgentTestTool, type AgentTestToolCheck } from "@cairn/contract";
 import { driverPath, isEntry } from "./driver-entry.mts";
 import { COMMIT_STEP, PULL_REQUEST_STEP, type Step } from "./stand-in-work.mts";
 
 type Agent = "claude" | "codex";
-type Message = AgentTestMessage;
-type Tool = AgentTestTool;
-type Answer = AgentTestAnswer;
+type Message = { role: string; content: unknown; tool_calls?: { id: string; function?: { name: string } }[]; tool_call_id?: string };
+type Tool = { namespace?: string; function?: { name?: string } };
+type Answer = { content: string } | { toolCalls: { name: string; arguments: string; namespace?: string }[] };
 export type StandIn = { healthy: boolean; counts: () => Promise<Record<string, number> | undefined>; stop: () => Promise<Record<string, number> | undefined> };
 
 export const STAND_IN_PORT = 47_821;
@@ -35,10 +34,11 @@ function userTexts(messages: Message[]): string[] {
 const CLAUDE_NOTES = /<system-reminder>.*?<\/system-reminder>|\[Request interrupted by user(?: for tool use)?\]|^Tool loaded\.$/gmsu;
 /** The one line the host puts before a prompt from the page; its form is owned by packages/contract/src/prompt-sender.ts. The host loads this file before that package is built. */
 const SENDER_LINE = /^\[cairn-sender:[^\r\n\]]*\bid=[0-9a-f]{12,32}\]\r?\n/u;
-type Asked = { step: Step | undefined; check: AgentTestToolCheck | undefined; call?: string; called?: string | undefined; result?: string };
+type Asked = { step: Step | undefined; check: ToolCheck | undefined; call?: string; called?: string | undefined; result?: string };
 
 /** Setup's check with a tool, as checkPrompt in packages/cli/src/setup-plane-agent.ts words it. */
-function toolCheck(prompt: string): AgentTestToolCheck | undefined {
+type ToolCheck = { tool: string; server: string; marker: string };
+function toolCheck(prompt: string): ToolCheck | undefined {
   const [, tool, server, marker] = /^Call the (\S+) tool of the (\S+) server once and use no other tool\. Then reply with exactly (\S+)\.$/u.exec(prompt) ?? [];
   return tool === undefined || server === undefined || marker === undefined ? undefined : { tool, server, marker };
 }
@@ -55,15 +55,31 @@ function latestAsked(messages: Message[]): Asked | undefined {
     const [prompt] = userTexts([message]).map(text => text.replaceAll(CLAUDE_NOTES, "").trim().replace(SENDER_LINE, "")).filter(Boolean);
     if (prompt !== undefined) asked = { step: stepFor(prompt), check: toolCheck(prompt) };
     else if (message.role === "assistant") asked = asked && message.tool_calls?.[0] ? { step: asked.step, check: asked.check, call: message.tool_calls[0].id, called: message.tool_calls[0].function?.name } : undefined;
-    else if (message.role === "tool" && asked?.call !== undefined && message.tool_call_id === asked.call) asked.result = readToolContent(message.content);
+    else if (message.role === "tool" && asked?.call !== undefined && message.tool_call_id === asked.call) asked.result = resultText(message.content);
   }
   return asked;
+}
+
+/** Claude's result is one text, Codex's a list of parts. */
+function resultText(content: unknown): string {
+  return Array.isArray(content) ? content.map((part: { text?: unknown }) => typeof part?.text === "string" ? part.text : "").join("\n") : String(content);
+}
+
+const CLAUDE_TOOL_LOADER = "ToolSearch";
+/** Calls the tool and gives the marker only on its status lines, the ones requireToolAnswer in packages/cli/src/setup-check-fault.ts wants. Claude may have to load the tool first. */
+function checkAnswer({ tool, server, marker }: ToolCheck, { called, result }: Asked, tools: Tool[]): Answer {
+  const claudeName = `mcp__${server}__${tool}`, codexGroup = `mcp__${server.replaceAll("-", "_")}`;
+  const offered = tools.find(({ namespace, function: offer }) => offer?.name === claudeName || (offer?.name === tool && namespace === codexGroup));
+  if (result !== undefined && called !== CLAUDE_TOOL_LOADER) return { content: /^engine: \S/mu.test(result) && /^docs: \d+$/mu.test(result) ? marker : "The tool did not answer." };
+  if (offered?.function?.name !== undefined) return { toolCalls: [{ name: offered.function.name, arguments: "{}", ...offered.namespace === undefined ? {} : { namespace: offered.namespace } }] };
+  if (called === CLAUDE_TOOL_LOADER || !tools.some(({ function: offer }) => offer?.name === CLAUDE_TOOL_LOADER)) return { content: "The tool is not offered." };
+  return { toolCalls: [{ name: CLAUDE_TOOL_LOADER, arguments: JSON.stringify({ query: `select:${claudeName}`, max_results: 1 }) }] };
 }
 
 /** The one-computer run's two prompts get a command, then a word on how it ended; setup's check gets its tool's call; everything else gets the plain reply. */
 export function standInAnswer(messages: Message[], tools: Tool[] = []): Answer {
   const asked = latestAsked(messages), { step, result } = asked ?? {};
-  if (asked?.check !== undefined && tools.length > 0) return checkToolAnswer(asked.check, asked, tools);
+  if (asked?.check !== undefined && tools.length > 0) return checkAnswer(asked.check, asked, tools);
   // Only Claude's shell tool is named Bash; its side requests, such as a title for the session, offer no tools.
   if (step === undefined || !tools.some(tool => tool.function?.name === "Bash")) return { content: standInReply(messages) };
   if (result === undefined) return { toolCalls: [{ name: "Bash", arguments: JSON.stringify({ command: step.command, description: step.ask }) }] };

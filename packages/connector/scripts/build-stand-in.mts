@@ -10,6 +10,9 @@ const connectorRoot = resolve(here, "..");
 const repoRoot = resolve(connectorRoot, "..", "..");
 const { build } = createRequire(join(repoRoot, "packages", "cli", "package.json"))("esbuild") as { build: Build };
 
+// esbuild's ESM output has no require, and bundled CommonJS dependencies call it.
+const banner = { js: 'import { createRequire as cairnRequire } from "node:module"; const require = cairnRequire(import.meta.url);' };
+
 await build({
   entryPoints: [join(connectorRoot, "src", "stand-in-model", "bin.ts")],
   outfile: join(connectorRoot, "dist", "stand-in-model.mjs"),
@@ -18,5 +21,6 @@ await build({
   target: "node22",
   format: "esm",
   minify: true,
+  banner,
   logLevel: "warning",
 });
