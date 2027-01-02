@@ -343,7 +343,7 @@ function actionWorld(
     workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust" | "laneCopies">;
     authorizeSpawnProfile?: ActionExecutorOptions["authorizeSpawnProfile"];
     codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
-    codexThreadHome?: string;
+    codexThread?: Pick<ActionExecutorOptions, "codexThreadHome">;
     observesProfileEpoch?: ActionExecutorOptions["observesProfileEpoch"];
     refreshProfileEpoch?: ActionExecutorOptions["refreshProfileEpoch"];
     startAttempts?: ActionExecutorOptions["startAttempts"];
@@ -377,7 +377,7 @@ function actionWorld(
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
     claudeResume: options.claudeResume,
-    ...(options.codexThreadHome === undefined ? {} : { codexThreadHome: options.codexThreadHome }),
+    ...options.codexThread,
     laneHiddenSkills: options.laneHiddenSkills,
     ...options.reading,
     ...options.records,
@@ -994,7 +994,7 @@ async function windowsFallbackHookTrust(context: TestContext, winner: string, wa
   const diagnostics: string[] = [];
   const client = new FakeDaemonClient();
   if (waiting) for (let read = 0; read < 2; read++) client.enqueue("pane.get", { result: { pane: { terminal_id: "terminal-a", cwd: root } } });
-  const world = actionWorld(client, { platform: "win32", codexThreadHome: root, diagnostics, workspaceTrust: { seedTrust: () => Promise.resolve("already-trusted") }, identities: {
+  const world = actionWorld(client, { platform: "win32", codexThread: { codexThreadHome: root }, diagnostics, workspaceTrust: { seedTrust: () => Promise.resolve("already-trusted") }, identities: {
     herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
     record: () => assert.fail(), relaunch: () => assert.fail(), forget: () => assert.fail(), newClaudeSessionId: () => assert.fail(),
     openCodexThread: () => assert.fail(), openMuseSession: () => assert.fail(), archiveCodexThread: () => assert.fail(),
@@ -1025,7 +1025,7 @@ void test("waiting start checks workspace trust, limits permissions and clears t
   const folder = join(tmpdir(), "worktree");
   const reads: unknown[] = [];
   const codexHome = tmpdir();
-  const world = actionWorld(client, { codexThreadHome: codexHome, workspaceTrust: { seedTrust: request => {
+  const world = actionWorld(client, { codexThread: { codexThreadHome: codexHome }, workspaceTrust: { seedTrust: request => {
     reads.push(request);
     return Promise.resolve("seeded");
   } } });
@@ -1059,6 +1059,33 @@ function queueWaitingHomeProbe(client: FakeDaemonClient, fields: () => string[],
     const path = /'([^']+\/path)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("Missing trust probe");
     writeFileSync(path, fields().join("\0"));
   } });
+}
+
+function queueWaitingCodexStart(client: FakeDaemonClient, pane: { terminal_id: string; cwd: string },
+  fields: () => string[], hasHooks: boolean, repositoryMatched: boolean): void {
+  client.enqueue("pane.get", { result: { pane } });
+  if (hasHooks) for (let read = 0; read < 2; read++) client.enqueue("pane.get", { result: { pane } });
+  queueWaitingHomeProbe(client, fields, repositoryMatched);
+  client.enqueue("agent.list", { result: { agents: [] } });
+  client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  client.enqueue("pane.send_input", { result: { type: "ok" }, afterAdmission: () => {
+    const marker = /'([^']+\/ready)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("Missing setup marker");
+    writeFileSync(marker, "");
+  } });
+  client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  if (hasHooks) {
+    client.enqueue("pane.process_info", { error: new Error("shell unreadable") });
+    client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+    for (let probe = 0; probe < 2; probe++) client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+      const path = /'([^']+\/path)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("Missing probe");
+      writeFileSync(path, fields().join("\0"));
+    } });
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "terminal-a", session_id: "session" } } });
+  } else client.enqueue("pane.send_input", { error: new HerdrDaemonResponseError("pane_not_found", "gone") });
+}
+
+function waitingHomeRefusedBeforeThread(cause: string, unread: string, mismatch: string, changed: boolean): boolean {
+  return cause === unread || (cause === mismatch && !changed);
 }
 
 void test("waiting agent.start enforces the repository, workspace and hook checks through receive", {
@@ -1105,28 +1132,10 @@ void test("waiting agent.start enforces the repository, workspace and hook check
     });
     const trustReads: Parameters<NonNullable<ActionExecutorOptions["seedTrust"]>>[0][] = [];
     const pane = { terminal_id: "terminal-a", cwd: root };
-    client.enqueue("pane.get", { result: { pane } });
-    if ("hooks" in row) for (let read = 0; read < 2; read++) client.enqueue("pane.get", { result: { pane } });
-    queueWaitingHomeProbe(client, fields, row.repo === repo);
-    client.enqueue("agent.list", { result: { agents: [] } });
-    client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
-    client.enqueue("pane.send_input", { result: { type: "ok" }, afterAdmission: () => {
-      const marker = /'([^']+\/ready)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("Missing setup marker");
-      writeFileSync(marker, "");
-    } });
-    client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
-    if ("hooks" in row) {
-      client.enqueue("pane.process_info", { error: new Error("shell unreadable") });
-      client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
-      for (let probe = 0; probe < 2; probe++) client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
-        const path = /'([^']+\/path)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("Missing probe");
-        writeFileSync(path, fields().join("\0"));
-      } });
-      client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "terminal-a", session_id: "session" } } });
-    } else client.enqueue("pane.send_input", { error: new HerdrDaemonResponseError("pane_not_found", "gone") });
+    queueWaitingCodexStart(client, pane, fields, "hooks" in row, row.repo === repo);
     const diagnostics: string[] = [];
     const unexpected = () => assert.fail("Unexpected provider operation");
-    const world = actionWorld(client, { platform: "linux", codexThreadHome: threadHome, diagnostics,
+    const world = actionWorld(client, { platform: "linux", codexThread: { codexThreadHome: threadHome }, diagnostics,
       identities: { herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
         record: () => Promise.resolve({ kind: "recorded" }), forget: () => Promise.resolve(true),
         openCodexThread: () => {
@@ -1146,8 +1155,8 @@ void test("waiting agent.start enforces the repository, workspace and hook check
       kind: "codex", cairnAgentId: "11111111-1111-4111-8111-111111111111", permissionMode: "default", args: [], workingDirectory: root, expectedRepository: row.repo,
       waitingStart: { terminalId: "terminal-a" } }, "waiting-receive"), world.link);
     await until(() => replies(world.link).length === 1, context.signal);
-    const refusedHomeBeforeThread = row.cause === homeUnread || (row.cause === homeMismatch && !("laterHome" in row));
-    assert.equal(threadStarts, row.repo === repo && row.trust === "already-trusted" && !refusedHomeBeforeThread ? 1 : 0,
+    const refusedHomeBeforeThread = waitingHomeRefusedBeforeThread(row.cause, homeUnread, homeMismatch, "laterHome" in row);
+    assert.equal(threadStarts, Number(!refusedHomeBeforeThread && row.repo === repo && row.trust === "already-trusted"),
       JSON.stringify({ row, diagnostics, calls: client.calls.map(call => call.method) }));
     assert.equal(trustReads.length > 0, row.repo === repo && !refusedHomeBeforeThread);
     assert.ok(trustReads.every(input => input.checkOnly === true && input.readTrusted === true && input.workingDirectory === root));

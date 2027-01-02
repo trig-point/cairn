@@ -8407,7 +8407,6 @@ export class ActionExecutor {
       return { launch, terminalId: binding.terminal, binding, claim, ...("digest" in source ? { resumeDigest: source.digest } : {}) };
     }
     if (pinned === undefined) return undefined;
-    if (request.payload.waitingStart !== undefined) throw new ActionRefusalError("profile-unverified", "Waiting Codex cannot use a pinned profile.");
     if (pinned.used || pinned.link !== entry.link || pinned.generation !== request.daemonGeneration || pinned.cwd !== workingDirectory
       || kind !== "codex" || resumeSessionId !== undefined || args.length !== 0) {
       throw new ActionRefusalError("profile-unverified", "Codex pin launch does not match the workspace.");
@@ -8510,7 +8509,7 @@ export class ActionExecutor {
     verifyCodexInvocation(profile, routeFlags, profileFlags, resume);
     if (pinned !== undefined && resume === undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
     const pinFlags = await this.codexPinFlags(entry, request, pinned, profileFlags);
-    const waitingTrust = await this.checkWaitingTrust(entry, request);
+    const waitingTrust = await this.checkWaitingTrust(entry, request, undefined, profile);
     const identity = resume === undefined
       // The identity store takes no empty repository: one would make the whole store unreadable.
       ? await this.prepareLaunchIdentity(entry, launch, route, profile, profileFlags, repo || undefined, hiddenSkills)
@@ -10317,9 +10316,10 @@ export class ActionExecutor {
   }
 
   private async checkWaitingTrust(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
-    codexHome?: string): Promise<"already-trusted" | undefined> {
+    codexHome?: string, profile?: CodexProfileLaunch): Promise<"already-trusted" | undefined> {
     const { kind, paneId, workingDirectory, permissionMode, waitingStart } = request.payload;
     if (waitingStart === undefined) return undefined;
+    if (profile !== undefined) throw switchRefusal("profile");
     let folder: unknown;
     const terminalId = await this.readPaneTerminalId(entry, paneId, pane => { folder = pane.cwd; });
     if (terminalId !== waitingStart.terminalId || workingDirectory === undefined || workingDirectory !== folder) throw switchRefusal("folderUnavailable");
