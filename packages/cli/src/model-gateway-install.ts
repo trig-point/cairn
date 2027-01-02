@@ -1055,6 +1055,9 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
     await refreshGeminiModels(await openInstalledGeminiPool(adapter, record.modelGateway, signal, target.name), signal, () => {
       endLine();
       inputs.print(`Gemini log limit could not be confirmed. Run again: ${inputs.rerunCommand}`);
+    }, () => {
+      endLine();
+      inputs.print(`Gemini shutdown timeout could not be confirmed. Run again: ${inputs.rerunCommand}`);
     });
     return undefined;
   } catch (error) {

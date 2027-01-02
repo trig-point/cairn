@@ -2757,7 +2757,7 @@ void test("CAI-3286 case 16: install records only the image it pulled, with the 
   });
 });
 
-function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi", onLogRead?: () => number) {
+function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi", onLogRead?: () => number, onServerRead?: () => number) {
   const docker = new FakeDockerAdapter();
   const state = { panelLostAfterWrite: false, page: GEMINI_PAGE_SHA256 as string, steps: [] as string[], secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
   let etag = `"${"a".repeat(64)}"`;
@@ -2844,6 +2844,12 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi", onLogRea
     emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${JSON.stringify(config.observability.logs)}`);
     return true;
   }
+  function serverRequest(stdin: string, emit: (value: string) => void): boolean {
+    if (!stdin.includes('/v8/management/config/server"')) return false;
+    const config = JSON.parse(state.config) as { server: unknown };
+    emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${JSON.stringify(config.server)}`);
+    return true;
+  }
   const withInput: typeof runDockerProgramWithInput = async (program, args, input, signal, output) => {
     assert.equal(program, expectedProgram);
     if (platform === "win32") assert.deepEqual(args.slice(0, 2), ["--exec", "docker"]);
@@ -2858,6 +2864,7 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi", onLogRea
     // No Google account, and an OAuth section that keeps what is written to it; neither counts as a pool read or write.
     if (googleRequest(stdin, emit) || panelRequest(stdin, emit)) return { exitCode: 0, stdout: "" };
     if (logsRequest(stdin, emit)) return { exitCode: onLogRead?.() ?? 0, stdout: "" };
+    if (serverRequest(stdin, emit)) return { exitCode: onServerRead?.() ?? 0, stdout: "" };
     const config = JSON.parse(state.config) as { "api-keys": { gemini: unknown[] } };
     if (stdin.includes('request = "PUT"')) {
       if (state.conflicts > 0) {
@@ -4067,6 +4074,30 @@ void test("cancelling the log limit check stops gateway setup", async () => {
     balancers: ["gemini"], rerunCommand: "cairn setup", signal: controller.signal, persist: async () => {}, print: line => output.push(line) }),
   { name: "AbortError" });
   assert.deepEqual(output.filter(line => line.includes("log limit")), []);
+});
+
+void test("gateway setup finishes and names the shutdown timeout retry when its helper fails", async () => {
+  const { adapter, state } = fakeGemini("darwin", undefined, undefined, () => 28);
+  const output: string[] = [];
+  const record = emptyRecord();
+  const rerunCommand = "cairn setup";
+  const problem = await installModelGatewayProduction({ adapter, record, platform: "darwin", stateDirectory: geminiStateDirectory,
+    balancers: ["gemini"], rerunCommand, persist: async () => {}, print: line => output.push(line) });
+  assert.equal(problem, undefined);
+  assert.equal(state.oauthWrites, 1);
+  assert.deepEqual(record.modelGateway?.balancers, ["gemini"]);
+  assert.deepEqual(output.filter(line => line.includes("shutdown timeout")),
+    [`Gemini shutdown timeout could not be confirmed. Run again: ${rerunCommand}`]);
+});
+
+void test("cancelling the shutdown timeout check stops gateway setup", async () => {
+  const controller = new AbortController();
+  const { adapter } = fakeGemini("darwin", undefined, undefined, () => { controller.abort(); return 1; });
+  const output: string[] = [];
+  await assert.rejects(installModelGatewayProduction({ adapter, record: emptyRecord(), platform: "darwin", stateDirectory: geminiStateDirectory,
+    balancers: ["gemini"], rerunCommand: "cairn setup", signal: controller.signal, persist: async () => {}, print: line => output.push(line) }),
+  { name: "AbortError" });
+  assert.deepEqual(output.filter(line => line.includes("shutdown timeout")), []);
 });
 
 void test("the Gemini key command refuses a signed-in Google account before it asks for a key", async context => {

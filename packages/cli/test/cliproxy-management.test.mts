@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
 import { createCliGeminiPool, refreshGeminiModels } from "../src/cliproxy-install.ts";
-import { PANEL_OFF, PANEL_ON, PANEL_UNCONFIRMED, resolveInstalledGemini, setPanel, verifyConfig } from "@cairn/host-service/cliproxy-install";
-import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS, PANEL_OFF, PANEL_ON, PANEL_UNCONFIRMED, resolveInstalledGemini, setPanel, verifyConfig } from "@cairn/host-service/cliproxy-install";
+import { MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
 import { createCliproxyGeminiPool } from "@cairn/host-service/cliproxy-gemini-pool";
 import { applyGoogleModelNames, GOOGLE_MODEL_NAMES } from "@cairn/host-service/cliproxy-google";
 import { CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
@@ -183,7 +183,9 @@ void test("CLIProxyAPI first-start config contains one unissued client key and t
     assert.equal(config.management["secret-key"] === managementSecret, true);
     assert.equal(config.management["allow-remote"], false);
     assert.equal(config.management["disable-control-panel"], true);
-    assert.deepEqual(config.server, { host: "", port: 8317 });
+    assert.equal(Number.isInteger(CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS) && CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS > 0, true);
+    assert.equal(CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS < MODEL_GATEWAY_STOP_SECONDS.gemini, true);
+    assert.deepEqual(config.server, { host: "", port: 8317, "shutdown-timeout": CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS });
     assert.deepEqual(config["api-keys"], { gemini: [] });
     assert.deepEqual(config.oauth, { "auth-dir": "/data/auth" });
     assert.deepEqual(config.observability, { logs: { "request-log": false, "error-logs-max-files": 1, "logs-max-total-size-mb": 12 }, usage: { "usage-statistics-enabled": true } });
@@ -209,6 +211,17 @@ void test("the managed config is accepted with the page on or off, and with no o
   const legacy = { ...config, observability: { ...logging.observability, logs: { "request-log": false, "error-logs-max-files": 1 } } };
   assert.deepEqual(await verifyConfig(managementSecret, JSON.stringify(legacy)), []);
   assert.deepEqual(accepted, [[true, false, true], [false, true, false], [false, true, undefined]]);
+});
+
+void test("managed config ignores omitted or custom server.shutdown-timeout while still checking host and port", async () => {
+  const managementSecret = secret();
+  let published = "";
+  await writeInitialCliproxyConfig(managementSecret, contents => { published = contents; return Promise.resolve(); });
+  const config = JSON.parse(published) as { server: Record<string, unknown> };
+  const withoutTimeout = { host: "", port: 8317 };
+  assert.deepEqual(await verifyConfig(managementSecret, JSON.stringify({ ...config, server: withoutTimeout })), []);
+  assert.deepEqual(await verifyConfig(managementSecret, JSON.stringify({ ...config, server: { ...withoutTimeout, "shutdown-timeout": 45 } })), []);
+  await assert.rejects(verifyConfig(managementSecret, JSON.stringify({ ...config, server: { ...withoutTimeout, port: 8318 } })), /managed settings: server port\. No/u);
 });
 
 /** A balancer that holds the page settings. `onWrite` runs once a change is in and may lose its reply. */
@@ -507,6 +520,7 @@ function logLimitGateway(initial: unknown, firstWrite?: "conflict" | "lost" | "r
       "model-alias": { antigravity: GOOGLE_MODEL_NAMES.map(([alias, name]) => ({ alias, name, fork: true })) },
       providers: { antigravity: { "antigravity-credits": false } },
     }) });
+    if (path === "/config/server") return Promise.resolve({ status: 200, etag, body: JSON.stringify({ host: "", port: 8317, "shutdown-timeout": CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS }) });
     calls.push(request);
     if (request.method === "GET" && path === logsPath) {
       return Promise.resolve({ status: 200, etag, body: JSON.stringify({ "logs-max-total-size-mb": limit, "error-logs-max-files": 3 }) });
@@ -565,6 +579,92 @@ void test("Gemini setup refuses a malformed log limit without writing", async ()
   const { refresh, calls, read } = logLimitGateway("0");
   await assert.rejects(refresh(), { message: "Invalid CLIProxyAPI log settings response." });
   assert.deepEqual(calls, [read]);
+});
+
+function shutdownTimeoutGateway(initial: unknown, firstWrite?: "conflict" | "lost" | "repeated-conflict", logStatus = 200) {
+  let timeout = initial;
+  let etag = ETAG;
+  const calls: unknown[] = [];
+  const serverPath = "/config/server";
+  const manage: CliproxyManagement = request => {
+    const path: string = request.path;
+    if (path === "/config/api-keys/gemini") return Promise.resolve({ status: 200, etag, body: "[]" });
+    if (path === "/config/oauth") return Promise.resolve({ status: 200, etag, body: JSON.stringify({
+      "model-alias": { antigravity: GOOGLE_MODEL_NAMES.map(([alias, name]) => ({ alias, name, fork: true })) },
+      providers: { antigravity: { "antigravity-credits": false } },
+    }) });
+    if (path === "/config/observability/logs") {
+      return Promise.resolve({ status: logStatus, etag, body: logStatus === 200 ? JSON.stringify({ "logs-max-total-size-mb": 12 }) : "" });
+    }
+    calls.push(request);
+    if (request.method === "GET" && path === serverPath) {
+      return Promise.resolve({ status: 200, etag, body: JSON.stringify({ host: "", port: 8317, ...(timeout === undefined ? {} : { "shutdown-timeout": timeout }) }) });
+    }
+    assert.ok(request.method === "PUT" && path === `${serverPath}/shutdown-timeout`);
+    assert.equal(request.ifMatch, etag);
+    const fault = firstWrite;
+    if (fault !== "repeated-conflict") firstWrite = undefined;
+    etag = NEXT_ETAG;
+    if (fault === "conflict" || fault === "repeated-conflict") return Promise.resolve({ status: 412, body: "" });
+    timeout = request.body;
+    if (fault === "lost") return Promise.reject(new Error("Lost write reply."));
+    return Promise.resolve({ status: 200, etag, body: "{}" });
+  };
+  const read = { method: "GET", path: serverPath };
+  const write = (ifMatch: string) => ({ method: "PUT", path: `${serverPath}/shutdown-timeout`, ifMatch, body: CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS });
+  return {
+    refresh: (onLogFailure?: () => void) => refreshGeminiModels(createCliGeminiPool(manage), undefined, onLogFailure),
+    calls, read, write,
+  };
+}
+
+for (const [state, timeout] of [["missing", undefined], ["zero", 0], ["negative", -5]] as const) {
+  void test(`Gemini setup sets a ${state} shutdown timeout once`, async () => {
+    const { refresh, calls, read, write } = shutdownTimeoutGateway(timeout);
+    await refresh();
+    await refresh();
+    assert.deepEqual(calls, [read, write(ETAG), read, read]);
+  });
+}
+
+void test("Gemini setup preserves a custom shutdown timeout", async () => {
+  for (const timeout of [10, 45]) {
+    const { refresh, calls, read } = shutdownTimeoutGateway(timeout);
+    await refresh();
+    assert.deepEqual(calls, [read], `${timeout} s`);
+  }
+});
+
+void test("Gemini setup reads a new ETag after a shutdown timeout conflict", async () => {
+  const { refresh, calls, read, write } = shutdownTimeoutGateway(0, "conflict");
+  await refresh();
+  assert.deepEqual(calls, [read, write(ETAG), read, write(NEXT_ETAG), read]);
+});
+
+void test("Gemini setup confirms a shutdown timeout after a lost write reply", async () => {
+  const { refresh, calls, read, write } = shutdownTimeoutGateway(0, "lost");
+  await refresh();
+  assert.deepEqual(calls, [read, write(ETAG), read]);
+});
+
+void test("Gemini setup stops after two unconfirmed shutdown timeout writes", async () => {
+  const { refresh, calls, read, write } = shutdownTimeoutGateway(0, "repeated-conflict");
+  await assert.rejects(refresh(), { message: "CLIProxyAPI did not confirm the shutdown timeout." });
+  assert.deepEqual(calls, [read, write(ETAG), read, write(NEXT_ETAG), read]);
+});
+
+void test("Gemini setup refuses a malformed shutdown timeout without writing", async () => {
+  const { refresh, calls, read } = shutdownTimeoutGateway("25s");
+  await assert.rejects(refresh(), { message: "Invalid CLIProxyAPI server settings response." });
+  assert.deepEqual(calls, [read]);
+});
+
+void test("Gemini setup still sets shutdown timeout when log limit fails with a callback", async () => {
+  const { refresh, calls, read, write } = shutdownTimeoutGateway(0, undefined, 500);
+  let logFailed = 0;
+  await refresh(() => { logFailed += 1; });
+  assert.equal(logFailed, 1);
+  assert.deepEqual(calls, [read, write(ETAG), read]);
 });
 
 void test("a Google model name keeps the fields a person set on it", async () => {

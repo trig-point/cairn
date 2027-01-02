@@ -7,7 +7,7 @@ import { writeInitialCliproxyConfig } from "./cliproxy-config.ts";
 import { PAGE_PROBLEMS } from "./cliproxy-page.ts";
 import { createCliproxyGeminiPool, GEMINI_ACCOUNT_PRESENT, GEMINI_POOL_CHANGED, GeminiWriteUnanswered, validateCliproxyGeminiEntries, type GeminiPoolChange } from "@cairn/host-service/cliproxy-gemini-pool";
 import { readCliproxyGeminiUsage } from "@cairn/host-service/cliproxy-gemini-usage";
-import { BAD_LOG_SETTINGS, CONFIG_DRIFT, CONFIG_PROBLEM, LOG_LIMIT_UNCONFIRMED, PANEL_UNCONFIRMED, SECRET_PROBLEM, STOPPED, VOLUME_FAILURE, applyCliproxyLogLimit, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
+import { BAD_LOG_SETTINGS, BAD_SERVER_SETTINGS, CONFIG_DRIFT, CONFIG_PROBLEM, LOG_LIMIT_UNCONFIRMED, PANEL_UNCONFIRMED, SECRET_PROBLEM, SHUTDOWN_TIMEOUT_UNCONFIRMED, STOPPED, VOLUME_FAILURE, applyCliproxyLogLimit, applyCliproxyShutdownTimeout, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
 import { CliproxyReadError, validCliproxyManagementSecret, CLIPROXY_CURL_IMAGE, CLIPROXY_HELPER_FAILURE, CLIPROXY_DEBUG_REFUSAL, cliproxyDeadline, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { GeminiNoRetry } from "@cairn/host-service/gemini-key-errors";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
@@ -119,6 +119,7 @@ export function createCliGeminiPool(manage: CliproxyManagement) {
     usage: (signal?: AbortSignal) => readCliproxyGeminiUsage(manage, pool.list, signal),
     applyModelNames: (signal?: AbortSignal) => applyGoogleModelNames(manage, signal),
     applyLogLimit: (signal?: AbortSignal) => applyCliproxyLogLimit(manage, signal),
+    applyShutdownTimeout: (signal?: AbortSignal) => applyCliproxyShutdownTimeout(manage, signal),
     holdsAccount: async (signal?: AbortSignal) => (await readGoogleAccounts(manage, signal)).length > 0,
   };
 }
@@ -129,7 +130,7 @@ const GOOGLE_DIAGNOSTIC = /^(?:Invalid (?:Google account list|CLIProxyAPI OAuth 
 export function cliproxyDiagnostic(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : "";
   return [CLIPROXY_DEBUG_REFUSAL, SECRET_PROBLEM, CONFIG_PROBLEM, CLIPROXY_HELPER_FAILURE, VOLUME_FAILURE, STOPPED, GEMINI_POOL_CHANGED,
-    PANEL_UNCONFIRMED, BAD_LOG_SETTINGS, LOG_LIMIT_UNCONFIRMED, ...PAGE_PROBLEMS].includes(message)
+    PANEL_UNCONFIRMED, BAD_LOG_SETTINGS, LOG_LIMIT_UNCONFIRMED, BAD_SERVER_SETTINGS, SHUTDOWN_TIMEOUT_UNCONFIRMED, ...PAGE_PROBLEMS].includes(message)
     || message === GEMINI_ACCOUNT_PRESENT || message === PROVIDER_KEYS_REASON_TEXT["not-google-key"]
     || CONFIG_DRIFT.test(message) || SAFE_DIAGNOSTIC.test(message) || GOOGLE_DIAGNOSTIC.test(message) ? message : fallback;
 }
@@ -140,7 +141,9 @@ export function retryCliproxyReadiness(error: unknown): boolean {
 
 type GeminiPool = Awaited<ReturnType<typeof openInstalledGeminiPool>>;
 
-export async function refreshGeminiModels(pool: GeminiPool, signal?: AbortSignal, onLogLimitFailure?: () => void): Promise<void> {
+export async function refreshGeminiModels(
+  pool: GeminiPool, signal?: AbortSignal, onLogLimitFailure?: () => void, onShutdownTimeoutFailure?: () => void,
+): Promise<void> {
   try { await pool.refreshModels(signal); }
   catch (error) {
     if (!(error instanceof Error) || ![GEMINI_POOL_CHANGED, CLIPROXY_HELPER_FAILURE].includes(error.message)) throw error;
@@ -153,6 +156,13 @@ export async function refreshGeminiModels(pool: GeminiPool, signal?: AbortSignal
     signal?.throwIfAborted();
     if (onLogLimitFailure === undefined) throw error;
     onLogLimitFailure();
+  }
+  try {
+    await pool.applyShutdownTimeout(signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (onShutdownTimeoutFailure === undefined) throw error;
+    onShutdownTimeoutFailure();
   }
   signal?.throwIfAborted();
 }
