@@ -604,10 +604,12 @@ export function evictIdleSessions<TState extends { lastReadAt: number }>(
   sessions: Map<string, TState>,
   now: number,
   idleMilliseconds: number,
+  onEvict?: (sessionId: string, state: TState) => void,
 ): void {
   for (const [sessionId, state] of sessions) {
     if (now - state.lastReadAt >= idleMilliseconds) {
       sessions.delete(sessionId);
+      onEvict?.(sessionId, state);
     }
   }
 }
@@ -619,6 +621,7 @@ export function touchLruSession<TState extends { lastReadAt: number }>(
   now: number,
   maxSessions: number,
   keep?: (state: TState) => boolean,
+  onEvict?: (sessionId: string, state: TState) => void,
 ): void {
   sessions.delete(sessionId);
   if (state === undefined) return;
@@ -627,11 +630,15 @@ export function touchLruSession<TState extends { lastReadAt: number }>(
   if (keep !== undefined) {
     for (const [oldestId, oldestState] of sessions) {
       if (sessions.size <= maxSessions) return;
-      if (oldestId !== sessionId && !keep(oldestState)) sessions.delete(oldestId);
+      if (oldestId !== sessionId && !keep(oldestState)) {
+        sessions.delete(oldestId);
+        onEvict?.(oldestId, oldestState);
+      }
     }
   }
-  for (const oldest of sessions.keys()) {
+  for (const [oldestId, oldestState] of sessions) {
     if (sessions.size <= maxSessions) break;
-    sessions.delete(oldest);
+    sessions.delete(oldestId);
+    onEvict?.(oldestId, oldestState);
   }
 }
