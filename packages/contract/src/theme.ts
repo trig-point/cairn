@@ -95,10 +95,12 @@ const OPAQUE_REQUIRED_SLOTS = [
 ] as const;
 
 const UNSAFE_TEXT_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const JOINER_RE = /[\u200c\u200d]/gu;
+const stripJoiners = (value: string): string => value.replace(JOINER_RE, "");
 
 const safeText = (maxLength: number) => zod.string().min(1).max(maxLength)
-  .refine((value) => value.trim().length > 0, "Must not be blank.")
-  .refine((value) => !UNSAFE_TEXT_RE.test(value), "Control, format, and line or paragraph separator characters are not allowed.");
+  .refine((value) => stripJoiners(value).trim().length > 0, "Must not be blank.")
+  .refine((value) => !UNSAFE_TEXT_RE.test(stripJoiners(value)), "Control, format, and line or paragraph separator characters are not allowed.");
 const fontListSchema = zod.array(zod.string().regex(FONT_FAMILY_RE, "Invalid font family name.")
   .refine((value) => !CSS_WIDE_KEYWORDS.has(value.toLowerCase()), "CSS-wide keywords are not valid font names.")).min(1).max(8);
 const colorString = zod.string().min(1).max(80);

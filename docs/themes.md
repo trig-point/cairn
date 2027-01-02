@@ -5,7 +5,7 @@ One JSON file named `<id>.theme.json` (max 64 KiB UTF-8) with `version: 1`. Sets
 ## Format Rules
 
 - `id`: `^[a-z0-9][a-z0-9-]{1,47}$`, rejecting Windows device names (`con`, `prn`, `aux`, `nul`, `com1`..`com9`, `lpt1`..`lpt9`); filename must equal `<id>.theme.json`.
-- `name` (<= 64), `author` (<= 64), `description` (<= 240): non-blank, rejecting control, format, line-separator, and paragraph-separator characters (`[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]`, including ASCII controls, bidi marks such as `U+061C`, and zero-width spaces such as `U+200B`).
+- `name` (<= 64), `author` (<= 64), `description` (<= 240): non-blank, allowing `U+200C` (ZWNJ) and `U+200D` (ZWJ) inside text while rejecting all other control, format, line-separator, and paragraph-separator characters and rejecting strings made only of joiners and spaces.
 - `fonts.sans` / `fonts.mono`: 1..8 local-device font names (`^[A-Za-z0-9][A-Za-z0-9 _-]{0,63}$`, no CSS-wide keywords). Cairn loads no remote web fonts; non-generic names are quoted and given a safe `sans-serif` or `monospace` fallback.
 - Colors: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(...)`, `hsl(...)`, or `oklch(...)` only (no named colors, `color()`, `lab()`, `var()`, `calc()`, `url()`, comments, escapes, or `none`). Wide-gamut inputs are chroma-clamped into sRGB `#rrggbb` (or `rgb(r g b / a)` on alpha-allowed slots).
 - Alpha `< 1` is allowed only on `diffAddBg`, `diffRemoveBg`, `backdrop`, `backdropStrong`, and `termSelectionBg`.

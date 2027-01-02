@@ -45,9 +45,13 @@ void test("theme schema rejects unsafe ids, filenames, control and U+061C bidi c
   assert.equal(validateThemeFilename("cairn-default.theme.json", "cairn-default").ok, true);
   assert.equal(validateThemeFilename("other.theme.json", "cairn-default").ok, false);
   assert.equal(validateThemeFilename("con.theme.json", "con").ok, false);
+  assert.equal(parseAndCompileTheme({ ...cloneDefault(), name: "دریا\u200cشب" }).ok, true);
+  assert.equal(parseAndCompileTheme({ ...cloneDefault(), name: "👩\u200d💻" }).ok, true);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), name: "Bad\u202eName" }).ok, false);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), name: "Bad\u061cName" }).ok, false);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), name: "\u200b" }).ok, false);
+  assert.equal(parseAndCompileTheme({ ...cloneDefault(), name: "\u200d" }).ok, false);
+  assert.equal(parseAndCompileTheme({ ...cloneDefault(), name: " \u200c\u200d " }).ok, false);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), description: "Has\u061cMark" }).ok, false);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), description: "Zero\u200bWidth" }).ok, false);
   assert.equal(parseAndCompileTheme({ ...cloneDefault(), author: "Line\nBreak" }).ok, false);
