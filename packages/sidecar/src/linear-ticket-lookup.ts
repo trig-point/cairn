@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LINEAR_TICKET_PATH, type LinearTicket, type LinearTicketRefusal, type LinearTicketResponse } from "@cairn/contract";
+import { LINEAR_TICKET_PATH, type LinearTicket, type LinearTicketRefusal, type LinearTicketResponse, type MayStartTicketFacts } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
 import { normalizeTicketKey, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import type { AccessAssertionVerifier } from "./access/index.ts";
@@ -12,8 +12,8 @@ export type KeelLink = Pick<SourceSnapshot<"project">, "keelSource" | "keelLinkU
 export type TicketProject = Readonly<{ id: string; slugId: string; link: KeelLink }>;
 /** One answer per asked project; `link` is null when Linear has no such project. */
 export type ProjectLinkReads = ReadonlyMap<string, Readonly<{ kind: "answered"; link: KeelLink | null }> | Readonly<{ kind: "failed"; reason: string }>>;
-/** The ticket's own holds. Undefined is not read; a `descriptionWait` of null is read with none. */
-export type TicketStart = Readonly<{ descriptionWait: string | null | undefined; blockers: readonly string[] | undefined }>;
+/** The ticket's own holds and facts. Undefined is not read; a `descriptionWait` of null is read with none. */
+export type TicketStart = Readonly<{ descriptionWait: string | null | undefined; blockers: readonly string[] | undefined; facts?: MayStartTicketFacts }>;
 export type TicketRead =
   /** `earlierKeys` are the keys it had in other teams, which a plan may still name. */
   | Readonly<{ kind: "read"; ticket: LinearTicket; earlierKeys: readonly string[]; project: TicketProject | null; start?: TicketStart; issueId?: string; description?: string | null }>

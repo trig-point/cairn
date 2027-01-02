@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
-import { LINEAR_WEB_ORIGIN, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
+import { LINEAR_WEB_ORIGIN, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type MayStartAnswer, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { recordFirstHost, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { readKeel } from "@cairn/contract/keel";
@@ -1478,7 +1478,7 @@ void test("CAI-5803: a current lane reads the page, summary and slices, and a st
 
 void test("a may-start question charges a lane only for the host's own work, and is refused when the budget is spent, the host is busy or the credential ended", async () => {
   let at = 0;
-  let answer: "busy" | { kind: "ready" } = { kind: "ready" };
+  let answer: "busy" | MayStartAnswer = { kind: "ready" };
   let asked = 0;
   let current = true;
   let hold = () => {};
@@ -1500,9 +1500,20 @@ void test("a may-start question charges a lane only for the host's own work, and
   answer = "busy";
   assert.equal(await ask(operator), "too-soon");
   at += 2 * LANE_READ_WINDOW_MS;
+  const ticketFacts = { key: "CAI-1", project: "Board", stateType: "unstarted" as const, labels: [{ name: "standard", group: "Complexity" }], labelsIncomplete: false, blockers: [], blockersIncomplete: false };
+  const routeResult = async (returned: MayStartAnswer) => {
+    const sent: Reply[] = [];
+    answer = returned;
+    if (route.kind !== "handler") return assert.fail("no handler");
+    await route.handle({ type: "tracked-work.may-start.get", requestId: "r1", version: "1", key: "CAI-1" }, { ...operator, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    return sent[0];
+  };
+  assert.deepEqual(await routeResult({ kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Earlier", ticketFacts }), {
+    type: result, requestId: "r1", answer: { kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Earlier" }, ticketFacts,
+  });
   answer = { kind: "ready" };
   hold = () => { current = false; };
-  assert.deepEqual([await ask(), asked, await ask(), asked], ["unauthorized", 5, "unauthorized", 5]);
+  assert.deepEqual([await ask(), asked, await ask(), asked], ["unauthorized", 6, "unauthorized", 6]);
 });
 
 void test("tracked-work.pull-request.get meters lane reads, enforces repository and credential checks before and after reading, and shapes all wire answers", async () => {
