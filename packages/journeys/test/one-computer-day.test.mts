@@ -159,6 +159,330 @@ void test("an unexpected question fails with its redacted text and is not answer
   }
 });
 
+type PageProxyOptions = Readonly<{
+  onSnapshotFieldDisabled?: (call: number) => Promise<void>;
+  failClose?: Error;
+  failButtonText?: boolean;
+  failButtonDisabled?: boolean;
+  failFieldDisabled?: boolean;
+  failNotice?: boolean;
+  failTerminal?: boolean;
+  hangFieldCount?: Promise<number>;
+}>;
+
+function bindMember(target: object, prop: string | symbol, receiver: unknown): unknown {
+  const value: unknown = Reflect.get(target, prop, receiver);
+  return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+}
+
+function wrapPage(page: import("playwright").Page, options: PageProxyOptions): import("playwright").Page {
+  let fieldDisabledCalls = 0;
+  const closeError = options.failClose;
+  const wrapButton = (button: import("playwright").Locator): import("playwright").Locator =>
+    new Proxy(button, {
+      get(target, prop, receiver) {
+        if (prop === "innerText" && options.failButtonText) return () => Promise.reject(new Error("button text unreadable"));
+        if (prop === "isDisabled" && options.failButtonDisabled) return () => Promise.reject(new Error("button disabled unreadable"));
+        return bindMember(target, prop, receiver);
+      },
+    });
+  const wrapField = (field: import("playwright").Locator): import("playwright").Locator =>
+    new Proxy(field, {
+      get(target, prop, receiver) {
+        if (prop === "count" && options.hangFieldCount !== undefined) return () => options.hangFieldCount;
+        if (prop === "isDisabled" && options.failFieldDisabled) return () => Promise.reject(new Error("field disabled unreadable"));
+        if (prop === "isDisabled" && options.onSnapshotFieldDisabled !== undefined) {
+          return async (...args: Parameters<import("playwright").Locator["isDisabled"]>) => {
+            fieldDisabledCalls += 1;
+            const disabled = await target.isDisabled(...args);
+            await options.onSnapshotFieldDisabled!(fieldDisabledCalls);
+            return disabled;
+          };
+        }
+        if (prop === "first") return () => wrapField(target.first());
+        return bindMember(target, prop, receiver);
+      },
+    });
+  const wrapRegion = (region: import("playwright").Locator): import("playwright").Locator =>
+    new Proxy(region, {
+      get(target, prop, receiver) {
+        if (prop === "first") return () => wrapRegion(target.first());
+        if (prop === "getByRole") {
+          return (role: Parameters<import("playwright").Locator["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Locator["getByRole"]>[1]) => {
+            const loc = target.getByRole(role, roleOptions);
+            if (role === "textbox") return wrapField(loc);
+            if (role === "button") {
+              return new Proxy(loc, {
+                get(btnTarget, btnProp, btnReceiver) {
+                  if (btnProp === "all") return async () => (await btnTarget.all()).map(wrapButton);
+                  return bindMember(btnTarget, btnProp, btnReceiver);
+                },
+              });
+            }
+            return loc;
+          };
+        }
+        return bindMember(target, prop, receiver);
+      },
+    });
+  return new Proxy(page, {
+    get(target, prop, receiver) {
+      if (prop === "close" && closeError !== undefined) return () => Promise.reject(closeError);
+      if (prop === "getByRole") {
+        return (role: Parameters<import("playwright").Page["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Page["getByRole"]>[1]) => {
+          const loc = target.getByRole(role, roleOptions);
+          return role === "region" && roleOptions?.name === "Question" ? wrapRegion(loc) : loc;
+        };
+      }
+      if (prop === "locator") {
+        return (selector: string, locOptions?: Parameters<import("playwright").Page["locator"]>[1]) => {
+          const loc = target.locator(selector, locOptions);
+          if (options.failNotice && selector.includes("data-outcome")) {
+            return new Proxy(loc, {
+              get(noticeTarget, noticeProp, noticeReceiver) {
+                if (noticeProp === "all") {
+                  return async () => (await noticeTarget.all()).map(item => new Proxy(item, {
+                    get(itemTarget, itemProp, itemReceiver) {
+                      if (itemProp === "innerText" || itemProp === "getAttribute") return () => Promise.reject(new Error("notice unreadable"));
+                      return bindMember(itemTarget, itemProp, itemReceiver);
+                    },
+                  }));
+                }
+                return bindMember(noticeTarget, noticeProp, noticeReceiver);
+              },
+            });
+          }
+          if (options.failTerminal && selector === ".xterm-rows") {
+            return new Proxy(loc, {
+              get(termTarget, termProp, termReceiver) {
+                if (termProp === "first") {
+                  return () => new Proxy(termTarget.first(), {
+                    get(firstTarget, firstProp, firstReceiver) {
+                      if (firstProp === "evaluate") return () => Promise.reject(new Error("terminal unreadable"));
+                      return bindMember(firstTarget, firstProp, firstReceiver);
+                    },
+                  });
+                }
+                return bindMember(termTarget, termProp, termReceiver);
+              },
+            });
+          }
+          return loc;
+        };
+      }
+      return bindMember(target, prop, receiver);
+    },
+  });
+}
+
+void test("a timeout fails with its named error and read text even when the answer lands during the read and close fails", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<div data-chat-kind="agent" data-chat-side="left"></div>
+    <textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <script>
+      document.querySelector('[data-walk="agent-send"]').onclick = () => {
+        const box = document.createElement('section');
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+        box.innerHTML = '<textarea id="answer-q-race" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>';
+        box.querySelector('button').onclick = () => {
+          document.body.dataset.clicked = 'yes';
+          window.finishAnswer = () => { box.remove(); document.querySelector('[data-chat-kind]').textContent = 'Step 1 done.'; };
+        };
+        document.body.append(box);
+      };
+    </script>`);
+  let expire: (() => void) | undefined;
+  let releaseRead: (() => void) | undefined;
+  const readStarted = new Promise<void>(resolve => { releaseRead = resolve; });
+  let releaseGate!: () => void;
+  const readGate = new Promise<void>(resolve => { releaseGate = resolve; });
+  const closeError = new Error("close failed");
+  const wrapped = wrapPage(page, {
+    failClose: closeError,
+    onSnapshotFieldDisabled: async call => {
+      if (call === 2) {
+        releaseRead?.();
+        await readGate;
+      }
+    },
+  });
+  const result = new AgentPage(wrapped).askWork(COMMIT_STEP, "first", callback => {
+    expire = callback;
+    return () => undefined;
+  });
+  void result.catch((error: unknown) => error);
+  await page.waitForFunction(() => document.body.dataset.clicked === "yes");
+  assert.ok(expire);
+  expire();
+  await readStarted;
+  // Let the answer complete on the page while the timeout snapshot read is still open.
+  await page.evaluate(() => (window as unknown as { finishAnswer: () => void }).finishAnswer());
+  releaseGate();
+  await assert.rejects(result, error => {
+    const message = (error as Error).message;
+    assert.match(message, /^Agent waits for an answer on the page during One-computer test, step 1: /u);
+    assert.match(message, /id: q-race; change: same-question;/u);
+    assert.equal((error as Error).cause, closeError);
+    return true;
+  });
+  await page.close();
+
+  const hung = await browser.newPage();
+  await hung.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <script>
+      document.querySelector('[data-walk="agent-send"]').onclick = () => {
+        const box = document.createElement('section');
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+        box.innerHTML = '<textarea id="answer-q-hung" aria-label="Answer question"></textarea><button>Answer</button>';
+        document.body.append(box);
+      };
+    </script>`);
+  const timers: (() => void)[] = [];
+  let releaseCount: ((value: number) => void) | undefined;
+  let hungCountCalls = 0;
+  const hungPage = wrapPage(hung, {
+    hangFieldCount: new Promise<number>(resolve => {
+      hungCountCalls += 1;
+      releaseCount = resolve;
+    }),
+  });
+  // Only hang the timeout snapshot read, not the initial pre-answer read.
+  const initialCountPage = new Proxy(hungPage, {
+    get(target, prop, receiver) {
+      if (prop === "getByRole") {
+        return (role: Parameters<import("playwright").Page["getByRole"]>[0], roleOptions?: Parameters<import("playwright").Page["getByRole"]>[1]) => {
+          const loc = target.getByRole(role, roleOptions);
+          if (role === "region" && roleOptions?.name === "Question" && timers.length === 0) {
+            return hung.getByRole(role, roleOptions);
+          }
+          return loc;
+        };
+      }
+      return bindMember(target, prop, receiver);
+    },
+  });
+  const hungResult = new AgentPage(initialCountPage).askWork(COMMIT_STEP, "first", callback => {
+    timers.push(callback);
+    return () => undefined;
+  });
+  void hungResult.catch((error: unknown) => error);
+  await hung.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Answer question"]')?.value === "Yes");
+  assert.ok(timers[0]);
+  timers[0]();
+  // Wait a microtask turn until the snapshot deadline timer registers, then fire it directly.
+  for (let i = 0; i < 20 && timers.length < 2; i += 1) await Promise.resolve();
+  assert.ok(timers[1], "snapshot deadline timer did not start");
+  timers[1]();
+  await assert.rejects(hungResult, error => {
+    assert.match((error as Error).message, /^Agent waits for an answer on the page during One-computer test, step 1: snapshot unavailable$/u);
+    return true;
+  });
+  assert.ok(hungCountCalls >= 1);
+  releaseCount?.(1);
+  await hung.close().catch(() => undefined);
+});
+
+void test("an unreadable snapshot value is marked unknown and never refuses a missing Answer button", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<div data-chat-kind="agent" data-chat-side="left"></div>
+    <textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <div data-outcome="" role="status">notice text</div><div class="xterm-rows"><div>r1</div></div>
+    <script>
+      document.querySelector('[data-walk="agent-send"]').onclick = () => {
+        const box = document.createElement('section');
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+        box.innerHTML = '<textarea id="answer-q-unk" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>';
+        box.querySelector('button').onclick = () => {
+          document.body.dataset.answered = 'yes';
+          box.remove();
+          document.querySelector('[data-chat-kind]').textContent = 'Step 1 done.';
+        };
+        document.body.append(box);
+      };
+    </script>`);
+  const answerable = wrapPage(page, { failButtonText: true });
+  assert.equal(await new AgentPage(answerable).askWork(COMMIT_STEP, "first"), COMMIT_STEP.done);
+  await page.close();
+
+  const timedOut = await browser.newPage();
+  await timedOut.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <div data-outcome="" role="status">hidden</div><div class="xterm-rows"><div>r1</div></div>
+    <script>
+      document.querySelector('[data-walk="agent-send"]').onclick = () => {
+        const box = document.createElement('section');
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+        box.innerHTML = '<textarea id="answer-q-unk" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>';
+        box.querySelector('button').onclick = () => { document.body.dataset.answered = 'yes'; };
+        document.body.append(box);
+      };
+    </script>`);
+  let expire: (() => void) | undefined;
+  const wrapped = wrapPage(timedOut, { failButtonText: true, failButtonDisabled: true, failFieldDisabled: true, failNotice: true, failTerminal: true });
+  const result = new AgentPage(wrapped).askWork(COMMIT_STEP, "first", callback => {
+    expire = callback;
+    return () => undefined;
+  });
+  void result.catch((error: unknown) => error);
+  await timedOut.waitForFunction(() => document.body.dataset.answered === "yes");
+  assert.ok(expire);
+  expire();
+  await assert.rejects(result, error => {
+    const message = (error as Error).message;
+    assert.match(message, /field: placeholder="Type a choice from the terminal" disabled=unknown/u);
+    assert.match(message, /buttons: unknown \(disabled=unknown\)/u);
+    assert.match(message, /notice: unknown/u);
+    assert.match(message, /terminal: unknown/u);
+    assert.doesNotMatch(message, /disabled=false/u);
+    return true;
+  });
+  await timedOut.close().catch(() => undefined);
+});
+
+void test("a long notice removes secrets before keeping the trailing cause", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  const secret = `${["github", "pat", ""].join("_")}11BOUNDARY_0123456789ABCDEF`;
+  const trailingCause = "cause: relay returned HTTP 502";
+  // Put the secret across the start of the kept 250-character tail so cutting first would leak part of it.
+  const longNotice = `${"prefix ".repeat(40)}${secret} ${"details ".repeat(25)}${trailingCause}`;
+  await page.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <div id="notices"></div>
+    <script>
+      document.querySelector('[data-walk="agent-send"]').onclick = () => {
+        const box = document.createElement('section');
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+        box.innerHTML = '<textarea id="answer-q-long" aria-label="Answer question" placeholder="Type a choice from the terminal"></textarea><button>Answer</button>';
+        box.querySelector('button').onclick = () => {
+          document.body.dataset.answered = 'yes';
+          document.getElementById('notices').innerHTML = '<span data-outcome="" role="status">' + ${JSON.stringify(longNotice)} + '</span>';
+        };
+        document.body.append(box);
+      };
+    </script>`);
+  let expire: (() => void) | undefined;
+  const result = new AgentPage(page).askWork(COMMIT_STEP, "first", callback => {
+    expire = callback;
+    return () => undefined;
+  });
+  void result.catch((error: unknown) => error);
+  await page.waitForFunction(() => document.body.dataset.answered === "yes");
+  assert.ok(expire);
+  expire();
+  await assert.rejects(result, error => {
+    const message = (error as Error).message;
+    assert.ok(message.includes(trailingCause), `missing trailing cause in: ${message}`);
+    assert.ok(!message.includes(secret), `leaked secret in: ${message}`);
+    assert.ok(!message.includes("0123456789ABCDEF"), `leaked secret suffix in: ${message}`);
+    return true;
+  });
+  await page.close().catch(() => undefined);
+});
+
 /** A day whose `broken` step throws; the pull request asks twice, as the real one does. */
 function day(broken?: string): DayActions {
   const step = (name: string) => () => name === broken ? Promise.reject(new Error("made to fail")) : Promise.resolve();
