@@ -7,7 +7,7 @@ import { WAITING_FOR_BATCH_WORD } from "@cairn/contract/tracked-work";
 import { listedAgents, mayBeAgent, messageRole, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
 import { withStallSection } from "./event-loop-watch.ts";
 import { agentMessageTargetKey, messageAgentRef as refOf, type AgentMessageDelivery, type HeldRoute, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
-import type { HarnessSuccessor } from "./harness-successors.ts";
+import { switchRefs, type HarnessSuccessor, type harnessSuccessors } from "./harness-successors.ts";
 import type { AgentMessageRequest, AgentMessageStore, NewAgentMessage, SavedAgentMessage } from "./agent-message-store.ts";
 import { announceStored, DIRECTOR_MESSAGE_QUESTION_PREFIX, type directorInboxDisposition, type HostInboxSend } from "./director-inbox.ts";
 import type { directorInboxWake } from "./director-inbox-wake.ts";
@@ -32,6 +32,7 @@ type Fleet = Readonly<{
   savedRole: (ref: AgentRoleRef) => AgentRole | undefined;
   savedCairnRefs?: () => readonly AgentRoleRef[];
   successor?: HarnessSuccessor;
+  replacementStatus?: ReturnType<typeof harnessSuccessors>["replacementStatus"];
   /** A plain terminal and what runs in it are the operator's: an agent never reaches one. Undefined while the host can't tell. */
   hidden: (nodeId: string, paneId: string, agentId: string) => boolean | undefined;
   machines: () => readonly string[];
@@ -362,6 +363,9 @@ function senderOf({ options, agents, from }: Send, to: number | undefined, byPar
 
 async function deliver(send: Send, target: MessageAgent, to: number | undefined): Promise<Answer> {
   const { options, request, unsearched, agents } = send;
+  const status = options.replacementStatus?.(messageRefs(target));
+  if (status === "replaced") return refused("Agent was replaced");
+  if (status === "unreadable") return refused(UNREADABLE);
   const message: NewAgentMessage = { ...request, targetKey: agentMessageTargetKey(target), target, sender: senderOf(send, to, target.byParent) };
   const destination = to === undefined ? offlineDestination(options, target) : liveDestination(options, agents, to);
   if (request.urgent !== undefined) {
@@ -385,6 +389,9 @@ async function deliver(send: Send, target: MessageAgent, to: number | undefined)
   return { outcome: outcome.state === "unconfirmed" ? "not-confirmed" : outcome.state,
     ...(outcome.reason === undefined ? {} : { reason: outcome.reason }), ...named };
 }
+
+const messageRefs = (target: MessageAgent) => switchRefs({ ...target, nodeId: target.node,
+  cairnAgentIdStatus: target.cairnAgentId === undefined ? undefined : "bound" });
 
 /** A parent the host does not list is addressed by what the sender's link says of it. */
 function unlistedParent(ref: WireRef): MessageAgent | undefined {
@@ -506,6 +513,11 @@ export function orchestratorWakeRecipients(options: InboxRouting, identities: Pi
   // Reuse director and successor lookups within one discovery pass so we do not query per agent.
   const director = options.director();
   const successor = options.successor?.snapshot?.() ?? options.successor;
+  const replacementStatus = options.replacementStatus?.snapshot();
+  const current = (agent: Row, status: typeof replacementStatus, lookup: HarnessSuccessor | undefined) => {
+    const refs = switchRefs(agent);
+    return status === undefined ? refs.every(ref => lookup?.(ref) === undefined) : status(refs) === "current";
+  };
   const pass: InboxRouting = { ...options, director: () => director, ...(successor === undefined ? {} : { successor }) };
   const readRoster = (incoming?: ReturnType<FeedConsumer["getRoster"]>) => {
     const roster = incoming ?? options.feed.getRoster({ completedOnly: true });
@@ -516,22 +528,21 @@ export function orchestratorWakeRecipients(options: InboxRouting, identities: Pi
     const destination = liveDestination(pass, agents, index);
     if (typeof destination !== "object" || destination.kind !== "orchestrator") return [];
     const { ref } = destination;
-    if (successor?.(ref) !== undefined) return [];
+    if (!current(agent, replacementStatus, successor)) return [];
     const reference = fleetParentRefFromWire(ref);
     if (resolveFleetParentRef(agents, reference) !== agent) return [];
     const provenAlias = identities.alternateRef(ref, roster);
     return [{ ref, ...(provenAlias === undefined ? {} : { provenAlias }), target: (currentRoster?: ReturnType<FeedConsumer["getRoster"]>) => {
       const activeSuccessor = currentRoster === undefined ? options.successor : successor;
-      if (activeSuccessor?.(ref) !== undefined) return undefined;
-      const current = currentRoster === undefined ? readRoster()
+      const active = currentRoster === undefined ? readRoster()
         : currentRoster === roster ? { roster, agents }
         : readRoster(currentRoster);
-      const live = resolveFleetParentRef(current.agents, reference);
-      if (live === undefined) return undefined;
-      const at = current.agents.indexOf(live);
-      const delivery = liveDestination(currentRoster === undefined ? options : pass, current.agents, at);
+      const live = resolveFleetParentRef(active.agents, reference);
+      if (live === undefined || !current(live, currentRoster === undefined ? options.replacementStatus : replacementStatus, activeSuccessor)) return undefined;
+      const at = active.agents.indexOf(live);
+      const delivery = liveDestination(currentRoster === undefined ? options : pass, active.agents, at);
       if (typeof delivery !== "object" || delivery.kind !== "orchestrator" || !sameRef(delivery.ref, ref)) return undefined;
-      const { nodeId, message: { sessionId, occurrenceId } } = current.roster[at]!;
+      const { nodeId, message: { sessionId, occurrenceId } } = active.roster[at]!;
       return sessionId ? { nodeId, sessionId, occurrenceId } : undefined;
     } }];
   });
@@ -632,6 +643,9 @@ export function routeHeldMessage(options: InboxRouting, message: SavedAgentMessa
     if (known?.reason === INBOX_UNAVAILABLE) return "unreadable";
     if (known !== undefined) return { refused: AGENT_MESSAGE_ID_CONFLICT };
   }
+  const status = options.replacementStatus?.(messageRefs(target));
+  if (status === "replaced") return { refused: "Agent was replaced" };
+  if (status === "unreadable") return "unreadable";
   const destination = heldDestination(options, target);
   if (destination === undefined || destination === "direct") return destination ?? "wait";
   return () => {

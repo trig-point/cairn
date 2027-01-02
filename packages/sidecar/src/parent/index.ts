@@ -4,15 +4,19 @@ import { withCurrentFenceReadiness } from "../connector-uplink/fence-readiness.t
 import type { AuthorityOutcome } from "../connector-uplink/machine-authority.ts";
 import { afterTakeover, occurrenceLeaseKey, type LeaseKey, type LeaseTakeover } from "../lease/index.ts";
 import { refusalCode, type RenameHandlerOptions } from "../rename/index.ts";
-import type { HarnessSuccessor } from "../harness-successors.ts";
+import { switchRefs, type HarnessSuccessor, type harnessSuccessors } from "../harness-successors.ts";
 
 export type ParentAgentRecord = FleetGroupableAgent;
 type Outcome = AgentParentSetResultMessage["outcome"];
 export type PageTakeover = Readonly<{ isLive(): boolean; claim: LeaseTakeover }>;
-type Options = RenameHandlerOptions & Readonly<{ roster: () => readonly ParentAgentRecord[]; successor?: HarnessSuccessor }>;
+type ParentRef = ReturnType<typeof fleetParentRefToWire> | null;
+type Options = RenameHandlerOptions & Readonly<{ roster: () => readonly ParentAgentRecord[]; successor?: HarnessSuccessor;
+  rawParent: (nodeId: string, agentId: string) => ParentRef | undefined;
+  replacementStatus: ReturnType<ReturnType<typeof harnessSuccessors>["replacementStatus"]["snapshot"]> }>;
 type Selection = Readonly<{ parent: AgentParentLink | null }> | Readonly<{ refusal: Outcome }>;
 type Ready = Readonly<{ reply: ServerMessage }> | Readonly<{ dispatched: AuthorityOutcome<"agent.parent.set"> }>;
-type Pending = Readonly<{ nodeId: string; agentId: string; occurrenceId: string; sessionId: string | undefined; parent: AgentParentLink | null; before: ReturnType<typeof fleetParentRefToWire> | null; uncertain: boolean }>;
+type Pending = Readonly<{ nodeId: string; agentId: string; occurrenceId: string; sessionId: string | undefined; parent: AgentParentLink | null;
+  before: ParentRef; rawBefore: ParentRef | undefined; uncertain: boolean }>;
 const REFUSALS: ReadonlyMap<string, Outcome> = new Map([
   ["parent-write-failed", "write-failed"], ["stale-fence", "stale-fence"], ["stale-leg", "stale-leg"],
   ["stale-daemon-generation", "stale-daemon-generation"], ["budget-expired", "budget-expired"],
@@ -20,6 +24,9 @@ const REFUSALS: ReadonlyMap<string, Outcome> = new Map([
 ]);
 
 function agentKey(nodeId: string, agentId: string): string { return JSON.stringify([nodeId, agentId]); }
+function sameRef(left: ParentRef, right: ParentRef): boolean {
+  return left === null || right === null ? left === right : left.kind === right.kind && left.node === right.node && left.value === right.value;
+}
 
 export class AgentParentHandler {
   private readonly options: Options;
@@ -32,29 +39,34 @@ export class AgentParentHandler {
   }
 
   private roster(roster: readonly ParentAgentRecord[]): readonly ParentAgentRecord[] {
+    const successor = this.options.successor?.snapshot?.() ?? this.options.successor;
     for (const [key, pending] of this.pending) {
       const current = this.options.feed.lookupKillTarget(pending.nodeId, pending.agentId);
       const agent = roster.find((candidate) => candidate.nodeId === pending.nodeId && candidate.agentId === pending.agentId);
       const observed = agent?.parentRef === undefined ? null : fleetParentRefToWire(agent.parentRef);
       // An old matching snapshot cannot confirm a write that might never have committed.
-      const expected = this.effectiveRef(pending.parent?.ref ?? null);
-      const confirmsWrite = !pending.uncertain || JSON.stringify(expected) !== JSON.stringify(this.effectiveRef(pending.before));
+      const written = pending.parent?.ref ?? null;
+      const expected = this.effectiveRef(written, successor);
+      const raw = this.options.rawParent(pending.nodeId, pending.agentId);
+      const rawConfirms = raw !== undefined && sameRef(raw, written) && (!pending.uncertain
+        || (pending.rawBefore !== undefined && !sameRef(raw, pending.rawBefore)));
+      const projectedConfirms = sameRef(observed, expected) && (!pending.uncertain || !sameRef(expected, this.effectiveRef(pending.before, successor)));
       if (current?.occurrenceId !== pending.occurrenceId || current.sessionId !== pending.sessionId
-        || (agent !== undefined && confirmsWrite && JSON.stringify(observed) === JSON.stringify(expected))) this.pending.delete(key);
+        || (agent !== undefined && (rawConfirms || projectedConfirms))) this.pending.delete(key);
     }
     return roster.map((agent) => {
       const pending = this.pending.get(agentKey(agent.nodeId, agent.agentId));
       if (pending === undefined) return agent;
       const updated = { ...agent };
-      const ref = this.effectiveRef(pending.parent?.ref ?? null);
+      const ref = this.effectiveRef(pending.parent?.ref ?? null, successor);
       if (ref === null) delete updated.parentRef;
       else updated.parentRef = fleetParentRefFromWire(ref);
       return updated;
     });
   }
 
-  private effectiveRef(ref: Pending["before"]): Pending["before"] {
-    return ref === null ? null : this.options.successor?.(ref)?.ref ?? ref;
+  private effectiveRef(ref: ParentRef, successor: HarnessSuccessor | undefined): ParentRef {
+    return ref === null ? null : successor?.(ref)?.ref ?? ref;
   }
 
   private selection(message: AgentParentSetMessage, roster: readonly ParentAgentRecord[]): Selection {
@@ -67,7 +79,7 @@ export class AgentParentHandler {
     if (!isGroupLeader(parent.role)) return { refusal: "not-orchestrator" };
     const ref = stableAgentRef(parent);
     if (ref === undefined) return { refusal: "agent-starting" };
-    if (this.options.successor?.(ref) !== undefined) return { refusal: "parent-not-found" };
+    if (this.options.replacementStatus(switchRefs(parent)) !== "current") return { refusal: "parent-not-found" };
     if (resolveFleetParentRef(roster, fleetParentRefFromWire(ref)) !== parent) return { refusal: "parent-not-found" };
     const ancestry = walkFleetGroupingParent(roster, parent.nodeId, parent.agentId, child);
     if (ancestry.kind === "cycle") return { refusal: "cycle" };
@@ -112,7 +124,8 @@ export class AgentParentHandler {
     if (!authorization.ok) return error(authorization.reason);
     if (!this.options.isConnectedFor(message.nodeId)) return error("machine-not-connected");
     let selectedParent: AgentParentLink | null = null;
-    let parentBefore: ReturnType<typeof fleetParentRefToWire> | null = null;
+    let parentBefore: ParentRef = null;
+    let rawBefore: ParentRef | undefined;
     const deadline = Deadline.after(this.options.callDeadlineMs, this.options.clock ?? monotonicNowMs);
     const ready = await withCurrentFenceReadiness<Ready>({ authority: this.options.authority, nodeId: message.nodeId, deadline,
       timer: this.options.timer ?? ((callback, delay) => { const handle = setTimeout(callback, delay); return () => clearTimeout(handle); }),
@@ -130,6 +143,7 @@ export class AgentParentHandler {
         selectedParent = selected.parent;
         const observedChild = observedRoster.find((agent) => agent.nodeId === message.nodeId && agent.agentId === message.agentId);
         parentBefore = observedChild?.parentRef === undefined ? null : fleetParentRefToWire(observedChild.parentRef);
+        rawBefore = this.options.rawParent(message.nodeId, message.agentId);
         return { dispatched: this.options.authority.dispatch(message.nodeId, { sessionKey: key, ownerId, epoch: message.epoch }, "agent.parent.set",
           { paneId: record.paneId, occupant: { terminalId: record.terminalId, sessionId: record.sessionId ?? null }, parent: selected.parent }, { deadline, mutation: true }) };
       }, onTimedOut: () => ({ reply: error("machine-not-connected") }), onWaitRejected: () => ({ reply: error("internal") }) });
@@ -139,7 +153,7 @@ export class AgentParentHandler {
     if (settlement.outcome === "ok" || settlement.outcome === "unknown") {
       // Keep accepted edges while the feed lags; a new occurrence cannot inherit this reservation.
       this.pending.set(agentKey(message.nodeId, message.agentId), { nodeId: message.nodeId, agentId: message.agentId,
-        occurrenceId: record.occurrenceId, sessionId: record.sessionId, parent: selectedParent, before: parentBefore, uncertain: settlement.outcome === "unknown" });
+        occurrenceId: record.occurrenceId, sessionId: record.sessionId, parent: selectedParent, before: parentBefore, rawBefore, uncertain: settlement.outcome === "unknown" });
       return settlement.outcome === "ok" ? result("updated") : error("delivery-unconfirmed");
     }
     if (settlement.outcome === "unsupported") return result("unsupported");

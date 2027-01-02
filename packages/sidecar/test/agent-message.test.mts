@@ -6,8 +6,8 @@ import test, { type TestContext } from "node:test";
 
 import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, parseWireMessage, roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage, type FleetAgentsResultMessage } from "@cairn/contract";
 
-import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType } from "../src/agent-message.ts";
-import type { HarnessSuccessor } from "../src/harness-successors.ts";
+import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType, orchestratorWakeRecipients } from "../src/agent-message.ts";
+import { HARNESS_SWITCH_SCHEMA, harnessSuccessors, type HarnessSuccessor } from "../src/harness-successors.ts";
 import { AgentMessageStore, type NewAgentMessage, type SavedAgentMessage } from "../src/agent-message-store.ts";
 import { hostInboxStorage, openInbox, type DirectorInboxMessage } from "../src/director-inbox.ts";
 import { TerminalRecord } from "../src/terminal-record.ts";
@@ -36,6 +36,8 @@ function host(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "agent-message-"));
   const store = new AgentMessageStore(join(folder, "messages.sqlite"));
   const database = openInbox(join(folder, "director-inbox.sqlite"));
+  database.exec(HARNESS_SWITCH_SCHEMA);
+  const switches = harnessSuccessors(() => database);
   context.after(() => { database.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
   const world = { unlisted: new Set<string>(), incomplete: new Set<string>(), staleStatuses: false, sessionRole: undefined as "orchestrator" | undefined, agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, hiddenUnread: new Set<string>(), roleUnread: new Set<string>(), director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const audit: string[] = [];
@@ -70,7 +72,7 @@ function host(context: TestContext) {
     if (world.inboxUnreadable) throw new Error("the inbox file can't be read");
     return database;
   }, () => undefined);
-  const handler = (storeAvailable: boolean) => agentMessageDisposition({ ...fleet, diagnostics: (error) => { if (typeof error === "string") { audit.push(error); return; } if (world.fail === undefined && !world.inboxUnreadable && world.roleUnread.size === 0) throw error; },
+  const handler = (storeAvailable: boolean) => agentMessageDisposition({ ...fleet, ...switches, diagnostics: (error) => { if (typeof error === "string") { audit.push(error); return; } if (world.fail === undefined && !world.inboxUnreadable && world.roleUnread.size === 0) throw error; },
     tryUrgent: (...args) => Promise.resolve(prompt.send?.(...args) ?? "pending"),
     messages: !storeAvailable ? undefined : { store, delivery: { submit: (message) => {
       if (world.fail === "before") return Promise.reject(new Error("disk full"));
@@ -116,8 +118,26 @@ function host(context: TestContext) {
     return mayStillType({ ...fleet, ...(successor === undefined ? {} : { successor }) }, message as unknown as SavedAgentMessage,
       target === undefined ? undefined : { nodeId: target.node, occurrenceId: `o-${target.name}` });
   };
-  return { world, listed, send, recheck, store, hostInbox, audit, prompt, fleet, roster, database };
+  return { world, listed, send, recheck, store, hostInbox, audit, prompt, fleet, roster, database, switches };
 }
+
+void test("a reopened orchestrator receives neither wakeups nor new messages", async context => {
+  const { database, world, listed, send, fleet, switches, hostInbox } = host(context);
+  listed("a-orch").role = "orchestrator";
+  const sessionRef = { kind: "session", node: listed("a-orch").node, value: '["claude","s-a-orch"]' };
+  const next = { ...sessionRef, value: '["claude","successor"]' };
+  database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", sessionRef.value,
+    JSON.stringify({ predecessor: { ref: sessionRef, sessionRef }, children: [] }),
+    JSON.stringify({ ref: { kind: "cairn", node: next.node, value: "c-successor" }, sessionRef: next }));
+  const discover = () => orchestratorWakeRecipients({ ...fleet, ...switches, diagnostics: error => { throw error; },
+    inbox: { hostInbox } as never }, { alternateRef: () => undefined }).some(({ ref }) => ref.value === "c-a-orch");
+  const results = [await send("lane-a", { agent: "a-orch" }), await send("lane-a", { parent: true })];
+  assert.deepEqual({ wakes: discover(), outcomes: results.map(({ outcome, reason }) => [outcome, reason]), pending: world.sent.length },
+    { wakes: false, outcomes: [["refused", "Agent was replaced"], ["refused", "Agent was replaced"]], pending: 0 });
+  world.agents.push({ name: "successor", node: next.node, session: "successor", role: "orchestrator" });
+  listed("lane-a").parent = "successor";
+  assert.partialDeepStrictEqual(await send("lane-a", { parent: true }), { outcome: "delivered", target: { name: "successor" } });
+});
 
 const LANE = "a lane writes only up its chain";
 const UNTOLD = "the host can't tell now who is under whom; try again";

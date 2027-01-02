@@ -56,7 +56,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   const memberFeed = new ScriptedFeedSource(member);
   const feedDiagnostics: unknown[] = [];
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
-  const { successor, inboxPredecessors } = harnessSuccessors(asks.openDatabase);
+  const { successor, inboxPredecessors, replacementStatus } = harnessSuccessors(asks.openDatabase, error => { failures.push(error); });
   const feed = new FeedConsumer([hostFeed, memberFeed], { heartbeatSilenceMs: timeout, successor, onDiagnostic: event => { feedDiagnostics.push(event); } });
   hostFeed.open();
   hostFeed.emit(agentList([rawAgent("orch"), rawAgent("director")]));
@@ -73,7 +73,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   let at = new Date(now);
   const failures: unknown[] = [];
   const openInbox = () => directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities: roles,
-    asks, inboxPredecessors, crewFor: node => crews.get(node), now: () => at, onError: error => { failures.push(error); },
+    asks, inboxPredecessors, replacementStatus, crewFor: node => crews.get(node), now: () => at, onError: error => { failures.push(error); },
   });
   let inbox = openInbox();
   const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"));
@@ -1232,6 +1232,94 @@ for (const scenario of ["conflicting bindings", "one binding", "unread count"] a
     assert.equal(page.entries.length, scenario === "conflicting bindings" ? 0 : 1);
   });
 }
+
+void test("a reopened agent cannot read or acknowledge the successor's inherited inbox", { timeout }, async context => {
+  const { asks, hostInbox, laneRequest, memberFeed } = await fixture(context);
+  const previous = cairnDirector("previous-id"), next = cairnDirector("next-id");
+  const nextSession = { ...director, value: '["claude","next-session"]' };
+  const id = storedId(hostInbox().send({ ref: director }, sendRequest(), laneMail));
+  asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", previous.value,
+    JSON.stringify({ predecessor: { ref: previous, sessionRef: director }, children: [] }),
+    JSON.stringify({ ref: next, sessionRef: nextSession }));
+  const requestInbox = async (operation: object) => {
+    const reply = await laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation });
+    assert.equal(reply.type, "agent.inbox.result");
+    return reply.result;
+  };
+  memberFeed.emit(agentList([boundDirector("reopened-id")]));
+  const refused = { kind: "error", code: "unauthorized", detail: "Agent was replaced" };
+  const read = { action: "read" }, ack = { action: "ack", ids: [id] };
+  const reopened = [await requestInbox(read), await requestInbox(ack)];
+  memberFeed.emit(agentList([boundDirector(next.value, "next-session")]));
+  assert.deepEqual(reopened, [refused, refused]);
+  const inherited = await requestInbox(read);
+  assert.equal(inherited.kind, "entries");
+  assert.deepEqual(inherited.entries.map(entry => entry.id), [id]);
+  assert.equal(inherited.entries[0]?.acknowledgedAt, undefined);
+  assert.deepEqual(await requestInbox(ack), { kind: "acked", results: [{ id, status: "acked" }] });
+});
+
+void test("a reopened director cannot read status or escalate inbox entries", { timeout }, async context => {
+  const { asks, request, laneRequest, memberFeed, designation } = await fixture(context);
+  const reopened = cairnDirector(randomUUID());
+  const { entry } = await request(report(), "entry");
+  memberFeed.emit(agentList([boundDirector(reopened.value)]));
+  designate(asks, designation, reopened);
+  asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", director.value,
+    JSON.stringify({ predecessor: { ref: director, sessionRef: director }, children: [] }),
+    JSON.stringify({ ref: sender, sessionRef: sender }));
+  const call = (operation: Operation) => laneRequest(member, { type: "director.inbox.request", paneId: "pane-director", operation });
+  const replies = [await call({ action: "status-read" }), await call({ action: "escalate", id: entry.id })];
+  assert.partialDeepStrictEqual(replies, [{ result: { detail: "Agent was replaced" } }, { result: { detail: "Agent was replaced" } }]);
+});
+
+void test("a saved inbox alias is checked before the successor inherits it", { timeout }, async context => {
+  const { asks, laneRequest, memberFeed, hostInbox } = await fixture(context);
+  const old = cairnDirector(randomUUID()), next = cairnDirector(randomUUID());
+  assert.equal(hostInbox().bindAlias({ ref: old, provenAlias: director }).kind, "bound");
+  const id = storedId(hostInbox().send({ ref: old }, sendRequest(), laneMail));
+  asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", director.value,
+    JSON.stringify({ predecessor: { ref: director, sessionRef: director }, children: [] }),
+    JSON.stringify({ ref: next, sessionRef: { ...director, value: '["claude","next-session"]' } }));
+  const read = () => laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation: { action: "read" } });
+  memberFeed.emit(agentList([boundDirector(old.value, "after-clear")]));
+  assert.partialDeepStrictEqual(await read(), { result: { kind: "error", detail: "Agent was replaced" } });
+  memberFeed.emit(agentList([boundDirector(next.value, "next-session")]));
+  assert.partialDeepStrictEqual(await read(), { result: { kind: "entries", entries: [{ id }] } });
+});
+
+void test("agent inbox refuses read and acknowledge when the switch store cannot be read", { timeout }, async context => {
+  const { asks, laneRequest } = await fixture(context);
+  asks.openDatabase()!.exec("DROP TABLE harness_switches");
+  const read = { action: "read" }, ack = { action: "ack", ids: [randomUUID()] };
+  for (const operation of [read, ack]) {
+    const reply = await laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation });
+    assert.partialDeepStrictEqual(reply, { type: "agent.inbox.result", result: { kind: "error", code: "unavailable",
+      detail: "Inbox temporarily unavailable. Try again in a minute." } });
+  }
+});
+
+void test("a damaged switch row only refuses the inbox it could name", { timeout }, async context => {
+  const { asks, hostInbox, laneRequest, memberFeed, failures } = await fixture(context);
+  const healthy = { ...director, value: '["claude","healthy-session"]' };
+  const id = storedId(hostInbox().send({ ref: healthy }, sendRequest(), laneMail));
+  const database = asks.openDatabase()!;
+  database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("damaged", fleetParentRefKey(fleetParentRefFromWire(director)),
+    JSON.stringify({ predecessor: null, children: [] }), JSON.stringify({}));
+  const read = async (session: string) => {
+    memberFeed.emit(agentList([boundDirector(randomUUID(), session)]));
+    const reply = await laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation: { action: "read" } });
+    assert.equal(reply.type, "agent.inbox.result");
+    return reply.result;
+  };
+  assert.partialDeepStrictEqual(await read("session-director"), { kind: "error", code: "unavailable" });
+  database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, NULL)").run("unrelated", healthy.value,
+    JSON.stringify({ predecessor: { ref: healthy, sessionRef: healthy }, children: [] }));
+  const page = await read("healthy-session");
+  assert.equal(page.kind, "entries");
+  assert.deepEqual(page.entries.map(entry => entry.id), [id]);
+  assert.equal(failures.filter(error => String(error).includes("Skipped harness switch damaged")).length, 1);
+});
 
 void test("a resumed director can read and post under a new Cairn ID on a previously bound session", { timeout }, async context => {
   const { request, memberFeed, failures, postResetNotice, hostInbox } = await fixture(context);

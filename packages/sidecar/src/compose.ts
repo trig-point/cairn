@@ -286,7 +286,7 @@ import { NOTICE_SENDER, ReportAttemptSource, ReportPrompts } from "./router/repo
 import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
-import { harnessSuccessors, type HarnessSuccessor } from "./harness-successors.ts";
+import { harnessSuccessors, switchRefs } from "./harness-successors.ts";
 import { previousConversationDisposition } from "./previous-conversation.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
@@ -2108,7 +2108,8 @@ async function composeStartedSidecar(
     clock: options.fenceReadinessClock,
   });
   const parentHandler = new AgentParentHandler({ authority: machineAuthority, feed: consumer, leases,
-    successor: successors.successor,
+    successor: successors.successor, replacementStatus: successors.replacementStatus,
+    rawParent: (nodeId, agentId) => consumer.rawParent(nodeId, agentId),
     roster: () => parentCandidates(consumer, readParentRoles),
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     callDeadlineMs: config.input.deliveryTimeoutMilliseconds, feedDueMs: config.kill.deadlineMilliseconds,
@@ -2193,7 +2194,7 @@ async function composeStartedSidecar(
     config,
     consumer,
     readParentRoles,
-    successor: successors.successor,
+    replacementStatus: successors.replacementStatus,
     senderIdentity,
     launchRecords,
     diagnostics,
@@ -2303,6 +2304,7 @@ async function composeStartedSidecar(
   const inbox: ReturnType<typeof directorInboxDisposition> = directorInboxDisposition({
     path: statePath + DIRECTOR_INBOX_SUFFIX,
     inboxPredecessors: successors.inboxPredecessors,
+    replacementStatus: successors.replacementStatus,
     hosted: configuredUplink !== undefined, feed: consumer,
     identities: senderIdentity, asks: { readDirectorDesignation: () => asks.readDirectorDesignation(),
       postInboxAsk: (...args) => asks.postInboxAsk(...args) }, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
@@ -2310,7 +2312,7 @@ async function composeStartedSidecar(
   });
   void afterOpen(() => { inbox.open(); });
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
-    successor: successors.successor,
+    successor: successors.successor, replacementStatus: successors.replacementStatus,
     savedCairnRefs: () => senderIdentity.listRoles().map(row => row.ref),
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
@@ -3986,7 +3988,7 @@ function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHa
   config: CairnConfig;
   consumer: FeedConsumer;
   readParentRoles: () => ReadonlyMap<string, AgentRole>;
-  successor: HarnessSuccessor;
+  replacementStatus: ReturnType<typeof harnessSuccessors>["replacementStatus"];
   senderIdentity: SenderIdentityStore;
   diagnostics: (message: unknown) => void;
   uplink: ConnectorUplinkServer | undefined;
@@ -4089,10 +4091,11 @@ function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHa
     forgetLaunch: (nodeId, paneId) => {
       options.launchRecords.forget(nodeId, paneId);
     },
-    parentRoster: () => parentCandidates(options.consumer, options.readParentRoles).filter(agent => {
-      const ref = stableAgentRef(agent);
-      return ref === undefined || options.successor(ref) === undefined;
-    }),
+    parentRoster: () => {
+      const replacementStatus = options.replacementStatus.snapshot();
+      return parentCandidates(options.consumer, options.readParentRoles)
+        .filter(agent => replacementStatus(switchRefs(agent)) === "current");
+    },
     supportsQualifiedGrouping: (nodeId) => uplink?.supportsQualifiedGrouping(nodeId) === true,
     launchRouteFor: (nodeId, name) => {
       const kind = supportedAgentKindFor(name);
