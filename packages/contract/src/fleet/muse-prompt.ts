@@ -10,11 +10,11 @@ export function readMusePrompt(screen: string): "empty" | "working" | "unknown" 
     const paint = styledCharacters(raw);
     return { paint, text: paint?.map(({ character }) => character).join("").trim() };
   });
-  while (rows.at(-1)?.text === "") rows.pop();
+  while (rows[rows.length - 1]?.text === "") rows.pop();
   const [upper, input, lower, footer] = rows.slice(-4);
   if (!FOOTER.test(footer?.text ?? "") || !LOWER_RULE.test(lower?.text ?? "")
     || !VOICE_HINT.test(upper?.text ?? "") || !emptyInput(input?.paint, lower?.paint)) return "unknown";
-  const activity = rows.slice(0, -4).findLast(row => row.text !== "" && !row.text?.startsWith("⚠ Usage low"))?.text;
+  const activity = rows.slice(0, -4).reverse().find(row => row.text !== "" && !row.text?.startsWith("⚠ Usage low"))?.text;
   return activity !== undefined && ACTIVITY.test(activity) ? "working" : "empty";
 }
 
@@ -26,7 +26,8 @@ function emptyInput(input: readonly StyledCharacter[] | undefined, lower: readon
   const rest = input.slice(markerIndex + 1);
   if (rest.length === 0) return true;
   if (rest[0]?.character.trim() !== "") return false;
-  const lastText = rest.findLastIndex(({ character }) => character.trim() !== "");
+  let lastText = rest.length - 1;
+  while (rest[lastText]?.character.trim() === "") lastText -= 1;
   if (lastText < 0) return rest.every(({ foreground }) => foreground === undefined || foreground === marker.foreground);
 
   // Muse paints tips like the box rule, whose color depends on the theme.
