@@ -141,15 +141,20 @@ export class CodexPermissionModeReader {
   readonly #states = new Map<string, RolloutState>();
   readonly #openMask: OpenMask;
   readonly #offersFast: (model: string) => boolean;
+  readonly #scan: typeof scanCodexRollout;
+  readonly #onDiagnostic: ((message: string, error?: unknown) => void) | undefined;
   readonly #locks = new SessionLocks();
 
   /** Without a server, a session's file is looked for under the day its ID names. */
   public constructor(server: CodexAppServerClient | undefined, codexHome: string, openMask: OpenMask = transcriptMask([]),
-    offersFast: (model: string) => boolean = () => false) {
+    offersFast: (model: string) => boolean = () => false,
+    options: Readonly<{ scan?: typeof scanCodexRollout; onDiagnostic?: (message: string, error?: unknown) => void }> = {}) {
     this.#openMask = openMask;
     this.#server = server;
     this.#home = codexHome;
     this.#offersFast = offersFast;
+    this.#scan = options.scan ?? scanCodexRollout;
+    this.#onDiagnostic = options.onDiagnostic;
   }
 
   public speed(sessionId: string, sinceMs: number): CodexSpeed | undefined {
@@ -179,12 +184,20 @@ export class CodexPermissionModeReader {
 
   async #scanModeRecord(path: string, sessionId: string, signal: AbortSignal): Promise<CodexModeRecord> {
     let found: CodexModeRecord = { kind: "none" };
-    await scanCodexRollout(path, this.#home, sessionId, signal, record => {
+    await this.#scan(path, this.#home, sessionId, signal, record => {
       if (record === undefined) { found = { kind: "unread" }; return true; }
       if (!isPermissionModeRecord("codex", record)) return false;
       found = codexModeRecordFrom(record); return true;
     });
     return found;
+  }
+
+  async #scanModeRecordForFollow(path: string, sessionId: string): Promise<CodexModeRecord> {
+    try { return await this.#scanModeRecord(path, sessionId, AbortSignal.timeout(SESSION_READ_LIMIT_MS)); }
+    catch (error: unknown) {
+      this.#onDiagnostic?.("Codex permission mode backfill unreadable", error);
+      return { kind: "unread" };
+    }
   }
 
   /** One read of a session at a time: two that cross can hand out a turn that is over. */
@@ -238,7 +251,7 @@ export class CodexPermissionModeReader {
         state.offset = boundedStart;
       }
       if ((reset || boundedStart > start) && boundedStart > 0 && !sawMode) {
-        const scanned = await this.#scanModeRecord(state.path, sessionId, AbortSignal.timeout(SESSION_READ_LIMIT_MS));
+        const scanned = await this.#scanModeRecordForFollow(state.path, sessionId);
         if (scanned.kind === "mode") { mode = scanned.mode; state.modeAtMs = scanned.atMs; }
       }
       const nextAnchor = Buffer.alloc(Math.min(state.offset, 4096));

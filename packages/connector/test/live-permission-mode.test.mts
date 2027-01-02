@@ -537,6 +537,31 @@ void test("Codex reads a mode record more than two MiB from the end", async cont
   assert.deepEqual([await reader.codex(sessionId), await codex.read(sessionId)], [{ kind: "mode", mode: "bypass" }, "bypass"]);
 });
 
+void test("a failed Codex backfill scan clears only the permission mode and does not rescan on the next pass", async context => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "codex-backfill-fail-")));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7", path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  await mkdir(join(home, "sessions"));
+  const padding = JSON.stringify({ type: "response_item", payload: "x".repeat(2 * 1024 * 1024) }) + "\n";
+  const tail = [
+    { timestamp: "2027-01-01T12:00:05.000Z", type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { model: "gpt-6.2-sol", model_provider_id: "openai", service_tier: "priority" } } },
+    { timestamp: "2027-01-01T12:00:06.000Z", type: "event_msg", payload: { type: "task_complete", turn_id: "turn-1" } },
+  ].map(entry => JSON.stringify(entry)).join("\n") + "\n";
+  await writeFile(path, padding + tail);
+  let scans = 0;
+  const diagnostics: string[] = [];
+  const codex = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) }, home, undefined, () => true, {
+    scan: () => { scans += 1; return Promise.reject(new DOMException("timed out", "TimeoutError")); },
+    onDiagnostic: message => { diagnostics.push(message); },
+  });
+  const first = await codex.readLive(sessionId);
+  assert.deepEqual([first.permissionMode, first.permissionModeAtMs, first.lastTurn?.id, codex.speed(sessionId, 0), scans, diagnostics.length],
+    [undefined, undefined, "turn-1", "priority", 1, 1]);
+  await appendFile(path, `${JSON.stringify({ type: "event_msg", payload: { type: "token_count" } })}\n`);
+  const second = await codex.readLive(sessionId);
+  assert.deepEqual([second.permissionMode, second.lastTurn?.id, codex.speed(sessionId, 0), scans], [undefined, "turn-1", "priority", 1]);
+});
+
 void test("Codex permission records skip speed settings, read Windows read-only as asking, and resolve mode in order", async (context) => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "codex-mode-order-")));
   context.after(async () => await rm(home, { recursive: true, force: true }));
