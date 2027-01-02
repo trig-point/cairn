@@ -564,6 +564,7 @@ void test("an upgrade the relay never answers resets the agent's connection at t
 function assertPoolInvariant(pool: GatewayStreamPool, graceMs = 1_000): void {
   const snap = pool.slotsSnapshot();
   assert.equal(snap.slots.length, Math.max(0, snap.target - snap.idle), `open slots mismatch: ${JSON.stringify(snap)}`);
+  if (snap.unassigned.length > 0) assert.ok(snap.slots.every((slot) => slot.attempts.length > 0 || slot.nextDialAt > snap.now), `empty slot ignored unassigned dial: ${JSON.stringify(snap)}`);
   for (const slot of snap.slots) {
     assert.ok(slot.attempts.length <= 2, `slot exceeded 2 dials: ${JSON.stringify(snap)}`);
     const hasFresh = slot.attempts.some((startedAt) => snap.now - startedAt < graceMs);
@@ -861,7 +862,7 @@ void test("consuming an idle socket always refills regardless of how a slow slot
           server.sockets[0]?.send(JSON.stringify({ type: "open", balancer: "codex" }));
           await until(() => pool.counts().serving === 1, context.signal);
           if (entry.expectNewDial) { assert.ok(pool.counts().dialing >= beforeDialing + 1, `${entry.label}: expected an immediate refill dial`); await until(() => server.requests() > beforeRequests, context.signal); }
-          else assert.ok(pool.counts().dialing >= 1, `${entry.label}: expected an active replacement dial`);
+          else { await nextTurn(); assert.equal(pool.counts().dialing, 1, `${entry.label}: expected only the spare dial`); assert.equal(server.requests(), beforeRequests, `${entry.label}: expected no extra dial`); }
           assertPoolInvariant(pool);
         } finally { await pool.stop(); await server.close(); }
       });
@@ -915,6 +916,31 @@ void test("a slot whose first dial is refused after 1.5 s hedges its hanging rep
   } finally { await pool.stop(); assert.equal(clock.pending(), 0); await server.close(); }
 });
 
+void test("taking a slow dial that opened adopts its spare instead of dialing again and hedges the spare after grace", options, async (context) => {
+  const balancer = await startBalancer(answering(echo));
+  const handles = new Map<number, { open: () => void }>();
+  const server = await startPoolServer((count, request, socket, head, handle) => {
+    handles.set(count, { open: () => handle.accept(request, socket, head, (webSocket) => webSocket.send(JSON.stringify({ type: "welcome", poolTarget: 1 }))) });
+  });
+  const clock = new StepClock();
+  const pool = new GatewayStreamPool({ relayUrl: server.url, secret: GATEWAY_SECRET, ports: { codex: balancer.port }, clock, initialTarget: 1 });
+  try {
+    pool.start(); assertPoolInvariant(pool);
+    await until(() => handles.size === 1, context.signal);
+    clock.advance(1_000); assertPoolInvariant(pool);
+    await until(() => handles.size === 2, context.signal);
+    handles.get(1)?.open(); await until(() => pool.counts().idle === 1, context.signal); assertPoolInvariant(pool);
+    server.sockets[0]?.send(JSON.stringify({ type: "open", balancer: "codex" }));
+    await until(() => pool.counts().serving === 1, context.signal);
+    await nextTurn(); await nextTurn(); assertPoolInvariant(pool);
+    assert.equal(server.requests(), 2, "spare dial must be adopted instead of starting a third dial");
+    assert.equal(pool.counts().dialing, 1);
+    clock.advance(1_000); assertPoolInvariant(pool);
+    await until(() => server.requests() === 3, context.signal);
+    assert.equal(pool.counts().dialing, 2);
+  } finally { await pool.stop(); await server.close(); await balancer.close(); clock.advance(POOL_BALANCER_PROBE_MILLISECONDS); assert.equal(clock.pending(), 0); }
+});
+
 void test("random walk over pool dial outcomes preserves the slot invariant after every step", options, async () => {
   const balancer = await startBalancer(answering(echo));
   const pending: { open: () => void; refuse: () => void }[] = [];
@@ -930,20 +956,28 @@ void test("random walk over pool dial outcomes preserves the slot invariant afte
   const pool = new GatewayStreamPool({ relayUrl: server.url, secret: GATEWAY_SECRET, ports: { codex: balancer.port }, clock, initialTarget: target });
   const actions: readonly (readonly [string, number])[] = [
     ["advance", 500], ["advance", 500], ["open", 0], ["refuse", 1], ["advance", 500], ["refuse", 0],
-    ["consume", 0], ["target", 3], ["advance", 1_000], ["refuse", 0], ["open", 0], ["advance", 1_500],
-    ["target", 1], ["consume", 0], ["advance", 1_000], ["open", 0], ["target", 2], ["advance", 5_000],
-    ["refuse", 0], ["refuse", 0], ["advance", 2_000], ["open", 0], ["open", 0], ["consume", 0],
+    ["consume", 0], ["target", 3], ["advance", 1_000], ["open", 0], ["consume", 0], ["target", 1],
+    ["advance", 500], ["target", 2], ["refuse", 0], ["open", 0], ["advance", 1_000], ["target", 1],
+    ["consume", 0], ["advance", 1_000], ["open", 0], ["target", 2], ["advance", 5_000], ["refuse", 0],
+    ["refuse", 0], ["advance", 2_000], ["open", 0], ["open", 0], ["consume", 0],
   ];
   try {
     pool.start(); assertPoolInvariant(pool);
     for (const [kind, value] of actions) {
       await nextTurn();
+      const before = pool.slotsSnapshot(), beforeRequests = server.requests();
       if (kind === "advance") clock.advance(value);
       else if (kind === "open" && pending.length > 0) pending.splice(value % pending.length, 1)[0]?.open();
       else if (kind === "refuse" && pending.length > 0) pending.splice(value % pending.length, 1)[0]?.refuse();
       else if (kind === "consume" && opened.length > 0) opened.shift()?.send(JSON.stringify({ type: "open", balancer: "codex" }));
       else if (kind === "target") { target = value; opened[0]?.send(JSON.stringify({ type: "welcome", poolTarget: target })); }
-      await nextTurn(); await nextTurn(); assertPoolInvariant(pool);
+      await nextTurn(); await nextTurn();
+      const after = pool.slotsSnapshot();
+      assertPoolInvariant(pool);
+      if (server.requests() > beforeRequests) {
+        assert.ok(before.unassigned.every((startedAt) => before.now - startedAt >= 1_000), `dialed while fresh unassigned dial existed: ${JSON.stringify({ before, after })}`);
+        if (after.target >= before.target) assert.ok(after.idle + after.dialing <= after.target * 2, `exceeded dial cap: ${JSON.stringify(after)}`);
+      }
     }
   } finally {
     await pool.stop(); await server.close(); await balancer.close();

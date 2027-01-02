@@ -35,6 +35,7 @@ type PoolSlotsSnapshot = Readonly<{
   target: number;
   hasTimer: boolean;
   now: number;
+  unassigned: readonly number[];
   slots: readonly Readonly<{ attempts: readonly number[]; nextDialAt: number }>[];
 }>;
 
@@ -82,7 +83,7 @@ export class GatewayStreamPool {
   private readonly dial: BalancerDial;
   private readonly dialLog: RelayDialLog;
   private readonly idle = new Set<WebSocket>();
-  private readonly dialing = new Set<WebSocket>();
+  private readonly dialing = new Map<WebSocket, number>();
   private readonly slotBySocket = new Map<WebSocket, PoolSlot>();
   private readonly slots: PoolSlot[] = [];
   private readonly serving = new Set<WebSocket>();
@@ -118,6 +119,7 @@ export class GatewayStreamPool {
       target: this.target,
       hasTimer: this.settleTimer !== undefined,
       now: this.options.clock.now(),
+      unassigned: [...this.dialing].filter(([socket]) => !this.slotBySocket.has(socket)).map(([, startedAt]) => startedAt),
       slots: this.slots.map((slot) => ({
         attempts: slot.attempts.map((attempt) => attempt.startedAt),
         nextDialAt: slot.nextDialAt,
@@ -130,7 +132,7 @@ export class GatewayStreamPool {
     this.clearSettleTimer();
     for (const slot of this.slots) this.detachSlot(slot);
     this.slots.length = 0;
-    await terminateRelaySockets([...this.idle, ...this.dialing, ...this.serving]);
+    await terminateRelaySockets([...this.idle, ...this.dialing.keys(), ...this.serving]);
     for (const [balancer, opening] of this.filters) (await opening.catch((error: unknown) => { this.reportFilter(balancer, error); }))?.close();
   }
 
@@ -163,6 +165,27 @@ export class GatewayStreamPool {
     return nextWakeAt;
   }
 
+  private takeYoungestUnassigned(): DialAttempt | undefined {
+    let youngest: DialAttempt | undefined;
+    for (const [socket, startedAt] of this.dialing) {
+      if (this.slotBySocket.has(socket)) continue;
+      if (youngest === undefined || startedAt >= youngest.startedAt) youngest = { socket, startedAt };
+    }
+    return youngest;
+  }
+
+  private fillSlot(slot: PoolSlot, now: number, dialRoom: number): boolean {
+    const adopted = this.takeYoungestUnassigned();
+    if (adopted !== undefined) {
+      this.slotBySocket.set(adopted.socket, slot);
+      slot.attempts.push(adopted);
+      return false;
+    }
+    if (dialRoom <= 0) return false;
+    this.openPoolSocket(slot, now);
+    return true;
+  }
+
   private slotCanDial(slot: PoolSlot, now: number, wantCount: number): boolean {
     if (slot.attempts.length !== wantCount || now < slot.nextDialAt) return false;
     const first = slot.attempts[0];
@@ -184,11 +207,7 @@ export class GatewayStreamPool {
     // Give empty slots their initial dial before hedging slow slots so serving refills take room first.
     for (const wantCount of [0, 1]) {
       for (const slot of this.slots) {
-        if (dialRoom <= 0) break;
-        if (this.slotCanDial(slot, now, wantCount)) {
-          this.openPoolSocket(slot, now);
-          dialRoom -= 1;
-        }
+        if (this.slotCanDial(slot, now, wantCount) && this.fillSlot(slot, now, dialRoom)) dialRoom -= 1;
       }
     }
     const nextWakeAt = this.nextSettleTime(now);
@@ -206,7 +225,7 @@ export class GatewayStreamPool {
     // The review route takes no query, so only model pools ask the relay to tag their frames.
     if (!review) url.searchParams.set(MODEL_RELAY_CONNECTION_IDS_PARAMETER, "1");
     const socket = relayWebSocket(url, this.options.secret, this.options.clock, this.options.lookup);
-    this.dialing.add(socket);
+    this.dialing.set(socket, startedAt);
     this.slotBySocket.set(socket, slot);
     slot.attempts.push({ socket, startedAt });
     this.dialLog.watch(socket, "pool");
