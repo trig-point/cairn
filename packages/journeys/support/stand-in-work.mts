@@ -1,6 +1,6 @@
 // The fixed words of the work the stand-in model lets Claude do. No imports, so any script can load them.
 
-/** The checkout's folder inside the folder the agent starts in. */
+/** The checkout's folder inside the day's folder; the agent starts in it so Cairn's GitHub relay is on. */
 export const CHECKOUT = "repository";
 export const CHANGED_FILE = "one-computer.txt";
 export const CHANGED_CONTENT = "Changed by the one-computer test.\n";
@@ -18,8 +18,8 @@ function step(number: 1 | 2, work: string, command: string): Step {
   return { ask, prompt: branch => `${ask} ${work.replace("BRANCH", branchName(branch))}`, command: `${command} && echo ${mark}`, mark, done: `Step ${number} done.`, failed: `Step ${number} failed.` };
 }
 
-/** Claude's shell keeps its folder between commands, so none of them may change it. */
+/** The agent starts in the checkout itself, and none of the commands may change its folder. */
 export const COMMIT_STEP = step(1, "commit on branch BRANCH.",
-  `printf '%s\\n' '${CHANGED_CONTENT.trimEnd()}' > ${CHECKOUT}/${CHANGED_FILE} && git -C ${CHECKOUT} add ${CHANGED_FILE} && git -C ${CHECKOUT} commit -m '${COMMIT_MESSAGE}' -- ${CHANGED_FILE}`);
+  `printf '%s\\n' '${CHANGED_CONTENT.trimEnd()}' > ${CHANGED_FILE} && git add ${CHANGED_FILE} && git commit -m '${COMMIT_MESSAGE}' -- ${CHANGED_FILE}`);
 export const PULL_REQUEST_STEP = step(2, "push branch BRANCH and open the pull request.",
-  `git -C ${CHECKOUT} push -u origin HEAD && (cd ${CHECKOUT} && gh pr create --title '${PULL_REQUEST_TITLE}' --body '${PULL_REQUEST_BODY}')`);
+  `git push -u origin HEAD && gh pr create --title '${PULL_REQUEST_TITLE}' --body '${PULL_REQUEST_BODY}'`);

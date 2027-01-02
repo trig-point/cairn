@@ -2220,6 +2220,20 @@ export type TrackedWorkOrchestratorSavedMessage = {
   roleMissing?: true | undefined;
 };
 
+export type TrackedWorkWorkflowSetMessage = {
+  type: "tracked-work.workflow.set";
+  requestId: string;
+  version: "1";
+  itemId: string;
+  value: string | null;
+};
+
+export type TrackedWorkWorkflowSavedMessage = {
+  type: "tracked-work.workflow.saved";
+  requestId: string;
+  itemId: string;
+};
+
 export type TrackedWorkLiftedStopsGetMessage = {
   type: "tracked-work.lifted-stops.get";
   requestId: string;
@@ -3470,6 +3484,10 @@ export type AgentFeedStatusMessage = {
     muse?: Array<string> | undefined;
     gemini?: Array<string> | undefined;
   } | undefined;
+  geminiRouteModels?: {
+    gateway?: Array<string> | undefined;
+    "own-login"?: Array<string> | undefined;
+  } | undefined;
   codexModelEfforts?: Array<{
     model: string;
     efforts: Array<"low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal">;
@@ -3919,7 +3937,7 @@ export type AgentStateMessage = {
       message: string;
     } | undefined;
   } | undefined;
-  geminiRoute?: "gateway" | undefined;
+  geminiRoute?: "gateway" | "own-login" | undefined;
   paidKey?: string | undefined;
   paidRecord?: "unreadable" | "unmatched" | undefined;
   ticket?: ({
@@ -4963,6 +4981,7 @@ export type ClientMessage =
   | TrackedWorkRegisterMessage
   | TrackedWorkRemoveMessage
   | TrackedWorkOrchestratorSetMessage
+  | TrackedWorkWorkflowSetMessage
   | TrackedWorkLiftedStopsGetMessage
   | DirectorStartupAsksRequestMessage
   | LaneModelSettingsRequestMessage
@@ -5063,6 +5082,7 @@ export type ServerMessage =
   | TrackedWorkRegisteredMessage
   | TrackedWorkRemovedMessage
   | TrackedWorkOrchestratorSavedMessage
+  | TrackedWorkWorkflowSavedMessage
   | TrackedWorkLiftedStopsResultMessage
   | DirectorStartupAsksResultMessage
   | LaneModelSettingsResultMessage
