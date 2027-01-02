@@ -527,6 +527,96 @@ export type AgentInboxResultMessage = {
   });
 };
 
+export type AgentPreviousConversationRequestMessage = {
+  type: "agent.previous-conversation.request";
+  requestId: string;
+  paneId: string;
+  cursor?: string | undefined;
+};
+
+export type AgentPreviousConversationResultMessage = {
+  type: "agent.previous-conversation.result";
+  requestId: string;
+  result: ({
+    kind: "page";
+    items: Array<({
+      kind: "you";
+      itemId: string;
+      revision: number;
+      recordedAt: string | null;
+      text: string;
+      clip: {
+        clipped: boolean;
+        shownBytes?: number | undefined;
+        totalBytes?: number | undefined;
+      };
+      abandoned: boolean;
+      sender?: {
+        kind: "operator" | "director" | "orchestrator" | "lane" | "automation";
+        relation?: "your" | "other" | undefined;
+        name?: string | undefined;
+        machine?: string | undefined;
+        via?: "web" | "ask" | undefined;
+      } | undefined;
+      images?: Array<{
+        id: string;
+        type: "png" | "jpeg";
+        sizeBytes: number;
+        state: "kept" | "gone" | "not-kept";
+      }> | undefined;
+      sends?: Array<string> | undefined;
+      canceled?: boolean | undefined;
+    } | {
+      kind: "agent";
+      itemId: string;
+      revision: number;
+      recordedAt: string | null;
+      text: string;
+      clip: {
+        clipped: boolean;
+        shownBytes?: number | undefined;
+        totalBytes?: number | undefined;
+      };
+      abandoned: boolean;
+    } | {
+      kind: "tool";
+      itemId: string;
+      revision: number;
+      recordedAt: string | null;
+      toolName: string;
+      inputSummary: string;
+      text: string | null;
+      clip: {
+        clipped: boolean;
+        shownBytes?: number | undefined;
+        totalBytes?: number | undefined;
+      };
+      abandoned: boolean;
+      noFullOutput?: boolean | undefined;
+      failed?: boolean | undefined;
+    } | {
+      kind: "divider";
+      itemId: string;
+      revision: number;
+      recordedAt: string | null;
+      reason: "compaction" | "rewind" | "tools-reconnected";
+      sender?: {
+        kind: "operator" | "director" | "orchestrator" | "lane" | "automation";
+        relation?: "your" | "other" | undefined;
+        name?: string | undefined;
+        machine?: string | undefined;
+        via?: "web" | "ask" | undefined;
+      } | undefined;
+    })>;
+    cursor: string;
+    reachedEnd: boolean;
+  } | {
+    kind: "error";
+    code: "unauthenticated" | "caller-not-live" | "identity-unproven" | "no-predecessor" | "record-unreadable" | "operator-only" | "visibility-unreadable" | "machine-not-connected" | "not-found" | "reader-unavailable";
+    detail: string;
+  });
+};
+
 export type WorkflowChangeRequestMessage = {
   type: "workflow-change.request";
   requestId: string;
@@ -3490,6 +3580,10 @@ export type AgentFeedStatusMessage = {
     muse?: Array<string> | undefined;
     gemini?: Array<string> | undefined;
   } | undefined;
+  geminiRouteModels?: {
+    gateway?: Array<string> | undefined;
+    "own-login"?: Array<string> | undefined;
+  } | undefined;
   codexModelEfforts?: Array<{
     model: string;
     efforts: Array<"low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal">;
@@ -3939,7 +4033,7 @@ export type AgentStateMessage = {
       message: string;
     } | undefined;
   } | undefined;
-  geminiRoute?: "gateway" | undefined;
+  geminiRoute?: "gateway" | "own-login" | undefined;
   paidKey?: string | undefined;
   paidRecord?: "unreadable" | "unmatched" | undefined;
   ticket?: ({
@@ -4960,6 +5054,7 @@ export type ClientMessage =
   | DirectorInboxRequestMessage
   | FleetAgentsRequestMessage
   | AgentInboxRequestMessage
+  | AgentPreviousConversationRequestMessage
   | WorkflowChangeRequestMessage
   | DesignDecisionRequestMessage
   | ReceiptCheckRequestMessage
@@ -5066,6 +5161,7 @@ export type ServerMessage =
   | DirectorInboxResultMessage
   | FleetAgentsResultMessage
   | AgentInboxResultMessage
+  | AgentPreviousConversationResultMessage
   | WorkflowChangeResultMessage
   | ReceiptCheckResultMessage
   | DesignDecisionResultMessage

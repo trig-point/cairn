@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import { requireReviewHistoryDatabase, resolveConfigFilePath, type CairnConfig } from "@cairn/contract/config";
 import { backfillMode, riskReadInput, roundInput } from "@cairn/contract/review-history-tools";
 import { redactSecrets } from "@cairn/corpus-core/redact";
@@ -89,10 +90,10 @@ function hostToolError(message: string, code = "STORE_ERROR"): ReviewHistoryResu
   } };
 }
 
-function serveRiskRead(input: unknown, service: Awaited<ReturnType<typeof createReviewRisk>>): ReviewHistoryResult {
+async function serveRiskRead(input: unknown, service: Awaited<ReturnType<typeof createReviewRisk>>): Promise<ReviewHistoryResult> {
   const parsed = riskReadInput.safeParse(input);
   if (!parsed.success) return hostToolError("review_risk_read takes repo, commit and optionally pr and base", "BAD_INPUT");
-  return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify(service.ask(parsed.data), null, 2) }] } };
+  return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify(await service.ask(parsed.data), null, 2) }] } };
 }
 
 type BuiltRound = Extract<ReceiptedReviewResult, { round: unknown }>["round"];
@@ -142,7 +143,7 @@ export function createReviewHistoryHost(
   configPath: string,
   dispatch?: (operation: ReviewHistoryServeOperation, store: ReviewHistoryStore) => ReviewHistoryResult,
   readCanonical: CanonicalDocumentRead = noCanonicalRead,
-  riskAccess?: Omit<ReviewRiskOptions, "read" | "write" | "picksPanel">,
+  riskAccess?: Omit<ReviewRiskOptions, "read" | "write" | "picksPanel" | "settingsDirectory">,
   publishReview?: ReviewDocumentPublisher,
 ): ReviewHistoryRoute {
   const dataHostNodeId = config.reviewHistory?.dataHostNodeId;
@@ -187,7 +188,7 @@ export function createReviewHistoryHost(
   const riskService = (store: typeof import("@cairn/review-store"), access: NonNullable<typeof riskAccess>) => {
     const withHistory = <Result>(run: (opened: ReturnType<typeof databaseOptions>) => Result) => held(store, run);
     return risk ??= createReviewRisk({
-      ...access, picksPanel,
+      ...access, picksPanel, settingsDirectory: dirname(configPath),
       read: (run) => withHistory((opened) => {
         const reader = store.openReviewHistory(opened);
         try {
@@ -212,7 +213,7 @@ export function createReviewHistoryHost(
   const answerRisk = async (store: typeof import("@cairn/review-store"), input: unknown) => {
     if (riskAccess === undefined) return hostToolError("This data host calculates no risk answers");
     try {
-      return serveRiskRead(input, await riskService(store, riskAccess));
+      return await serveRiskRead(input, await riskService(store, riskAccess));
     } catch (cause) {
       riskAccess.report("Risk answer was not read", cause);
       return hostToolError("Review history could not be read");

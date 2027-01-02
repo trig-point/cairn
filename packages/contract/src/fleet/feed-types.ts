@@ -106,8 +106,8 @@ export type RawAgentSnapshot = Readonly<{
   paid_key?: string;
   /** A paid conversation whose record or process could not be read, or whose process is not on its key. */
   paid_record?: "unreadable" | "unmatched";
-  /** Present only for a Gemini lane on the gateway. */
-  gemini_route?: "gateway";
+  /** Confirmed route for a Gemini lane; absent means not known. */
+  gemini_route?: "gateway" | "own-login";
   live_permission_mode?: LivePermissionMode;
   /** Absent means not known, as while a turn runs. */
   last_turn?: import("../generated/types.ts").AgentStateMessage["lastTurn"];

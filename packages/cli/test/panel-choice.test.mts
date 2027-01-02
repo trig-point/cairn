@@ -1,3 +1,4 @@
+import { defaultReviewModelSettings, reviewSeatIdentity } from "@cairn/contract";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -430,4 +431,21 @@ void test("quickPanelSeats rejects opt-in reviewers", () => {
   for (const id of ["muse-ember-1.1", "musewonder-1.0", "ember1-gw", "minimax-m3.1-flash-gw"] as const) {
     assert.equal(quickPanelSeats(["sonnet", id]), `quick reviewer ${id} is opt-in`, id);
   }
+});
+
+void test("automatic review uses the saved fast roster instead of the host's old seat names", posix, async context => {
+  const fixture = await autoFixture(context);
+  const document = defaultReviewModelSettings();
+  document.fast = document.fast.map(row => row.provider === "codex" ? { ...row, effort: "high" } : row);
+  const readAt = "2027-01-01T00:00:00.000Z";
+  fixture.says({ quickSeats: ["old-seat"] });
+  const review = await fixture.auto("configured-fast", { readSettings: () => Promise.resolve({
+    status: "fresh", revision: "a".repeat(64), savedAt: readAt, readAt, savedBy: "fixture", previous: null, notOffered: [], document,
+  }) });
+  const expected = [...document.fast.map(row => reviewSeatIdentity("review", row.provider, row.model, row.effort).id), "conventions"];
+  assert.deepEqual([review.exitCode, review.seats], [0, expected], review.said);
+  assert.deepEqual(fixture.sent[0]?.arguments.fastSeatIds, expected);
+  assert.equal(fixture.sent[0]?.arguments.modelSettings?.source, "host");
+  assert.deepEqual(fixture.sent[0]?.arguments.setUp?.map(row => row.seatId).sort(),
+    [...fullPanelIds, "codex-gpt-6.1-terra", "opus", "hydrogen-agy", expected[0]].sort());
 });

@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { parseReviewSeatId } from "@cairn/contract";
+import { derivedSeatId, isRetiredPaidGeminiReview, parseReviewSeatId } from "@cairn/contract";
+import type { ReviewRosterSettings } from "./settings.ts";
 import { apiStageBudgetMs, fallbackReviewRoster, type ResolvedReviewRow, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 import type { PanelEnvelope } from "./panel-envelope.ts";
@@ -51,7 +52,11 @@ Run activate once on each computer. The reviewers get a standard brief.
 Where one company alone is set up, a second model of it joins and votes:
 Opus for Claude, gpt-6.1-terra for Codex, Gemini 4 Hydrogen (hydrogen-agy) for Gemini.
 
-On Windows, default seats are CLI-only (plus any unpaused direct seat). Native Windows supports the gateway seats (glm-5.4 / glm-5.3, qwen3.8, deepseek-v4.1-flash-1214, kimi-k3.1-pro, and opt-in minimax-m3.1-flash, ember1) when launched through ${windowsCredentialOwner} --gateway with --include listing every seat you want (since --include replaces defaults).
+On Windows, gateway seats need a credential-owner handoff to run.
+With the handoff, enabled gateway seats run by default and --include is optional.
+Without the handoff, use --include to select a gateway seat explicitly. It still needs a handoff to run.
+--include replaces the default selection. Examples of gateway seats (glm-5.4 / glm-5.3, qwen3.8,
+  deepseek-v4.1-flash-1214, kimi-k3.1-pro, and opt-in minimax-m3.1-flash, ember1).
 To pin a Windows CLI-only round without the gateway, pass --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000.
 Muse reviewers are opt-in on all platforms (Windows included): pass --include muse-ember-1.1 or --include musewonder-1.0.
 
@@ -78,24 +83,38 @@ Reviewers that need a key or a gateway:
 For API seats on macOS and Linux, launch through the installed credential owner:
   cairn-review-credential-owner --gateway [--google <approved-google-base-url>] -- cairn review-panel ...
 Gateway settings use YO_PROXY_URL and YO_PROXY_SECRET.
-On Windows, use ${windowsCredentialOwner} --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel --include <seat-ids> ...
+On Windows, launch through the credential owner to run enabled gateway reviewers by default:
+  ${windowsCredentialOwner} --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel ...
 Gemini 4 Neon through agy (neon-agy) runs by default, through this machine's Gemini gateway.`;
 
-const CLI_STAGE_BUDGET_MS = process.platform === "win32" ? 7_200_000 : 2_147_483_647;
-const runsByDefaultHere = (seat: ReviewPanelSeat, fallback: boolean) => !fallback || process.platform !== "win32" ||
-  seat.kind === "direct" || (seat.transport === "cli" && seat.kind !== "muse");
+const cliStageBudget = (platform = process.platform) => platform === "win32" ? 7_200_000 : 2_147_483_647;
+type LocalSelection = Readonly<{ platform?: NodeJS.Platform; gatewayHandoff?: boolean; onGatewaySkipped?: (id: string) => void }>;
+
+function runsByDefaultHere(seat: ReviewPanelSeat, { platform = process.platform, gatewayHandoff }: LocalSelection): boolean {
+  return platform !== "win32" || seat.kind !== "gateway" || gatewayHandoff === true;
+}
 
 const retired = new Set(["grok-4.7", "grok-4.7-gw", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
   "deepseek-v4.1-1017-gw", "kimi-k3", "kimik3", "kimik3-gw", "minimax-m3", "mimo-v2.6-pro-rl", "primalabs-ai/MiMo-V2.6-Pro-RL", "gemini-4-argon", "ergo-1.0"]);
 
 function namedRows(roster: readonly ResolvedReviewRow[], id: string, callerFirst: boolean): readonly ResolvedReviewRow[] {
+  const parsed = parseReviewSeatId(id, "review");
   const callers = roster.filter(row => row.seat.callerId === id);
+  if (callerFirst && !id.startsWith("review.") && !retired.has(id) &&
+    !(parsed?.kind === "reviewer" && parsed.model !== null && parsed.effort !== null && isRetiredPaidGeminiReview(parsed))) {
+    const enabled = roster.filter(row => row.selection !== "off" && row.selection !== "paused" && (callers.includes(row) ||
+      (parsed?.kind === "reviewer" && row.seat.kind !== "conventions" && row.provider === parsed.provider && row.seat.model === parsed.model)));
+    if (enabled.length > 1) {
+      const choices = enabled.map(row => row.provider === null ? row.seat.id : derivedSeatId("review", row.provider, row.seat.model, row.effort));
+      throw new Error(`Reviewer ${id} is ambiguous. Use ${choices.join(", ")}`);
+    }
+    if (enabled.length === 1) return enabled;
+  }
   if (callerFirst && callers.length) return callers;
   const exact = roster.find(row => row.seat.id === id);
   if (exact) return [exact];
   if (callers.length) return callers;
   if (retired.has(id)) return [];
-  const parsed = parseReviewSeatId(id, "review");
   if (parsed?.kind === "reviewer") return roster.filter(row => row.seat.kind !== "conventions" && row.seat.model === parsed.model &&
     row.provider === parsed.provider && row.effort === parsed.effort);
   return roster.filter(row => row.names.includes(id));
@@ -117,7 +136,7 @@ function seatFilters(roster: readonly ResolvedReviewRow[], options: readonly str
   return filters;
 }
 
-export type ReviewCallerOptions = Omit<PanelOptions, "roster" | "seats" | "aloneSeats" | "excludedSecondSeats" | "panelChoice" | "askedRisk">;
+export type ReviewCallerOptions = Omit<PanelOptions, "roster" | "seats" | "aloneSeats" | "excludedSecondSeats" | "panelChoice" | "askedRisk" | "settings">;
 
 interface PanelOptions {
   readonly includeIds: readonly string[];
@@ -138,6 +157,7 @@ interface PanelOptions {
   readonly timeoutMs: number;
   readonly legacyToolCapability: string;
   readonly roster: readonly ResolvedReviewRow[];
+  readonly settings?: ReviewRosterSettings;
   readonly seats: readonly ReviewPanelSeat[];
   /** Join `seats` where their company is the only one set up; absent when --include chose. */
   readonly aloneSeats?: readonly ReviewPanelSeat[];
@@ -178,16 +198,22 @@ export function requiredPromptFile({ promptFile }: Pick<ReviewCallerOptions, "pr
   return promptFile;
 }
 
-function selectPanelSeats(roster: readonly ResolvedReviewRow[], include: ReadonlySet<ResolvedReviewRow>, exclude: ReadonlySet<ResolvedReviewRow>) {
-  const fallback = roster === fallbackReviewRoster;
+function selectPanelSeats(roster: readonly ResolvedReviewRow[], include: ReadonlySet<ResolvedReviewRow>, exclude: ReadonlySet<ResolvedReviewRow>, local: LocalSelection) {
   const selected = roster.filter(row => !exclude.has(row) && row.selection !== "paused" && row.selection !== "off")
-    .filter(row => include.size > 0 ? include.has(row) : row.selection === "default" && runsByDefaultHere(row.seat, fallback));
+    .filter(row => {
+      if (include.size > 0) return include.has(row);
+      const { seat, selection } = row;
+      if (selection !== "default") return false;
+      if (runsByDefaultHere(seat, local)) return true;
+      if (seat.kind === "gateway") local.onGatewaySkipped?.(seat.id);
+      return false;
+    });
   return selected.map(row => row.seat);
 }
 
-function secondSeatOptions(roster: readonly ResolvedReviewRow[], include: ReadonlySet<ResolvedReviewRow>, exclude: ReadonlySet<ResolvedReviewRow>) {
+function secondSeatOptions(roster: readonly ResolvedReviewRow[], include: ReadonlySet<ResolvedReviewRow>, exclude: ReadonlySet<ResolvedReviewRow>, local: LocalSelection) {
   if (include.size > 0) return {};
-  const alone = roster.filter(row => row.selection === "alone" && runsByDefaultHere(row.seat, roster === fallbackReviewRoster));
+  const alone = roster.filter(row => row.selection === "alone" && runsByDefaultHere(row.seat, local));
   const excluded = alone.filter(row => exclude.has(row)).map(row => row.seat.id);
   return { aloneSeats: alone.filter(row => !exclude.has(row)).map(row => row.seat), ...(excluded.length > 0 && { excludedSecondSeats: excluded }) };
 }
@@ -223,13 +249,13 @@ function pullRequestOption(pr: string | undefined, prRepo: string | undefined): 
 }
 
 /** The named seats, for a quick panel, or why this machine can't run them. */
-export function quickPanelSeats(ids: readonly string[], roster: readonly ResolvedReviewRow[] = fallbackReviewRoster): readonly ReviewPanelSeat[] | string {
+export function quickPanelSeats(ids: readonly string[], roster: readonly ResolvedReviewRow[] = fallbackReviewRoster, local: LocalSelection = {}): readonly ReviewPanelSeat[] | string {
   const seats: ReviewPanelSeat[] = [];
   for (const id of ids) {
     const [row, ...other] = namedRows(roster, id, false);
     if (!row || other.length || row.selection === "off") return `quick reviewer ${id} does not run here`;
     if (row.selection === "explicit") return `quick reviewer ${id} is opt-in`;
-    if (!runsByDefaultHere(row.seat, roster === fallbackReviewRoster)) return `quick reviewer ${id} does not run here`;
+    if (!runsByDefaultHere(row.seat, local)) return `quick reviewer ${id} does not run here`;
     if (row.selection === "paused") return `quick reviewer ${id} is paused`;
     seats.push(row.seat);
   }
@@ -258,7 +284,7 @@ export function parseReviewCallerOptions(args: string[]): ReviewCallerOptions | 
   const auto = autoPanelOption(values.panel, values.include !== undefined || values.exclude !== undefined);
   const timeout = values["timeout-ms"];
   const timeoutMs = timeout === undefined ? apiStageBudgetMs : Number(timeout);
-  const maxTimeoutMs = Math.max(apiStageBudgetMs, CLI_STAGE_BUDGET_MS);
+  const maxTimeoutMs = Math.max(apiStageBudgetMs, cliStageBudget());
   if ((timeout !== undefined && !/^\d+$/u.test(timeout)) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
     throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
   }
@@ -296,14 +322,14 @@ function selectorIds(values: readonly string[] | undefined): string[] {
   return [...new Set(values?.flatMap(option => option.split(",").map(value => value.trim())))].sort();
 }
 
-export function selectReviewPanel(caller: ReviewCallerOptions, roster: readonly ResolvedReviewRow[] = fallbackReviewRoster): PanelOptions {
+export function selectReviewPanel(caller: ReviewCallerOptions, roster: readonly ResolvedReviewRow[] = fallbackReviewRoster, local: LocalSelection = {}): PanelOptions {
   const include = seatFilters(roster, caller.includeIds, "include");
   const exclude = seatFilters(roster, caller.excludeIds, "exclude");
-  const seats = selectPanelSeats(roster, include, exclude);
+  const seats = selectPanelSeats(roster, include, exclude, local);
   if (!seats.length) throw new Error("Review panel selection is empty");
-  const maxTimeoutMs = seats.some(seat => seat.transport === "agentic-harness") ? apiStageBudgetMs : CLI_STAGE_BUDGET_MS;
+  const maxTimeoutMs = seats.some(seat => seat.transport === "agentic-harness") ? apiStageBudgetMs : cliStageBudget(local.platform);
   if (caller.timeoutMs > maxTimeoutMs) throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
-  return { ...caller, roster, seats, ...secondSeatOptions(roster, include, exclude) };
+  return { ...caller, roster, seats, ...secondSeatOptions(roster, include, exclude, local) };
 }
 
 export function parseReviewPanelOptions(args: string[], roster: readonly ResolvedReviewRow[] = fallbackReviewRoster): PanelOptions | "help" {
