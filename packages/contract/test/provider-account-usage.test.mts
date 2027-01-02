@@ -259,13 +259,21 @@ void test("weightedUsageSentence weights by plan price, reports reset share, exc
     { accountState: "active" as const, plan: priced(100), weekly: { status: "unavailable" as const } },
     { accountState: "active" as const, plan: priced(100), weekly: week(20, null, true) },
   ];
-  assert.equal(weightedUsageSentence(withExcluded, now, format),
-    "64% used, 14% back within a day (weighted by plan price; left out: 1 turned off, 1 without a sign-in, 1 billed per use, 1 price unknown, 1 plan unknown, 1 missing reading, 1 old reading)");
-  assert.equal(weightedUsageSentence(withExcluded.slice(3), now, format),
-    "plan price: nothing to count (left out: 1 turned off, 1 without a sign-in, 1 billed per use, 1 price unknown, 1 plan unknown, 1 missing reading, 1 old reading)");
+  const reasons = "left out: 1 turned off, 1 without a sign-in, 1 billed per use, 1 price unknown, 1 plan unknown, 1 missing reading, 1 old reading";
+  assert.equal(weightedUsageSentence(withExcluded, now, format), `64% used, 14% back within a day (weighted by plan price; ${reasons})`);
+  assert.equal(weightedUsageSentence(withExcluded.slice(3), now, format), `plan price: nothing to count (${reasons})`);
   assert.equal(accountRoom({
     provider: "claude", displayLabel: null, observedAt, accountState: "active", plan: { kind: "billed-per-use" },
     fiveHour: { status: "available", percentUsed: 0, resetAt: null, measuredAt: null, stale: false },
     weekly: { status: "available", percentUsed: 0, resetAt: null, measuredAt: null, stale: false },
   }), null);
+  const full = { provider: "claude" as const, displayLabel: "Full", observedAt, accountState: "active" as const, plan: classifyClaudePlan({ organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" }),
+    fiveHour: { status: "available" as const, percentUsed: 100, resetAt: "2027-01-01T14:00:00.000Z", measuredAt: null, stale: false },
+    weekly: { status: "available" as const, percentUsed: 100, resetAt: "2027-01-01T14:00:00.000Z", measuredAt: null, stale: false } };
+  const billed = { ...full, displayLabel: "Pay", plan: { kind: "billed-per-use" as const },
+    fiveHour: { status: "unavailable" as const }, weekly: { status: "available" as const, percentUsed: 0, resetAt: null, measuredAt: null, stale: false } };
+  const pool = (accounts: typeof full[] | (typeof full | typeof billed)[]) => usageSummary({ version: 2, evaluatedAt: observedAt, nextFreshnessInMs: 60_000,
+    providers: { claude: { status: "fresh", observedAt, accounts }, codex: { status: "unconfigured" } } }, now, "UTC").split("\n")[0];
+  assert.equal(pool([full, billed]), "Claude: 0 of 1 accounts can take requests. Week used: 100%. Next one free: 2:00 PM");
+  assert.equal(pool([billed]), "Claude: only billed-per-use accounts are sharing the work");
 });

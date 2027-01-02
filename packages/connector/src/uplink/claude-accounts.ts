@@ -101,7 +101,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
 
   /** The running container's ID, or why its accounts cannot be read. Only the current pin takes the script. */
   async function container(signal: AbortSignal, deadline: number): Promise<string | ProviderAccountsResult> {
-    const found = await inspectTeamClaudeContainer(docker, signal, Math.max(1, within(DOCKER_CAP_MILLISECONDS, deadline)), false);
+    const found = await inspectTeamClaudeContainer(docker, signal, () => within(DOCKER_CAP_MILLISECONDS, deadline), false);
     if (found.kind === "ready") return found.id;
     return found.kind === "stopped" ? stopped : unavailable(found.kind);
   }

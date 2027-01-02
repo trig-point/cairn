@@ -217,10 +217,10 @@ export function createTrustSeeder(
 }
 
 /** Returns a stored-plan fallback cache only on the machine that runs the TeamClaude gateway container. */
-function claudeStoredPlanCache(config: CairnConfig) {
+function claudeStoredPlanCache(config: CairnConfig, onDiagnostic: (message: string) => void) {
   const gateway = config.connector?.modelGateway;
   if (gateway?.mode !== "gateway" || gateway.claude === undefined) return undefined;
-  return createTeamClaudePlanCache((signal) => readTeamClaudeStoredPlans(systemDockerRunner(process.platform, gateway.dockerHost), signal));
+  return createTeamClaudePlanCache((signal) => readTeamClaudeStoredPlans(systemDockerRunner(process.platform, gateway.dockerHost), signal), onDiagnostic);
 }
 
 /** Only a gateway machine serves its balancers' accounts, codex-lb's always on the port it installed. */
@@ -763,7 +763,7 @@ export async function buildConnector(
     report: onDiagnostic,
   });
   const appAgent = createAppAgentRelay(credential.nodeId, { config: connectorConfig, fleetGateway, held: () => modelGateway?.held(), diagnostic: onDiagnostic });
-  const claudePlans = claudeStoredPlanCache(config);
+  const claudePlans = claudeStoredPlanCache(config, onDiagnostic);
   const connector: FleetConnector = new FleetConnector({
     appAgent,
     corpusTools: corpusToolsReader(environment, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic),

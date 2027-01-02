@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { LocalProviderUsage } from "@cairn/contract/config";
 import {
   classifyClaudePlan, MAX_PROVIDER_USAGE_ACCOUNTS, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES,
@@ -64,7 +64,7 @@ const TEAMCLAUDE_CONFIG_PATH = "/data/teamclaude.json";
 const PLAN_TIMEOUT_MS = 5_000;
 const PLAN_REFRESH_MS = 10 * 60_000;
 const PLAN_NEW_ACCOUNT_MS = 60_000;
-const TEAMCLAUDE_PLANS_SCRIPT = String.raw`
+export const TEAMCLAUDE_PLANS_SCRIPT = String.raw`
 import { readFileSync } from "node:fs";
 const stored = JSON.parse(readFileSync(INPUT.configPath, "utf8")).accounts ?? [];
 const secrets = stored.flatMap((account) => [account.accessToken, account.refreshToken, account.apiKey]).filter((secret) => typeof secret === "string" && secret !== "");
@@ -87,15 +87,16 @@ export function parseJsonReply(text: string): unknown {
 
 /** Shared TeamClaude container inspect and image-pin check; usage reads may also accept earlier pins. */
 export async function inspectTeamClaudeContainer(
-  docker: DockerRunner, signal: AbortSignal, timeoutMs: number, allowEarlierPins = false,
+  docker: DockerRunner, signal: AbortSignal, timeoutFor: () => number, allowEarlierPins = false,
 ): Promise<TeamClaudeContainerCheck> {
   const found = await docker(["container", "inspect", "--format", "{{.Id}} {{.State.Running}} {{.Image}}", MODEL_GATEWAY_CONTAINER_NAMES.claude],
-    undefined, timeoutMs, signal);
+    undefined, Math.max(1, timeoutFor()), signal);
   const [id, running, image] = found.stdout.trim().split(" ");
+  // 124 and 127: Docker was killed at its cap or could not be reached, which says nothing about TeamClaude.
   if (found.exitCode === 124 || found.exitCode === 127) return { kind: "read-failed" };
   if (found.exitCode === 0 && running === "false") return { kind: "stopped" };
   if (found.exitCode !== 0 || running !== "true" || !/^[a-f0-9]{64}$/u.test(id ?? "")) return { kind: "not-teamclaude" };
-  const digests = await docker(["image", "inspect", "--format", "{{json .RepoDigests}}", image!], undefined, timeoutMs, signal);
+  const digests = await docker(["image", "inspect", "--format", "{{json .RepoDigests}}", image!], undefined, Math.max(1, timeoutFor()), signal);
   const list = parseJsonReply(digests.stdout);
   if (digests.exitCode !== 0 || !Array.isArray(list)) return { kind: "read-failed" };
   if (list.includes(MODEL_GATEWAY_IMAGES.claude.repoDigest)) return { kind: "ready", id: id! };
@@ -105,7 +106,8 @@ export async function inspectTeamClaudeContainer(
 
 /** Reads only non-secret plan fields from TeamClaude's stored config, joining only unique account names. */
 export async function readTeamClaudeStoredPlans(docker: DockerRunner, signal: AbortSignal): Promise<StoredClaudePlans | undefined> {
-  const container = await inspectTeamClaudeContainer(docker, signal, PLAN_TIMEOUT_MS, true);
+  const deadline = Date.now() + PLAN_TIMEOUT_MS;
+  const container = await inspectTeamClaudeContainer(docker, signal, () => deadline - Date.now(), true);
   if (container.kind !== "ready") return undefined;
   const run = await docker(["exec", "-i", "--user", "1000:1000", container.id, "node", "--input-type=module", "-"],
     `const INPUT = ${JSON.stringify({ configPath: TEAMCLAUDE_CONFIG_PATH })};\n${TEAMCLAUDE_PLANS_SCRIPT}`, PLAN_TIMEOUT_MS, signal);
@@ -149,14 +151,19 @@ function window(quota: Record<string, unknown> | undefined, field: "unified5h" |
   return { status: "available", percentUsed: usage === 0 ? 0 : usage * 100, resetAt, measuredAt };
 }
 
-function missingPlanNames(body: unknown): string[] {
+const eligibleAnthropic = (body: unknown) => {
   const upstream = record(body)?.accounts;
-  return Array.isArray(upstream) ? upstream.flatMap((value) => {
-    const account = record(value);
-    return account !== undefined && account.provider === "anthropic" && !isPlaceholderAccount(account) && !isPaidKeyAccount(account)
-      && classifyClaudePlan(account).kind === "unknown" && typeof account.name === "string" && account.name !== ""
-      ? [account.name] : [];
-  }) : [];
+  return Array.isArray(upstream) ? upstream.map(record).filter((account): account is Record<string, unknown> =>
+    account !== undefined && account.provider === "anthropic" && !isPlaceholderAccount(account) && !isPaidKeyAccount(account)) : [];
+};
+
+const accountSetKey = (rows: readonly Record<string, unknown>[]) => createHash("sha256").update(rows.map((account) =>
+  JSON.stringify([account.name, account.id, account.accountId, account.accountUuid, account.orgUuid, account.email])).sort().join("\n")).digest("hex");
+
+function missingPlanNames(rows: readonly Record<string, unknown>[]): string[] {
+  const counts = countNames(rows);
+  return rows.flatMap((account) => classifyClaudePlan(account).kind === "unknown"
+    && typeof account.name === "string" && counts.get(account.name) === 1 ? [account.name] : []);
 }
 
 export function normalizeTeamClaudeUsage(
@@ -186,30 +193,50 @@ export function normalizeTeamClaudeUsage(
 }
 
 type StoredPlanReader = (signal: AbortSignal) => Promise<StoredClaudePlans | undefined>;
-type PlanCache = { plans?: StoredClaudePlans | undefined; lastReadAt?: number | undefined };
-export type TeamClaudePlanCache = Readonly<{ read: StoredPlanReader; state: PlanCache }>;
+type PlanCache = { key?: string | undefined; generation: number; plans?: StoredClaudePlans | undefined; lastAttemptAt?: number | undefined; inFlight?: boolean | undefined; failing?: boolean | undefined };
+export type TeamClaudePlanCache = Readonly<{ read: StoredPlanReader; state: PlanCache; onDiagnostic?: ((message: string) => void) | undefined }>;
 
 /** Holds stored plan reads outside the opener so cached plans outlive reader reopens. */
-export function createTeamClaudePlanCache(read: StoredPlanReader): TeamClaudePlanCache {
-  return { read, state: {} };
+export function createTeamClaudePlanCache(read: StoredPlanReader, onDiagnostic?: (message: string) => void): TeamClaudePlanCache {
+  return { read, state: { generation: 0 }, onDiagnostic };
 }
 
-async function readCachedPlans(
-  body: unknown, currentNow: number, signal: AbortSignal, storedPlans: TeamClaudePlanCache | undefined,
-): Promise<StoredClaudePlans | undefined> {
-  const missing = missingPlanNames(body);
-  if (storedPlans === undefined || missing.length === 0) return storedPlans?.state.plans;
-  const { read, state } = storedPlans;
-  const elapsed = state.lastReadAt === undefined ? Infinity : currentNow - state.lastReadAt;
+function reportPlanFailure(cache: TeamClaudePlanCache, cause: string): void {
+  if (!cache.state.failing) cache.onDiagnostic?.(`Claude plan read failed (${cause}); keeping previous plans.`);
+  cache.state.failing = true;
+}
+
+function refreshPlans(cache: TeamClaudePlanCache, started: number): void {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PLAN_TIMEOUT_MS * 3);
+  timer.unref?.();
+  void cache.read(controller.signal).then((next) => {
+    if (cache.state.generation !== started) return;
+    if (next === undefined) { reportPlanFailure(cache, "read-failed"); return; }
+    cache.state.plans = next;
+    cache.state.failing = false;
+  }, (error: unknown) => {
+    if (cache.state.generation === started) reportPlanFailure(cache, error instanceof Error ? error.name : "Error");
+  }).finally(() => {
+    clearTimeout(timer);
+    cache.state.inFlight = false;
+  });
+}
+
+function readCachedPlans(body: unknown, currentNow: number, storedPlans: TeamClaudePlanCache | undefined): StoredClaudePlans | undefined {
+  if (storedPlans === undefined) return undefined;
+  const { state } = storedPlans;
+  const rows = eligibleAnthropic(body);
+  const key = accountSetKey(rows);
+  if (key !== state.key) { state.key = key; state.generation += 1; state.plans = undefined; state.lastAttemptAt = undefined; }
+  const missing = missingPlanNames(rows);
+  if (missing.length === 0 || state.inFlight) return state.plans;
+  const elapsed = state.lastAttemptAt === undefined ? Infinity : currentNow - state.lastAttemptAt;
   const hasNew = missing.some((name) => state.plans?.has(name) !== true);
-  if (state.plans !== undefined && elapsed < PLAN_REFRESH_MS && !(hasNew && elapsed >= PLAN_NEW_ACCOUNT_MS)) return state.plans;
-  try {
-    const next = await withUsageDeadline(signal, (limit) => read(limit));
-    if (next !== undefined) { state.plans = next; state.lastReadAt = currentNow; }
-  } catch (error) {
-    // A stored-plan read failure keeps the last good cache and retries on the next poll.
-    if (signal.aborted) throw error;
-  }
+  if (state.lastAttemptAt !== undefined && elapsed < PLAN_REFRESH_MS && !(hasNew && elapsed >= PLAN_NEW_ACCOUNT_MS)) return state.plans;
+  state.lastAttemptAt = currentNow;
+  state.inFlight = true;
+  refreshPlans(storedPlans, state.generation);
   return state.plans;
 }
 
@@ -223,8 +250,7 @@ async function requestStatus(
   if (reply.status === 401 || reply.status === 403) return unavailable("authentication-failed");
   if (!reply.ok) return unavailable(reply.reason);
   const currentNow = now();
-  const plans = await readCachedPlans(reply.body, currentNow, signal, storedPlans);
-  return normalizeTeamClaudeUsage(reply.body, currentNow, key, plans);
+  return normalizeTeamClaudeUsage(reply.body, currentNow, key, readCachedPlans(reply.body, currentNow, storedPlans));
 }
 
 export async function openTeamClaudeUsage(

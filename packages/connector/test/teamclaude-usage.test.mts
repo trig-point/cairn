@@ -168,65 +168,70 @@ void test("the Usage page leaves out the switched-off placeholder key and no oth
   assert.equal(reading.accounts.length, 2);
 });
 
-void test("caches stored Claude plans for 10 minutes, refreshes for new accounts after 1 minute, keeps plans on failure, and checks pins", async (context) => {
-  let clockNow = now, fallbackCalls = 0, mode: "first" | "second" | "fail" = "first";
+void test("caches stored Claude plans in background, clears on account changes, backs off failures, skips duplicates, and checks pins", async (context) => {
+  let clockNow = now, fallbackCalls = 0;
   let statusAccounts: unknown[] = [{ ...row, name: "Status Max", organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" }];
   const { port } = await peer(context, (_request, response) => { response.end(JSON.stringify({ accounts: statusAccounts })); });
   const max5x = { kind: "priced" as const, id: "claude-max-5x" as const, name: "Max 5x", monthlyDollars: 100 };
   const team = { kind: "unpriced" as const, name: "Team" as const };
-  const planCache = createTeamClaudePlanCache(() => {
-    fallbackCalls += 1;
-    if (mode === "fail") return Promise.reject(new Error("docker unavailable"));
-    return Promise.resolve(new Map<string, AccountPlan>(mode === "first" ? [["Stored 5x", max5x]] : [["Stored 5x", max5x], ["Stored Team", team]]));
-  });
+  const diagnostics: string[] = [];
+  let pending = Promise.withResolvers<ReadonlyMap<string, AccountPlan> | undefined>();
+  const settle = async (value: ReadonlyMap<string, AccountPlan> | undefined, fail?: Error) => {
+    if (fail) pending.reject(fail); else pending.resolve(value);
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+  };
+  const planCache = createTeamClaudePlanCache(() => { fallbackCalls += 1; pending = Promise.withResolvers(); return pending.promise; }, (message) => diagnostics.push(message));
   const witness = await openTeamClaudeUsage({ port }, signal, () => clockNow, undefined, planCache);
   assert.ok(witness);
-  const fromStatus = await witness.read(signal);
+  assert.equal((await witness.read(signal)).status, "available");
   assert.equal(fallbackCalls, 0);
-  assert.ok(fromStatus.status === "available");
-  assert.deepEqual(fromStatus.accounts[0]?.plan, { kind: "priced", id: "claude-max-20x", name: "Max 20x", monthlyDollars: 200 });
-  statusAccounts = [{ ...row, name: "Stored 5x" }];
-  const first = await witness.read(signal);
-  assert.equal(fallbackCalls, 1);
-  assert.ok(first.status === "available");
-  assert.deepEqual(first.accounts[0]?.plan, max5x);
-  clockNow = now + 2 * 60_000;
-  const reopened = await openTeamClaudeUsage({ port }, signal, () => clockNow, undefined, planCache);
-  assert.ok(reopened);
-  assert.equal((await reopened.read(signal)).status, "available");
-  assert.equal(fallbackCalls, 1);
-  statusAccounts = [{ ...row, name: "Stored 5x" }, { ...row, name: "Stored Team" }];
-  mode = "second";
-  clockNow = now + 30_000;
+  // Duplicate names over two polls never trigger a background read.
+  statusAccounts = [{ ...row, id: "d1", name: "Dup" }, { ...row, id: "d2", name: "Dup" }];
   await witness.read(signal);
-  assert.equal(fallbackCalls, 1);
-  clockNow = now + 3 * 60_000;
-  const refreshed = await witness.read(signal);
-  assert.equal(fallbackCalls, 2);
-  assert.ok(refreshed.status === "available");
-  assert.deepEqual(refreshed.accounts.map((account) => account.plan), [max5x, team]);
-  mode = "fail";
-  clockNow = now + 13 * 60_000;
-  const kept = await witness.read(signal);
-  assert.equal(fallbackCalls, 3);
-  assert.ok(kept.status === "available");
-  assert.deepEqual(kept.accounts.map((account) => account.plan), [max5x, team]);
-  clockNow = now + 14 * 60_000;
+  clockNow += 2 * 60_000;
   await witness.read(signal);
-  assert.equal(fallbackCalls, 4);
+  assert.equal(fallbackCalls, 0);
+  // Slow plan read: figures arrive immediately while read is still open; next poll shows plan after settle.
+  statusAccounts = [{ ...row, id: "a1", name: "Stored 5x" }];
+  const whileOpen = await witness.read(signal);
+  assert.deepEqual([whileOpen.status, fallbackCalls, whileOpen.status === "available" && whileOpen.accounts[0]?.plan], ["available", 1, { kind: "unknown" }]);
+  await settle(new Map<string, AccountPlan>([["Stored 5x", max5x]]));
+  const loaded = await witness.read(signal);
+  assert.deepEqual([loaded.status, fallbackCalls, loaded.status === "available" && loaded.accounts[0]?.plan], ["available", 1, max5x]);
+  // Reopening within 10 minutes keeps the cache.
+  clockNow += 2 * 60_000;
+  assert.equal((await (await openTeamClaudeUsage({ port }, signal, () => clockNow, undefined, planCache))?.read(signal))?.status, "available");
+  assert.equal(fallbackCalls, 1);
+  // Rename onto stored name clears cache and drops any in-flight read started before the change.
+  clockNow += 11 * 60_000;
+  await witness.read(signal);
+  const staleRead = pending;
+  statusAccounts = [{ ...row, id: "a2", name: "Stored 5x" }];
+  const afterRename = await witness.read(signal);
+  staleRead.resolve(new Map<string, AccountPlan>([["Stored 5x", max5x]]));
+  await new Promise<void>((resolve) => { setImmediate(resolve); });
+  assert.deepEqual([afterRename.status === "available" && afterRename.accounts[0]?.plan, (await witness.read(signal)).status, fallbackCalls], [{ kind: "unknown" }, "available", 3]);
+  await settle(new Map<string, AccountPlan>([["Stored 5x", team]]));
+  // Failed read (undefined or reject) backs off for 10m and emits onDiagnostic once until a success resets it.
+  clockNow += 11 * 60_000;
+  await witness.read(signal);
+  await settle(undefined);
+  clockNow += 2 * 60_000;
+  await witness.read(signal);
+  assert.deepEqual([fallbackCalls, diagnostics.length, diagnostics[0]?.includes("Stored 5x")], [4, 1, false]);
+  clockNow += 11 * 60_000;
+  await witness.read(signal);
+  await settle(undefined, new Error("boom"));
+  assert.equal(diagnostics.length, 1);
+  clockNow += 11 * 60_000;
+  await witness.read(signal);
+  await settle(new Map<string, AccountPlan>([["Stored 5x", max5x]]));
+  clockNow += 11 * 60_000;
+  await witness.read(signal);
+  await settle(undefined);
+  assert.equal(diagnostics.length, 2);
   const containerId = "a".repeat(64);
-  const docker: DockerRunner = (argumentsList) => Promise.resolve(argumentsList[0] === "container"
-    ? { exitCode: 0, stdout: `${containerId} true sha256:img` }
-    : argumentsList[0] === "image" ? { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest]) }
-    : { exitCode: 0, stdout: JSON.stringify({ rows: [
-      { name: "Solo", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
-      { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_20x" },
-      { name: "Same", organizationType: "claude_max", rateLimitTier: "default_claude_max_5x" },
-    ] }) });
-  const plans = await readTeamClaudeStoredPlans(docker, signal);
-  assert.deepEqual([plans?.get("Solo"), plans?.has("Same")], [max5x, false]);
   const unpinned: DockerRunner = (argumentsList) => Promise.resolve(argumentsList[0] === "container"
-    ? { exitCode: 0, stdout: `${containerId} true sha256:img` }
-    : { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.codex.repoDigest]) });
+    ? { exitCode: 0, stdout: `${containerId} true sha256:img` } : { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.codex.repoDigest]) });
   assert.equal(await readTeamClaudeStoredPlans(unpinned, signal), undefined);
 });

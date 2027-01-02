@@ -38,8 +38,7 @@ const resetTime = (window: PlaneUsageWindow): number | undefined =>
 
 // A current week at 100 percent is full whatever an old 5-hour reading says, which the judge's `accountRoom` leaves unknown.
 const summaryRoom = (account: UsageAccount): number | null => {
-  const { accountState, plan, weekly } = account;
-  if (plan?.kind === "billed-per-use") return null;
+  const { accountState, weekly } = account;
   return accountState === "active" && weekly.status === "available" && !weekly.stale && Math.round(weekly.percentUsed) >= 100
     ? 0 : accountRoom(account);
 };
@@ -58,12 +57,14 @@ function firstAfter(now: number, instants: readonly (number | undefined)[]): num
 function poolSummary(name: string, accounts: readonly UsageAccount[], now: number, format: FormatTime): string {
   const sharing = accounts.filter(({ accountState }) => accountState === "active" || accountState === "unknown");
   if (sharing.length === 0) return `${name}: no account is sharing the work`;
-  const rooms = sharing.map(account => ({ account, room: summaryRoom(account) }));
+  const pooled = sharing.filter(({ plan }) => plan?.kind !== "billed-per-use");
+  if (pooled.length === 0) return `${name}: only billed-per-use accounts are sharing the work`;
+  const rooms = pooled.map(account => ({ account, room: summaryRoom(account) }));
   const free = rooms.filter(({ room }) => room !== null && room > 0).length;
   const unknown = rooms.filter(({ room }) => room === null).length;
-  const parts = [`${name}: ${free} of ${sharing.length} accounts can take requests.`];
+  const parts = [`${name}: ${free} of ${pooled.length} accounts can take requests.`];
   if (unknown > 0) parts.push(`${unknown} not known.`);
-  const readWeeks = sharing.flatMap(({ weekly }) => weekly.status === "available" && !weekly.stale ? [weekly] : []);
+  const readWeeks = pooled.flatMap(({ weekly }) => weekly.status === "available" && !weekly.stale ? [weekly] : []);
   const weeks = readWeeks.map(weekly => Math.round(weekly.percentUsed));
   if (weeks.length > 0) {
     const [least, most] = [Math.min(...weeks), Math.max(...weeks)];
