@@ -17,6 +17,12 @@ from the checkout root instead, using the same arguments. For example:
 & $node ".\scripts\host-deploy-runner.mts" end $digest
 ```
 
+After an update leaves the new build serving (including `close-journal $digest stayed` while the new
+build serves healthy), the runner records a switch to the new build's update program and the start
+file completes it on the next start once no update is open, after a self-test. If the current
+version is missing or fails its start check, the previous version starts instead. Old versions are
+removed only after the current, previous, and any open-run versions are read cleanly.
+
 If recovery is busy, let it finish. Keep a `ROLLBACK-UNSAFE` hold during repair. After verifying the release, run
 `close-journal $digest stayed` to keep the candidate or `close-journal $digest went-back` after restoring the old release.
 If you stayed and use notifications, run `cairn install --role host --overwrite`. Then run `--adopt-held` from the sender.
