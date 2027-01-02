@@ -37,10 +37,12 @@ void test("findGatewayDockerBackend selects native before WSL by recorded contai
   const id = "a".repeat(64);
   const targets = { ids: new Set([id, ""]), names: new Set(["owned"]) };
   const asked: string[] = [];
-  assert.deepEqual(await findGatewayDockerBackend((program, args) => { asked.push(`${program} ${args.join(" ")}`); return Promise.resolve({ exitCode: 0, stdout: `${id}\tteamclaude\n` }); }, targets), { kind: "found", backend: "native", matchedBy: "id" });
+  assert.deepEqual(await findGatewayDockerBackend((program, args) => { asked.push(`${program} ${args.join(" ")}`);
+    return Promise.resolve({ exitCode: 0, stdout: `${id}\tteamclaude\n` }); }, targets), { kind: "found", backend: "native", matchedBy: "id" });
   assert.deepEqual(asked, ["docker container ls --all --no-trunc --format {{.ID}}\t{{.Names}}"]);
   // Recorded ID on WSL beats a recorded name on native.
-  assert.deepEqual(await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: 0, stdout: program === "docker" ? "other\towned\n" : `${id}\tteamclaude\n` }), targets), { kind: "found", backend: "wsl", matchedBy: "id" });
+  assert.deepEqual(await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: 0, stdout: program === "docker" ? "other\towned\n" : `${id}\tteamclaude\n` }), targets),
+    { kind: "found", backend: "wsl", matchedBy: "id" });
   // Name matches require a definite non-match on the other Docker; WSL failures probe sh -c where only "missing" is not installed.
   for (const [nativeReply, wslReply, shReply, expected] of [
     [{ exitCode: 0, stdout: "other\towned\n" }, { exitCode: 0, stdout: "" }, undefined, "found:native"],

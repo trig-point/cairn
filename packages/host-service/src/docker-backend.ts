@@ -41,12 +41,14 @@ async function resolveWslPresence(probe: (program: string, argumentsList: readon
   }
 }
 
-export async function findGatewayDockerBackend(probe: (program: string, argumentsList: readonly string[]) => Promise<DockerProbeResult>, targets: GatewayDockerTargets): Promise<GatewayDockerSearch> {
+export async function findGatewayDockerBackend(probe: (program: string, argumentsList: readonly string[]) => Promise<DockerProbeResult>,
+  targets: GatewayDockerTargets): Promise<GatewayDockerSearch> {
   const inspect = async (program: string, argumentsList: readonly string[]): Promise<Readonly<{ match: "id" | "name"; result: DockerProbeResult }> | GatewayDockerProbe> => {
     try { return classifyListing(await probe(program, argumentsList), targets); }
     catch (error) {
       const spawnErrorCode = spawnErrorCodeOf(error);
-      const result: DockerProbeResult = { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : "command failed", ...(spawnErrorCode === undefined ? {} : { spawnErrorCode }) };
+      const result: DockerProbeResult = { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : "command failed",
+        ...(spawnErrorCode === undefined ? {} : { spawnErrorCode }) };
       return { status: spawnErrorCode === "ENOENT" ? "not-installed" : "unavailable", result };
     }
   };
@@ -55,7 +57,8 @@ export async function findGatewayDockerBackend(probe: (program: string, argument
   const wslListing = await inspect("wsl.exe", ["--exec", "docker", ...CONTAINER_LIST_ARGS]);
   if ("match" in wslListing && wslListing.match === "id") return { kind: "found", backend: "wsl", matchedBy: "id" };
   if ("match" in native) {
-    if ("match" in wslListing) return { kind: "unavailable", reason: "both Dockers hold a container with a recorded gateway name", native: { status: "unavailable", result: native.result }, wsl: { status: "unavailable", result: wslListing.result } };
+    if ("match" in wslListing) return { kind: "unavailable", reason: "both Dockers hold a container with a recorded gateway name",
+      native: { status: "unavailable", result: native.result }, wsl: { status: "unavailable", result: wslListing.result } };
     const wsl = await resolveWslPresence(probe, wslListing);
     return wsl.status !== "unavailable" ? { kind: "found", backend: "native", matchedBy: "name" }
       : { kind: "unavailable", reason: "a recorded gateway name matched native Docker while WSL Docker did not answer", native: { status: "unavailable", result: native.result }, wsl };

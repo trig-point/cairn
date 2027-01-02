@@ -216,7 +216,8 @@ void test("Windows leftover look reports another Docker as unchecked instead of 
   const { recordPath } = resolveHostInstallPaths(environment, "member");
   await mkdir(dirname(recordPath), { recursive: true });
   const cairnId = "c".repeat(64);
-  await writeFile(recordPath, JSON.stringify({ version: 1, movedGateways: [{ resources: [{ kind: "container", name: "teamclaude", containerId: cairnId, created: true }, { kind: "container", name: "owned", containerId: "e".repeat(64), created: false }] }] }));
+  await writeFile(recordPath, JSON.stringify({ version: 1, movedGateways: [{ resources: [
+    { kind: "container", name: "teamclaude", containerId: cairnId, created: true }, { kind: "container", name: "owned", containerId: "e".repeat(64), created: false }] }] }));
   let nativeReply: FakeReply = { exitCode: 0, stdout: "" };
   let wslState: "running-by-name" | "absent" | "unavailable" | "exited" = "running-by-name";
   const stub = stubDocker(context, (program, args) => {
@@ -225,7 +226,8 @@ void test("Windows leftover look reports another Docker as unchecked instead of 
     if (wslState === "unavailable") return { exitCode: 1, stdout: "" };
     if (wslState === "absent") return { exitCode: 0, stdout: "" };
     const isSearch = args.includes("{{.ID}}\t{{.Names}}");
-    return { exitCode: 0, stdout: wslState === "running-by-name" ? (isSearch ? "replaced-id\towned\n" : "replaced-id\towned\trunning\n") : (isSearch ? `${cairnId}\tteamclaude\n` : `${cairnId}\tteamclaude\texited\n`) };
+    return { exitCode: 0, stdout: wslState === "running-by-name" ? (isSearch ? "replaced-id\towned\n" : "replaced-id\towned\trunning\n")
+      : (isSearch ? `${cairnId}\tteamclaude\n` : `${cairnId}\tteamclaude\texited\n`) };
   });
   try {
     const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, platform: "win32", onDiagnostic: () => undefined, serves: () => false });
@@ -274,7 +276,7 @@ void test("Windows connector sends a failing writing command once and keeps its 
   } finally { stub.restore(); await rm(directory, { recursive: true, force: true }); }
 });
 
-void test("Windows connector caps native Docker listings at half the budget and gives WSL listings the rest minus a command reserve", async (context) => {
+void test("Windows connector caps native Docker listings at half the budget and gives WSL listings the rest", async (context) => {
   const containerId = "f".repeat(64);
   const { directory, recordPath } = await tempRecord({ version: 1, modelGateway: { resources: [{ kind: "container", name: "teamclaude", containerId, created: true }] } });
   let now = 0;
@@ -287,16 +289,17 @@ void test("Windows connector caps native Docker listings at half the budget and 
     return timeout < wslCost ? { exitCode: 124, stdout: "" } : { exitCode: 0, stdout: `${containerId}\tteamclaude\n` };
   });
   try {
-    for (const [reply, cost, expected] of [
-      [(timeout: number) => { now += timeout; return { exitCode: 124, stdout: "" }; }, 50, [["docker", 5_000], ["wsl.exe", 4_000], ["wsl.exe", 4_950]]],
-      [() => ({ exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" }), 6_000, [["docker", 5_000], ["wsl.exe", 9_000], ["wsl.exe", 4_000]]],
+    for (const [budget, reply, cost, expected] of [
+      [5_000, () => ({ exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" }), 4_500, [["docker", 2_500], ["wsl.exe", 5_000], ["wsl.exe", 500]]],
+      [10_000, (timeout: number) => { now += timeout; return { exitCode: 124, stdout: "" }; }, 50, [["docker", 5_000], ["wsl.exe", 5_000], ["wsl.exe", 4_950]]],
+      [10_000, () => ({ exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" }), 6_000, [["docker", 5_000], ["wsl.exe", 10_000], ["wsl.exe", 4_000]]],
     ] as const) {
       nativeReply = reply;
       wslCost = cost;
       now = 0;
       stub.calls.length = 0;
       const runner = systemDockerRunner("win32", undefined, { recordPath, now: () => now });
-      assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, 10_000), { exitCode: 0, stdout: "ok" });
+      assert.deepEqual(await runner(["container", "inspect", "teamclaude"], undefined, budget), { exitCode: 0, stdout: "ok" });
       assert.deepEqual(stub.calls.map(([program, , timeout]) => [program, timeout]), expected);
     }
   } finally { stub.restore(); await rm(directory, { recursive: true, force: true }); }

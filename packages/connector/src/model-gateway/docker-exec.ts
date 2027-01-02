@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { addAbortListener } from "node:events";
 import { readFile } from "node:fs/promises";
-import { createDockerBackendSelector, findGatewayDockerBackend, type DockerProbeResult, type GatewayDockerBackend, type GatewayDockerSearch, type GatewayDockerTargets } from "@cairn/host-service";
+import { createDockerBackendSelector, findGatewayDockerBackend, type DockerProbeResult, type GatewayDockerBackend,
+  type GatewayDockerSearch, type GatewayDockerTargets } from "@cairn/host-service";
 
 /** A Docker reply that may carry a key on stdout, so neither the caller nor this module logs it. 124 means it was killed at its timeout. */
 export type DockerRun = Readonly<{ exitCode: number; stdout: string }>;
@@ -23,7 +24,6 @@ const CONTAINER_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u;
 const MAX_STDOUT_BYTES = 256 * 1024;
 const DOCKER_MISSING_EXIT = 127;
 const DOCKER_KILLED_EXIT = 124;
-const WSL_COMMAND_RESERVE_MILLISECONDS = 1_000;
 export const GATEWAY_DOCKER_MATCH_CACHE_MILLISECONDS = 30_000;
 export const ANOTHER_DOCKER_DIAGNOSTIC = "model gateway: another Docker answered without any recorded gateway container";
 const UNREADABLE_RECORD_DIAGNOSTIC = "model gateway: gateway install record could not be read; refusing to select Docker";
@@ -56,7 +56,8 @@ async function readInstallRecordTargets(recordPath: string | (() => string)): Pr
   try {
     const parsed = JSON.parse(await readFile(typeof recordPath === "string" ? recordPath : recordPath(), "utf8")) as { version?: unknown; modelGateway?: unknown };
     const gateway = parsed?.modelGateway;
-    if (parsed?.version !== 1 || (gateway !== undefined && (typeof gateway !== "object" || gateway === null || Array.isArray(gateway)))) return { kind: "unreadable", cause: new Error("Invalid gateway install record.") };
+    if (parsed?.version !== 1 || (gateway !== undefined && (typeof gateway !== "object" || gateway === null || Array.isArray(gateway))))
+      return { kind: "unreadable", cause: new Error("Invalid gateway install record.") };
     const resources = (gateway as { resources?: unknown } | undefined)?.resources;
     if (resources === undefined) return { kind: "targets", targets: { ids: new Set(), names: new Set() } };
     return { kind: "targets", targets: recordedGatewayTargets(recordedGatewayContainers(resources, undefined)) };
@@ -74,7 +75,8 @@ async function readInstallRecordTargets(recordPath: string | (() => string)): Pr
 export function systemDockerRunner(platform: NodeJS.Platform = process.platform, endpoint?: string, options?: SystemDockerRunnerOptions): DockerRunner {
   const now = options?.now ?? (() => Date.now());
   const cacheMilliseconds = options?.cacheMilliseconds ?? GATEWAY_DOCKER_MATCH_CACHE_MILLISECONDS;
-  const execute = (program: string, argumentsList: readonly string[], input: string | undefined, timeoutMilliseconds: number, signal?: AbortSignal) => new Promise<DockerProbeResult>((settle) => {
+  const execute = (program: string, argumentsList: readonly string[], input: string | undefined, timeoutMilliseconds: number, signal?: AbortSignal) =>
+    new Promise<DockerProbeResult>((settle) => {
     if (signal?.aborted) { settle({ exitCode: 124, stdout: "" }); return; }
     const child = spawn(program, [...argumentsList], {
       stdio: ["pipe", "pipe", "ignore"],
@@ -129,12 +131,12 @@ export function systemDockerRunner(platform: NodeJS.Platform = process.platform,
     const remaining = (probeDeadline ?? now()) - now();
     return remaining > 0 ? execute(program, argumentsList, undefined, remaining) : Promise.resolve({ exitCode: DOCKER_KILLED_EXIT, stdout: "" });
   });
-  // Cap native Docker listings at half the remaining budget; WSL gets the rest minus a command reserve so cold starts finish.
+  // Cap only native Docker listings at half the remaining budget; WSL gets everything that is left so cold starts finish.
   const listingProbe = (program: string, argumentsList: readonly string[]) => {
     const remaining = (probeDeadline ?? now()) - now();
     if (remaining <= 0) return Promise.resolve({ exitCode: DOCKER_KILLED_EXIT, stdout: "" });
-    const limit = program === "docker" ? Math.floor(remaining / 2) : remaining - Math.min(WSL_COMMAND_RESERVE_MILLISECONDS, Math.floor(remaining / 2));
-    return execute(program, argumentsList, undefined, Math.max(1, limit));
+    const limit = program === "docker" ? Math.max(1, Math.floor(remaining / 2)) : remaining;
+    return execute(program, argumentsList, undefined, limit);
   };
   const runCommand = async (backend: GatewayDockerBackend, argumentsList: readonly string[], input: string | undefined, deadline: number, signal?: AbortSignal): Promise<DockerRun> => {
     const remaining = deadline - now();

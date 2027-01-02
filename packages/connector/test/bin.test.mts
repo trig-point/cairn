@@ -2790,7 +2790,8 @@ void test("createModelGateway treats a missing install record as nothing install
   delete process.env.XDG_STATE_HOME;
   try {
     const input = connectorConfigInput(0, join(root, "credential.json"), 20, undefined, join(root, "state"));
-    const config = configSchema.parse({ ...input, connector: { ...input.connector, modelGateway: { mode: "gateway", relayUrl: "wss://127.0.0.1", clientKeyPath: join(root, "key"), codex: { port: 2455 } } } });
+    const config = configSchema.parse({ ...input, connector: { ...input.connector,
+      modelGateway: { mode: "gateway", relayUrl: "wss://127.0.0.1", clientKeyPath: join(root, "key"), codex: { port: 2455 } } } });
     const gateway = createModelGateway(config, "fixture-secret", "gateway", { clock: new SteppedClock(), keyAdmin: { docker: () => Promise.resolve({ exitCode: 1, stdout: "" }) } });
     const reconciled = await gateway!.keys.reconcile(["gateway"], 1);
     assert.deepEqual(reconciled.kind === "ok" ? reconciled.value.expected : reconciled, ["codex"]);
