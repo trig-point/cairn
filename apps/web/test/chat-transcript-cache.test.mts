@@ -641,8 +641,13 @@ void test("a disconnected machine pauses background reads until back, an incompl
   harness.clock.advance(ORCHESTRATOR_BACKGROUND_REFRESH_MS);
   assert.equal(readsFor(harness, ORCHESTRATOR).length, readsWhenDown + 1, "background reads resume when machine returns");
 
-  // Machine removed from Cairn (absent from feeds) gives up pin and chat.
-  harness.cache.sync(chatTranscriptListing([], [], []));
-  assert.equal(controllerFor(harness, ORCHESTRATOR), undefined, "removed machine drops chat");
-  assert.equal(queryOf(harness, ORCHESTRATOR), undefined, "removed machine drops pin");
+  // Another unavailable reason keeps pin and chat even when the feed carries no agents.
+  harness.cache.sync(chatTranscriptListing([], [{ ...COMPLETE_FEED, feed: "unreachable", unavailable: "offline", rosterComplete: false, actionCapabilities: [] }], []));
+  assert.equal(controllerFor(harness, ORCHESTRATOR), orchestratorController, "offline machine keeps cached orchestrator");
+  assert.equal(queryOf(harness, ORCHESTRATOR)?.getObserversCount(), 1, "offline machine keeps pin");
+
+  // Machine removed from Cairn reports unavailable "revoked" while staying in feeds; drop pin and chat.
+  harness.cache.sync(chatTranscriptListing([], [{ ...COMPLETE_FEED, feed: "unreachable", unavailable: "revoked", rosterComplete: false, actionCapabilities: [] }], []));
+  assert.equal(controllerFor(harness, ORCHESTRATOR), undefined, "revoked machine drops chat");
+  assert.equal(queryOf(harness, ORCHESTRATOR), undefined, "revoked machine drops pin");
 });

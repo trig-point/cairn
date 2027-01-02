@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import type { TranscriptReadMessage } from "@cairn/contract";
 
 import { machineRosterComplete } from "../../shared/fleet/derive.ts";
-import type { AgentRow, FleetSnapshot, MachineFeed } from "../../shared/fleet/model.ts";
+import { machineRevoked, type AgentRow, type FleetSnapshot, type MachineFeed } from "../../shared/fleet/model.ts";
 import { chatAvailability } from "./availability.ts";
 import { createChatSessionController, type ChatClock, type ChatSessionController } from "./controller.ts";
 import { ChatEchoStore } from "./echo.ts";
@@ -78,7 +78,7 @@ export function chatTranscriptListing(
     rows.flatMap((row) => transcriptKeyOf(row, feeds) ?? []);
   // A socket flap keeps feeds live but withdraws their capabilities; a reconnect also marks rows
   // pending or rosterComplete false. Only a complete live roster proves a session has gone.
-  const knownNodes = new Set(feeds.map((feed) => feed.machine));
+  const knownNodes = new Set(feeds.filter((feed) => !machineRevoked(feed)).map((feed) => feed.machine));
   const liveNodes = new Set(feeds
     .filter((feed) => feed.feed === "live" && feed.actionCapabilities?.includes(TRANSCRIPT_READ_CAPABILITY) === true)
     .map((feed) => feed.machine));
