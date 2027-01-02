@@ -12,7 +12,7 @@ import type { PromptState } from "./shell-prompt.ts";
 import type { SettingsBypass } from "./claude-settings-launch.ts";
 import { geminiPair, sameGeminiPair } from "./gemini-session-launch.ts";
 import { renameUnnamed } from "./gemini-session-sync.ts";
-import { agentProcessId, claudeArgvBypass, geminiArgvBypass, geminiLaunch, harnessArgv, harnessCwd } from "./launch-readback.ts";
+import { agentProcessId, claudeArgvBypass, codexProcessPermissionMode, geminiArgvBypass, geminiLaunch, harnessArgv, harnessCwd, type CodexModeRecord } from "./launch-readback.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 
 /** A switch to default says so. A restart for the role names what ran, and nothing where that was unread. */
@@ -46,8 +46,8 @@ export type SwitchStartOptions = Readonly<{
   shellPrompt(processInfo: unknown): Promise<PromptState>;
   /** The mode the session recorded since this process started; Claude records none before its first prompt. */
   readMode(sessionId: string, processStartedAt: number): Promise<string | undefined>;
-  /** The mode a Codex session's newest record says; undefined where none is read. */
-  readCodexMode(sessionId: string): Promise<string | undefined>;
+  /** The newest permission record of a Codex session, or none/unread. */
+  readCodexMode(sessionId: string): Promise<CodexModeRecord | undefined>;
   readCodexSpeed?(sessionId: string, sinceMs: number): Promise<CodexSpeed | undefined>;
   readMuseMode?(sessionId: string, sinceMs: number): Promise<string | undefined>;
   /** Whether the settings these arguments and this folder give Claude start it in bypass. */
@@ -418,7 +418,10 @@ export class SwitchStarts {
           return false;
         }
       }
-      return await this.runsInCommittedMode(saved, progress, () => this.sweep.switches.readCodexMode(saved.sessionId));
+      return await this.runsInCommittedMode(saved, progress, async () =>
+        codexProcessPermissionMode({
+          record: await this.sweep.switches.readCodexMode(saved.sessionId) ?? { kind: "unread" }, argv, sessionId: saved.sessionId, startedAtMs,
+        }));
     }
     return agentKind !== "claude" || (argv !== undefined && await this.runsInWantedMode(saved, progress, info, argv, startedAtMs));
   }

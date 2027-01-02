@@ -331,7 +331,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     /** A model switch to this model: agy's own list, and a task strip or a working agent once it is saved. */
     model?: string; savedModel?: string; forRole?: true; listedModels?: readonly string[]; busyAfterSave?: "task" | "working" };
   /** A Codex in the pane: the line its box holds instead of being empty, and a question over it. */
-  codex?: { box?: string; asking?: true; stays?: true; bareProgram?: true; realTrust?: true;
+  codex?: { box?: string; asking?: true; queued?: true; stays?: true; bareProgram?: true; realTrust?: true;
     speed?: { draftAfterSave?: string; queueAfterSave?: true }; refusal?: "review" | "unread" | "gateway" | "cmd" };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
@@ -441,7 +441,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       environment: { USERPROFILE: folder, CODEX_HOME: folder },
       readSwitchProcessEnvironment: () => Promise.resolve([`HOME=${folder}`, `CODEX_HOME=${folder}`, `PATH=${folder}`]),
     }),
-    codexPermissionMode: () => Promise.resolve("default"),
+    codexPermissionMode: () => Promise.resolve({ kind: "mode", mode: "default", atMs: 11_000 }),
     codexSpeed: () => Promise.resolve("default"),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
       read: () => Promise.resolve(tableOk([row(10, 1, options.codex?.refusal === "cmd" ? "cmd.exe" : "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
@@ -2651,4 +2651,12 @@ void test("a later Codex restart refusal leaves workspace trust unchanged", asyn
     { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.signIn });
   assert.deepEqual(await readFile(fixture.config), Buffer.from(fixture.contents));
   assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+});
+
+void test("a Codex switch refuses queued follow-up inputs before ending", async context => {
+  const fixture = await switchEndFixture(context, { platform: "darwin", codex: { queued: true } });
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.queued });
+  assert.deepEqual([fixture.sent, fixture.keys], [[], []]);
 });

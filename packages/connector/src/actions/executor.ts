@@ -57,7 +57,7 @@ import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, SESSION_READ_LIMIT_MS, type SessionSettingsReader } from "../session-settings.ts";
 import type { SettingsBypass } from "../claude-settings-launch.ts";
 import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
-import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
+import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath, type CodexModeRecord } from "../launch-readback.ts";
 import { endHarnessAgent, modelRefusalWords, runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedHarnessEnd, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult, HarnessEndPayload, HarnessEndResult } from "@cairn/contract/fleet";
@@ -596,7 +596,7 @@ export type ActionExecutorOptions = Readonly<{
   onEffortKey?: (paneId: string) => void;
   /** The mode a Claude session runs in now, from its own file. */
   claudePermissionMode?: (sessionId: string, processStartedAt?: number) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
-  codexPermissionMode?: (sessionId: string) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
+  codexPermissionMode?: (sessionId: string) => Promise<CodexModeRecord | undefined>;
   codexSpeed?: LivePermissionModeReader["codexSpeed"];
   claudeSettingsBypass?: (argv: readonly string[], cwd: string) => Promise<SettingsBypass>;
   commandProof?: CommandProofReader | undefined;
@@ -6818,6 +6818,7 @@ export class ActionExecutor {
       if (refusal !== undefined) throw new ActionRefusalError("busy", modelRefusalWords(refusal), modelRefusalWords(refusal));
       return this.wallClock().getTime();
     }
+    if (kind === "codex") return await this.requireCodexSwitchReady(entry, paneId, status);
     if (status !== "idle" && status !== "done") throw switchRefusal("busy");
     const screen = await this.switchCheck("input", async () => {
       const reply = await this.requestDaemon(entry, "pane.read",
@@ -6827,10 +6828,15 @@ export class ActionExecutor {
         const state = readMuseScreen(text);
         return state === "empty" ? "ready" : state === "working" ? "busy" : "input";
       }
-      if (kind === "codex") return readCodexSwitchScreen(text);
       return kind === "gemini" ? readGeminiSwitchScreen(text) : readIdleEmptyComposer(text);
     });
     if (screen !== "ready") throw switchRefusal(lookRefusal(screen));
+    return this.wallClock().getTime();
+  }
+
+  private async requireCodexSwitchReady(entry: PendingAction, paneId: string, status: unknown): Promise<number> {
+    const refused = await this.codexSpeedRefusal(entry, paneId, status);
+    if (refused !== undefined) throw switchRefusal(refused);
     return this.wallClock().getTime();
   }
 
@@ -11921,12 +11927,6 @@ function pinnedResumeRefusal(error: unknown, written: boolean): ActionRefusalErr
   const moving = error instanceof Error && error.message === GATEWAYS_MOVING;
   const cause = moving ? GATEWAYS_MOVING : "Claude resume could not be verified.";
   return new ActionRefusalError(moving ? "gateway-unreachable" : written ? "daemon-refused" : "profile-unverified", cause, cause);
-}
-
-function readCodexSwitchScreen(screen: string): string {
-  const { state } = readDeliveryScreen("codex", screen);
-  if (state === "empty") return "ready";
-  return state === "blocked" ? "question" : state;
 }
 
 function codexSpeedFlags(speed: CodexSpeed | undefined): readonly string[] {
