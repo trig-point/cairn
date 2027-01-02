@@ -392,6 +392,7 @@ export { claudeRouteOf, codexRouteOf, harnessRouteReading, type HarnessRoutePars
 export * from "./fleet/join.ts";
 export * from "./fleet/join-details.ts";
 export { compareRoleNumber, GATEWAY_CONTAINER_NAME_CHARACTERS, REPORTED_GATEWAY_CONTAINERS, machineRoleSchema, recordedRolesOf, roleFaultCaseSchema, type RoleHolder, type EndedMove, type RecordedRole, type RoleNumber, type RoleReport } from "./fleet/role-number.ts";
+export { HOST_LAN_STATE_DIRECTORY, LANE_PROXY_SOCKET_NAME, MAX_LAN_HINTS, MEMBER_HOST_IDENTITY_FILE_NAME, isRfc1918Ipv4, parseHostIdentity, type HostIdentity, type HostLanCertPin, type LanHint } from "./fleet/host-identity.ts";
 
 export {
   CLAUDE_PROFILE_BLOCKING_HANDLER,

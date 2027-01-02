@@ -131,6 +131,7 @@ import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
 import { GatewayLeftoverLook } from "./model-gateway/leftover-look.ts";
 import { finishFleetGatewayChange } from "./fleet-gateway-change.ts";
 import { fleetModeRecordPath } from "./fleet-mode-record.ts";
+import { MemberHostIdentityStore, memberHostIdentityPath } from "./host-identity-store.ts";
 import { AGY_PATH_KEY, GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_CANCEL, GATEWAY_RESTART_INSPECT, GATEWAY_RESTART_QUEUED_EXIT, GATEWAY_RESTART_STALE_EXIT, GATEWAY_RESTART_REGISTER } from "@cairn/host-service";
 import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { agyProblem } from "./gemini-launch-env.ts";
@@ -765,6 +766,11 @@ export async function buildConnector(
     corpusTools: corpusToolsReader(environment, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic),
     laneCopies,
     ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),
+    hostIdentityStore: new MemberHostIdentityStore({
+      path: memberHostIdentityPath(connectorConfig.paths.stateRoot),
+      ...(windowsPrivacy === undefined ? {} : { windowsWritePrivacy: windowsPrivacy }),
+      onDiagnostic: (message) => onDiagnostic(message),
+    }),
     githubLaneCommands,
     githubLaneReady: windowsGitHubLaneReadiness(githubLaneCommands, windowsGitHubReady),
     githubCommandMissing,
