@@ -575,7 +575,8 @@ export function createTrackedWorkDispositions(
     const answer = await access.mayStart(key, meter);
     if (!mayRead(context)) return denied(requestId);
     if (answer === "busy") return tooSoon(requestId);
-    return { type: "tracked-work.may-start.result", requestId, answer: answer.kind === "ready" ? withFirst(key, answer, meter, context) : answer };
+    const { ticketFacts, ...body } = answer.kind === "ready" ? withFirst(key, answer, meter, context) : answer;
+    return { type: "tracked-work.may-start.result", requestId, answer: body, ...(ticketFacts === undefined ? {} : { ticketFacts }) };
   }
 
   async function readMergeCheck({ requestId, repository, number, headSha }: TrackedWorkPullRequestMergeCheckMessage, context: RouterHandlerContext) {

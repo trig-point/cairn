@@ -21,9 +21,10 @@ function reviewWorkerFile(): URL {
 }
 
 function openWorker(service: ReviewAdmissionService): SnapshotWorker {
-  const { HOME, XDG_CONFIG_HOME } = process.env;
+  const { HOME, XDG_CONFIG_HOME, XDG_STATE_HOME } = process.env;
   return new Worker(reviewWorkerFile(), { workerData: { service }, env: {
     ...(HOME === undefined ? {} : { HOME }), ...(XDG_CONFIG_HOME === undefined ? {} : { XDG_CONFIG_HOME }),
+    ...(XDG_STATE_HOME === undefined ? {} : { XDG_STATE_HOME }),
   } });
 }
 

@@ -446,6 +446,7 @@ export type FleetConnectorOptions = Readonly<{
   providerUsage?: ProviderUsageOptions;
   paidConversationsPath?: string;
   codexSessionRoute?: ActionExecutorOptions["codexSessionRoute"];
+  codexThreadHome?: ActionExecutorOptions["codexThreadHome"];
   readPaidModel?: ActionExecutorOptions["readPaidModel"];
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
@@ -631,7 +632,7 @@ function transcriptOptions(
 
 /** Named once: the type and the copy both come from this list, so a key can't be in one and not the other. */
 const LAUNCH_OPTION_KEYS = ["corpusMcpFlags", "launchRoute", "paidConversationsPath", "readPaidModel", "codexSessionRoute", "ownSignIn",
-  "verifySpawnProfile", "codexResumeIsLegacy", "workspaceEnvironment", "claudeResume"] as const;
+  "verifySpawnProfile", "codexResumeIsLegacy", "workspaceEnvironment", "claudeResume", "codexThreadHome"] as const;
 
 // newGeminiStart stays outside the list, a required key here and in bin.ts: left out, a new start would silently use the own sign-in.
 function launchOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, typeof LAUNCH_OPTION_KEYS[number]> & { newGeminiStart: ActionExecutorOptions["newGeminiStart"] } {

@@ -37,6 +37,15 @@
   --diff-remove-bg: color-mix(in oklab, var(--color-needs-human) 16%, transparent);
   --diff-remove-fg: var(--color-needs-human);
 
+  /* Status tints and edges shared by the fleet views and the Needs you strip. */
+  --color-caution-tint: color-mix(in srgb, var(--color-caution) 8%, var(--color-surface));
+  --color-caution-edge: color-mix(in srgb, var(--color-caution) 45%, var(--color-border));
+  --color-needs-human-tint: color-mix(in srgb, var(--color-needs-human) 8%, var(--color-surface));
+  --color-needs-human-edge: color-mix(in srgb, var(--color-needs-human) 45%, var(--color-border));
+  --color-surface-sunk: color-mix(in srgb, var(--color-surface) 45%, var(--color-bg));
+  --color-surface-sunk-soft: color-mix(in srgb, var(--color-surface) 60%, var(--color-bg));
+  --fleet-rail-needs-tint: color-mix(in srgb, var(--color-needs-human) 7%, var(--color-surface));
+
   /* Terminal colors describe byte content, so they stay fixed across themes. */
   --color-term-bg: #16161a;
   --color-term-fg: #d8d8d2;
@@ -99,6 +108,9 @@
   --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
   --shadow-floating: 0 2px 8px var(--color-border-strong);
   --shadow-inset-accent: inset 0 0 0 1px var(--color-accent);
+  --shadow-ring-accent: 0 0 0 1px var(--color-accent);
+  --shadow-inset-bar-caution: inset 3px 0 0 var(--color-caution);
+  --shadow-inset-bar-needs-human: inset 3px 0 0 var(--color-needs-human);
 
   /* Layer order matching the app's existing stacking levels. */
   --z-sticky: 10;
@@ -174,6 +186,7 @@
     --color-ok: #5fbd88;
 
     --diagram-critical: #f0904c;
+    --fleet-rail-needs-tint: color-mix(in srgb, var(--color-needs-human) 9%, var(--color-surface));
 
     --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
     --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
@@ -209,6 +222,7 @@
   --color-ok: #5fbd88;
 
   --diagram-critical: #f0904c;
+  --fleet-rail-needs-tint: color-mix(in srgb, var(--color-needs-human) 9%, var(--color-surface));
 
   --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);

@@ -44,6 +44,7 @@ export function RailNamedGroup({
   const header = renaming ? (
     <RailGroupNameField
       initialName={group.name}
+      held={!writable}
       onCancel={() => setRenaming(false)}
       onSubmit={(name) => {
         setRenaming(false);

@@ -1210,6 +1210,8 @@ void test("every refused switch step has its fixed words", () => {
     github: "GitHub worktree unavailable",
     trust: "Claude workspace trust unconfirmed",
     codexTrust: "Codex workspace trust unconfirmed",
+    codexHomeMismatch: "Pane and connector use different Codex folders",
+    codexHomeUnread: "Codex folders could not be read",
     codexHooksUnread: "Codex hook trust unread",
     codexHooksReview: "Codex hooks need review",
     codexLaunchUnreadable: "Could not recognize Codex in this pane",

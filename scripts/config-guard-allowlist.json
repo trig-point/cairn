@@ -2148,5 +2148,8 @@
       }
     ]
   ],
-  ["apps/web/test/layout-range-browser.test.mts", [{"className": "hostname", "values": ["agent.rename"], "reason": "The drop cases' fixture feed offers the rename capability under its protocol name"}]]
+  ["apps/web/test/layout-range-browser.test.mts", [{"className": "hostname", "values": ["agent.rename"], "reason": "The drop cases' fixture feed offers the rename capability under its protocol name"}],
+  ["apps/desktop-windows/Cargo\u002elock", [{"className": "hostname", "values": ["crates\u002eio-index", "github\u002ecom"], "reason": "The lockfile records the address of the public Rust package registry's index."}]],
+  ["apps/desktop-windows/src/main\u002ers", [{"className": "hostname", "values": ["address\u002eclone", "address\u002eorigin", "app\u002ehandle", "home\u002eorigin", "settings\u002eaddress", "settings\u002eaddress\u002eclone", "url\u002eclone", "url\u002eorigin", "webview\u002eurl", "window\u002enavigate"], "reason": "Rust method calls after the Image<'static> lifetime are scanned as quoted text by the plain-text fallback, not hostnames."}]],
+  ["apps/desktop-windows/tauri\u002econf\u002ejson", [{"className": "hostname", "values": ["schema\u002etauri\u002eapp"], "reason": "Standard Tauri v2 JSON schema URL."}]]
 ]

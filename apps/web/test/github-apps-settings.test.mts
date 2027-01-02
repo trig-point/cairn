@@ -174,7 +174,7 @@ const back = `${ORIGIN}/settings?code=made-up&state=mark`;
 
 void test("localhost Settings shows credential controls and saves with the sign-in header", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, form, section, tokenWrites, remove } = await open(context, { apps: [pushApp], local: "person" });
-  await tab.goto(`${LOCAL}/settings`);
+  await tab.goto(`${LOCAL}/settings#github-apps`);
   const access = tab.locator(`#${GITHUB_ACCESS_SECTION_ID}`);
   await access.getByRole("button", { name: "Add organization" }).click();
   await access.getByLabel("GitHub owner").fill("example");
@@ -193,6 +193,7 @@ void test("localhost Settings shows credential controls and saves with the sign-
   await linear.getByText("Linear updates not set up", { exact: true }).waitFor();
   assert.equal(await linear.getByRole("button", { name: "Set up Linear updates for work" }).count(), 0);
   assert.equal(await linear.getByText("Needs a web address", { exact: true }).count(), 0);
+  await tab.getByRole("button", { name: "Providers", exact: true }).click();
   const providers = tab.getByRole("region", { name: "Providers", exact: true });
   await providers.getByRole("button", { name: "Add account", exact: true }).first().waitFor();
   await providers.getByText("No endpoints", { exact: true }).waitFor();
@@ -202,7 +203,7 @@ void test("localhost Settings shows credential controls and saves with the sign-
 
 void test("local install Settings shows the Linear notice and keeps key setup available", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
   const { tab } = await open(context, { apps: [], local: "person", hostMode: "local" });
-  await tab.goto(`${LOCAL}/settings`);
+  await tab.goto(`${LOCAL}/settings#linear-access`);
   const linear = tab.locator(`#${LINEAR_ACCESS_SECTION_ID}`);
   await linear.getByText("Needs a web address", { exact: true }).waitFor();
   await linear.getByRole("button", { name: "Add workspace" }).click();
@@ -212,20 +213,23 @@ void test("local install Settings shows the Linear notice and keeps key setup av
 
 void test("Settings asks for a person with only the passphrase", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, reads } = await open(context, { apps: [], local: "passphrase" });
-  await tab.goto(`${LOCAL}/settings`);
-  for (const name of ["GitHub access", "GitHub apps", "Linear access", "Providers"]) {
+  await tab.goto(`${LOCAL}/settings#github-apps`);
+  for (const name of ["GitHub access", "GitHub apps", "Linear access"]) {
     await tab.getByRole("region", { name, exact: true }).getByText("Open this page at its public address", { exact: true }).waitFor();
   }
+  await tab.getByRole("button", { name: "Providers", exact: true }).click();
+  await tab.getByRole("region", { name: "Providers", exact: true }).getByText("Open this page at its public address", { exact: true }).waitFor();
   assert.deepEqual(reads, []);
 });
 
 void test("a localhost person sees refused Settings lists", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, form } = await open(context, { apps: [], local: "refused" });
-  await tab.goto(`${LOCAL}/settings`);
+  await tab.goto(`${LOCAL}/settings#github-apps`);
   for (const name of ["GitHub access", "GitHub apps", "Linear access"]) {
     await tab.getByRole("region", { name, exact: true }).getByText("Operator sign-in required", { exact: true }).waitFor();
   }
   assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).isDisabled(), true);
+  await tab.getByRole("button", { name: "Providers", exact: true }).click();
   await tab.getByRole("region", { name: "Endpoints", exact: true }).getByText("Request refused", { exact: true }).waitFor();
   await tab.getByRole("region", { name: "Gemini accounts", exact: true }).getByText(/request refused/u).waitFor();
   for (const kind of ["claude", "codex", "gemini"]) {
@@ -253,7 +257,7 @@ void test("a failed credential reload shows the save notice first", { timeout: W
         json: { rows: [{ owner: "example", expiresAt: null, status: "readable" }] } });
     });
   }
-  await tab.goto(`${LOCAL}/settings`);
+  await tab.goto(`${LOCAL}/settings#github-apps`);
   for (const { title, notice } of cases) {
     const section = tab.getByRole("region", { name: title, exact: true });
     await section.getByRole("button", { name: "Remove", exact: true }).click();
@@ -268,7 +272,7 @@ void test("a failed credential reload shows the save notice first", { timeout: W
 
 void test("a fresh install without a token offers a new GitHub app", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, section, create, posts, forms } = await open(context, { apps: [] });
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await section.getByText("No GitHub apps").waitFor();
   await create();
   await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
@@ -283,6 +287,7 @@ void test("the page sends GitHub's form to GitHub only, also after coming to Set
     await tab.goto(ORIGIN);
     await tab.getByRole("button", { name: "Menu" }).click();
     await tab.getByRole("menuitem", { name: "Settings" }).click();
+    await tab.getByRole("button", { name: "GitHub & Linear", exact: true }).click();
     await section.getByText("No GitHub apps").waitFor();
   };
   const sent = [{
@@ -331,7 +336,7 @@ void test("GitHub's way back leaves the address before the router starts, and it
 
 void test("with no app saved, each kind is offered with what it is for, and the workflow app's form starts its own kind", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, section, create, form, posts } = await open(context, { apps: [] });
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await section.getByText("No GitHub apps").waitFor();
   await form(PUSH).getByText(HINT).waitFor();
   assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).count(), 1);
@@ -344,7 +349,7 @@ void test("with no app saved, each kind is offered with what it is for, and the 
 void test("the workflow app links its install page, shows no status the host cannot know, and its removal warns only that it stays", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, section, row } = await open(context, { apps: [pushApp] });
   const answered = tab.waitForResponse((response) => response.url().endsWith(GITHUB_APP_STATUS_PATH));
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await answered;
   await row(pushApp).getByText(HINT).waitFor();
   assert.equal(await row(pushApp).getByRole("link", { name: "Install on GitHub" }).getAttribute("href"), `${pushPage}/installations/new`);
@@ -357,7 +362,7 @@ void test("the workflow app links its install page, shows no status the host can
 
 void test("one owner's two apps each show their own row", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, row } = await open(context, { apps: [app, pushApp] });
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await row(app).getByText("Installed on chosen repositories").waitFor();
   await row(app).getByText(CHECKS).waitFor();
   await row(pushApp).getByText(PUSH).waitFor();
@@ -366,7 +371,7 @@ void test("one owner's two apps each show their own row", { timeout: WEB_TEST_HA
 
 void test("a failed workflow return is not taken for the same owner's checks app, and removing that one keeps the note", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, section, create, row } = await open(context, { apps: [app], finishes: [{ status: 503, body: { error: "GitHub did not answer. Try again" } }] });
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await create(PUSH);
   await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
   await tab.goto(back);
@@ -383,7 +388,7 @@ void test("a failed workflow return is not taken for the same owner's checks app
 void test("a later Create GitHub app does not turn a failed return's note into one about its own app", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const host: Parameters<typeof open>[1] = { apps: [app], finishes: [{ status: 503, body: { error: "GitHub did not answer. Try again" } }] };
   const { tab, section, create } = await open(context, host);
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await create(PUSH);
   await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
   await tab.goto(back);
@@ -411,7 +416,7 @@ void test("a failed return links the owner's app settings and saves on Try again
     { status: 409, body: { error: "Start the GitHub app again" } },
   ] };
   const { tab, section, create, posts } = await open(context, host);
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await create();
   await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
   await tab.goto(`${ORIGIN}/settings?code=made-up&state=mark`);
@@ -436,7 +441,7 @@ void test("a failed return links the owner's app settings and saves on Try again
 
 void test("a saved app installs from GitHub's address, shows its reach and is removed after a warning", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, section, row, posts } = await open(context, { apps: [app] });
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await section.getByText("Installed on chosen repositories").waitFor();
   await row(app).getByText(CHECKS).waitFor();
   assert.equal(await section.getByRole("link", { name: "Install on GitHub" }).getAttribute("href"), `${page}/installations/new`);
@@ -485,7 +490,7 @@ void test("a failed return says why, and logs it without the code", { timeout: W
 void test("a failed check shows the status as not confirmed", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const host: Parameters<typeof open>[1] = { apps: [app] };
   const { tab, section } = await open(context, host);
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await section.getByText("Installed on chosen repositories").waitFor();
   host.statusFails = true;
   const failed = tab.waitForResponse((response) => response.url().endsWith(GITHUB_APP_STATUS_PATH) && response.status() === 503);
@@ -497,7 +502,7 @@ void test("a failed check shows the status as not confirmed", { timeout: WEB_TES
 
 async function removedAppEndsNote(context: TestContext, answer: Answer, shown: string): Promise<void> {
   const { tab, section, create, remove } = await open(context, { apps: [], finishes: [answer] });
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await create();
   await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
   await tab.goto(back);
@@ -525,7 +530,7 @@ void test("a list read that started before the save does not hide the saved app"
 
 void test("a list with an unreadable vault says so instead of having no apps", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, section, form } = await open(context, { apps: [], unreadable: ["checks"] });
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   const said = section.getByRole("status").filter({ hasText: "GitHub app credential store unavailable" });
   await said.getByText(CHECKS).waitFor();
   assert.equal(await said.getByText(PUSH).count(), 0);
@@ -537,7 +542,7 @@ void test("a list with an unreadable vault says so instead of having no apps", {
 
 void test("cancelling GitHub app confirmation keeps the app and shows what happened", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
   const { tab, row, section, posts } = await open(context, { apps: [app], missingPersonKey: true });
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await row(app).getByRole("button", { name: "Remove" }).click();
   const confirm = row(app).getByRole("button", { name: "Confirm removal" });
   await confirm.click();
@@ -580,7 +585,8 @@ void test("stop confirmation works inside both lift dialogs and the start switch
     reading.startStops = { ...startStops, state: "on" };
     return route.fulfill({ json: { startStops: reading.startStops } });
   });
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
+  await tab.getByRole("button", { name: "Safety & Access", exact: true }).click();
   const toggle = tab.getByRole("switch", { name: "Refuse starts that have to wait" });
   await tab.route(ORIGIN + PERSON_CHECK_PATH, route => route.fulfill({ status: 302, headers: { location: ORIGIN + "/login" } }), { times: 1 });
   await toggle.click();
@@ -670,7 +676,7 @@ void test("GitHub app confirmation shows the pending activation time and asks to
   const { tab, section, row, posts } = await open(context, { apps: [app] });
   const activatesAt = Date.parse("2026-12-31T18:00:00Z");
   await tab.route(ORIGIN + PERSON_CHECK_PATH, route => route.fulfill({ json: { outcome: "no-web-key", pending: { activatesAt } } }), { times: 1 });
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#github-apps`);
   await row(app).getByRole("button", { name: "Remove" }).click();
   const confirm = row(app).getByRole("button", { name: "Confirm removal" });
   await confirm.click();

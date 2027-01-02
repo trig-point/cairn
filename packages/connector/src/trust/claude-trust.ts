@@ -76,7 +76,7 @@ async function readClaudeTrust(trustKey: string, options: ClaudeTrustSeedOptions
   return Object.hasOwn(settings, CLAUDE_BYPASS_ACCEPTANCE_FIELD) ? "already-trusted" : "outside-spawn-root";
 }
 
-function isHomeOrAbove(trustKey: string, homeDirectory: string): boolean {
+export function isHomeOrAbove(trustKey: string, homeDirectory: string): boolean {
   return isInsideRoot(trustKey, homeDirectory);
 }
 
