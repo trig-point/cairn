@@ -2783,6 +2783,25 @@ void test("the config's codexGatewayImage reaches the gateway machine's key admi
   }
 });
 
+void test("createModelGateway treats a missing install record as nothing installed during key reconcile", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-no-install-record-")));
+  const previous = { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
+  process.env.HOME = root;
+  delete process.env.XDG_STATE_HOME;
+  try {
+    const input = connectorConfigInput(0, join(root, "credential.json"), 20, undefined, join(root, "state"));
+    const config = configSchema.parse({ ...input, connector: { ...input.connector,
+      modelGateway: { mode: "gateway", relayUrl: "wss://127.0.0.1", clientKeyPath: join(root, "key"), codex: { port: 2455 } } } });
+    const gateway = createModelGateway(config, "fixture-secret", "gateway", { clock: new SteppedClock(), keyAdmin: { docker: () => Promise.resolve({ exitCode: 1, stdout: "" }) } });
+    const reconciled = await gateway!.keys.reconcile(["gateway"], 1);
+    assert.deepEqual(reconciled.kind === "ok" ? reconciled.value.expected : reconciled, ["codex"]);
+  } finally {
+    if (previous.HOME === undefined) delete process.env.HOME; else process.env.HOME = previous.HOME;
+    if (previous.XDG_STATE_HOME === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous.XDG_STATE_HOME;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 void test("the trust seeder completes onboarding only with a Claude gateway", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-seeder-gate-")));
   const previousHome = process.env.HOME;

@@ -6,40 +6,21 @@ import { gatewayDockerEndpointSchema, type CairnConfig, type ConfigEnvironment }
 import { GATEWAY_CONTAINER_NAME_CHARACTERS, REPORTED_GATEWAY_CONTAINERS, type RoleReport } from "@cairn/contract/fleet";
 import { resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import type { GatewayDockerSearch, GatewayDockerTargets } from "@cairn/host-service";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
-import { systemDockerRunner, type DockerRunner } from "./docker-exec.ts";
+import { recordedGatewayContainers, recordedGatewayTargets, systemDockerRunner, type DockerRunner, type RecordedContainer } from "./docker-exec.ts";
 
 const DOCKER_MILLISECONDS = 30_000;
 const REPEAT_MILLISECONDS = 5 * 60_000;
 const RUNNING_STATES = new Set(["running", "restarting", "paused"]);
-/** A container's ID or name, as Docker takes it. */
-const REFERENCE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u;
-
-type RecordedContainer = Readonly<{ id: string | undefined; name: string | undefined; dockerHost: string | undefined }>;
-type Resources = readonly Readonly<{ kind?: unknown; name?: unknown; containerId?: unknown; created?: unknown }>[];
-
-/** Cairn's own by ID only: a move renames it, and a new one can take the old name. Its owner may have replaced theirs, so the name counts too. */
-function containersOf(resources: unknown, dockerHost: string | undefined): RecordedContainer[] {
-  if (!Array.isArray(resources)) throw new Error("Invalid gateway install record.");
-  const reference = (value: unknown) => {
-    if (value !== undefined && (typeof value !== "string" || !REFERENCE.test(value))) throw new Error("Invalid gateway install record.");
-    return value;
-  };
-  return (resources as Resources).filter(({ kind }) => kind === "container").map(({ name, containerId, created }) => {
-    const id = reference(containerId);
-    const named = created === true && id !== undefined ? undefined : reference(name);
-    if (id === undefined && named === undefined) throw new Error("Invalid gateway install record.");
-    return { id, name: named, dockerHost };
-  });
-}
 
 function recordedContainers(text: string, presentHost: string | undefined): RecordedContainer[] {
   const record = JSON.parse(text) as { version?: unknown; modelGateway?: { resources?: unknown }; movedGateways?: unknown };
   if (record?.version !== 1 || record.movedGateways !== undefined && !Array.isArray(record.movedGateways)) throw new Error("Invalid gateway install record.");
   const moved = (record.movedGateways ?? []) as readonly Readonly<{ resources?: unknown; dockerHost?: unknown }>[];
   return [
-    ...(record.modelGateway === undefined ? [] : containersOf(record.modelGateway.resources, presentHost)),
-    ...moved.flatMap(({ resources, dockerHost }) => containersOf(resources, dockerHost === undefined ? undefined : gatewayDockerEndpointSchema.parse(dockerHost))),
+    ...(record.modelGateway === undefined ? [] : recordedGatewayContainers(record.modelGateway.resources, presentHost)),
+    ...moved.flatMap(({ resources, dockerHost }) => recordedGatewayContainers(resources, dockerHost === undefined ? undefined : gatewayDockerEndpointSchema.parse(dockerHost))),
   ];
 }
 
@@ -52,6 +33,7 @@ type Options = Readonly<{
   serves: () => boolean;
   docker?: (dockerHost: string | undefined) => DockerRunner;
   clock?: RelayClock;
+  platform?: NodeJS.Platform;
 }>;
 
 /** Looks which recorded gateway containers run on this machine's Docker hosts. It stops and repairs nothing. */
@@ -67,6 +49,9 @@ export class GatewayLeftoverLook {
   private timer: unknown;
   private watcher: FSWatcher | undefined;
   private stopped = false;
+  private localTargets: GatewayDockerTargets = { ids: new Set(), names: new Set() };
+  private lastLocalSearch: GatewayDockerSearch["kind"] | undefined;
+  private readonly runners = new Map<string | undefined, DockerRunner>();
 
   public constructor(options: Options) {
     this.options = options;
@@ -156,21 +141,40 @@ export class GatewayLeftoverLook {
       throw error;
     });
     const recorded = text === undefined ? [] : recordedContainers(text, route?.mode === "gateway" ? route.dockerHost : undefined);
+    this.localTargets = recordedGatewayTargets(recorded.filter((container) => container.dockerHost === undefined));
     this.none = recorded.length === 0;
     if (this.none) this.containers = [];
     return recorded;
   }
 
+  private runnerFor(dockerHost: string | undefined): DockerRunner {
+    let runner = this.runners.get(dockerHost);
+    if (runner === undefined) {
+      runner = systemDockerRunner(this.options.platform ?? process.platform, dockerHost, dockerHost !== undefined ? undefined : {
+        readTargets: () => Promise.resolve(this.localTargets),
+        onDiagnostic: this.options.onDiagnostic,
+        onSearch: (outcome) => { this.lastLocalSearch = outcome; },
+        ...(this.options.clock === undefined ? {} : { now: () => this.options.clock!.now() }),
+        // Each look runs one listing; skip caching so a Docker switch never reads back as an empty list.
+        cacheMilliseconds: 0,
+      });
+      this.runners.set(dockerHost, runner);
+    }
+    return runner;
+  }
+
   private async read(): Promise<void> {
-    const { docker = (host) => systemDockerRunner(process.platform, host) } = this.options;
+    const docker = this.options.docker ?? ((host: string | undefined) => this.runnerFor(host));
     const recorded = await this.recorded();
     if (recorded.length === 0) return;
     const running = new Set<string>();
     let silent = false;
     for (const dockerHost of new Set(recorded.map((container) => container.dockerHost))) {
+      if (dockerHost === undefined) this.lastLocalSearch = undefined;
       // Only an answer says that a container is gone: a killed or unreached call says nothing.
       const listed = await docker(dockerHost)(["container", "ls", "--all", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t{{.State}}"], undefined, DOCKER_MILLISECONDS);
       if (listed.exitCode !== 0) {
+        if (dockerHost === undefined && this.lastLocalSearch === "absent") continue;
         silent = true;
         continue;
       }
