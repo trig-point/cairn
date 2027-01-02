@@ -1,8 +1,8 @@
 import { corpusAvailabilityLine, SETUP_CHECK_CORPUS_TOOL, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
 
 /**
- * Whose fault a failed check is. "uncertain" is its own answer, never a guess at the other two. The check names facts:
- * the caller decides by the code, together with what it knows itself, such as whether its own update had finished.
+ * Whose fault a failed check is. "uncertain" is its own answer, never a guess at the other two.
+ * The check names facts and the caller decides by the code.
  */
 export type SetupCheckFault = "build" | "outside" | "uncertain";
 export class SetupCheckFailure extends Error {
@@ -26,6 +26,7 @@ export const CANARY_FAILURES = {
   "agent.start:claude-cli-missing": "external", "agent.start:codex-cli-missing": "external", "agent.start:gemini-cli-missing": "external",
   "agent.start:muse-cli-missing": "external", "agent.start:codex-path-not-set": "external", "agent.start:agent-cli-resolved-to-script": "external",
   "agent.start:codex-version-mismatch": "external", "agent.start:claude-home-folder": "external",
+  "validation:check-model-unavailable": "external",
   "validation:agent-name-taken": "cleanup", "agent.start:agent-name-taken": "cleanup", "agent.start:name-taken": "cleanup",
   "relay:machine-not-connected": "retry", "validation:machine-not-connected": "retry",
   "workspace.create:stale-fence": "retry", "agent.start:stale-fence": "retry",

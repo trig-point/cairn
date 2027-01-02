@@ -24,6 +24,7 @@ import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { CorpusInvocation } from "./corpus-launch.ts";
 import { MuxSession, systemRestartClock } from "./corpus-restart-control.ts";
 import { checkLocalGatewayKey, checkSetupGateway, localSetupGateway, type LocalSetupGateway, type SetupDockerContext } from "./setup-gateway-runtime.ts";
+import { createGeminiSettingWarner } from "./model-gateway-record.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { publicSetupFailureReason, setupCommandName, SetupStepFailed } from "./setup-types.ts";
 import { checkLegacySnapshots, removeLegacySnapshots } from "./member-legacy-snapshots.ts";
@@ -247,7 +248,7 @@ export function probeSetupMemberAdmission(inputs: AdmissionProbeInputs, signal: 
 
 export function createSetupMemberRuntime(context: SetupDockerContext, bootstrap = false, operations: Readonly<{
   gatewayCheck?: typeof checkSetupGateway; keyCheck?: typeof checkLocalGatewayKey; clock?: AdmissionClock;
-}> = {}): SetupMemberRuntime {
+}> = {}, print?: (line: string) => void): SetupMemberRuntime {
   const supplied: MemberInstallContext = { ...context, runningNodeVersion: process.versions.node, progress: bindInstallProgress(), userEnvironment: windowsUserEnvironment,
     member: { guidedSetup: true }, stdoutIsTerminal: process.stdout.isTTY === true,
   };
@@ -258,9 +259,12 @@ export function createSetupMemberRuntime(context: SetupDockerContext, bootstrap 
       keyRunner: args => runTool("ssh-keygen", args),
       resolveCli: createSetupCliResolver(tool, context.answers.agents) } };
   };
+  const command = setupCommandName(context.platform, bootstrap);
+  const warnSetting = createGeminiSettingWarner(command, print ?? (() => undefined));
   return {
-    gateway: localSetupGateway({ command: setupCommandName(context.platform, bootstrap), wait: supplied, clock: operations.clock ?? admissionClock,
-      read: signal => installWait({ ...supplied, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, { role: "host", nodeId: context.answers.nodeId, overwrite: false }, signal)),
+    gateway: localSetupGateway({ command, wait: supplied, clock: operations.clock ?? admissionClock,
+      read: signal => installWait({ ...supplied, signal }, "checking gateway readiness", admissionClock,
+        endLine => (operations.gatewayCheck ?? checkSetupGateway)(context, { role: "host", nodeId: context.answers.nodeId, overwrite: false }, signal, warnSetting(endLine))),
       readKey: signal => (operations.keyCheck ?? checkLocalGatewayKey)(context, signal) }),
     readCorpus: signal => installWait({ ...supplied, signal }, "checking member corpus connection", admissionClock, () => checkSetupMemberCorpus(context, signal)),
     check: (request, signal) => installWait({ ...supplied, signal }, "checking member installation", admissionClock, () => checkSetupMember(request, suppliedFor(signal), signal)),

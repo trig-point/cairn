@@ -108,7 +108,7 @@ export function AgentTopBar({
     <div className="min-w-0 @container/agent-header" data-agent-header-compact={compact ? "" : undefined}>
       {/* Button sizes snap instead of animating, since the terminal below refits to the header's final height. */}
       <header
-        className={`flex min-w-0 border-b border-border [&_button]:transition-colors! ${collapsed ? "h-7 items-center" : "flex-col gap-0.5 py-0.5"} ${wide ? "" : "px-2"}`}
+        className={`flex min-w-0 border-b border-border [&_button]:transition-colors! ${collapsed ? "h-7 items-center has-[[data-switch-note]]:h-auto has-[[data-switch-note]]:min-h-7 has-[[data-switch-note]]:flex-wrap has-[[data-switch-note]]:py-0.5" : "flex-col gap-0.5 py-0.5"} ${wide ? "" : "px-2"}`}
         data-agent-top-bar=""
         data-agent-header-collapsed={collapsed ? "" : undefined}
         data-walk="agent-identity"
@@ -156,7 +156,7 @@ export function AgentTopBar({
           </div>
         </div>
         <div
-          className={`flex items-center gap-1 whitespace-nowrap [&_button]:min-h-0! [&_button]:py-0! [&_button]:text-step--1 ${collapsed ? COLLAPSED_COMMANDS : commandSize}`}
+          className={`flex items-center gap-1 whitespace-nowrap has-[[data-switch-note]]:flex-wrap [&_button]:min-h-0! [&_button]:py-0! [&_button]:text-step--1 ${collapsed ? COLLAPSED_COMMANDS : commandSize}`}
           data-agent-controls=""
           tabIndex={-1}
         >

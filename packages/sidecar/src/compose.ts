@@ -14,6 +14,8 @@ import { createLaneModelSettings } from "./lane-model-settings.ts";
 import { laneModelSettingsDisposition } from "./lane-model-settings-socket.ts";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
+import { EventLoopWatcher } from "./event-loop-watch.ts";
+import { emitEventLoopLag } from "./telemetry.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
@@ -285,6 +287,7 @@ import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
 import { harnessSuccessors, type HarnessSuccessor } from "./harness-successors.ts";
+import { previousConversationDisposition } from "./previous-conversation.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import {
@@ -1360,7 +1363,25 @@ async function composeStartedSidecar(
     revocationStore = injectedStore;
     closeRevocationStore = (): Promise<void> => Promise.resolve();
   }
-  startup.close = () => closeRevocationStore();
+  const telemetryStopping = new AbortController();
+  const eventLoopWatcher = new EventLoopWatcher({
+    onRecord: (record) => {
+      console.error(`cairn-sidecar: ${JSON.stringify(record)}`);
+      void emitEventLoopLag(record, telemetryStopping.signal).catch((error: unknown) => {
+        if (!telemetryStopping.signal.aborted) diagnostics(error);
+      });
+    },
+    onRecordError: (error) => diagnostics(error),
+  });
+  eventLoopWatcher.start();
+  const stopEventLoopWatcher = (): void => {
+    eventLoopWatcher.stop();
+    telemetryStopping.abort();
+  };
+  startup.close = async () => {
+    stopEventLoopWatcher();
+    await closeRevocationStore();
+  };
   await afterOpen(() => deleteOldTextLock(leftOverLockPath, diagnostics));
   // Read before the uplink listens. A document this sidecar cannot read must never become a
   // listening socket, because the reload would then be deciding admission from a revoked set it
@@ -1688,12 +1709,13 @@ async function composeStartedSidecar(
   let readSwitchDatabase: ReturnType<typeof operatorAskDisposition>["openDatabase"] = () => undefined;
   const successors = harnessSuccessors(() => readSwitchDatabase(), diagnostics);
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
-    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
+    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath, diagnostics);
     readDesignatedDirector = () => designation;
     return designation;
   };
   const senderIdentity = new SenderIdentityStore({
     path: `${statePath}.sender-identity.sqlite`,
+    successors,
     readDesignatedDirector: () => readDesignatedDirector(),
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
@@ -1748,6 +1770,7 @@ async function composeStartedSidecar(
     actionCapabilitiesFor: (nodeId: string) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
     corpusApprovalEpochFor,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
+    geminiRouteModelsFor: (nodeId: string) => uplink?.geminiRouteModelsFor(nodeId),
     codexModelEffortsFor: (nodeId: string) => uplink?.codexModelEffortsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId: string) => uplink?.guardedStopFor(nodeId) === true,
@@ -2197,6 +2220,7 @@ async function composeStartedSidecar(
   const trackedTeams: { lacks?: (teamKey: string) => Promise<boolean> } = {};
   const lacksTeam = (teamKey: string): Promise<boolean> => trackedTeams.lacks?.(teamKey) ?? Promise.resolve(false);
   const spawnRelay = new SpawnRelay({ updateHeldOn: () => updateHeld() ? hostNodeId : undefined, lacksTeam, director: directorStarts(directorRoleOptions), spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+    launchModelsFor: nodeId => uplink?.launchModelsFor(nodeId),
     parentAllowed: (nodeId, paneId, use = "a named parent") => terminals.current?.paneOpenToOthers(nodeId, paneId, use) === true,
     senders: senderIdentity,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
@@ -2412,7 +2436,7 @@ async function composeStartedSidecar(
   const trackedStore: { current?: () => TrackedWorkStore | undefined } = {};
   const asks = operatorAskDisposition(asksPath, { origin: pageOrigin, hostNodeId }, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
-      diagnostics, () => asks.readDirectedCrews()),
+      diagnostics, () => asks.readDirectedCrews(), successors),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed"),
       { readHostReview: readReviewHistory, reviewMembers }),
@@ -2447,10 +2471,12 @@ async function composeStartedSidecar(
       return SUPPORTED_AGENT_KINDS.filter(kind => presence?.[kind] === "present");
     },
     machineStatus: nodeId => {
+      const presence = uplink?.agentCliPresenceFor(nodeId);
       const build = reportedBuilds.get(nodeId);
       return { status: uplink?.hasControlLeg(nodeId) === true ? "feed-available" : "feed-unavailable",
         rosterComplete: consumer.listedAgents(nodeId) !== undefined,
-        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }) };
+        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }),
+        ...(presence === undefined ? {} : { agentCliPresence: presence }) };
     } });
   const stopUpdateRoster = consumer.onRosterComplete(nodeId => updates.statusChanged(nodeId));
   const stopUpdateStatus = consumer.subscribe(({ nodeId, message }) => {
@@ -2599,7 +2625,7 @@ async function composeStartedSidecar(
   const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, verificationPackets,
     pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, recipients: crewNotice, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    board: boardReaders,
+    board: boardReaders, checkWakeAgents: () => boardAgents.current?.reader({ readOnly: true }),
     directorSweep: {
       director: () => readDesignatedDirector()?.ref ?? null,
       crews: () => asks.readDirectedCrews(),
@@ -2666,6 +2692,7 @@ async function composeStartedSidecar(
     path: `${statePath}${PULL_REQUEST_AGENTS_SUFFIX}`, afterOpen: defer, hosted: configuredUplink !== undefined, feed: consumer,
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
+    successor: successors.successor,
   });
   boardAgents.current = agentsForBoard(pullRequestAgents, configuredUplink);
   // One for Settings and the director's tool.
@@ -2685,6 +2712,14 @@ async function composeStartedSidecar(
     dispositions: {
       ...controller.createDispositionTable(inbox, inbox.agentInbox),
       "fleet-agents-request": fleetAgentsDisposition({ ...messageFleet, identities: senderIdentity, inbox: inbox.hostInbox, diagnostics }),
+      "agent.previous-conversation.request": previousConversationDisposition({
+        feed: consumer, identities: senderIdentity, directPredecessor: successors.directPredecessor, reader: transcripts.reader, diagnostics,
+        isHiddenNow: (nodeId, sessionId, agentId) => {
+          const rows = terminalRecord.rows(nodeId);
+          return rows === undefined ? undefined : (agentId.length > 0 && rows.some(row => row.terminalId === agentId))
+            || consumer.getRoster().some(entry => entry.nodeId === nodeId && (entry.message.sessionId === sessionId || (agentId.length > 0 && entry.message.agentId === agentId)) && paneProtection.hidesPane(nodeId, entry.message.paneId, entry.message.agentId));
+        },
+      }),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),
@@ -3101,11 +3136,11 @@ async function composeStartedSidecar(
     predecessors: successors.predecessors,
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
-      recipients: () => orchestratorWakeRecipients(messageRouting, senderIdentity),
+      recipients: (roster) => orchestratorWakeRecipients(messageRouting, senderIdentity, roster),
       onChange: listener => inbox.onHostInboxChange(listener),
       requireIdleComposerFor: nodeId => uplink?.requireIdleComposerFor(nodeId) === true,
     } }),
-    director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
+    director: (roster) => directorNoticeTarget(consumer, readDesignatedDirector(), roster),
     authority: machineAuthority, leases, input: inputHandler,
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
@@ -3239,6 +3274,7 @@ async function composeStartedSidecar(
           sessionTickets.close();
           pinnedSizes.close();
           await sentImages?.close();
+          stopEventLoopWatcher();
           // Last, so the lock outlives every other shutdown step: a second sidecar starting the
           // instant this one released would otherwise meet a half-closed uplink.
           await closeRevocationStore();
@@ -3773,14 +3809,15 @@ function composeLaunchRecovery(reservations: LaneReservations | undefined, consu
     const inventory = consumer.liveFleetInventory(nodeId);
     if (inventory === undefined || inventory === "stale") return;
     for (const launch of reservations?.withLaunchStore(false, launches => launches.recoverable(nodeId)) ?? []) {
-      if (launch.paneId === null || generationFor(nodeId) !== launch.generation) continue;
+      const generation = generationFor(nodeId);
+      if (launch.paneId === null || generation === undefined) continue;
       const waiting = (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart;
-      if (waiting !== undefined && launch.terminalId === null) continue;
+      if (waiting === undefined ? generation !== launch.generation : launch.terminalId === null) continue;
       const terminalId = waiting === undefined ? null : launch.terminalId;
       if (inventory.agents.some(agent => terminalId === null ? agent.paneId === launch.paneId : agent.agentId === terminalId
         || (launch.cairnAgentId !== null && agent.cairnAgentIdStatus === "bound" && agent.cairnAgentId === launch.cairnAgentId))) continue;
-      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", launch.generation, terminalId) === "missing"
-        && acceptingUsage() && generationFor(nodeId) === launch.generation) {
+      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", generation, terminalId, "sweep") === "missing"
+        && acceptingUsage() && generationFor(nodeId) === generation) {
         reservations?.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
       }
     }
@@ -3801,11 +3838,14 @@ function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFo
     return () => clearTimeout(timeout);
   },
 ) {
-  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null): Promise<"live" | "missing" | "unknown"> => {
+  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null, purpose: "sweep" | "release" = "release"): Promise<"live" | "missing" | "unknown"> => {
     if (generation !== undefined && generationFor(nodeId) !== generation) return "unknown";
     const deadline = Deadline.after(budget, clock);
-    if (terminalId !== null) return await checkWaitingLaunchPane(authority, nodeId,
-      { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer);
+    if (terminalId !== null) {
+      const result = await checkWaitingLaunchPane(authority, nodeId,
+        { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer, purpose);
+      return generation !== undefined && generationFor(nodeId) !== generation ? "unknown" : result;
+    }
     const readPane = async () => {
       const { leg, acknowledgedFence, daemonGeneration } = authority.controlReadiness(nodeId);
       if (leg === undefined || acknowledgedFence === undefined || daemonGeneration === undefined) return "unknown" as const;

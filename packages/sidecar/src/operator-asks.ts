@@ -3,7 +3,7 @@ import { isLiveOperator } from "./access/index.ts";
 import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname, posix } from "node:path";
-import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import { DatabaseSync, type SQLOutputValue, type StatementSync } from "node:sqlite";
 import {
   DESIGN_DECISION_KEEP, END_DESIGN_DECISION, PERSON_CHECK_UNCHANGED, DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN,
   APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH,
@@ -26,14 +26,16 @@ import { ASK_IMAGE_SCHEMA, askImageStore, reconcileAskImages } from "./sent-imag
 import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
 import { reviewRoundTarget, sendReviewReceipt, type ReviewRoundPort } from "./operator-review-round.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { HARNESS_SWITCH_SCHEMA } from "./harness-successors.ts";
+import { HARNESS_SWITCH_SCHEMA, harnessSuccessors } from "./harness-successors.ts";
 
 const askSchema = operatorAskResultSchema.shape.result.options[1].shape.ask;
 const targetSchema = askSchema.pick({}).extend({ paneId: askSchema.shape.machine, sessionId: askSchema.shape.machine,
   occurrenceId: askSchema.shape.machine.optional(), name: askSchema.shape.deliveryAgent, agentId: askSchema.shape.deliveryAgent,
-  cairnAgentId: askSchema.shape.deliveryAgent });
+  cairnAgentId: askSchema.shape.deliveryAgent, agentKind: askSchema.shape.deliveryAgent });
+const attemptDestination = askSchema.shape.machine.optional();
+const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
 const directorSchema = askSchema.shape.directorDelivery.unwrap().extend({
-  target: targetSchema.optional(), updatedAt: askSchema.shape.updatedAt,
+  target: targetSchema.optional(), updatedAt: askSchema.shape.updatedAt, attemptDestination, pendingDesignation: designationSchema.unwrap().optional(),
 });
 const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postHash: askSchema.shape.title.regex(/^[0-9a-f]{64}$/u),
   reviewMachine: askSchema.shape.machine.optional(),
@@ -59,7 +61,7 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   reviewClaimConflict: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
   reviewAnsweredAt: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
   reviewDestination: askSchema.shape.machine.regex(/^[0-9a-f]{64}$/u).optional(),
-  target: targetSchema.optional(), directorDelivery: directorSchema.optional() });
+  target: targetSchema.optional(), directorDelivery: directorSchema.optional(), attemptDestination });
 type StoredAsk = ReturnType<typeof storedAskSchema.parse>;
 export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
@@ -85,7 +87,6 @@ export type DirectedPorts = Readonly<{
   /** The names of renamed repositories, for approvals of a review round. */
   repositoryNames?: (() => RepositoryNames) | undefined;
 }>;
-const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
 export type DirectorDesignation = NonNullable<DirectorSnapshot["designation"]>;
 export type DirectorChange = Readonly<{ previous: DirectorDesignation | null; current: DirectorDesignation }>;
 export type AskTarget = NonNullable<StoredAsk["target"]>;
@@ -103,9 +104,9 @@ export type AskDelivery = {
   /** "starting" names a pane whose agent has no session yet. */
   resolve: (machine: string, pane: string) => { target: AskTarget; githubRepo?: string | undefined } | "starting" | undefined;
   send(ask: StoredAsk & { recipientTarget: AskTarget; answer: string; recipientMachine: string; director: boolean; attachments?: EncodedPromptAttachment[] }, signal: AbortSignal, manualRetry: boolean,
-    saveRetryState: (phase: "sending" | "not-delivered" | "unconfirmed") => boolean,
+    saveRetryState: (phase: "sending" | "not-delivered" | "unconfirmed", destination?: string) => boolean,
     onLateDelivery: (result: DeliveryResult) => void, rebind: (owner: string | undefined) => boolean): Promise<DeliveryResult>;
-  onError(error: Error): void;
+  onError(this: void, error: Error): void;
 };
 const pageSize = 50;
 const maxOpen = 256;
@@ -171,15 +172,49 @@ function migrateReviewClaims(db: DatabaseSync): void {
   db.exec("DROP INDEX IF EXISTS review_active_approvals; DROP INDEX IF EXISTS review_approvals");
 }
 
-function readDesignation(db: DatabaseSync): DirectorDesignation | null {
-  const row = db.prepare("SELECT record FROM director_designation WHERE id = 1").get();
-  return row === undefined ? null : designationSchema.parse(JSON.parse(String(row.record)));
+type DesignationCache = {
+  version: StatementSync;
+  read: StatementSync;
+  stamp?: string;
+  raw?: string | null;
+  base: DirectorDesignation | null;
+  designation: DirectorDesignation | null;
+  report?: AskDelivery["onError"] | undefined;
+  successors: ReturnType<typeof harnessSuccessors>;
+};
+const designationCache = new WeakMap<DatabaseSync, DesignationCache>();
+
+function readDesignation(db: DatabaseSync, report?: AskDelivery["onError"]): DirectorDesignation | null {
+  let saved = designationCache.get(db);
+  if (saved === undefined) {
+    const entry: DesignationCache = {
+      version: db.prepare("SELECT data_version || ':' || schema_version || ':' || total_changes() AS stamp FROM pragma_data_version, pragma_schema_version"),
+      read: db.prepare("SELECT record FROM director_designation WHERE id = 1"),
+      base: null,
+      designation: null,
+      report,
+      successors: harnessSuccessors(() => db, error => (entry.report ?? console.error)(error)),
+    };
+    saved = entry;
+    designationCache.set(db, saved);
+  }
+  saved.report = report;
+  const stamp = String(saved.version.get()?.stamp);
+  if (stamp === saved.stamp) return saved.designation;
+  const row = saved.read.get();
+  const raw = row === undefined ? null : String(row.record);
+  const base = raw === null ? null : raw === saved.raw ? saved.base : designationSchema.parse(JSON.parse(raw));
+  const resolved = base === null ? { value: undefined, failed: false } : saved.successors.readSuccessor(base.ref);
+  const designation = base === null ? null : resolved.value === undefined ? base : { ...base, ref: resolved.value.ref, label: resolved.value.name };
+  // Never store a designation built on a failed switch read, so the next call retries under the same stamp.
+  if (!db.isTransaction && !resolved.failed) Object.assign(saved, { stamp, raw, base, designation });
+  return designation;
 }
 
-export function readStoredDirectorDesignation(path: string): DirectorDesignation | null {
+export function readStoredDirectorDesignation(path: string, report?: AskDelivery["onError"]): DirectorDesignation | null {
   const db = openAsks(path);
   try {
-    return readDesignation(db);
+    return readDesignation(db, report);
   } finally {
     db.close();
   }
@@ -409,12 +444,13 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
   let db: DatabaseSync | undefined;
   let closed = !hosted;
   const store = () => db ??= openAsks(path);
+  const { successor } = harnessSuccessors(store, delivery?.onError);
   const configured = crews.configured ?? [];
   const holders: CrewHolders = name => crews.holders?.(name) ?? [];
-  const readDirectedCrews = () => countingCrews(store(), configured, holders);
+  const readDirectedCrews = () => countingCrews(store(), configured, holders, successor);
   const directorCrews = (): DirectorCrewStore | undefined => closed ? undefined : {
     repositories: () => readCrewRepositories(store()),
-    add: (name, by, refs) => addCrewByDirector(store(), configured, name, by, refs),
+    add: (name, by, refs) => addCrewByDirector(store(), configured, name, by, refs, successor),
     remove: name => removeCrewByDirector(store(), configured, name),
   };
   const images = askImageStore(path, imageOptions.limit);
@@ -476,7 +512,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
       recipientMachine: recipient.machine, director, ...(attachments === undefined ? {} : { attachments }) };
     const key = deliveryKey(ask.id, director);
     sending.add(key);
-    const settle = (result: DeliveryResult | { delivery: "sending" }, final = true): boolean => {
+    const settle = (result: DeliveryResult | { delivery: "sending" }, final = true, destination?: string): boolean => {
       // An in-flight receipt can outlive the sidecar connection.
       const store = !closed && db !== undefined ? db : result.delivery === "delivered" || result.delivery === "not-delivered" ? openAsks(path) : undefined;
       if (store === undefined) return false;
@@ -484,12 +520,16 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
         return askTransaction(store, () => {
           const latest = readAsk(store.prepare("SELECT record FROM asks WHERE id = ?").get(ask.id)?.record);
           const current = director ? latest.directorDelivery : latest;
+          const other = director ? latest : latest.directorDelivery;
           if (current?.updatedAt !== recipient.updatedAt || (current.delivery !== "unconfirmed" && current.delivery !== "sending"
             && (current.delivery !== "not-delivered" || current.deliveryCheckedAt !== undefined))) return false;
           if (!final && current.delivery === result.delivery) return true;
+          if (destination !== undefined && other?.attemptDestination === destination
+            && (other.delivery === "unconfirmed" || other.delivery === "delivered")) return false;
           const deliveryReason = result.delivery === "not-delivered" && final ? result.deliveryReason ?? "Delivery failed"
             : result.delivery === "unconfirmed" ? ("deliveryReason" in result ? result.deliveryReason : undefined) ?? (attachments && "Image submission unconfirmed") : undefined;
           const updated = { ...current, ...result, deliveryReason, deliveryCheckedAt: final ? new Date().toISOString() : undefined,
+            attemptDestination: destination ?? current.attemptDestination,
             deliveryInputLine: "deliveryInputLine" in result ? result.deliveryInputLine : undefined };
           const record = director ? { ...latest, directorDelivery: updated } : updated;
           store.prepare("UPDATE asks SET record = ? WHERE id = ?").run(JSON.stringify(record), ask.id);
@@ -517,7 +557,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     };
     void (async () => {
       try {
-        settle(await delivery.send(message, lifetime.signal, manualRetry, phase => settle({ delivery: phase }, false), result => {
+        settle(await delivery.send(message, lifetime.signal, manualRetry, (phase, destination) => settle({ delivery: phase }, false, destination), result => {
           try { settle(result); } catch (error) { reportError(error); }
         }, rebind));
       } catch (error) { reportError(error); }
@@ -529,7 +569,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
 
   /** Why the operator's change to the crew lists was refused, if it was. */
   function applyCrewChange(database: DatabaseSync, operation: DirectorOperation): string | undefined {
-    if (operation.action === "set-directed") setCrewByOperator(database, configured, operation.crew, operation.directed, holders);
+    if (operation.action === "set-directed") setCrewByOperator(database, configured, operation.crew, operation.directed, holders, successor);
     if (operation.action !== "set-crew-repositories") return undefined;
     const repositories = operation.repositories.map(normalizeRepositoryKey).filter(repository => repository !== undefined);
     if (repositories.length !== operation.repositories.length) return "Not a GitHub repository";
@@ -538,7 +578,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
   }
 
   function readCrewState(database: DatabaseSync) {
-    const directed = countingCrews(database, configured, holders);
+    const directed = countingCrews(database, configured, holders, successor);
     const crewAdds = directorAddedCrews(database, configured);
     const added = new Set(crewAdds.map(({ crew }) => crew));
     let known: string[] | undefined;
@@ -562,7 +602,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     if (operation.action !== "get-director" && !canSet) return fail("unauthorized", "Operator sign-in (Access) required");
 
     const database = store();
-    let designation = readDesignation(database);
+    let designation = readDesignation(database, delivery.onError);
     if (operation.action === "set-director") {
       if ((designation?.updatedAt ?? null) !== operation.expected) return fail("validation-failed", "Director changed, reload");
       const selected = delivery.selectDirector(operation.ref, operation.occurrenceId);
@@ -666,11 +706,11 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     const callerOrigin = originFor(context);
     const link = callerOrigin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, callerOrigin).href;
     const signedIn = operator && context.operatorAccess !== undefined;
-    const access = { operator, signedIn, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine,
+    const access = { operator, signedIn, machine, owner, link, delivery, verified, knowsMachine,
       repositoryNames: crews.repositoryNames, stillOperator: () => isLiveOperator(context) };
     const outcome = await saveWithPerson(database, operation, context, access, current);
     if ("code" in outcome) return fail(outcome.code, outcome.message);
-    send({ kind: "detail", link, ask: askDetail(database, outcome.ask, operator && isLiveOperator(context)), ...folder });
+    send({ kind: "detail", link, ask: askDetail(database, outcome.ask, operator && isLiveOperator(context), machine), ...folder });
   }
 
   async function saveWithPerson(database: DatabaseSync, operation: StoredAskOperation, context: RouterHandlerContext,
@@ -709,11 +749,15 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     dispatchAskAnswer(outcome.ask, retry, outcome.attachments);
   }
 
-  function askDetail(database: DatabaseSync, ask: StoredAsk, operator: boolean): OperatorAsk {
+  function askDetail(database: DatabaseSync, ask: StoredAsk, operator: boolean, callerMachine: string | undefined): OperatorAsk {
     const run = askRunFor(latestRun(database, ask.id), operator);
     const refs = operator ? images.refs(database, ask.id) : [];
+    // Another machine must not receive an answer that holds a key, while the poster and operator still read it.
+    const crossMachineKey = !operator && callerMachine !== ask.machine && ask.answer !== null && holdsKey(ask.answer);
     // The rows come from an agent's input line, so only the operator reads them.
-    const shown = operator ? ask : { ...ask, deliveryInputLine: undefined,
+    const shown = operator ? ask : { ...ask,
+      ...(crossMachineKey ? { answer: "Answer withheld, it holds a key" } : {}),
+      deliveryInputLine: undefined,
       directorDelivery: ask.directorDelivery && { ...ask.directorDelivery, deliveryInputLine: undefined } };
     const detail = askSchema.parse({ ...shown, run, answerImages: refs.length > 0 ? refs : undefined, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
     if (detail.directorDelivery?.delivery === "not-delivered" && delivery?.copiesCrew(ask.crew) !== true) {
@@ -835,9 +879,9 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     onDirectorChange: listener => { directorListeners.add(listener); return () => { directorListeners.delete(listener); }; },
     crewTakenOff: agents => {
       if (closed) throw new Error("the operator asks store is closed");
-      return crewTakenOff(store(), agents);
+      return crewTakenOff(store(), agents, successor);
     },
-    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store(), delivery?.onError), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"
       || operation.action === "set-crew-repositories") return handleDirector(request.requestId, operation, context);
@@ -880,7 +924,7 @@ function claimReviewApproval(db: DatabaseSync, ask: StoredAsk, names: Repository
   if (known.some(name => claimed.get(name.toLowerCase(), scope.pr, scope.round) !== undefined)) ask.reviewReceipt = "already-approved";
 }
 
-type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string; reviewMachine: string; reviewOwner: string; hostCounters: boolean } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined; stillOperator?: () => boolean; personLive?: (() => boolean) | undefined; decision?: string };
+type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string; reviewMachine: string; reviewOwner: string; hostCounters: boolean } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined; stillOperator?: () => boolean; personLive?: (() => boolean) | undefined; decision?: string };
 type AskFailure = Pick<ErrorMessage, "code" | "message">;
 type AskOutcome = { ask: StoredAsk; changed: boolean; attachments?: EncodedPromptAttachment[] } | AskFailure;
 type StoredAskOperation = Exclude<AskOperation, { action: "list" | "list-decisions" } | AnswerOperation | DirectorOperation>;
@@ -1053,11 +1097,15 @@ function retryRecipient<TRecipient extends DirectorDelivery>(recipient: TRecipie
   return { ...recipient, updatedAt, delivery: "sending", deliveryReason: undefined, deliveryCheckedAt: undefined, retryableDelivery: undefined, deliveryInputLine: undefined };
 }
 
-function prepareRetry(ask: StoredAsk, updatedAt: string, sending: boolean, copyToDirector: boolean): AskOutcome {
+function prepareRetry(ask: StoredAsk, updatedAt: string, sending: boolean, delivery?: AskDelivery): AskOutcome {
   if (sending || ask.status !== "answered") return { code: "validation-failed", message: "Answer cannot be retried" };
   const posting = retryRecipient(ask, updatedAt);
-  const director = !copyToDirector || ask.directorDelivery === undefined ? undefined
-    : retryRecipient(ask.directorDelivery, nextAskUpdate(ask.directorDelivery.updatedAt));
+  const saved = ask.directorDelivery;
+  const directorTime = saved === undefined ? updatedAt : nextAskUpdate(saved.updatedAt);
+  const planned = saved?.pendingDesignation === undefined || saved.delivery !== "not-delivered" ? undefined
+    : delivery?.plan({ ...ask, updatedAt: directorTime }, saved.pendingDesignation).directorDelivery;
+  const director = delivery?.copiesCrew(ask.crew) !== true || saved === undefined ? undefined
+    : planned?.delivery === "sending" ? planned : retryRecipient(saved, directorTime);
   if (posting === undefined && director === undefined) {
     return { code: "validation-failed", message: "Answer cannot be retried" };
   }
@@ -1069,10 +1117,10 @@ function nextAskUpdate(updatedAt: string): string {
 }
 
 function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation: StoredAskOperation, access: AskAccess, sending: boolean): AskOutcome {
-  // Any member may read an ask posted on the host, so an orchestrator elsewhere sees the operator's answer.
-  const hostRead = operation.action === "get" && access.host !== undefined && existing?.machine === access.host;
-  if (existing !== undefined && !access.operator && !hostRead && (existing.machine !== access.machine || access.owner === undefined)) {
-    return { code: "not-found", message: "Ask not found" };
+  // Any paired machine may read any ask, while changes stay with the posting machine or the operator.
+  const machineRead = operation.action === "get" && access.machine !== undefined && access.owner !== undefined;
+  if (existing !== undefined && !access.operator && !machineRead && (existing.machine !== access.machine || access.owner === undefined)) {
+    return { code: "unauthorized", message: "Ask access denied" };
   }
   if (existing?.startup !== undefined && operation.action !== "get") {
     return { code: "validation-failed", message: "Answer in the agent's terminal" };
@@ -1085,7 +1133,7 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
   if (operation.action === "get") return { ask: existing, changed: false };
   const ask = { ...existing };
   const updatedAt = nextAskUpdate(ask.updatedAt);
-  if (operation.action === "retry") return prepareRetry(ask, updatedAt, sending, access.delivery?.copiesCrew(ask.crew) === true);
+  if (operation.action === "retry") return prepareRetry(ask, updatedAt, sending, access.delivery);
   const reason = changeAsk(ask, operation, updatedAt);
   if (reason !== undefined) return { code: "validation-failed", message: reason };
   if (operation.action === "answer" && ask.reviewRound !== undefined && operation.option === APPROVE_REVIEW_ROUND
@@ -1094,7 +1142,7 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
     ask.reviewWriteStarted = false;
     ask.reviewAnsweredAt = Date.parse(updatedAt);
   }
-  if (operation.action === "answer") Object.assign(ask, access.delivery?.plan(ask, readDesignation(db))
+  if (operation.action === "answer") Object.assign(ask, access.delivery?.plan(ask, readDesignation(db, access.delivery.onError))
     ?? { delivery: "not-delivered", deliveryReason: ask.target === undefined ? "No posting agent" : "Answer delivery unavailable", retryableDelivery: false });
   return { ask, changed: true };
 }

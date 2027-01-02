@@ -1,11 +1,25 @@
+import type {BigIntStats, Stats} from "node:fs";
 import {chmod, link, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {afterEach, beforeEach, expect, it} from "vitest";
+import {afterEach, beforeEach, expect, it, vi} from "vitest";
+vi.mock("node:fs/promises", async () => {
+	const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+	return {...actual, lstat: vi.fn(actual.lstat), open: vi.fn(actual.open)};
+});
+import {lstat, open} from "node:fs/promises";
 import {AgentProfileStore, type AgentProfileDraft} from "./agent-profile.ts";
 import {sha256} from "./agent-profile-records.ts";
 import {AGENT_PROFILE_DIRECTORY} from "./inbox/agent-profile-path.ts";
 import {authorizeRoot} from "./corpus-write-guard.fixture.ts";
+
+const nativeFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+const FIRST_FILE_ID = 6917529027654773621n;
+const SECOND_FILE_ID = 6917529027654773622n;
+
+function withInode<StatInfo extends Stats | BigIntStats>(info: StatInfo, inode: bigint): StatInfo {
+	return Object.assign(info, {ino: typeof info.ino === "bigint" ? inode : Number(inode)});
+}
 
 let scratch: string;
 let root: string;
@@ -179,4 +193,43 @@ it.skipIf(process.platform === "win32")("refuses a group-writable lock in a sear
 	const {head} = await store.history();
 	await expect(store.submitProposal(head, draft("Ordinary profile\n"))).rejects.toMatchObject({code: "UNSAFE"});
 	expect(await readdir(root)).toEqual([]);
+});
+
+it.skipIf(process.platform === "win32")("refuses an approved file replaced with an id differing only past MAX_SAFE_INTEGER", async () => {
+	const proposal = await store.submitProposal((await store.history()).head, draft("Review the lane.\n"));
+	await store.publish(proposal.base, proposal.digest, () => true);
+	const statePath = join(root, AGENT_PROFILE_DIRECTORY, "approved.json");
+	vi.mocked(lstat).mockImplementation(async (...args) => {
+		const info = await nativeFs.lstat(...args);
+		return args[0] === statePath ? withInode(info, FIRST_FILE_ID) : info;
+	});
+	vi.mocked(open).mockImplementation(async (...args) => {
+		const handle = await nativeFs.open(...args);
+		if (args[0] !== statePath) return handle;
+		const readStat = handle.stat.bind(handle);
+		handle.stat = ((options?: Parameters<typeof handle.stat>[0]) =>
+			readStat(options).then((info) => withInode(info, SECOND_FILE_ID))) as typeof handle.stat;
+		return handle;
+	});
+	try {
+		await expect(store.approved()).rejects.toMatchObject({code: "UNSAFE", message: "Profile file changed while opening"});
+	} finally {
+		vi.mocked(lstat).mockImplementation(nativeFs.lstat);
+		vi.mocked(open).mockImplementation(nativeFs.open);
+	}
+});
+
+it.skipIf(process.platform === "win32")("refuses a corpus folder replaced with an id differing only past MAX_SAFE_INTEGER", async () => {
+	let rootReads = 0;
+	vi.mocked(lstat).mockImplementation(async (...args) => {
+		const info = await nativeFs.lstat(...args);
+		if (args[0] !== root) return info;
+		rootReads += 1;
+		return withInode(info, rootReads <= 2 ? FIRST_FILE_ID : SECOND_FILE_ID);
+	});
+	try {
+		await expect(store.withApproved(() => "unexpected")).rejects.toMatchObject({code: "CONFLICT", message: "Corpus folder changed"});
+	} finally {
+		vi.mocked(lstat).mockImplementation(nativeFs.lstat);
+	}
 });

@@ -1,18 +1,27 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 
 import { RAIL_GROUP_NAME_MAX_LENGTH } from "../railGroups.ts";
+import { RailGroupsContext } from "../state/useRailGroups.ts";
+import { useConnectionMessage } from "./useConnectionMessage.ts";
 
 export interface RailGroupNameFieldProps {
   readonly initialName: string;
+  readonly held?: boolean;
   /** Called with the trimmed name; an empty name cancels instead. */
   readonly onSubmit: (name: string) => void;
   readonly onCancel: () => void;
 }
 
 /** A group's name as a text field: Enter saves, Escape or leaving the field cancels. */
-export function RailGroupNameField({ initialName, onSubmit, onCancel }: RailGroupNameFieldProps): React.JSX.Element {
+export function RailGroupNameField({ initialName, held = false, onSubmit, onCancel }: RailGroupNameFieldProps): React.JSX.Element {
   const [draft, setDraft] = useState(initialName);
   const input = useRef<HTMLInputElement | null>(null);
+  const store = useContext(RailGroupsContext);
+  const { notice, allow } = useConnectionMessage<string>(held, () => {
+    if (store === undefined) return !held;
+    const snapshot = store.getSnapshot();
+    return snapshot.writable && snapshot.read.kind === "valid";
+  });
 
   useEffect(() => {
     input.current?.focus();
@@ -43,6 +52,7 @@ export function RailGroupNameField({ initialName, onSubmit, onCancel }: RailGrou
             return;
           }
           event.preventDefault();
+          if (!allow("group")) return;
           const name = draft.trim();
           if (name.length === 0 || name === initialName) {
             onCancel();
@@ -51,6 +61,7 @@ export function RailGroupNameField({ initialName, onSubmit, onCancel }: RailGrou
           onSubmit(name);
         }}
       />
+      {notice === null ? null : <span className="ml-2 shrink-0 text-step--1 text-caution" role="alert">{notice.text}</span>}
     </div>
   );
 }

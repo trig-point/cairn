@@ -1,5 +1,5 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
-import { MODEL_SWITCH_WAYS, supportedAgentKindFor, type modelSwitchCommand } from "@cairn/contract";
+import { GEMINI_MODEL_EFFORT_SUFFIX, MODEL_SWITCH_WAYS, agentKindAcceptsEffort, supportedAgentKindFor, type AgentEffortLevel, type ModelPair, type modelSwitchCommand } from "@cairn/contract";
 import type { AgentRow, MachineFeed, SessionAgentRow } from "../../shared/fleet/model.ts";
 import type { LeaseState } from "../lease/index.ts";
 import type { SendTransportContextValue } from "../send/index.ts";
@@ -40,10 +40,24 @@ export function commandSender(
   return sessionSender(agent, leaseState, sendTransport);
 }
 
+export function modelSwitchWay(kind: string | undefined): "menu" | "restart" | undefined {
+  const supported = supportedAgentKindFor(kind ?? "");
+  return supported === undefined ? undefined : MODEL_SWITCH_WAYS[supported];
+}
+
+/** Splits a Gemini model ID into the wire model slug and optional effort level. */
+export function splitGeminiModelPair(chosen: string): ModelPair {
+  const match = GEMINI_MODEL_EFFORT_SUFFIX.exec(chosen);
+  const suffix = match?.[2]?.toLowerCase();
+  if (match !== null && suffix !== undefined && agentKindAcceptsEffort("gemini", suffix)) {
+    return { model: match[1]!, effort: suffix as AgentEffortLevel };
+  }
+  return { model: chosen, effort: null };
+}
+
 /** For a kind with a verified way to take another model; absent elsewhere. */
 export function modelSwitchSender(...[agent, leaseState, sendTransport]: Parameters<typeof commandSender>): SendCommand | undefined {
-  const kind = supportedAgentKindFor(agent.agentKind ?? "");
-  if (kind === undefined || MODEL_SWITCH_WAYS[kind] !== "menu") return undefined;
+  if (modelSwitchWay(agent.agentKind) !== "menu") return undefined;
   return sessionSender(agent, leaseState, sendTransport);
 }
 
@@ -58,8 +72,23 @@ function sessionSender(...[agent, leaseState, sendTransport]: Parameters<typeof 
   return (command) => send(key, inputEpoch(leaseState), command);
 }
 
-export function agentIsIdle(agent: Pick<AgentRow, "assignment" | "liveness" | "questionId" | "background">): boolean {
+function agentIsIdle(agent: Pick<AgentRow, "assignment" | "liveness" | "questionId" | "background">): boolean {
   return agent.assignment === "waiting" && agent.liveness === "idle" && agent.questionId === null && agent.background !== true;
+}
+
+export function commandDisabledReason(
+  agent: Pick<AgentRow, "assignment" | "liveness" | "questionId" | "background">,
+  canSend: boolean, asking: boolean, inputReason: string | null,
+): string | undefined {
+  if (asking || agent.questionId !== null) return "Question open";
+  if (agent.background === true) return "Background work running";
+  if (agent.assignment === "question") return "Question open";
+  if (agent.assignment === "blocked") return "Agent blocked";
+  if (agent.assignment === "unknown" || agent.liveness === "unknown") return "Agent status unknown";
+  if (agent.liveness === "pending" || agent.liveness === "starting") return "Agent starting";
+  if (agent.assignment === "working") return "Agent is working";
+  if (!agentIsIdle(agent)) return "Agent not idle";
+  return canSend ? undefined : inputReason ?? "Input unavailable";
 }
 
 interface CommandRunOptions {

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { REVIEW_MODEL_SETTINGS_UNSET } from "@cairn/contract";
 import { defaultReviewFastSeatIds } from "@cairn/critic-harness";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -8,6 +7,7 @@ import type { PanelRunWrite, PanelStopCode, PullRequestAgentRecord } from "@cair
 import { REVIEW_SERVICE_VERSION } from "@cairn/review-store";
 import { isRunStored, sendPanelRun, type PanelSend } from "../review-request.ts";
 import type { PanelSeatResult } from "./panel-envelope.ts";
+import { defaultReviewSettingsUsed, type ReviewRosterSettings } from "./settings.ts";
 import { repositoryOf } from "./repository-of.ts";
 import { atomicWriteReviewText, resolveReviewRunsRoot } from "./run-state.ts";
 
@@ -37,6 +37,7 @@ export interface PanelRunFacts {
   readonly pullRequestAgent?: PullRequestAgentRecord | undefined;
   readonly setUp: PanelRunWrite["setUp"];
   readonly setUpAt: string;
+  readonly settings?: Pick<ReviewRosterSettings, "fastSeatIds" | "modelSettings"> | undefined;
   readonly panelChoice?: PanelRunWrite["panelChoice"];
   readonly seats: readonly { readonly askedModel: string; readonly askedEffort: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
 }
@@ -65,9 +66,6 @@ function storedSeat({ askedModel, askedEffort, votes, cannotRunHere, result }: P
     ...("usage" in outcome && outcome.usage && { usage: outcome.usage }) };
 }
 
-export const defaultReviewSettingsUsed = (readAt: string) =>
-  ({ source: "default", revision: REVIEW_MODEL_SETTINGS_UNSET, readAt } satisfies PanelRunWrite["modelSettings"]);
-
 /** Everything the store keeps that the run's end cannot change, read right after the last reviewer settled. */
 export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
   const { head, base, brief } = facts;
@@ -83,8 +81,8 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
     ...(facts.pullRequest && { pullRequest: { repository: facts.pullRequest.repository ?? repository, number: facts.pullRequest.number } }),
     ...facts.pullRequestAgent && { pullRequestAgent: facts.pullRequestAgent },
     setUp: facts.setUp, setUpAt: facts.setUpAt, enabledOnly: true as const,
-    fastSeatIds: defaultReviewFastSeatIds,
-    modelSettings: defaultReviewSettingsUsed(facts.setUpAt),
+    fastSeatIds: facts.settings?.fastSeatIds ?? defaultReviewFastSeatIds,
+    modelSettings: facts.settings?.modelSettings ?? defaultReviewSettingsUsed(facts.setUpAt),
     ...(facts.panelChoice && { panelChoice: facts.panelChoice }),
   };
 }

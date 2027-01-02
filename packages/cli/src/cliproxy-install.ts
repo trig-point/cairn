@@ -7,7 +7,7 @@ import { writeInitialCliproxyConfig } from "./cliproxy-config.ts";
 import { PAGE_PROBLEMS } from "./cliproxy-page.ts";
 import { createCliproxyGeminiPool, GEMINI_ACCOUNT_PRESENT, GEMINI_POOL_CHANGED, GeminiWriteUnanswered, validateCliproxyGeminiEntries, type GeminiPoolChange } from "@cairn/host-service/cliproxy-gemini-pool";
 import { readCliproxyGeminiUsage } from "@cairn/host-service/cliproxy-gemini-usage";
-import { BAD_LOG_SETTINGS, CONFIG_DRIFT, CONFIG_PROBLEM, LOG_LIMIT_UNCONFIRMED, PANEL_UNCONFIRMED, SECRET_PROBLEM, STOPPED, VOLUME_FAILURE, applyCliproxyLogLimit, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
+import { CLIPROXY_NUMBER_SETTINGS, CONFIG_DRIFT, CONFIG_PROBLEM, PANEL_UNCONFIRMED, SECRET_PROBLEM, STOPPED, VOLUME_FAILURE, applyCliproxyNumberSettings, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
 import { CliproxyReadError, validCliproxyManagementSecret, CLIPROXY_CURL_IMAGE, CLIPROXY_HELPER_FAILURE, CLIPROXY_DEBUG_REFUSAL, cliproxyDeadline, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { GeminiNoRetry } from "@cairn/host-service/gemini-key-errors";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
@@ -56,12 +56,14 @@ export async function ensureCliproxyHelperImage(adapter: ModelGatewayDockerAdapt
 }
 
 const MUSE_IMAGE_WARNING = "Muse usage helper image is unavailable. Retry: cairn model-gateway login";
-const museImageStages = new Set<{ stop: AbortController; warn: () => void; done: Promise<unknown>; endLine: () => void }>();
+const museImageStages = new Set<{ stop: AbortController; warn: () => void; finish: () => Promise<unknown>; done: Promise<unknown>; endLine: () => void }>();
 
-export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (line: string) => void, signal?: AbortSignal): void {
+export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (line: string) => void, signal?: AbortSignal,
+  after?: () => Promise<void>): void {
   const stop = new AbortController();
   const budget = AbortSignal.any([stop.signal, AbortSignal.timeout(45_000), ...(signal === undefined ? [] : [signal])]);
   let warned = false;
+  let finished: Promise<unknown> | undefined;
   const stage = {
     stop, endLine: (): void => undefined, warn: () => {
       if (warned || signal?.aborted === true) return;
@@ -69,20 +71,39 @@ export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (
       stage.endLine();
       try { warn(MUSE_IMAGE_WARNING); } catch (error) { return { error }; }
       return undefined;
-    }, done: pullMuseHelperImage(adapter, budget)
-      .then((result): unknown => {
-        if (result !== true) stage.warn();
-        return result;
-      }).catch((error: unknown) => ({ error })).finally(() => { museImageStages.delete(stage); }),
+    }, finish: () => {
+      if (finished !== undefined) return finished;
+      // Run receipt cleanup once and turn any write failure into { error } instead of rejecting.
+      finished = Promise.resolve().then(() => after?.()).catch((error: unknown) => {
+        stage.warn();
+        return { error };
+      });
+      return finished;
+    }, done: Promise.resolve() as Promise<unknown>,
   };
+  stage.done = pullMuseHelperImage(adapter, budget)
+    .then((result): unknown => {
+      if (result !== true) stage.warn();
+      return result;
+    })
+    .catch((error: unknown) => {
+      stage.warn();
+      return { error };
+    })
+    .then(async (result) => {
+      await stage.finish();
+      return result;
+    })
+    .finally(() => { museImageStages.delete(stage); });
   museImageStages.add(stage);
 }
 
-export async function finishMuseImageStages(graceMs = 8_000): Promise<void> {
+export async function finishMuseImageStages(graceMs = 8_000, settleMs = 1_000): Promise<void> {
   if (museImageStages.size === 0) return;
   await installWait({ progress: bindInstallProgress(), heartbeat: true }, "staging the optional Muse usage helper", installProgressClock, async endLine => {
     const stages = [...museImageStages];
     for (const stage of stages) stage.endLine = endLine;
+    const aborted: typeof stages = [];
     const timer = new AbortController();
     try {
       await Promise.race([Promise.allSettled(stages.map(stage => stage.done)), wait(graceMs, undefined, { signal: timer.signal })]);
@@ -92,8 +113,18 @@ export async function finishMuseImageStages(graceMs = 8_000): Promise<void> {
         if (!museImageStages.delete(stage)) continue;
         stage.stop.abort();
         stage.warn();
+        aborted.push(stage);
       }
     }
+    if (aborted.length === 0) return;
+    // Wait briefly for aborted pulls to finish before writing any remaining receipt end mark once.
+    const settleTimer = new AbortController();
+    try {
+      await Promise.race([Promise.allSettled(aborted.map(stage => stage.done)), wait(settleMs, undefined, { signal: settleTimer.signal })]);
+    } finally {
+      settleTimer.abort();
+    }
+    await Promise.allSettled(aborted.map(stage => stage.finish()));
   });
 }
 
@@ -118,7 +149,8 @@ export function createCliGeminiPool(manage: CliproxyManagement) {
     ...pool,
     usage: (signal?: AbortSignal) => readCliproxyGeminiUsage(manage, pool.list, signal),
     applyModelNames: (signal?: AbortSignal) => applyGoogleModelNames(manage, signal),
-    applyLogLimit: (signal?: AbortSignal) => applyCliproxyLogLimit(manage, signal),
+    applyNumberSettings: (signal?: AbortSignal, onFailure?: (label: string) => void, healthyOnly = false) =>
+      applyCliproxyNumberSettings(manage, signal, onFailure === undefined ? undefined : setting => onFailure(setting.label), healthyOnly),
     holdsAccount: async (signal?: AbortSignal) => (await readGoogleAccounts(manage, signal)).length > 0,
   };
 }
@@ -129,7 +161,7 @@ const GOOGLE_DIAGNOSTIC = /^(?:Invalid (?:Google account list|CLIProxyAPI OAuth 
 export function cliproxyDiagnostic(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : "";
   return [CLIPROXY_DEBUG_REFUSAL, SECRET_PROBLEM, CONFIG_PROBLEM, CLIPROXY_HELPER_FAILURE, VOLUME_FAILURE, STOPPED, GEMINI_POOL_CHANGED,
-    PANEL_UNCONFIRMED, BAD_LOG_SETTINGS, LOG_LIMIT_UNCONFIRMED, ...PAGE_PROBLEMS].includes(message)
+    PANEL_UNCONFIRMED, ...CLIPROXY_NUMBER_SETTINGS.flatMap(setting => [setting.badResponse, setting.unconfirmed]), ...PAGE_PROBLEMS].includes(message)
     || message === GEMINI_ACCOUNT_PRESENT || message === PROVIDER_KEYS_REASON_TEXT["not-google-key"]
     || CONFIG_DRIFT.test(message) || SAFE_DIAGNOSTIC.test(message) || GOOGLE_DIAGNOSTIC.test(message) ? message : fallback;
 }
@@ -140,21 +172,16 @@ export function retryCliproxyReadiness(error: unknown): boolean {
 
 type GeminiPool = Awaited<ReturnType<typeof openInstalledGeminiPool>>;
 
-export async function refreshGeminiModels(pool: GeminiPool, signal?: AbortSignal, onLogLimitFailure?: () => void): Promise<void> {
+export async function refreshGeminiModels(
+  pool: GeminiPool, signal?: AbortSignal, onSettingFailure?: (label: string) => void,
+): Promise<void> {
   try { await pool.refreshModels(signal); }
   catch (error) {
     if (!(error instanceof Error) || ![GEMINI_POOL_CHANGED, CLIPROXY_HELPER_FAILURE].includes(error.message)) throw error;
     await pool.refreshModels(signal);
   }
   await pool.applyModelNames(signal);
-  try {
-    await pool.applyLogLimit(signal);
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (onLogLimitFailure === undefined) throw error;
-    onLogLimitFailure();
-  }
-  signal?.throwIfAborted();
+  await pool.applyNumberSettings(signal, onSettingFailure);
 }
 
 export async function addGeminiLoginKey(pool: GeminiPool, key: string): Promise<string> {

@@ -65,9 +65,9 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [x] 8.1 CAI-7472: where only one company is set up, a second model of that company reviews: Claude Opus, a second Codex model or a second Gemini model. The operator said yes on Dec 27 (review-service-orch). Setup with Gemini alone is CAI-7192 and CAI-7194, in the project for setup
 - [x] 8.2 CAI-7471: a reviewer that isn't set up is named as such and doesn't count as a missing vote (review-service-orch)
 - [x] 8.3 CAI-7459: after setup reviews are active, and setup asks for the Claude Code version that reviews need (install-ops-orch)
-- [x] 8.4 CAI-7473: Cairn brings the instructions an agent needs to start a review and record its findings (review-service-orch). The line about asking the ledger comes with 4.4
+- [ ] 8.4 CAI-7473: Cairn brings the instructions an agent needs to start a review and record its findings (review-service-orch). The line about asking the ledger comes with 4.4. Implementation merged in #1445; remaining live check: a new agent on clean Windows with only Claude starts a review (given only "review this pull request") and records its findings, showing two different models voting, recorded findings, and a second recording through the other interface creating no duplicate round (attach transcripts to #1445).
 - [x] 8.5 CAI-7502: a new host keeps its own review database from setup on, so the answers are stored (install-ops-orch)
-- [ ] 8.6 CAI-7532: one plain line says that only one company reviews and what to add, at the end of setup, at a review's result and beside the ledger's answer, until a second company is set up
+- [ ] 8.6 CAI-7532: one plain line says that only one company reviews and what to add, at the end of setup, at a review's result and beside the ledger's answer, until a second company is set up. Implementation merged in #1404 (Claude-only Windows check passed); remaining live check: on a clean Mac test computer with only Codex signed in, confirm setup names Codex alone, then add a second company (authorized Claude sign-in) and confirm the notice disappears from setup and from a real review.
 - [x] 8.7 CAI-7550: setup brings short instructions for each kind of agent, and the first one says how to ask the person a question (review-service-orch). Split from 8.4, which adds its own text to them
 - [x] 8.11 CAI-7750: an agent records what it decided about a stored review with one command or MCP tool, and the host builds the round and answers with its count (review-service-orch)
 - [x] 8.10 CAI-7189: the Gemini reviewers run on Windows (review-service-orch)
@@ -84,6 +84,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [ ] 9.9 CAI-8056: merge-time design-decision contract, unified pull-reader and may-merge seam, operator lifts under stops off, and CLI day-one refusal UX (PR 1 of 3 split from 9.4)
 - [ ] 9.4 CAI-7648: PR design-decision compliance reader, SHA-pinned diff filter, readings cache, live activation across merge-check/Stops/open-pulls, 11-PR benchmark, and throwaway-repo proof (PR 2 of 3)
 - [ ] 9.11 CAI-8184: keep eligible pre-merge design decision readings and PR author families across cache loss, restart, update and undo
+- [ ] 9.12 CAI-8246: verify that a merge delivered the reviewed design decision changes at the right locations, content and file modes across base advancement
 - [ ] 9.10 CAI-8057: verify merged commits against kept design decision readings and show Built status
 
 ## 10. The operator's words need a receipt
@@ -178,7 +179,8 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "9.9", "ticket": "CAI-8056", "noPr": null, "dependsOn": ["4.1", "4.4", "9.2"], "complexity": "judgment", "gate": "none" },
     { "task": "9.4", "ticket": "CAI-7648", "noPr": null, "dependsOn": ["9.9"], "complexity": "judgment", "gate": "none" },
     { "task": "9.11", "ticket": "CAI-8184", "noPr": null, "dependsOn": ["9.4"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.10", "ticket": "CAI-8057", "noPr": null, "dependsOn": ["9.11"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.12", "ticket": "CAI-8246", "noPr": null, "dependsOn": ["9.11"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.10", "ticket": "CAI-8057", "noPr": null, "dependsOn": ["9.12"], "complexity": "judgment", "gate": "none" },
     { "task": "9.5", "ticket": "CAI-7674", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
     { "task": "10.1", "ticket": "CAI-7675", "noPr": null, "dependsOn": ["9.1", "10.6"], "complexity": "judgment", "gate": "none" },
     { "task": "10.6", "ticket": "CAI-7682", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

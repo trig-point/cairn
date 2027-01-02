@@ -1,5 +1,5 @@
 import { RESET_NEWS_SOURCES, resetNewsText } from "./provider-account-usage.ts";
-import type { GeminiAccountUsage, GeminiKeyUsage, GeminiUsage, GeminiUsageWindow, MuseUsage } from "./gemini-usage.ts";
+import { GEMINI_FAMILY_NAMES, type GeminiAccountUsage, type GeminiKeyUsage, type GeminiUsage, type GeminiUsageWindow, type MuseUsage } from "./gemini-usage.ts";
 import type { PlaneUsageWindow, UsageProviderState, UsageSnapshot } from "./provider-account-usage.ts";
 
 type UsageAccount = Extract<UsageProviderState, { status: "fresh" }>["accounts"][number];
@@ -182,13 +182,17 @@ function geminiLines(gemini: GeminiUsage | undefined, now: number, format: Forma
     ? keys.rows.map((row, index) => [`Gemini key ${index + 1}`, `${geminiKeyText(row)}${keys.stale ? " · old reading" : ""}`] as const)
     : [];
   const halves = [geminiHalf("accounts", accounts, gemini.limitsReading === true), geminiHalf("keys", keys)].filter(half => half !== undefined);
-  return [`Gemini: ${halves.join(", ") || "no accounts or keys"}`, ...rows([...accountEntries, ...keyEntries])];
+  const pausedLines = accounts.status === "read"
+    ? (gemini.pausedModels ?? []).filter(({ until }) => until === null || Date.parse(until) > now)
+      .map(({ family, until }) => `  ${GEMINI_FAMILY_NAMES[family]} paused${until === null ? "" : ` until ${format(Date.parse(until))}`}${accounts.stale ? " · old reading" : ""}`)
+    : [];
+  return [`Gemini: ${halves.join(", ") || "no accounts or keys"}`, ...rows([...accountEntries, ...keyEntries]), ...pausedLines];
 }
 
 const MUSE_UNAVAILABLE = {
   "no-account": "no account", "not-asked": "not read yet", refused: "Meta refused the reading",
   stopped: "reading stopped", failed: "could not read", "subscription-inactive": "subscription inactive",
-  "container-stopped": "gateway stopped", "helper-unavailable": "usage helper unavailable",
+  "container-stopped": "gateway stopped", "helper-unavailable": "usage helper unavailable. On the gateway machine, run: cairn model-gateway login",
   moving: "gateway moving", reading: "limits are being read",
 };
 

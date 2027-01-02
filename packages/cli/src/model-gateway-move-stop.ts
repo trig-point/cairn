@@ -1,6 +1,6 @@
 import type { ModelBalancerId } from "@cairn/contract/config";
 import { installWait } from "./install-progress.ts";
-import { GATEWAY_MOVE_OPEN, openGatewayMove } from "./model-gateway-record.ts";
+import { gatewayMoveOpen, openGatewayMove } from "./model-gateway-record.ts";
 import { answers, findForeign, isUp, names, problemOf, readContainerRun, readServers, readState, saveStoppedFiles, startAndWait, stopAll, waitForClosing,
   type Server, type ServerState, type StopRun, blockRestart } from "./model-gateway-stop.ts";
 import { docker, MoveProblem } from "./model-gateway-update.ts";
@@ -39,13 +39,15 @@ type StopResult = Readonly<{ held: readonly HeldGateway[]; problems: readonly st
  * After the first call, a throw or a `problems` entry leaves that list to release. Pass the newest one as `saved` when this runs again.
  */
 export async function stopGatewaysForMove(run: StopRun, save: (held: readonly HeldGateway[]) => Promise<void>,
-  saved?: readonly HeldGateway[]): Promise<StopResult> {
+  saved?: readonly HeldGateway[], verify?: (codex: HeldGateway | undefined) => Promise<void>): Promise<StopResult> {
   refuseOpenUpdate(run);
   const found = saved === undefined ? await findToHold(run) : await readHeld(run, saved);
+  await verify?.(found.find(({ entry }) => entry.server?.kind === "codex")?.entry);
   const foreign = await readForeign(run, found, true);
   if (foreign !== undefined) throw new MoveProblem(`${foreign.name} uses the gateway volume ${foreign.volume}. Remove it first.`);
   await refuseTakenNames(run, found);
   const held = found.map(({ entry }) => entry);
+  if (run.signals.count > 0) return { held: saved ?? [], problems: ["Interrupted."] };
   await save(held);
   await installWait(run, "blocking the gateways", run.clock, async () => {
     for (const { entry, state } of found) {
@@ -188,7 +190,8 @@ export async function readStillStopped(run: StopRun, held: readonly HeldGateway[
 }
 
 function refuseOpenUpdate(run: StopRun): void {
-  if (openGatewayMove(run.gateway)) throw new MoveProblem(GATEWAY_MOVE_OPEN);
+  const open = openGatewayMove(run.gateway);
+  if (open !== undefined) throw new MoveProblem(gatewayMoveOpen(open).message);
 }
 
 /** The entry without `wasDown` once the container is up or has begun another run. */

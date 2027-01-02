@@ -527,6 +527,96 @@ export type AgentInboxResultMessage = {
   });
 };
 
+export type AgentPreviousConversationRequestMessage = {
+  type: "agent.previous-conversation.request";
+  requestId: string;
+  paneId: string;
+  cursor?: string | undefined;
+};
+
+export type AgentPreviousConversationResultMessage = {
+  type: "agent.previous-conversation.result";
+  requestId: string;
+  result: ({
+    kind: "page";
+    items: Array<({
+      kind: "you";
+      itemId: string;
+      revision: number;
+      recordedAt: string | null;
+      text: string;
+      clip: {
+        clipped: boolean;
+        shownBytes?: number | undefined;
+        totalBytes?: number | undefined;
+      };
+      abandoned: boolean;
+      sender?: {
+        kind: "operator" | "director" | "orchestrator" | "lane" | "automation";
+        relation?: "your" | "other" | undefined;
+        name?: string | undefined;
+        machine?: string | undefined;
+        via?: "web" | "ask" | undefined;
+      } | undefined;
+      images?: Array<{
+        id: string;
+        type: "png" | "jpeg";
+        sizeBytes: number;
+        state: "kept" | "gone" | "not-kept";
+      }> | undefined;
+      sends?: Array<string> | undefined;
+      canceled?: boolean | undefined;
+    } | {
+      kind: "agent";
+      itemId: string;
+      revision: number;
+      recordedAt: string | null;
+      text: string;
+      clip: {
+        clipped: boolean;
+        shownBytes?: number | undefined;
+        totalBytes?: number | undefined;
+      };
+      abandoned: boolean;
+    } | {
+      kind: "tool";
+      itemId: string;
+      revision: number;
+      recordedAt: string | null;
+      toolName: string;
+      inputSummary: string;
+      text: string | null;
+      clip: {
+        clipped: boolean;
+        shownBytes?: number | undefined;
+        totalBytes?: number | undefined;
+      };
+      abandoned: boolean;
+      noFullOutput?: boolean | undefined;
+      failed?: boolean | undefined;
+    } | {
+      kind: "divider";
+      itemId: string;
+      revision: number;
+      recordedAt: string | null;
+      reason: "compaction" | "rewind" | "tools-reconnected";
+      sender?: {
+        kind: "operator" | "director" | "orchestrator" | "lane" | "automation";
+        relation?: "your" | "other" | undefined;
+        name?: string | undefined;
+        machine?: string | undefined;
+        via?: "web" | "ask" | undefined;
+      } | undefined;
+    })>;
+    cursor: string;
+    reachedEnd: boolean;
+  } | {
+    kind: "error";
+    code: "unauthenticated" | "caller-not-live" | "identity-unproven" | "no-predecessor" | "record-unreadable" | "operator-only" | "visibility-unreadable" | "machine-not-connected" | "not-found" | "reader-unavailable";
+    detail: string;
+  });
+};
+
 export type WorkflowChangeRequestMessage = {
   type: "workflow-change.request";
   requestId: string;
@@ -1343,13 +1433,6 @@ export type MachineUpdateRunMessage = {
   endedRunId?: string | undefined;
 };
 
-export type MachineUpdateCheckMessage = {
-  type: "machine.update.check";
-  requestId: string;
-  nodeId: string;
-  runId: string;
-};
-
 export type MachineUpdateOutputMessage = {
   type: "machine.update.output";
   requestId: string;
@@ -1683,6 +1766,21 @@ export type TrackedWorkMayStartGetMessage = {
 export type TrackedWorkMayStartResultMessage = {
   type: "tracked-work.may-start.result";
   requestId: string;
+  ticketFacts?: {
+    key: string;
+    project: string | null;
+    stateType: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled";
+    labels: Array<{
+      name: string;
+      group: string | null;
+    }>;
+    labelsIncomplete: boolean;
+    blockers: Array<{
+      key: string;
+      stateType: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled";
+    }>;
+    blockersIncomplete: boolean;
+  } | undefined;
   answer: ({
     kind: "ready";
     first?: {
@@ -2218,6 +2316,20 @@ export type TrackedWorkOrchestratorSavedMessage = {
   requestId: string;
   itemId: string;
   roleMissing?: true | undefined;
+};
+
+export type TrackedWorkWorkflowSetMessage = {
+  type: "tracked-work.workflow.set";
+  requestId: string;
+  version: "1";
+  itemId: string;
+  value: string | null;
+};
+
+export type TrackedWorkWorkflowSavedMessage = {
+  type: "tracked-work.workflow.saved";
+  requestId: string;
+  itemId: string;
 };
 
 export type TrackedWorkLiftedStopsGetMessage = {
@@ -2832,6 +2944,7 @@ export type AgentRestartsRequestMessage = {
   dismiss?: string | undefined;
   switchId?: string | undefined;
   switchStep?: "start" | "cancel" | undefined;
+  next?: "to" | "from" | undefined;
 };
 
 export type AgentSessionsListMessage = {
@@ -3469,6 +3582,10 @@ export type AgentFeedStatusMessage = {
     muse?: Array<string> | undefined;
     gemini?: Array<string> | undefined;
   } | undefined;
+  geminiRouteModels?: {
+    gateway?: Array<string> | undefined;
+    "own-login"?: Array<string> | undefined;
+  } | undefined;
   codexModelEfforts?: Array<{
     model: string;
     efforts: Array<"low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal">;
@@ -3836,6 +3953,7 @@ export type AgentStateMessage = {
         model: string;
         effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
       } | undefined;
+      next?: "to" | "from" | undefined;
     } | undefined;
     forRole?: true | undefined;
     codexSpeed?: "default" | "priority" | undefined;
@@ -3917,7 +4035,7 @@ export type AgentStateMessage = {
       message: string;
     } | undefined;
   } | undefined;
-  geminiRoute?: "gateway" | undefined;
+  geminiRoute?: "gateway" | "own-login" | undefined;
   paidKey?: string | undefined;
   paidRecord?: "unreadable" | "unmatched" | undefined;
   ticket?: ({
@@ -4195,6 +4313,7 @@ export type AgentRestartsResultMessage = {
             model: string;
             effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
           } | undefined;
+          next?: "to" | "from" | undefined;
         } | undefined;
         forRole?: true | undefined;
         codexSpeed?: "default" | "priority" | undefined;
@@ -4937,6 +5056,7 @@ export type ClientMessage =
   | DirectorInboxRequestMessage
   | FleetAgentsRequestMessage
   | AgentInboxRequestMessage
+  | AgentPreviousConversationRequestMessage
   | WorkflowChangeRequestMessage
   | DesignDecisionRequestMessage
   | ReceiptCheckRequestMessage
@@ -4947,7 +5067,6 @@ export type ClientMessage =
   | OperatorAskRunMessage
   | OperatorAskOutputMessage
   | MachineUpdateRunMessage
-  | MachineUpdateCheckMessage
   | MachineUpdateOutputMessage
   | MachineUpdateSubscribeMessage
   | UsageGetMessage
@@ -4960,6 +5079,7 @@ export type ClientMessage =
   | TrackedWorkRegisterMessage
   | TrackedWorkRemoveMessage
   | TrackedWorkOrchestratorSetMessage
+  | TrackedWorkWorkflowSetMessage
   | TrackedWorkLiftedStopsGetMessage
   | DirectorStartupAsksRequestMessage
   | LaneModelSettingsRequestMessage
@@ -5042,6 +5162,7 @@ export type ServerMessage =
   | DirectorInboxResultMessage
   | FleetAgentsResultMessage
   | AgentInboxResultMessage
+  | AgentPreviousConversationResultMessage
   | WorkflowChangeResultMessage
   | ReceiptCheckResultMessage
   | DesignDecisionResultMessage
@@ -5060,6 +5181,7 @@ export type ServerMessage =
   | TrackedWorkRegisteredMessage
   | TrackedWorkRemovedMessage
   | TrackedWorkOrchestratorSavedMessage
+  | TrackedWorkWorkflowSavedMessage
   | TrackedWorkLiftedStopsResultMessage
   | DirectorStartupAsksResultMessage
   | LaneModelSettingsResultMessage

@@ -424,7 +424,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [ ] 10.17 A gateway move hands "started" to an old machine that was away, and saves whether its old copy was removed or is still owed (CAI-8158)
 
-- [ ] 10.18 A gateway move changes and restores the role files under the install lock, and a break after the restore still restarts the services (CAI-8159)
+- [x] 10.18 A gateway move changes and restores the role files under the install lock, and a break after the restore still restarts the services (CAI-8159)
 
 - [ ] 10.19 The gateway move's host repeats a restart step or its cancel until the other machine answers done or failed (CAI-8160)
 
@@ -435,14 +435,14 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [x] 10.22 A hand-built Codex image crosses to the new machine after the yes and is tried there, before the move opens (CAI-8152)
 
 - [ ] 10.23 On Windows, Cairn finds the Docker that holds the model gateways (CAI-8090)
-- [ ] 10.24 The host of a gateway move runs pack and unpack as one pair, and repeats, cancels and resumes both (CAI-8253)
-- [ ] 10.25 A gateway move accepts a hand-built Codex image once its trial has passed, and packs and unpacks exactly that image (CAI-8256)
+- [ ] 10.24 The host runs pack with unpack and send-image with try-image as pairs, cancels and resumes both, and uses a new move after failure (CAI-8253)
+- [x] 10.25 A gateway move accepts a hand-built Codex image once its trial has passed, and packs and unpacks exactly that image (CAI-8256)
 
-- [ ] 10.26 A gateway move that was given up can be cleaned up, and no new one opens before that (CAI-8196)
+- [x] 10.26 A gateway move that was given up can be cleaned up, and no new one opens before that (CAI-8196)
 
 - [x] 10.27 A gateway move keeps the containers' own arguments out of the command log (CAI-8208)
 
-- [ ] 10.28 No new gateway move opens while a machine still has a saved role plan (CAI-8267)
+- [x] 10.28 No new gateway move opens while a machine still has a saved role plan (CAI-8267)
 - [ ] 10.29 The connector uses the Docker that holds the gateways, and reports another one instead of missing gateways (CAI-8292)
 - [ ] 10.30 A gateway move keeps each machine's own Docker engine apart (CAI-8293)
 - [ ] 10.31 When another Docker answers than the one that holds the gateways, the CLI stops and says so, and the person can confirm the new one (CAI-6633)
@@ -553,13 +553,15 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   Starts after 12.29.
 
-- [ ] 12.27 Usage says when no Google account can serve a Gemini model, and until when (CAI-8244)
+- [x] 12.27 Usage says when no Google account can serve a Gemini model, and until when (CAI-8244)
 
 - [x] 12.28 The reset news can show a third source, and its secret file is read by the checked reader the webhooks use (CAI-8268)
 
 - [x] 12.29 Send reset notices from the Codex and Antigravity leads (CAI-8287)
 
   Starts after 12.25.
+
+- [x] 12.30 An update of the gateway machine fetches the Muse usage helper image even when the Gemini container is left running, and the usage line names the same retry command (CAI-8339)
 
 ## 13. Uninstall and fresh install keep the gateways and their sign-ins
 
@@ -650,6 +652,8 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [ ] 16.4 A gateway with Docker on another machine reads the Grok identity without pulling the whole sign-in file over SSH (CAI-8225)
 
 - [ ] 16.5 Settings signs in the Grok account, shows its state and removes it (CAI-8201)
+
+- [x] 16.6 A Codex agent runs on the Grok account with Grok's own limits, and goes on with it at resume and restart (CAI-8198)
 
 ## Tasks that left the plan
 
@@ -837,6 +841,7 @@ Their numbers are not used again.
     { "task": "12.27", "ticket": "CAI-8244", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.28", "ticket": "CAI-8268", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.29", "ticket": "CAI-8287", "noPr": null, "dependsOn": ["12.25"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.30", "ticket": "CAI-8339", "noPr": null, "dependsOn": ["12.20"], "complexity": "standard", "gate": "none" },
     { "task": "13.1", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "13.2", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9", "13.1"], "complexity": "judgment", "gate": "none" },
     { "task": "13.3", "ticket": "CAI-7537", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -862,7 +867,8 @@ Their numbers are not used again.
     { "task": "16.2", "ticket": "CAI-8177", "noPr": null, "dependsOn": ["16.1"], "complexity": "judgment", "gate": "none" },
     { "task": "16.3", "ticket": "CAI-8220", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "16.4", "ticket": "CAI-8225", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "16.5", "ticket": "CAI-8201", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "16.5", "ticket": "CAI-8201", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "16.6", "ticket": "CAI-8198", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

@@ -7,7 +7,7 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {agentInboxRequestSchema, AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, defaultReviewModelSettings, LANE_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_UNSET, reviewModelSettingsAnswerSchema, type ReviewModelSettingsAnswer, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
+import {agentInboxRequestSchema, agentPreviousConversationRequestSchema, agentPreviousConversationResultSchema, AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, defaultReviewModelSettings, LANE_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_UNSET, reviewModelSettingsAnswerSchema, type ReviewModelSettingsAnswer, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
 import {resolveFleetStatePath} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
@@ -72,7 +72,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_workflow_setting",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["agent_inbox_ack", "agent_inbox_read", "agent_send", "fleet_agents_read", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read", "review_model_settings_read"];
+const EVERY_AGENT_TOOLS = ["agent_inbox_ack", "agent_inbox_read", "agent_send", "fleet_agents_read", "previous_conversation_read", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read", "review_model_settings_read"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -816,9 +816,10 @@ void test("the may-start read returns the host's answer as JSON, asks again once
 	const tooSoon = {type: "error", code: "too-soon", message: "detail"};
 	const unreachable = {kind: "not-read", reason: "Cannot reach the host"};
 	const waits = {kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it"};
+	const ticketFacts = {key: "CAI-1", project: null, stateType: "unstarted", labels: [{name: "standard", group: "Complexity"}], labelsIncomplete: false, blockers: [{key: "CAI-9", stateType: "started"}], blockersIncomplete: true};
 	const ready = {type: "tracked-work.may-start.result", answer: {kind: "ready"}};
 	for (const [replies, options, asked, answer] of [
-		[[{type: "tracked-work.may-start.result", answer: waits}], {}, 1, waits],
+		[[{type: "tracked-work.may-start.result", answer: waits, ticketFacts}], {}, 1, {...waits, ticketFacts}],
 		[[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}], {}, 1, {kind: "not-read", reason: "Update Cairn on the host"}],
 		[[tooSoon, ready], {}, 2, {kind: "ready"}],
 		[[tooSoon, tooSoon, ready], {}, 2, {kind: "not-read", reason: "Host is busy"}],
@@ -2216,11 +2217,23 @@ void test("shared MCP refuses both agent inbox tools with the CLI fallback befor
 	assert.deepEqual(sidecar.connections, []);
 });
 
-void test("agents_not_back_read returns the late model reason", async context => {
+void test("agents_not_back_read returns the saved model selection and the late model reason", async context => {
 	const saved = {id: "switch-1", permissionMode: "default", state: "closed", reason: "other-model",
-		launch: {to: {model: "gemini-new", effort: null}}};
+		launch: {to: {model: "gemini-new", effort: null}, from: {model: "gemini-old", effort: null}, next: "from"}};
 	const listed = {...LISTED, entries: [{...LISTED.entries[0], kind: "gemini", switch: saved}]};
 	const sidecar = await host(context, () => restarts(listed));
 	const {call} = await machine(context, sidecar.port, {});
 	assert.deepEqual(await call(notBack()), {text: JSON.stringify([listed]), isError: false});
+});
+
+void test("previous_conversation_read uses the caller pane over /lane, rejects extra fields and refuses on shared MCP", async context => {
+	const page = {kind: "page", items: [], cursor: "c-end", reachedEnd: true};
+	const sidecar = await host(context, frame => frame.type !== agentPreviousConversationRequestSchema.shape.type.value ? undefined : ({type: agentPreviousConversationResultSchema.shape.type.value, requestId: frame.requestId, result: frame.cursor === "bad" ? {kind: "error", code: "no-predecessor", detail: "You did not take over from another agent."} : page}));
+	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE}, () => Promise.resolve(undefined));
+	const ok = await call({name: "previous_conversation_read", arguments: {cursor: "p1"}});
+	assert.deepEqual([ok.isError, JSON.parse(ok.text)], [false, page]);
+	assert.deepEqual(await call({name: "previous_conversation_read", arguments: {cursor: "bad"}}), {isError: true, text: "[no-predecessor] You did not take over from another agent."});
+	assert.equal((await call({name: "previous_conversation_read", arguments: {sessionId: "other"}})).isError, true);
+	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call({name: "previous_conversation_read", arguments: {cursor: "page $HOME"}}), {isError: true, text: "[pane-proof-needed] Run cairn agent previous-conversation '--cursor=page $HOME' from your pane."});
 });

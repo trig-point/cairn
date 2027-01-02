@@ -52,7 +52,7 @@ export function setupMemberSteps(options: {
   /** Set right after a connector handoff: the member must already be whole, so setup never installs or mints over it. */
   adopted?: boolean;
 } & SetupRuntimeChoice<SetupMemberRuntime>): SetupStep<SetupAnswers>[] {
-  const runtime = options.runtime ?? (context => createSetupMemberRuntime({ ...context, docker: options.docker }, options.bootstrap));
+  const runtime = options.runtime ?? (context => createSetupMemberRuntime({ ...context, docker: options.docker }, options.bootstrap, {}, options.print));
   const requestFor = (answers: SetupAnswers): MemberInstallRequest => ({ ...setupMemberRequest(answers, options.adopted === true),
     ...(options.printAdmitLine === true ? { printAdmitLine: true } : {}),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),

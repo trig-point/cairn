@@ -205,7 +205,8 @@ export function createTrustSeeder(
     const freshOptions = { ...seedOptions, kind: request.kind, homeDirectory: homedir(), readTrusted: request.readTrusted, checkOnly: request.checkOnly };
     const outcome = pinnedClaudeEnvironment !== undefined
       ? await seedClaudePolicyTrust(pinnedClaudeEnvironment, seedOptions)
-      : request.kind === "claude" ? await seedInheritedClaudeTrust(freshOptions) : await seedCodexTrust(freshOptions);
+      : request.kind === "claude" ? await seedInheritedClaudeTrust(freshOptions)
+      : await seedCodexTrust({ ...freshOptions, ...(request.codexHome === undefined ? {} : { configDirectory: request.codexHome }) });
     // A missing end marker only shows this write's run as unfinished, so it is reported rather than failing the seed.
     if (outcome === "seeded" && request.checkOnly !== true) {
       await receipt.end()
@@ -580,6 +581,10 @@ export async function buildConnector(
     geminiOffersHelium: () => geminiGatewayOffersHelium(fleetGateway.newGeminiStart(), modelGateway?.route.report("gemini")),
     readMuse: async (waitMs) => {
       const reach = await modelGateway?.probe("muse", waitMs);
+      return reach?.reachable === true ? reach.models : undefined;
+    },
+    readGeminiGateway: async (waitMs) => {
+      const reach = await modelGateway?.probe("gemini", waitMs);
       return reach?.reachable === true ? reach.models : undefined;
     } });
   const agentCliPresence = new AgentCliPresenceProbe({ ...probeOptions,
@@ -962,6 +967,7 @@ export async function buildConnector(
     launchModels: () => launchModelProbe.current(),
     codexModelEfforts: () => launchModelProbe.codexEfforts(),
     readLaunchModels: () => launchModelProbe.reading(),
+    readGeminiRouteModels: () => launchModelProbe.geminiRouteModels(),
     museCatalogRead: () => launchModelProbe.museCatalogRead(),
     stopLaunchModels: () => launchModelProbe.stop(),
     agentCliPresence: () => agentCliPresence.current(),
@@ -1018,6 +1024,7 @@ export async function buildConnector(
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     defaultModel: defaultModelReader(connectorConfig.transcript, environment),
+    codexThreadHome: resolveCodexHome(connectorConfig.transcript.codexHome, environment, homedir()).path,
     transcript: {
       readers: {
         codex: new CodexTranscriptReader({

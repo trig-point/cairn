@@ -1,5 +1,5 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { MAY_START_LIMIT_MS, mayStartNotRead, type LinearTicketRefusal, type MayStartAnswer } from "@cairn/contract";
+import { MAY_START_LIMIT_MS, mayStartNotRead, type LinearTicketRefusal, type MayStartAnswer, type MayStartTicketFacts } from "@cairn/contract";
 import { earlierTasks, planKeelTasks, type KeelMember } from "@cairn/contract/keel";
 import { reasonsLeft, type Lift, type StartReason } from "@cairn/contract/lifted-stops";
 import { KEEL_NOT_FOUND, scopeKey, type KeelSource, type RefreshResult, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
@@ -128,7 +128,10 @@ export function createMayStart(options: MayStartOptions): MayStart {
     asked += 1;
     const known: Known = {};
     // Every way out that could not read something answers with the ticket's own hold instead, once that is known.
-    const settle = (found: MayStartAnswer) => found.kind === "not-read" ? known.hold ?? found : found;
+    const settle = (found: MayStartAnswer) => {
+      const resolved = found.kind === "not-read" ? known.hold ?? found : found;
+      return known.ticketFacts === undefined ? resolved : { ...resolved, ticketFacts: known.ticketFacts };
+    };
     try {
       // The count is part of the key, so a question never joins a read that began before it was asked.
       const read = await options.reads.read(chosen.scope, `${key} ${asked}`, async (signal) => ({ value: await answer(options, key, chosen, meter, signal, known), keep: false }), AbortSignal.any([options.shutdown, limit.signal]));
@@ -148,6 +151,7 @@ export function createMayStart(options: MayStartOptions): MayStart {
 async function answer(options: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, meter: Meter, signal: AbortSignal, known: Known): Promise<MayStartAnswer> {
   const read = await reader.readTicket(key, signal, true);
   if (read.kind !== "read") return mayStartNotRead(read.kind === "quota" && read.reason === "rate-limited" ? "Linear's rate limit is reached" : REFUSED[read.kind]);
+  if (read.start?.facts !== undefined) known.ticketFacts = read.start.facts;
   const { category } = read.ticket.status;
   if (category === "completed" || category === "canceled") return { kind: "finished" };
   if (read.issueId !== undefined) try {
@@ -175,7 +179,7 @@ async function answer(options: MayStartOptions, key: string, { scope, reader }: 
 /** What the ticket itself says it waits for; undefined for a ticket that is not judged. */
 type OwnFacts = Pick<ReadinessFacts, "descriptionWait" | "blockers"> | undefined;
 type ReadTicket = Extract<TicketRead, { kind: "read" }>;
-type Known = { hold?: MayStartAnswer };
+type Known = { hold?: MayStartAnswer; ticketFacts?: MayStartTicketFacts };
 
 async function answerFromPlans({ store, github, hasTeam, staleAfterMs, diagnostics }: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, read: ReadTicket, facts: OwnFacts, meter: Meter, signal: AbortSignal, known: Known, lifted: Lifted | undefined): Promise<MayStartAnswer> {
   const { category } = read.ticket.status;

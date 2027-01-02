@@ -131,11 +131,11 @@ const sourceProbeContainerSchema = z.strictObject({ ...gatewayProbeShape,
 }).refine(plannedVolume);
 const sourceProbeSchema = z.strictObject({ engineId, containers: z.array(sourceProbeContainerSchema).min(1).max(MODEL_BALANCER_IDS.length) });
 export const gatewayPrepareFactsSchema = z.discriminatedUnion("step", [
-  z.strictObject({ step: z.literal("prepare-source"), engineId, engineFreeBytes: bytes, containers: z.array(z.strictObject({
+  z.strictObject({ step: z.literal("prepare-source"), trialImageLeft: customCodexImageIdSchema.optional(), engineId, engineFreeBytes: bytes, containers: z.array(z.strictObject({
     ...gatewayProbeShape, digest: z.string().max(255).regex(/^[-a-zA-Z0-9./_:]+@sha256:[a-f0-9]{64}$/u).optional(),
     customImageId: customCodexImageIdSchema.optional(), architecture: prepareName, createdByCairn: z.boolean(),
   }).refine(plannedVolume).refine(value => value.customImageId === undefined ? value.digest !== undefined : value.kind === "codex" && value.digest === undefined)).min(1).max(MODEL_BALANCER_IDS.length) }),
-  z.strictObject({ step: z.literal("prepare-destination"), engineFreeBytes: bytes, driveFreeBytes: bytes.optional(),
+  z.strictObject({ step: z.literal("prepare-destination"), trialImageLeft: customCodexImageIdSchema.optional(), engineFreeBytes: bytes, driveFreeBytes: bytes.optional(),
     leftovers: z.array(z.strictObject({ kind: z.enum(["container", "volume"]), name: prepareName })).max(2 * MODEL_BALANCER_IDS.length) }),
 ]);
 export const gatewayPrepareReplySchema = z.union([gatewayPrepareFactsSchema, z.strictObject({ refused: z.string().min(1).max(1_000) })]);
@@ -148,7 +148,7 @@ export function gatewaySourceProbe(facts: Extract<GatewayPrepareFacts, { step: "
 export const isGatewayPrepare = (step: string) => step === "prepare-source" || step === "prepare-destination";
 const imageSteps = z.enum(["send-image", "try-image"]);
 export const isGatewayImageStep = (step: string) => imageSteps.safeParse(step).success;
-const gatewayTransferStepSchema = z.enum(["pack", "unpack", ...imageSteps.options]);
+const gatewayTransferStepSchema = z.enum(["hold-source", "pack", "unpack", ...imageSteps.options]);
 export const GATEWAY_NO_CUSTOM_IMAGE = "No hand-built Codex image to transfer.";
 export const isGatewayTransfer = (step: string): step is z.infer<typeof gatewayTransferStepSchema> => gatewayTransferStepSchema.safeParse(step).success;
 export const gatewayTransferErrorClassSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,47}$/u);
@@ -156,16 +156,18 @@ export const gatewayTransferReplySchema = z.union([z.strictObject({ step: gatewa
   z.strictObject({ refused: z.string().min(1).max(1_000), errorClass: gatewayTransferErrorClassSchema.optional() })]);
 export const GATEWAY_PACK_ITEM = "gateway-pack";
 export const GATEWAY_TRANSFER_PROGRESS = "gateway-transfer-progress";
-export const GATEWAY_TRANSFER_FAILED = "Gateway transfer failed. Retry the step or go back.";
+export const GATEWAY_TRANSFER_FAILED = "Gateway transfer failed. Start a new move after going back.";
 export const GATEWAY_TRANSFER_STOPPED = "The gateway transfer was stopped.";
 
 export const gatewayStepRequestSchema = z.strictObject({
   step: z.enum(gatewayStepNames), phase: gatewayStepPhaseSchema, attempt: z.int().positive(), number: recordNumberSchema,
   runStartedAt: z.iso.datetime(), recordAt: z.iso.datetime(), old: z.string().min(1), destination: z.string().min(1),
   receiverKey: keyFingerprintSchema.optional(), sourceProbe: sourceProbeSchema.optional(),
+  approvedImageId: customCodexImageIdSchema.optional(),
   image: preOpenImageTransferSchema.pick({ imageId: true, planDigest: true, receiverKey: true }).optional(),
 }).refine(request => (request.sourceProbe !== undefined) === (request.step === "prepare-destination")
   && (isGatewayImageStep(request.step) ? request.phase === "pre-open" && request.receiverKey === undefined : request.image === undefined)
+  && (request.approvedImageId === undefined || (request.phase === "open" && ["hold-source", "pack", "unpack"].includes(request.step)))
   && (!isGatewayPrepare(request.step) || (request.phase === "pre-open" && request.receiverKey === undefined)));
 export function preOpenImageFor(request: GatewayStepRequest): PreOpenImageTransfer | undefined {
   return request.image === undefined ? undefined : { ...request.image, role: "gateways", number: request.number, outcome: "pre-open" };
@@ -195,6 +197,22 @@ const hostGatewayStepsSchema = z.strictObject({ version: z.literal(1), steps: z.
 export type HostGatewayStep = z.infer<typeof hostGatewayStepSchema>;
 export const hostGatewayStepsPath = (environment: ConfigEnvironment) => resolveProgramRunPath("gateway-step-attempts", environment);
 export const readHostGatewaySteps = (environment: ConfigEnvironment) => readHostFile(hostGatewayStepsPath(environment), hostGatewayStepsSchema);
+export async function hasTriedCodexImage(environment: ConfigEnvironment, runStartedAt: string, number: number,
+  view: NonNullable<Awaited<ReturnType<typeof readSavedMoveView>>>): Promise<boolean> {
+  const { plan } = view;
+  if (plan.customCodexImage === undefined || view.imageReceiverKey === undefined) return false;
+  const digest = movePlanDigest(plan);
+  const saved = await readHostGatewaySteps(environment);
+  const trial = saved?.steps.findLast(({ machine, request }) => machine === plan.to.nodeId && request.step === "try-image"
+    && request.runStartedAt === runStartedAt && request.number === number);
+  const request = trial?.request;
+  const result = trial?.finished?.result;
+  return trial?.action === "dispatch" && result?.status === "done" && result.note === undefined
+    && request?.phase === "pre-open" && request.recordAt === view.at && request.old === plan.from.nodeId
+    && request.destination === plan.to.nodeId && request.image?.imageId === plan.customCodexImage
+    && request.image.planDigest === digest && request.image.receiverKey === view.imageReceiverKey;
+}
+
 export async function saveHostGatewaySteps(steps: readonly HostGatewayStep[], environment: ConfigEnvironment, operations?: ConfigWriteOperations): Promise<void> {
   const saved = hostGatewayStepsSchema.parse({ version: 1, steps });
   await writeConfigFileAtomically(hostGatewayStepsPath(environment), `${JSON.stringify(saved)}\n`, { replaceExisting: true, flushFolder: true }, operations);

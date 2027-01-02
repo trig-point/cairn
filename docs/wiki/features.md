@@ -108,6 +108,8 @@ the oldest message go first.
   commands. A pick switches the model for this session only. It is off while the agent works or has an open question.
   An agent on a paid key has none.
   Until the next answer the page shows the model and effort as `changing`: a switch can move both.
+  A Gemini agent's **Model** list shows the models of its confirmed route and restarts in the same conversation.
+  While the restart runs or waits for an answer, the page shows `<old>, changing`, keeps the control off, and shows the outcome (including **Start** and **Start with `<old>`** if it did not come back).
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check
@@ -130,6 +132,9 @@ and reports **Not delivered**.
   Use **Attach image**, paste, or drop PNG or JPEG images into the reply. Include a note or choose an option.
   You can open saved images from the answered ask.
   **Retry delivery** appears when a failed delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
+- **Desktop notifications** in Settings shows a notification when a new ask arrives. Select it to open the
+  ask. It works while the web app is open in that browser, even minimized, and is off until you switch it on.
+  In a window that stays hidden, a notification can take about a minute.
 - **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
   `Director · <name> · <node> · <state>`, where the name is the agent's current one (the name it had
@@ -705,7 +710,11 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 
 ## Settings
 
-**Settings** has these sections, in order:
+**Settings** opens with a flat list of categories on the left (**Appearance**, **Display & Chat**,
+**Models**, **Providers**, **GitHub & Linear**, **External Apps**, **Machines & Fleet**, and
+**Safety & Access**), with a scope badge beside each setting or section (`This browser`,
+`Fleet-wide`, `Host`, or `Machine: <name>`) and the version line at the bottom of the list. Its
+sections cover:
 
 - **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval, on
   a macOS, Linux or Windows host. If you set up Cairn without a domain, sign in with a local code

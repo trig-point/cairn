@@ -2,6 +2,9 @@ import { AGENT_SWITCH_REFUSALS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK, type AgentSwi
 
 import type { AgentRow, RowSwitch } from "../../shared/fleet/model.ts";
 
+export type SwitchStartState = { readonly kind: "idle" } | { readonly kind: "starting"; readonly switchId: string };
+export type SwitchStartEvent = { readonly kind: "starting" | "settled"; readonly switchId: string };
+
 /** The machine's own words that may reach a row, and how a person reads them. */
 const DETAIL_WORDS: ReadonlyMap<string, string> = new Map([
   ["Pane busy", "terminal busy"],
@@ -45,15 +48,24 @@ function reasonWords(reason: AgentSwitchReason | undefined, detail: string | und
   }
 }
 
+function switchVerbs({ permissionMode, forRole, codexSpeed, launch }: RowSwitch): readonly [string, string] {
+  if (launch !== undefined) {
+    const targetModel = launch.next === "from" && launch.from !== undefined ? launch.from.model : launch.to.model;
+    return [`Switching to ${targetModel}`, "switched"];
+  }
+  return forRole === true || codexSpeed !== undefined ? ["Restarting", "restarted"] : [`Switching to ${permissionMode}`, "switched"];
+}
+
 /**
  * The line about a saved switch and whether Start goes with it, so that the two cannot differ.
  * Nothing once it is done or cancelled. `running` is true where an agent is on the row.
  */
-export function switchReading({ state, permissionMode, reason, detail, forRole, codexSpeed }: RowSwitch,
+export function switchReading(saved: RowSwitch,
   { running = false, paneGone = false }: Readonly<{ running?: boolean; paneGone?: boolean }> = {}):
   Readonly<{ line: string; start: boolean }> | undefined {
+  const { state, reason, detail } = saved;
   const still = (line: string) => ({ line, start: false });
-  const [going, done] = forRole === true || codexSpeed !== undefined ? ["Restarting", "restarted"] : [`Switching to ${permissionMode}`, "switched"];
+  const [going, done] = switchVerbs(saved);
   if (state === "switched") return undefined;
   if (state === "waiting" && detail === SWITCH_ASKS_ABOUT_BACKGROUND_WORK) return still("Claude is asking in the terminal");
   if ((state === "waiting" || state === "starting") && detail === AGENT_SWITCH_REFUSALS.geminiElsewhere) return still(AGENT_SWITCH_REFUSALS.geminiElsewhere);

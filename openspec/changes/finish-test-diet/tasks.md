@@ -49,6 +49,10 @@ CAI-3826 is tracked in the Setup, uninstall and deploys project for Installed pr
   - CAI-8112. On Windows the connector bin test deletes its folder while the move lock's database is still open (EBUSY). Name what holds the file. The fix releases it before the cleanup and adds no retry.
 - [ ] 3.8 Fix the refused pane check when Windows answers slowly
   - CAI-7864. The look-up of a pane's parent processes runs out of its 5 seconds (`parents-timed-out`), seen in two tests. Say first whether a real `cairn director post` can be refused the same way. If so, repair the product, not only the test.
+- [ ] 3.9 Flake: windows (1) connector-uplink-round-trip.test.mts:412 'replacing the approved file during open yields retryable unavailability' received outcome desired
+  - CAI-7969. Approved in ask 85c874ae-4ed9-4330-a46e-caafc720b835.
+- [ ] 3.10 Keep the terminal page's web test file well inside CI's file limit
+  - CAI-8142. `apps/web/test/terminal-page.test.mts` was stopped at 150 seconds twice and passed on the next run. Read the times of recent runs first and say whether the file is slow or one case hangs. Repair that cause. Raise no limit and add no sleep. Approved under the operator's words in ask 85c874ae-4ed9-4330-a46e-caafc720b835, which let the crew approve valid tickets for flaky tests.
 
 ## 4. Test diet closeout
 
@@ -259,6 +263,8 @@ CAI-3545 remains a separate install rehearsal.
     { "task": "3.6", "ticket": "CAI-8141", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.7", "ticket": "CAI-8112", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.8", "ticket": "CAI-7864", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.9", "ticket": "CAI-7969", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.10", "ticket": "CAI-8142", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": null, "noPr": null, "dependsOn": ["2.1", "3.1", "3.2", "3.3", "3.4", "3.5"], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4460", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" }
   ]

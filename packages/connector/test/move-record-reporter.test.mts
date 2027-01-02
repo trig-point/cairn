@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { gatewayRestartPath, MOVE_SEAL_KEY_BYTES, type GatewayRestartState } from "@cairn/contract/host-move";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { gatewayRoleSavedPath } from "@cairn/contract/gateway-move-state";
 import type { HostRecordEntry } from "@cairn/contract/host-record";
 import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy } from "@cairn/contract/host-record";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
@@ -129,6 +131,21 @@ void test("a remote open respects the install lock and cannot reopen a local rol
   } finally { held.lock.release(); }
   assert.match((await member.answer({ question: 4, save: open, entries: [open] })).failed ?? "", /went-back/u);
   assert.deepEqual(await readRecordEntries(environment), [backed]);
+});
+
+void test("the connector refuses to open a gateway move with a saved role plan", async context => {
+  const { environment, member } = await machine(context);
+  const open = { role: "gateways", number: 2, machine: "new", previousMachine: "old", outcome: "open",
+    how: "button", by: "operator", at: "2026-12-29T12:00:00Z" } as const;
+  const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
+  await writeConfigFileAtomically(resolveConfigFilePath(environment), JSON.stringify({ daemon: { nodeId: "new" } }), { replaceExisting: false }, writes);
+  const path = gatewayRoleSavedPath(environment);
+  await writeConfigFileAtomically(path, "{}", { replaceExisting: false }, writes);
+  const ask = { question: 1, save: open, entries: [open] };
+  assert.match((await member.answer(ask)).failed ?? "", /new has a saved gateway role plan.*--cleanup-gateways/u);
+  assert.deepEqual(await readRecordEntries(environment), []);
+  await rm(path);
+  assert.deepEqual(await member.answer(ask), { question: 1, entries: [open] });
 });
 
 void test("gateway restart needs the exact durable result and an admitted replacement connector", async (context) => {
@@ -296,7 +313,7 @@ void test("gateway transfer failures keep private values out of answers and diag
     ["leftover helper", coded("GATEWAY_LEFTOVER"), "A gateway helper may remain"],
     ["missing receiver", coded("MOVE_RECEIVER"), "The current move receiver is unavailable"],
     ["damaged data", coded("MOVE_DAMAGED"), "The gateway transfer data is damaged"],
-    ["unknown error", new TypeError(secret), "Gateway transfer failed. Retry the step or go back."],
+    ["unknown error", new TypeError(secret), "Gateway transfer failed. Start a new move after going back."],
   ] as const;
   let failure: Error = new Error(secret);
   const steps = gatewayStepParticipant(environment, "old", stop.signal, () => Promise.reject(failure),

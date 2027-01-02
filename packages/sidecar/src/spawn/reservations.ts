@@ -270,7 +270,7 @@ type Claim = { reserve: (nodeId?: string, route?: ManagedRoute, numberTakenName?
 export type ReadStartAttempt = (nodeId: string, id: string, revoke: boolean) => Promise<RecoveredAttempt | undefined>;
 type BrowserReplay = { owner: string; isCurrent?: () => boolean };
 type ReleaseCheck = Readonly<{
-  paneId: string | undefined; generation: number | undefined; operatorConfirmed: boolean; pane: "live" | "unknown" | "missing";
+  paneId: string | undefined; generation: number | undefined; proofGeneration?: number | undefined; operatorConfirmed: boolean; pane: "live" | "unknown" | "missing";
 }>;
 type Replay = { replay: (read?: ReadStartAttempt, browser?: BrowserReplay) => Promise<{
   nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string; failure?: StartFailure; released?: true; reason?: string; ended?: true;
@@ -397,6 +397,7 @@ export class LaneReservations {
   }
 
   public useLaunchGeneration(read: (nodeId: string) => number | undefined): void { this.#launchGeneration = read; }
+  public currentLaunchGeneration(nodeId: string): number | undefined { return this.#launchGeneration?.(nodeId); }
 
   public withLaunchStore<Result>(required: boolean, operation: (launches: Launches) => Result, options?: { refuseBusy: true }): Result | undefined {
     try {
@@ -488,8 +489,14 @@ export class LaneReservations {
 
   private checkUnmanagedStartWithoutPolicy(nodeId: string | undefined): void {
     if (nodeId === undefined) throw new ReservationRefused("Lane placement disabled");
-    const blocking = this.unrepresentedAttemptIds(nodeId, this.credits(nodeId), true);
-    if (blocking.length > 0) throw new ReservationRefused(`Previous starts are unresolved: ${blocking.join(", ")}`);
+    const blocking = this.stuckReservationRows(nodeId).filter(row => row.ticketOnly !== true);
+    if (blocking.length > 0) {
+      const listed = blocking.map(row => `${row.request.name} (${row.id})`).join(", ");
+      const targetId = blocking.length === 1 ? blocking[0]!.id : "<attempt-id>";
+      throw new ReservationRefused(
+        `Unresolved starts on ${nodeId}: ${listed}. Close any open pane, then run cairn lane starts clear ${targetId} --machine ${nodeId}, or clear in Settings, Stuck starts. If ${nodeId} is offline, wait until it is back`,
+      );
+    }
   }
 
   public claim(request: Request, requester: AdmissionCaller): Claim | { reply: AgentSpawnedMessage } | undefined;
@@ -888,11 +895,11 @@ export class LaneReservations {
     return loadAllows ? { kind: "spare", lanes: limit - charged } : { kind: "load" };
   }
 
-  private unrepresentedAttemptIds(nodeId: string, visible: ReadonlySet<string> | ReadonlyMap<string, string>, ignoreTicketOnly = false): string[] {
+  private unrepresentedAttemptIds(nodeId: string, visible: ReadonlySet<string>): string[] {
     const attemptIds: string[] = [];
     for (const requestId of this.#charged.get(nodeId) ?? []) {
       const row = this.#rows.get(requestId)!;
-      if (!(ignoreTicketOnly && row.ticketOnly === true) && !visible.has(row.id)) attemptIds.push(row.id);
+      if (!visible.has(row.id)) attemptIds.push(row.id);
     }
     return attemptIds;
   }
@@ -1373,14 +1380,21 @@ export class LaneReservations {
     return candidates;
   }
 
+  private stuckReservationRows(nodeId: string): Row[] {
+    const visible = this.credits(nodeId);
+    const stuck: Row[] = [];
+    for (const key of this.#charged.get(nodeId) ?? []) {
+      const row = this.#rows.get(key)!;
+      if (visible.has(row.id) || !this.canReleaseRow(key, row)) continue;
+      if (row.reply !== undefined && !this.observedUncredited(row)) continue;
+      stuck.push(row);
+    }
+    return stuck;
+  }
+
   public listStuckStarts(nodeId: string): AgentSpawnStuckListedMessage["starts"] {
     this.requireStorage();
-    const visible = this.credits(nodeId);
-    const reservations = [...this.#charged.get(nodeId) ?? []].flatMap((key) => {
-      const row = this.#rows.get(key)!;
-      if (visible.has(row.id) || !this.canReleaseRow(key, row)) return [];
-      return [this.listedStart(row)];
-    });
+    const reservations = this.stuckReservationRows(nodeId).map(row => this.listedStart(row));
     for (const row of this.#rows.values()) {
       if (row.request.nodeId === nodeId && row.paneGone !== undefined && Date.now() - Date.parse(row.paneGone.at) < SETTLED_LISTED_MS) {
         reservations.push({ ...this.listedStart(row), settled: true });
@@ -1438,7 +1452,7 @@ export class LaneReservations {
 
   private canReleaseRow(key: string, row: Row): row is Row & { phase: "create" | "start" | "live" } {
     return !this.#active.has(key) && (row.phase === "create" || row.phase === "start"
-      || (row.phase === "live" && (this.observedUncredited(row))));
+      || (row.phase === "live" && this.observedUncredited(row)));
   }
 
   // No inventory, or a deferred terminal, says nothing about the lane, so only a current observation can call it stuck.
@@ -1500,15 +1514,19 @@ export class LaneReservations {
     const target = this.releasableStart(nodeId, attemptId);
     const launch = this.launchForRelease(nodeId, attemptId);
     const retired = launch !== undefined && this.retiredLaunch(launch);
+    const waiting = launch !== undefined && (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
     if ((target?.row.managementLaunch === true && launch === undefined) || (launch !== undefined && check === undefined)) return false;
     const paneId = target?.row.binding?.paneId ?? launch?.paneId ?? undefined;
     const fleet = this.#liveFleet?.(nodeId) ?? this.#observations.get(nodeId);
-    if (check?.pane === "live" || (!retired && paneId !== undefined && fleet !== undefined && fleet !== "stale"
+    if (check?.pane === "live" || ((!retired || waiting) && paneId !== undefined && fleet !== undefined && fleet !== "stale"
       && fleet.agents.some(agent => agent.paneId === paneId))) return false;
     if (check !== undefined && (check.paneId !== paneId || check.generation !== launch?.generation)) return false;
     if (launch?.management === 1 && check?.operatorConfirmed !== true) return false;
     const endLaunch = launch === undefined ? undefined : () => {
-      const clearSlot = retired || launch.armed === 0 || (check?.pane === "missing" && launch.generation === this.#launchGeneration?.(nodeId));
+      const proofGeneration = check?.proofGeneration ?? check?.generation;
+      const provenGone = launch.terminalId !== null && check?.pane === "missing" && proofGeneration !== undefined
+        && proofGeneration === this.#launchGeneration?.(nodeId);
+      const clearSlot = waiting ? provenGone : retired || launch.armed === 0 || (check?.pane === "missing" && launch.generation === this.#launchGeneration?.(nodeId));
       if (!this.launches.end(launch, paneId ?? null, clearSlot)) throw new ReservationRefused("Launch changed");
     };
     if (target !== undefined) this.recordRelease(target.row, operator, undefined, endLaunch, launch?.management === 1);

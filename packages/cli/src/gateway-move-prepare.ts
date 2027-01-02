@@ -1,7 +1,9 @@
+import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { loadConfig, withSystemHome } from "@cairn/contract/config";
 import { GATEWAY_TRANSFER_PROGRESS, GATEWAY_TRANSFER_STOPPED, gatewayPrepareFactsSchema, gatewayPrepareRefusalDetailsSchema, gatewayStepRequestSchema, isGatewayTransfer, type GatewayStepRequest } from "@cairn/contract/host-move";
 import { gatewayTransferRefusal } from "@cairn/host-service/move-pipe-client";
 import { GATEWAY_PREPARE_COMMAND } from "@cairn/contract/protocol";
+import { pendingGatewayRolePlan } from "@cairn/contract/gateway-move-state";
 import { DEFAULT_GATEWAY_CLIENT_PORTS, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { gatewayClientPorts } from "./fleet-model-gateway.ts";
 import { gatewayPortProblem } from "./gateway-client-preflight.ts";
@@ -12,7 +14,7 @@ import { readOldGateway } from "./gateway-move-source.ts";
 import { planGatewayRoleChange } from "./gateway-role-files.ts";
 import { readInstallRecord } from "./host-install-record.ts";
 import type { GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
-import { gatewayName, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_OPEN } from "./model-gateway-record.ts";
+import { gatewayMoveOpen, gatewayName, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, type UpdatableGatewayKind } from "./model-gateway-record.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -35,9 +37,21 @@ async function readPrepareInput<Result>(label: string, read: () => Result | Prom
 async function checkMachine(request: GatewayStepRequest, environment: NodeJS.ProcessEnv, platform: NodeJS.Platform,
   signal: AbortSignal, adapter: ModelGatewayDockerAdapter | undefined) {
   const config = await readPrepareInput("the Cairn config", () => loadConfig({ environment }));
+  const pending = await pendingGatewayRolePlan(environment, config.daemon.nodeId).catch((error: unknown) => {
+    if (error instanceof Error) throw new PrepareInputFailure(error.message, { cause: error });
+    throw error;
+  });
+  if (pending !== undefined) return { refused: pending };
   const docker = adapter ?? await readPrepareInput("the Docker endpoint", () => createConfiguredGatewayDockerAdapter(platform, environment));
-  const options = { environment, platform, signal, adapter: docker, portProblem: gatewayPortProblem };
   const block = config.connector?.modelGateway;
+  let trialImageLeft: string | undefined;
+  const recover = async () => {
+    const { readWithImageRecovery } = await import("./gateway-move-images.ts");
+    await readWithImageRecovery({ environment,
+      move: { role: "gateways", number: request.number, recordAt: request.recordAt, dockerHost: block?.mode === "gateway" ? block.dockerHost ?? null : null },
+      ...(platform === "win32" ? { operations: createWindowsConfigWriteOperations() } : {}) }, docker, id => { trialImageLeft = id; }, true);
+  };
+  const options = { environment, platform, signal, adapter: docker, portProblem: gatewayPortProblem, recover };
   if (request.step === "prepare-destination") {
     if (block?.mode !== "client" || config.daemon.nodeId !== request.destination || request.sourceProbe === undefined) {
       return { refused: "This machine is not the destination gateway client." };
@@ -46,8 +60,8 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
       .map(container => ({ ...container, plan: { name: container.name, volume: container.volume } })) };
     const { refusals, ...facts } = await readPrepareInput("destination Docker",
       () => checkNewMachine({ ...options, source, freedPorts: Object.values(gatewayClientPorts(block)) }));
-    if (refusals.length > 0) return gatewayProbeRefusal(refusals);
-    return publicFacts({ step: request.step, engineFreeBytes: facts.engineFreeBytes, driveFreeBytes: facts.driveFreeBytes, leftovers: facts.leftovers });
+    if (refusals.length > 0) return gatewayProbeRefusal(refusals, trialImageLeft);
+    return publicFacts({ step: request.step, engineFreeBytes: facts.engineFreeBytes, driveFreeBytes: facts.driveFreeBytes, leftovers: facts.leftovers, ...(trialImageLeft === undefined ? {} : { trialImageLeft }) });
   }
   if (request.step !== "prepare-source" || block?.mode !== "gateway" || config.daemon.nodeId !== request.old) {
     return { refused: "This machine is not the source gateway." };
@@ -64,14 +78,15 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
   const trial = await readPrepareInput("the source role change", () => planGatewayRoleChange({ environment, platform,
     move: { number: request.number, recordAt: request.recordAt, from: request.old, to: request.destination },
     ...(claudeCa === undefined ? {} : { claudeCa }) }));
-  if (trial.status === "refused") return gatewayRoleRefusal(trial.reason);
+  if (trial.status === "refused") return gatewayRoleRefusal(trial.reason, trial.openUpdate);
   const source = await readPrepareInput("source Docker", () => readOldGateway({ ...options, gateway, stateDirectory: paths.cairnState,
-    codexGatewayImage: config.connector?.codexGatewayImage, clientPorts: { ...DEFAULT_GATEWAY_CLIENT_PORTS, ...savedPorts } }));
-  if (source.refusals.length > 0) return gatewayProbeRefusal(source.refusals);
-  return sourcePrepareFacts(source);
+    allowCustomImage: true, codexGatewayImage: config.connector?.codexGatewayImage, clientPorts: { ...DEFAULT_GATEWAY_CLIENT_PORTS, ...savedPorts } }));
+  if (source.refusals.length > 0) return gatewayProbeRefusal(source.refusals, trialImageLeft);
+  return sourcePrepareFacts(source, trialImageLeft);
 }
 
 const probeReasons = new Map([
+  ["saved-move", "Gateway recovery state belongs to a different move or Docker endpoint. Go back to clean up."],
   ["check-busy", "Another command holds the gateway install lock. Wait for it to finish."],
   ["docker-unreachable", "Docker does not answer on this machine."],
   ["probe-failed", "Docker could not publish the destination port."],
@@ -95,7 +110,7 @@ const probeReasons = new Map([
   ["nothing-set-up", "No gateway is set up on the source."],
   ["gateway-down", "Start the source gateways before retrying."],
   ["gemini-identity", "Check that the source Gemini container is the one Cairn installed."],
-  ["update-unfinished", "Finish the TeamClaude update before retrying."],
+  ["update-unfinished", "Finish the gateway update before retrying."],
   ["setup-unfinished", "Finish gateway setup before retrying."],
   ["removal-unfinished", "Finish Gemini removal before retrying."],
   ["stopped", "The gateway check was stopped. A check helper may remain. Retry the check or run cairn role-move end."],
@@ -114,23 +129,25 @@ function publicProbeReason({ code, details }: Pick<GatewayMoveRefusal, "code" | 
     settings?.length ? `Settings: ${settings.join(", ")}.` : ""].filter(Boolean).join(" ");
 }
 
-export function gatewayProbeRefusal(refusals: readonly GatewayMoveRefusal[]) {
-  return { refused: [...new Set(refusals.map(publicProbeReason))].join(" ").slice(0, 1_000) };
+export function gatewayProbeRefusal(refusals: readonly GatewayMoveRefusal[], trialImageLeft?: string) {
+  const warning = trialImageLeft === undefined ? "" : `Could not remove trial image ${trialImageLeft}. `;
+  return { refused: (warning + [...new Set(refusals.map(publicProbeReason))].join(" ")).slice(0, 1_000) };
 }
 
 const safeRoleRefusals = new Set([
-  "Finish the pending gateway takeover before moving gateways.", GATEWAY_MOVE_OPEN,
+  "Finish the pending gateway takeover before moving gateways.",
   `${CODEX_SIGN_IN_OWED} Run: ${GATEWAY_LOGIN_COMMAND}`,
   "Gemini's removal is not finished. Run cairn install on this machine first.",
   "TeamClaude's certificate is missing or not valid.",
   "Another gateway change is saved here; undo first.",
 ]);
-export function gatewayRoleRefusal(reason: string) {
+export function gatewayRoleRefusal(reason: string, openUpdate?: UpdatableGatewayKind) {
+  if (openUpdate !== undefined) return { refused: gatewayMoveOpen(openUpdate).message };
   return { refused: safeRoleRefusals.has(reason) ? reason
     : "The source role check refused. Check the local install record and finish gateway setup before retrying." };
 }
-export function sourcePrepareFacts(source: GatewayMoveSource) {
-  return publicFacts({ step: "prepare-source", engineId: source.engineId, engineFreeBytes: source.engineFreeBytes,
+export function sourcePrepareFacts(source: GatewayMoveSource, trialImageLeft?: string) {
+  return publicFacts({ ...(trialImageLeft === undefined ? {} : { trialImageLeft }), step: "prepare-source", engineId: source.engineId, engineFreeBytes: source.engineFreeBytes,
     containers: source.containers.map(({ plan, kind, id, architecture, imageId, transfer, imageBytes, volumeBytes, createdByCairn, ports }) => ({
       kind, id, architecture, name: plan.name, volume: plan.volume, imageBytes, volumeBytes, createdByCairn, ports,
       ...("stream" in transfer ? { customImageId: imageId } : { digest: transfer.pull }),

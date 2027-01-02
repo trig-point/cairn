@@ -24,7 +24,9 @@ function oneComputerSettings(env: NodeJS.ProcessEnv = process.env): Settings {
 }
 
 type Run = Readonly<{ id: number; run: (program: string, args: string[]) => Promise<string> }>;
-const OWNER = TEST_REPOSITORY.name.split("/")[0]!;
+const [OWNER, REPOSITORY_NAME] = TEST_REPOSITORY.name.split("/") as [string, string];
+const ORIGINAL_BODY_QUERY =
+  "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { author { login } body userContentEdits(last: 1) { totalCount nodes { editor { login } diff } } } } }";
 const api = async ({ run }: Run, path: string, ...args: string[]): Promise<unknown> => {
   const answer = await run("gh", ["api", `repos/${TEST_REPOSITORY.name}${path}`, ...args]);
   return answer.trim() === "" ? undefined : JSON.parse(answer) as unknown;
@@ -105,12 +107,63 @@ async function requireExpectedCommit({ run }: Run, folder: string, branch: strin
   return (await git("rev-parse", "HEAD")).trim();
 }
 
+type OriginalBodyResponse = {
+  data?: {
+    repository?: {
+      pullRequest?: {
+        author?: { login?: unknown } | null;
+        body?: unknown;
+        userContentEdits?: {
+          totalCount?: unknown;
+          nodes?: ({ editor?: { login?: unknown } | null; diff?: unknown } | null)[] | null;
+        } | null;
+      } | null;
+    } | null;
+  } | null;
+  errors?: unknown;
+};
+
+async function originalPullRequestBody({ run }: Run, number: number): Promise<string> {
+  const missing = () => new Error("GitHub did not return the pull request's original text");
+  const raw = await run("gh", [
+    "api", "graphql",
+    "-f", `query=${ORIGINAL_BODY_QUERY}`,
+    "-f", `owner=${OWNER}`,
+    "-f", `name=${REPOSITORY_NAME}`,
+    "-F", `number=${number}`,
+  ]);
+  if (raw.trim() === "") throw missing();
+  const response = JSON.parse(raw) as OriginalBodyResponse;
+  if (Array.isArray(response.errors) && response.errors.length > 0) throw missing();
+  const pullRequest = response.data?.repository?.pullRequest;
+  if (pullRequest === null || pullRequest === undefined) throw missing();
+  const edits = pullRequest.userContentEdits;
+  const totalCount = edits?.totalCount;
+  if (typeof totalCount !== "number" || !Number.isSafeInteger(totalCount) || totalCount < 0) throw missing();
+  if (totalCount === 0) {
+    if (typeof pullRequest.body !== "string") throw missing();
+    return pullRequest.body;
+  }
+  const nodes = edits?.nodes;
+  if (!Array.isArray(nodes) || nodes.length !== 1) throw missing();
+  const oldest = nodes[0];
+  const author = pullRequest.author?.login;
+  const editor = oldest?.editor?.login;
+  if (typeof oldest?.diff !== "string" || typeof author !== "string" || author === "" || typeof editor !== "string" || editor === "") {
+    throw missing();
+  }
+  if (editor !== author) throw new Error("The pull request's oldest description edit was not made by its author");
+  return oldest.diff;
+}
+
 async function requireExpectedPullRequest(context: Run, branch: string, head: string): Promise<void> {
   const listed = await api(context, `/pulls?state=all&head=${OWNER}:${branch}`) as { number: number }[];
   if (listed.length !== 1) throw new Error(`Expected one pull request for the run's branch, found ${listed.length}`);
-  const found = await api(context, `/pulls/${listed[0]!.number}`) as Record<string, unknown> & { head?: { ref?: unknown; sha?: unknown }; base?: { repo?: { id?: unknown } } };
+  const number = listed[0]!.number;
+  const found = await api(context, `/pulls/${number}`) as Record<string, unknown> & { head?: { ref?: unknown; sha?: unknown }; base?: { repo?: { id?: unknown } } };
+  const originalBody = await originalPullRequestBody(context, number);
   const wrong = Object.entries({
-    title: found.title === PULL_REQUEST_TITLE, text: found.body === PULL_REQUEST_BODY, branch: found.head?.ref === branch,
+    title: found.title === PULL_REQUEST_TITLE, text: originalBody === PULL_REQUEST_BODY, branch: found.head?.ref === branch,
     commit: found.head?.sha === head, repository: found.base?.repo?.id === context.id, "commit count": found.commits === 1,
   }).filter(([, same]) => !same).map(([name]) => name);
   if (wrong.length > 0) throw new Error(`The pull request differs from the expected one: ${wrong.join(", ")}`);
@@ -120,7 +173,7 @@ async function requireExpectedPullRequest(context: Run, branch: string, head: st
 export type Ask = (step: Step, prompt: string) => Promise<string>;
 
 /**
- * One run's commit and pull request. The agent starts in `folder`. It is asked to push only after its commit
+ * One run's commit and pull request. The agent starts in `join(folder, CHECKOUT)`. It is asked to push only after its commit
  * is the expected one, and the pull request and branch are removed however the run ends. One run at a time.
  * The run's own commands use `key` alone. The agent pushes with the access Cairn holds on its computer.
  */

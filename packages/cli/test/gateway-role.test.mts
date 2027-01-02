@@ -142,6 +142,22 @@ void test("gateway cleanup resumes a given-up move and lets the next move apply"
   assert.equal(restarts, 2);
 }));
 
+void test("gateway prepare refuses saved and unreadable plans on both peers", skip, () => clientMember(async (fixture) => {
+  const request = toNewGateway(fixture);
+  const plan = await planned(request);
+  const base = { ...request.move, phase: "pre-open", attempt: 1, runStartedAt: request.move.recordAt } as const;
+  const signal = new AbortController().signal;
+  await mkdir(dirname(plan.savedPath), { recursive: true });
+  await writeFile(plan.savedPath, "{private malformed plan");
+  const expected = { refused: `${NODE} has a saved gateway role plan; run cairn role-move end --cleanup-gateways there.` };
+  assert.deepEqual(await prepareGatewayMachine({ ...base, step: "prepare-destination", old: request.move.from,
+    destination: NODE, sourceProbe: { engineId: "engine", containers: [] } }, request.environment, "darwin", signal, ABSENT_DOCKER), expected);
+  await rm(plan.savedPath);
+  assert.equal((await applyGatewayRoleFiles(plan, "darwin", request.environment)).status, "written");
+  assert.deepEqual(await prepareGatewayMachine({ ...base, number: base.number + 1, step: "prepare-source", old: NODE,
+    destination: request.move.from }, request.environment, "darwin", signal, ABSENT_DOCKER), expected);
+}));
+
 void test("gateway cleanup names foreign files and discard preserves every role file", skip, () => clientMember(async (fixture) => {
   const { request, entry } = await openRoleMove(toNewGateway(fixture));
   const plan = await planned(request);

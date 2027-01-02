@@ -711,12 +711,32 @@ void test("a feed keeps the terminal support it was told of until the connection
   assert.equal(source.snapshot().feeds[0]?.terminals, undefined);
 });
 
-void test("carries a gateway Gemini lane's route to the agent row and adds no key without one", () => {
+void test("carries a Gemini lane's confirmed route to the agent row and adds no key when unknown", () => {
   const gateway = mapAgentStateMessage({ ...agentState("machine-a", "gateway"), geminiRoute: "gateway" }, "live");
-  const own = mapAgentStateMessage(agentState("machine-a", "own"), "live");
+  const own = mapAgentStateMessage({ ...agentState("machine-a", "own"), geminiRoute: "own-login" }, "live");
+  const unknown = mapAgentStateMessage(agentState("machine-a", "unknown"), "live");
 
   assert.equal(gateway.geminiRoute, "gateway");
-  assert.equal("geminiRoute" in own, false);
+  assert.equal(own.geminiRoute, "own-login");
+  assert.equal("geminiRoute" in unknown, false);
+});
+
+void test("carries Gemini route model lists onto MachineFeed and omits unreadable routes", () => {
+  const both = reduceFleetMessage(emptySnapshot(), {
+    ...feedStatus("node-g", "feed-available"),
+    geminiRouteModels: { gateway: ["gemini-helium", "gemini-4-neon"], "own-login": ["gemini-4-neon-high", "gemini-4-carbon-high"] },
+  }, firstObservedAt);
+  const onlyOwn = reduceFleetMessage(emptySnapshot(), {
+    ...feedStatus("node-o", "feed-available"),
+    geminiRouteModels: { "own-login": ["gemini-4-neon-high"] },
+  }, firstObservedAt);
+  const neither = reduceFleetMessage(emptySnapshot(), feedStatus("node-u", "feed-available"), firstObservedAt);
+
+  assert.deepEqual(both.feeds[0]?.geminiRouteModels, {
+    gateway: ["gemini-helium", "gemini-4-neon"], "own-login": ["gemini-4-neon-high", "gemini-4-carbon-high"],
+  });
+  assert.deepEqual(onlyOwn.feeds[0]?.geminiRouteModels, { "own-login": ["gemini-4-neon-high"] });
+  assert.equal(neither.feeds[0]?.geminiRouteModels, undefined);
 });
 
 void test("carries reported os onto MachineFeed and omits it when absent", () => {

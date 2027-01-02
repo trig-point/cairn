@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
-import { LINEAR_WEB_ORIGIN, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
+import { LINEAR_WEB_ORIGIN, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type MayStartAnswer, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { recordFirstHost, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { readKeel } from "@cairn/contract/keel";
@@ -89,7 +89,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   // Each store pass reads the evaluation time once, so stepping the clock there stands for the pass's cost.
   const now = clock === undefined ? () => evaluatedAt : () => { clock.at += clock.cost; clock.reads += 1; return evaluatedAt; };
   const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }), onOrchestratorNamed: options.onOrchestratorNamed, ...(options.checkDirector === undefined ? {} : { checkDirector: options.checkDirector }), directorWait: options.directorWait });
-  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request" | "tracked-work.workflow-setting.request";
+  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.workflow.set" | "tracked-work.director.request" | "tracked-work.board-setting.request" | "tracked-work.workflow-setting.request";
   const call = (type: Route, body: string, connection: object = operator, requestId = "r1"): Reply => {
     const sent: Reply[] = [];
     const context = { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext;
@@ -98,7 +98,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
     const message = type === "tracked-work.register"
       ? { type, requestId, version: "1", registration: body } as const
       : type === "tracked-work.remove" ? { type, requestId, version: "1", itemId: body } as const
-      : type === "tracked-work.orchestrator.set" ? { type, requestId, version: "1", ...JSON.parse(body) as { itemId: string; name: string | null } } as const
+      : type === "tracked-work.orchestrator.set" || type === "tracked-work.workflow.set" ? { type, requestId, version: "1", ...JSON.parse(body) as object } as const
       : type === "tracked-work.director.request" ? { type, requestId, paneId: "pane-1", operation: JSON.parse(body) as object } as const
       : type === "tracked-work.board-setting.request" || type === "tracked-work.workflow-setting.request" ? { type, requestId, ...JSON.parse(body) as object } as const
       : { type, requestId, version: "1", request: body } as const;
@@ -1478,7 +1478,7 @@ void test("CAI-5803: a current lane reads the page, summary and slices, and a st
 
 void test("a may-start question charges a lane only for the host's own work, and is refused when the budget is spent, the host is busy or the credential ended", async () => {
   let at = 0;
-  let answer: "busy" | { kind: "ready" } = { kind: "ready" };
+  let answer: "busy" | MayStartAnswer = { kind: "ready" };
   let asked = 0;
   let current = true;
   let hold = () => {};
@@ -1500,9 +1500,20 @@ void test("a may-start question charges a lane only for the host's own work, and
   answer = "busy";
   assert.equal(await ask(operator), "too-soon");
   at += 2 * LANE_READ_WINDOW_MS;
+  const ticketFacts = { key: "CAI-1", project: "Board", stateType: "unstarted" as const, labels: [{ name: "standard", group: "Complexity" }], labelsIncomplete: false, blockers: [], blockersIncomplete: false };
+  const routeResult = async (returned: MayStartAnswer) => {
+    const sent: Reply[] = [];
+    answer = returned;
+    if (route.kind !== "handler") return assert.fail("no handler");
+    await route.handle({ type: "tracked-work.may-start.get", requestId: "r1", version: "1", key: "CAI-1" }, { ...operator, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    return sent[0];
+  };
+  assert.deepEqual(await routeResult({ kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Earlier", ticketFacts }), {
+    type: result, requestId: "r1", answer: { kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Earlier" }, ticketFacts,
+  });
   answer = { kind: "ready" };
   hold = () => { current = false; };
-  assert.deepEqual([await ask(), asked, await ask(), asked], ["unauthorized", 5, "unauthorized", 5]);
+  assert.deepEqual([await ask(), asked, await ask(), asked], ["unauthorized", 6, "unauthorized", 6]);
 });
 
 void test("tracked-work.pull-request.get meters lane reads, enforces repository and credential checks before and after reading, and shapes all wire answers", async () => {
@@ -2057,6 +2068,33 @@ void test("host workflow setting reports store read and write errors", (context)
   assert.partialDeepStrictEqual(command({}), { type: "error", code: "internal", message: "Workflow setting not read" });
   assert.partialDeepStrictEqual(command({ value: null }), { type: "error", code: "internal", message: "Workflow setting not saved" });
   assert.deepEqual(diagnostics, ["Tracked work workflow setting failed: read failed", "Tracked work workflow setting failed: write failed"]);
+});
+
+void test("the page workflow message sets each kind, clears, refuses invalid values with the field and reason, and refuses non-operator connections", (context) => {
+  const { call, store, refreshed } = harness(context);
+  const added = store.register(JSON.parse(registration()));
+  assert.equal(added.kind, "registered");
+  const itemId = added.itemId;
+  const set = (value: string | null, connection?: object) => call("tracked-work.workflow.set", JSON.stringify({ itemId, value }), connection);
+  const repo = { kind: "repository", repository: "example/repo" } as const;
+  const own = { kind: "statuses", postMerge: { statuses: ["Waiting"], onMerge: "Done" } } as const;
+  assert.deepEqual(set(JSON.stringify(repo)), { type: "tracked-work.workflow.saved", requestId: "r1", itemId });
+  assert.deepEqual(store.item(itemId)?.workflowOverride, repo);
+  assert.deepEqual(set(JSON.stringify(own)), { type: "tracked-work.workflow.saved", requestId: "r1", itemId });
+  assert.deepEqual(store.item(itemId)?.workflowOverride, own);
+  assert.deepEqual(set(null), { type: "tracked-work.workflow.saved", requestId: "r1", itemId });
+  assert.equal(store.item(itemId)?.workflowOverride, null);
+  assert.deepEqual(refreshed, [itemId, itemId, itemId]);
+  const badRepo = set(JSON.stringify({ kind: "repository", repository: "bad" }));
+  assert.equal(badRepo.type, "error");
+  assert.deepEqual([badRepo.code, badRepo.fieldPath, badRepo.message], ["validation-failed", "repository", "Use owner/name"]);
+  const badStatus = set(JSON.stringify({ kind: "statuses", postMerge: { onMerge: "" } }));
+  assert.equal(badStatus.type, "error");
+  assert.deepEqual([badStatus.code, badStatus.fieldPath, badStatus.message], ["validation-failed", "postMerge.onMerge", "Enter a status"]);
+  for (const [who, connection] of Object.entries({ lane: laneConnection(), automation })) {
+    assert.equal(code(set(JSON.stringify(repo), connection)), "unauthorized", who);
+  }
+  assert.equal(code(call("tracked-work.workflow.set", JSON.stringify({ itemId: "missing", value: null }))), "not-found itemId");
 });
 
 void test("the board setting changes for the director and for a command on the host, each named, and counts at the next read", (context) => {

@@ -13,7 +13,7 @@ import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { CANCEL_OUTCOMES, type CancelOutcome } from "../message-table.ts";
 import { AGENT_SWITCH_REFUSALS, isWaitingHarness, isWaitingStartName } from "../agent-switch.ts";
 import { AGENT_EFFORT_LEVELS } from "../agent-effort.ts";
-import { paidKeyName } from "../provider-keys.ts";
+import { isGrokAccount, paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
 import { providerKeysRequestSchema, providerKeysResultSchema, type ProviderKeysRequest, type ProviderKeysResult } from "../provider-keys.ts";
@@ -55,7 +55,7 @@ import {
 import { parseConnectorAgentSpawn, parseConnectorAgentSpawnReply, parseSpawnProfile, PROFILE_SPAWN_REFUSALS, managedRouteSchema, managedRoutesSchema, type ManagedRoute, type ManagedRoutes,
   type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame, type SpawnProfile } from "./spawn-relay.ts";
 import type { AgentParentLink } from "./parent-ref.ts";
-import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, CODEX_SPEEDS,
+import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, CODEX_SPEEDS, SWITCH_MODEL_CHOICES,
   type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ModelPair, type SwitchLaunch } from "../agent-switch.ts";
 import type { MachineSlashCommands } from "../slash-commands.ts";
 import type { CorpusHelperReading } from "../corpus-helper.ts";
@@ -77,6 +77,7 @@ import {
   herdrAgentKindFor,
   supportedAgentKindFor,
   type AgentCliPresence,
+  type GeminiRouteModels,
   type LaunchModels,
   type SupportedAgentKind,
 } from "../agent-kinds.ts";
@@ -538,7 +539,7 @@ export const UPLINK_REFUSAL_CODES = [
   "gemini-never-opened",
   "codex-signed-out",
   "gemini-signed-out",
-  // A Claude start in the home folder, whose trust Claude Code never saves, refused before Claude launches.
+  // A Claude start in the home folder or above it, or a Gemini start there without saved trust, refused before launch.
   "claude-home-folder",
   // A Codex start whose pane runs a different Codex than the release requires, refused before the launch write.
   "codex-version-mismatch",
@@ -709,7 +710,9 @@ const START_REFUSAL_DISPLAY_PAIRS = [
   ["Resume it in Cairn Web", `Resume it in ${PRODUCT_NAME} Web`],
   ["Launch it in Cairn Web", `Launch it in ${PRODUCT_NAME} Web`],
   ["Paid conversation: resume it in Cairn Web", `Paid conversation: resume it in ${PRODUCT_NAME} Web`],
+  ["Grok conversation: resume it in Cairn Web", `Grok conversation: resume it in ${PRODUCT_NAME} Web`],
   ["Cairn could not open the paid key's port.", `${PRODUCT_NAME} could not open the paid key's port.`],
+  ["Cairn could not open the Grok account's port.", `${PRODUCT_NAME} could not open the Grok account's port.`],
 ] as const;
 export const START_REFUSAL_DISPLAY: ReadonlyMap<string, string> = new Map(START_REFUSAL_DISPLAY_PAIRS);
 
@@ -721,17 +724,31 @@ const START_REFUSAL_CAUSES = Object.freeze([
   ...START_REFUSAL_DISPLAY_PAIRS.map(([, display]) => display),
   ...Object.values(LANE_COPY_REFUSALS),
   "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
+  "Grok conversation: resume it in Cairn Web",
   "This conversation does not run on that paid key.",
+  "This conversation runs on the Grok account.", "This conversation does not run on the Grok account.",
   ...Object.values(HARNESS_END_REFUSALS),
   "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
+  "The Grok account record for this conversation cannot be read.", "Cairn could not open the Grok account's port.",
   "A paid key runs only on this machine's Claude gateway route.",
   "A paid Codex key needs this machine's Gemini gateway route.",
+  "The Grok account runs Codex only.",
+  "The Grok account needs this machine's Gemini gateway route.",
   "A paid Codex agent needs a model and a recorded session.",
+  "A Grok agent needs a model and a recorded session.",
   "This paid agent's session could not be recorded.",
+  "This Grok agent's session could not be recorded.",
   "A paid Codex agent cannot use a pinned profile.",
+  "A Grok agent cannot use a pinned profile.",
   "A paid Codex agent needs its launch route.",
+  "A Grok agent needs its launch route.",
+  "The Grok account does not support that model.",
+  "That Grok model does not accept that reasoning effort.",
   "This paid key does not serve that model.", "The paid key's model list could not be read.",
+  "The Grok account does not serve that model.", "The Grok account's model list could not be read.",
+  "The Grok account could not be asked for its models.",
   "This Codex session ran on a paid key that has no record.", "The Codex session file could not be read.",
+  "This Codex session ran on the Grok account without a record.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   ...Object.values(MUSE_GATEWAY_REFUSALS),
   ...Object.values(MUSE_UNCHECKED_REFUSALS),
@@ -770,8 +787,9 @@ const START_REFUSAL_CAUSES = Object.freeze([
   ...Object.values(GITHUB_WITHOUT_REPOSITORY_REFUSALS),
 ] as const);
 
-/** The one cause with a name in it: the paid key a resume has to be given. */
-export const paidConversationCause = (name: string) => `This conversation runs on paid key ${name}.` as const;
+/** The one cause with a name in it: the paid key or Grok account a resume has to be given. */
+export const paidConversationCause = (name: string) =>
+  isGrokAccount(name) ? "This conversation runs on the Grok account." as const : `This conversation runs on paid key ${name}.` as const;
 
 /** A resume refused because a running agy may hold the conversation, which cannot be read on Windows. */
 export const mayBeOpenCause = (agent: string) => `May be open in ${agent}.` as const;
@@ -803,8 +821,11 @@ export function isRefusalLastFolder(folder: string): boolean {
   return folder.length >= 1 && folder.length <= 1_024 && !/\p{Cc}/u.test(folder);
 }
 
-/** Why an agent that Cairn brings back stays closed: the reason has to name the key, as no person chose it just now. */
+/** Why an agent that Cairn brings back stays closed: the reason names the account, as no person chose it just now. */
 export function paidModelCause(name: string, answer: "not-served" | "unreadable") {
+  if (isGrokAccount(name)) {
+    return answer === "not-served" ? "The Grok account does not serve that model." as const : "The Grok account could not be asked for its models." as const;
+  }
   return answer === "not-served" ? `Paid key ${name} does not serve that model.` as const : `Paid key ${name} could not be asked for its models.` as const;
 }
 
@@ -1604,6 +1625,8 @@ type TranscriptReadActionPayload = Readonly<{
   cursor?: string;
   direction: TranscriptReadDirection;
   limit: number;
+  requireExisting?: boolean;
+  recordedAtOrBefore?: string;
 }>;
 
 /** One chunk of a clipped item's full output, starting at a byte offset into that output. */
@@ -2285,6 +2308,7 @@ export type ConnectorHelloFrame = Readonly<{
   grouping?: "qualified";
   /** The models this machine offers per agent kind; a kind it could not list is absent. */
   launchModels?: LaunchModels;
+  geminiRouteModels?: GeminiRouteModels;
   codexModelEfforts?: CodexModelEfforts;
   /** Protocol 26 reports installed Claude/Codex kinds only; no report means an installed lookup is unreadable. */
   agentCliPresence?: AgentCliPresence;
@@ -2439,6 +2463,7 @@ type ConnectorHeartbeatFrame = Readonly<{
   /** Read from a monotonic clock, so a system clock step cannot make one look late. */
   sentAtMilliseconds: number;
   launchModels?: LaunchModels;
+  geminiRouteModels?: GeminiRouteModels;
   /** Carried so a route that turns unusable reaches the sidecar without a reconnect. */
   launchRoutes?: LaunchRoutes;
   managedRoutes?: ManagedRoutes;
@@ -2457,6 +2482,7 @@ type ConnectorHeartbeatFrame = Readonly<{
   providerUsageProbe?: ProviderUsageProbe;
   resetAccountIds?: true;
   museCatalogWithdrawn?: true;
+  geminiRouteModelsWithdrawn?: true;
   corpusHelper?: CorpusHelperReading;
   gatewayHealth?: GatewayHealth;
   laneCredentials?: LaneCredentials;
@@ -2694,6 +2720,7 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   reviewCapacity?: ReviewCapacityWireSample;
   providerUsageProbe?: ProviderUsageProbe;
   museCatalogWithdrawn?: true;
+  geminiRouteModelsWithdrawn?: true;
   resetAccountIds?: true;
   corpusHelper?: CorpusHelperReading;
   gatewayHealth?: GatewayHealth;
@@ -3176,6 +3203,33 @@ function optionalLaunchModelsOf(
     onDropped?.(dropped);
   }
   return Object.keys(launchModels).length === 0 ? undefined : launchModels;
+}
+
+const GEMINI_ROUTE_KEYS = ["gateway", "own-login"] as const;
+
+function optionalGeminiRouteModelsOf(
+  record: Record<string, unknown>,
+  onDropped: LaunchModelsDroppedListener | undefined,
+): GeminiRouteModels | undefined {
+  const value = record.geminiRouteModels;
+  if (value === undefined) return undefined;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    onDropped?.(["geminiRouteModels: not an object"]);
+    return undefined;
+  }
+  const routes: { gateway?: readonly string[]; "own-login"?: readonly string[] } = {};
+  const dropped: string[] = [];
+  for (const [route, list] of Object.entries(value)) {
+    if (!GEMINI_ROUTE_KEYS.some((key) => key === route)) {
+      dropped.push(`geminiRouteModels.${route}: unknown route`);
+      continue;
+    }
+    const models = launchModelListOf(list);
+    if (typeof models === "string") dropped.push(`geminiRouteModels.${route}: ${models}`);
+    else routes[route as keyof GeminiRouteModels] = models;
+  }
+  if (dropped.length > 0) onDropped?.(dropped);
+  return Object.keys(routes).length === 0 ? undefined : routes;
 }
 
 /** Advisory like launchModels: an unreadable entry is dropped and reported, so its model counts as unknown. */
@@ -3919,7 +3973,9 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
   const step = oneOf(payload, "step", AGENT_SWITCH_STEPS, context);
   const switchId = requiredString(payload, "switchId");
   if (step === "cancel") return { step, switchId, ...(payload.onlyOpen === true ? { onlyOpen: true } : {}) };
-  if (step !== "save") return { step, switchId };
+  if (step === "start") return { step, switchId,
+    ...(payload.next === undefined ? {} : { next: oneOf(payload, "next", SWITCH_MODEL_CHOICES, context) }) };
+  if (step === "end") return { step, switchId };
   return {
     step,
     switchId,
@@ -3953,7 +4009,10 @@ function parseModelPair(value: unknown): ModelPair {
 
 function parseSwitchLaunch(value: unknown): SwitchLaunch {
   const launch = asRecord(value, "Uplink switch launch");
-  return { to: parseModelPair(launch.to), ...(launch.from === undefined ? {} : { from: parseModelPair(launch.from) }) };
+  const next = launch.next === undefined ? undefined : oneOf(launch, "next", SWITCH_MODEL_CHOICES, "Uplink switch launch");
+  if (next === "from" && launch.from === undefined) throw new UplinkWireError("Uplink switch launch has no previous model");
+  return { to: parseModelPair(launch.to), ...(launch.from === undefined ? {} : { from: parseModelPair(launch.from) }),
+    ...(next === undefined ? {} : { next }) };
 }
 
 export function parseAgentSwitch(value: unknown): AgentSwitch {
@@ -4207,12 +4266,19 @@ function parseTranscriptReadPayload(value: unknown): TranscriptReadActionPayload
   const context = "Uplink transcript.read payload";
   const payload = asRecord(value, context);
   const cursor = payload.cursor === undefined ? undefined : requiredString(payload, "cursor");
+  const requireExisting = optionalBoolean(payload, "requireExisting");
+  const recordedAtOrBefore = payload.recordedAtOrBefore === undefined ? undefined : requiredString(payload, "recordedAtOrBefore");
+  if (recordedAtOrBefore !== undefined && !Number.isFinite(Date.parse(recordedAtOrBefore))) {
+    throw new UplinkWireError(`${context} recordedAtOrBefore must be a valid timestamp`);
+  }
   return {
     sessionId: requiredString(payload, "sessionId"),
     vendor: oneOf(payload, "vendor", TRANSCRIPT_VENDORS, context),
     ...(cursor === undefined ? {} : { cursor }),
     direction: oneOf(payload, "direction", TRANSCRIPT_READ_DIRECTIONS, context),
     limit: requiredPositiveIntegerAtMost(payload, "limit", MAX_TRANSCRIPT_READ_LIMIT, context),
+    ...(requireExisting === undefined ? {} : { requireExisting }),
+    ...(recordedAtOrBefore === undefined ? {} : { recordedAtOrBefore }),
   };
 }
 
@@ -6423,6 +6489,14 @@ function machineNameHelloFields(record: Record<string, unknown>): Pick<Connector
   return { machineName: machineName.data, ...(record.machineNameIsDefault === true ? { machineNameIsDefault: true } : {}) };
 }
 
+function geminiRouteModelFields(
+  record: Record<string, unknown>,
+  onDropped: LaunchModelsDroppedListener | undefined,
+): { geminiRouteModels?: GeminiRouteModels } {
+  const geminiRouteModels = optionalGeminiRouteModelsOf(record, onDropped);
+  return geminiRouteModels === undefined ? {} : { geminiRouteModels };
+}
+
 function parseHelloFrame(
   record: Record<string, unknown>,
   options: ParseConnectorFrameOptions,
@@ -6444,6 +6518,7 @@ function parseHelloFrame(
   const claudeSessionStatus = optionalClaudeSessionStatusOf(record);
   const gatewayCa = droppableGatewayCaOf(record, options.onLaunchStatusDropped);
   const launchModels = optionalLaunchModelsOf(record, options.onLaunchModelsDropped);
+  const geminiRouteModels = geminiRouteModelFields(record, options.onLaunchModelsDropped);
   const codexModelEfforts = optionalCodexModelEffortsOf(record, options.onLaunchModelsDropped);
   const agentCliPresence = agentCliPresenceOf(record);
   const launchRoutes = optionalLaunchRoutesOf(record, options.onLaunchStatusDropped);
@@ -6485,6 +6560,7 @@ function parseHelloFrame(
     ...(gatewayCa === undefined ? {} : { gatewayCa }),
     ...roleReportField(record, options.onLaunchStatusDropped),
     ...(launchModels === undefined ? {} : { launchModels }),
+    ...geminiRouteModels,
     ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }),
     ...(agentCliPresence === undefined ? {} : { agentCliPresence }),
     ...(launchRoutes === undefined ? {} : { launchRoutes }),
@@ -6563,6 +6639,10 @@ function museCatalogWithdrawalField(value: unknown): { museCatalogWithdrawn?: tr
   return value === true ? { museCatalogWithdrawn: true } : {};
 }
 
+function geminiRouteModelsWithdrawalField(value: unknown): { geminiRouteModelsWithdrawn?: true } {
+  return value === true ? { geminiRouteModelsWithdrawn: true } : {};
+}
+
 function resetAccountIdsField(value: unknown): { resetAccountIds?: true } {
   return value === true ? { resetAccountIds: true } : {};
 }
@@ -6621,6 +6701,7 @@ function parseHeartbeatFrame(
   options: ParseConnectorFrameOptions,
 ): ConnectorHeartbeatFrame {
   const launchModels = launchModelFields(record, options.onLaunchModelsDropped);
+  const geminiRouteModels = geminiRouteModelFields(record, options.onLaunchModelsDropped);
   const agentCliPresence = agentCliPresenceOf(record);
   const launchRoutes = optionalLaunchRoutesOf(record, options.onLaunchStatusDropped);
   const launchEnvironment = optionalLaunchEnvironmentOf(record, options.onLaunchStatusDropped);
@@ -6645,10 +6726,12 @@ function parseHeartbeatFrame(
     ...heartbeatReviewFields(record, nonce, options.onLaunchStatusDropped),
     ...heartbeatUsageFields(record.providerUsageProbe),
     ...museCatalogWithdrawalField(record.museCatalogWithdrawn),
+    ...geminiRouteModelsWithdrawalField(record.geminiRouteModelsWithdrawn),
     ...resetAccountIdsField(record.resetAccountIds),
     nonce,
     sentAtMilliseconds: requiredNonNegativeInteger(record, "sentAtMilliseconds"),
     ...launchModels,
+    ...geminiRouteModels,
     ...(agentCliPresence === undefined ? {} : { agentCliPresence }),
     ...(launchRoutes === undefined ? {} : { launchRoutes }),
     ...managedRouteStatus(record, options.onLaunchStatusDropped),

@@ -113,7 +113,7 @@ async function open(context: TestContext, faults: Faults = {}) {
   await tab.route(`${ORIGIN}/**`, (route) => servePage(route, new URL(route.request().url()).pathname));
   await tab.route(`${ORIGIN}${BASE}/**`, (route) => serveAppSurface(route, state));
   await tab.route(ORIGIN + PERSON_CHECK_PATH, (route) => { state.personChecks += 1; return route.fulfill({ json: state.faults.personMessage === undefined ? { outcome: "not-local" } : { outcome: "local", message: state.faults.personMessage } }); });
-  await tab.goto(`${ORIGIN}/settings`);
+  await tab.goto(`${ORIGIN}/settings#external-apps`);
   const section = tab.locator("#external-apps");
   await section.getByRole("heading", { name: "External Apps" }).waitFor();
   return { tab, section, writes: state.writes, state, personChecks: () => state.personChecks };

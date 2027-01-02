@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as agentContract from "../src/index.ts";
 
 import {
   SUPPORTED_AGENT_KINDS,
   agentCliExecutableFor,
+  checkAgentModelAvailability,
   agentKindReportForPeer,
   agentStateSchema,
   herdrAgentKindFor,
@@ -11,6 +13,24 @@ import {
   supportedAgentKindFor,
 } from "../src/index.ts";
 import { CONNECTOR_PROTOCOL_VERSION, UplinkWireError, parseConnectorFrame, parseSidecarFrame, rawFeedEventForPeer } from "../src/fleet.ts";
+
+void test("agent checks have one model and lowest effort for each setup kind", () => {
+  assert.deepEqual((agentContract as Record<string, unknown>).CHECK_AGENT_MODELS, {
+    claude: { model: "claude-haiku-5-5", effort: "low" },
+    codex: { model: "gpt-6-luna", effort: "low" },
+    gemini: { model: "gemini-3.8-flash", effort: "low" },
+  });
+});
+
+void test("the Gemini check accepts the machine's suffixed Flash offer", () => {
+  assert.equal(checkAgentModelAvailability("gemini", { gemini: ["gemini-3.8-flash-low"] }), "available");
+});
+
+void test("an absent check model report stays unknown", () => {
+  assert.equal(checkAgentModelAvailability("codex", undefined), "unknown");
+  assert.equal(checkAgentModelAvailability("codex", { claude: ["claude-haiku-5-5"] }), "unknown");
+  assert.equal(checkAgentModelAvailability("codex", { codex: undefined }), "unknown");
+});
 
 void test("Gemini reports require the current kind protocol and capability", () => {
   const agentCliPresence = { claude: "present", gemini: "present" } as const;

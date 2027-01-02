@@ -31,7 +31,8 @@ const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/
 };
 const SOCKET = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 function status(nodeId: string, overrides: Partial<AgentFeedStatusMessage> = {}): AgentFeedStatusMessage {
-  return { type: "agent.feed.status", nodeId, status: "feed-available", agentCliPresence: { claude: "present", codex: "present" }, ...overrides };
+  return { type: "agent.feed.status", nodeId, status: "feed-available", agentCliPresence: { claude: "present", codex: "present" },
+    launchModels: { claude: ["claude-haiku-5-5"], codex: ["gpt-6-luna"], gemini: ["gemini-3.8-flash"] }, ...overrides };
 }
 const gemini = (route: NonNullable<NonNullable<AgentFeedStatusMessage["launchRoutes"]>["gemini"]>) => ({ launchRoutes: { gemini: route } });
 const GEMINI_GATEWAY = gemini({ route: "configured", label: "Gemini gateway" });
@@ -482,7 +483,7 @@ void test("the canary failure table holds exactly these pairs", () => {
   const rows = (fault: string, keys: string) => keys.split(" ").map(key => [key, fault]);
   assert.deepEqual(CANARY_FAILURES, Object.fromEntries([
     ...rows("rollback", "relay:start-only-unsupported admission:start-only-unavailable admission:spawn-unavailable workspace.create:internal workspace.create:transport-failed workspace.create:unsupported-action pane.readiness:internal pane.readiness:transport-failed agent.start:internal agent.start:transport-failed agent.start:unsupported-action agent.start:invalid-payload agent.start:not-authorized agent.start:invalid-start-report"),
-    ...rows("external", "agent.start:claude-signed-out agent.start:codex-signed-out agent.start:claude-cli-missing agent.start:codex-cli-missing agent.start:gemini-cli-missing agent.start:muse-cli-missing agent.start:codex-path-not-set agent.start:agent-cli-resolved-to-script agent.start:codex-version-mismatch agent.start:claude-home-folder"),
+    ...rows("external", "agent.start:claude-signed-out agent.start:codex-signed-out agent.start:claude-cli-missing agent.start:codex-cli-missing agent.start:gemini-cli-missing agent.start:muse-cli-missing agent.start:codex-path-not-set agent.start:agent-cli-resolved-to-script agent.start:codex-version-mismatch agent.start:claude-home-folder validation:check-model-unavailable"),
     ...rows("cleanup", "validation:agent-name-taken agent.start:agent-name-taken agent.start:name-taken"),
     ...rows("retry", "relay:machine-not-connected validation:machine-not-connected workspace.create:stale-fence agent.start:stale-fence"),
   ]));

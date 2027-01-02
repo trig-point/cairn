@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { checkOffered, machineUpdateLine, machineUpdateOutcome, serverMessageSchema, UPDATE_RUNNING_CLOSE, type UpdateHold } from "@cairn/contract";
+import { machineUpdateLine, machineUpdateOutcome, serverMessageSchema, UPDATE_RUNNING_CLOSE, type UpdateHold } from "@cairn/contract";
 import { LANE_MESSAGE_TYPES } from "@cairn/contract/fleet";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
 import { resolveHostRecordPaths } from "@cairn/contract/host-record";
@@ -53,8 +53,8 @@ function world(context: TestContext) {
   const machine = { admitted: true, terminals: true, signedIn: true, moving: undefined as UpdateHold | undefined, update: { command: "SECRET-COMMAND", build: "new" } as { command: string; build: string; needsPassword?: true } | undefined };
 
   const kinds = ["claude", "gemini"];
-  const reading: { status: string; rosterComplete: boolean; build?: string } =
-    { status: "feed-available", rosterComplete: true, build: "old" };
+  const reading: { status: string; rosterComplete: boolean; build?: string; agentCliPresence?: { claude?: string; codex?: string; gemini?: string; muse?: string } } =
+    { status: "feed-available", rosterComplete: true, build: "old", agentCliPresence: { claude: "present", codex: "present" } };
   const host = { build: "new" };
 
   function start() {
@@ -137,8 +137,9 @@ function world(context: TestContext) {
   return { start, machine, answer, opens, ends, sent, count, logs, filesHolding, kinds, host, reading };
 }
 
-async function clicked(context: TestContext, line: Reply = sentLine) {
+async function clicked(context: TestContext, line: Reply = sentLine, installedKinds?: readonly string[]) {
   const state = world(context);
+  if (installedKinds !== undefined) state.kinds.splice(0, state.kinds.length, ...installedKinds);
   const sidecar = state.start();
   state.opens(line);
   const runId = randomUUID();
@@ -529,7 +530,7 @@ for (const scenario of [
       const record = sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
       assert.equal((JSON.parse(String(record?.record)) as { check?: { state: string } }).check?.state, "passed");
     }
-    if (scenario.oldBuild) assert.deepEqual([sidecar.updates.updateBlocked(NODE), checkOffered(run as never)], [undefined, false]);
+    if (scenario.oldBuild) assert.equal(sidecar.updates.updateBlocked(NODE), undefined);
     if (scenario.name === "cannot save a pass") {
       sidecar.asks.openDatabase()!.exec("DROP TRIGGER refuse_pass");
       sidecar.updates.statusChanged(NODE);
@@ -537,6 +538,69 @@ for (const scenario of [
     }
   });
 }
+
+for (const scenario of [
+  { name: "one missing program", presence: { claude: "missing", codex: "present" }, expected: "Updated. Claude is missing" },
+  { name: "two missing programs", presence: { claude: "missing", codex: "missing" }, expected: "Updated. Claude, Codex are missing" },
+] as const) {
+  void test(`CAI-8300: ${scenario.name}`, async (context) => {
+    const state = await clicked(context, sentLine, ["claude", "codex"]);
+    state.reading.agentCliPresence = scenario.presence;
+    state.ends(0);
+    await state.sidecar.tick();
+    state.sidecar.updates.reported(NODE, "new");
+    const run = (await state.sidecar.state())!;
+    assert.equal(machineUpdateLine({}, run as never), scenario.expected);
+    assert.equal(machineUpdateOutcome(run as never), "updated");
+  });
+}
+
+void test("CAI-8300: a later missing report updates a subscribed page", async (context) => {
+  const state = await clicked(context, sentLine, ["claude"]);
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  const page = state.sidecar.operator();
+  await state.sidecar.call({ type: "machine.update.subscribe" }, page);
+  state.reading.agentCliPresence = { claude: "missing" };
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateLine({}, page.frames.at(-1)!.runs![0]! as never), "Updated. Claude is missing");
+  assert.equal(page.frames.length, 2);
+});
+
+void test("CAI-8300: an unreported program has no finding", async (context) => {
+  const state = await clicked(context, sentLine, ["claude", "codex"]);
+  state.reading.agentCliPresence = { claude: "missing", codex: "present" };
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated. Claude is missing");
+  state.reading.agentCliPresence = { codex: "present" };
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
+});
+
+void test("CAI-8300: unreported Gemini and Muse are not missing", async (context) => {
+  const state = await clicked(context, sentLine, ["claude", "gemini", "muse"]);
+  state.reading.agentCliPresence = { claude: "present" };
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
+});
+
+void test("CAI-8300: a missing program when the machine goes offline", async (context) => {
+  const state = await clicked(context, sentLine, ["claude"]);
+  state.reading.agentCliPresence = { claude: "missing" };
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated. Claude is missing");
+  state.reading.status = "feed-unavailable";
+  delete state.reading.agentCliPresence;
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
+});
 
 void test("CAI-8288: restarting while checking keeps the wait", async (context) => {
   const state = await clicked(context);
@@ -590,16 +654,6 @@ void test("CAI-8288: a missing build names the wait and recovers", async (contex
   assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Waiting for build");
   state.sidecar.updates.reported(NODE, "new");
   assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
-});
-
-void test("CAI-8288: an old page can request a check without changing the run", async (context) => {
-  const state = await clicked(context);
-  state.ends(0);
-  await state.sidecar.tick();
-  state.sidecar.updates.reported(NODE, "new");
-  state.sidecar.asks.openDatabase()!.exec(`UPDATE update_runs SET record = json_set(record, '$.check', json('{"state":"failed","fault":"outside","code":"limit","reason":"limit"}'))`);
-  const reply = await state.sidecar.call({ type: "machine.update.check", nodeId: NODE, runId: state.runId });
-  assert.equal(machineUpdateOutcome(reply.result!.run! as never), "updated");
 });
 
 void test("CAI-8288: a stopped update on the old build stays failed", async (context) => {

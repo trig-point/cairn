@@ -5,7 +5,7 @@ import { withGatewayCheckHelpers, type CheckHelpers } from "./gateway-move-check
 import { helperOutput } from "./gateway-move-volume.ts";
 import { GatewayDockerUnreachable, failedStep, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { buildPlan, type ContainerPlan } from "./model-gateway-install.ts";
-import { gatewayName, resolveInstalledGemini, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
+import { gatewayMoveKind, gatewayMoveOpen, gatewayName, resolveInstalledGemini, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { HeldGateway } from "./model-gateway-move-stop.ts";
 import type { ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 
@@ -19,6 +19,11 @@ export async function dockerText(adapter: ModelGatewayDockerAdapter, argumentsLi
   signal?.throwIfAborted();
   if (result.exitCode !== 0) throw new Error(`Docker could not ${step}.`);
   return result.stdout.trim();
+}
+
+export function approvedGatewayDigest(kind: ModelBalancerId, reference: string, digests: readonly string[] | null | undefined): string | undefined {
+  const pin = findGatewayPin(kind, reference);
+  return digests?.find(candidate => candidate === pin?.repoDigest);
 }
 
 export async function readGatewayEngine(adapter: ModelGatewayDockerAdapter, signal?: AbortSignal): Promise<string> {
@@ -45,7 +50,7 @@ export const GATEWAY_MOVE_HEADROOM_BYTES = 1024 ** 3;
 function recordRefusals(gateway: ModelGatewayInstallRecord): GatewayMoveRefusal[] {
   return [
     // "accepted" is recorded only when the old container could not be removed, and that one still mounts the data.
-    ...(gateway.move === undefined ? [] : [refusal("update-unfinished", "A TeamClaude update is not finished. Run: cairn model-gateway update")]),
+    ...(gateway.move === undefined ? [] : [refusal("update-unfinished", gatewayMoveOpen(gateway.move).message, { gateway: gatewayMoveKind(gateway.move) })]),
     ...(gateway.unfinished === undefined ? [] : [refusal("setup-unfinished", `Setup is not finished for: ${gateway.unfinished.map(gatewayName).join(", ")}.`, { gateways: gateway.unfinished })]),
     ...(gateway.removingGemini === undefined ? [] : [refusal("removal-unfinished", "Gemini's removal is not finished.")]),
   ];
@@ -63,6 +68,8 @@ function plannedContainer(plan: NonNullable<ReturnType<typeof buildPlan>>, kind:
 }
 
 export type ReadOldGatewayInputs = Readonly<{
+  allowCustomImage?: boolean;
+  recover?: () => Promise<void>;
   adapter: ModelGatewayDockerAdapter;
   environment: NodeJS.ProcessEnv;
   gateway: ModelGatewayInstallRecord;
@@ -83,6 +90,7 @@ export async function readOldGateway(inputs: ReadOldGatewayInputs): Promise<Gate
   let engineFreeBytes: number | undefined;
   try {
     await withGatewayCheckHelpers(inputs.environment, inputs.adapter, refusals, async helpers => {
+      await inputs.recover?.();
       engineId = await readGatewayEngine(inputs.adapter, inputs.signal);
       engineFreeBytes = await readGateways(inputs, containers, refusals, helpers);
     });
@@ -136,7 +144,7 @@ type InspectedImage = Readonly<{ Size: number; Architecture: string; RepoDigests
 async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, kind: ModelBalancerId, logDriver: string, helpers: CheckHelpers): Promise<GatewayMoveContainer | GatewayMoveRefusal> {
   const launch = await readLaunch(inputs, plan, kind, logDriver);
   if ("code" in launch) return launch;
-  if ("stream" in launch.transfer) return refusal("custom-image", `${plan.name} runs a custom image that cannot move yet.`, { container: plan.name });
+  if ("stream" in launch.transfer && !inputs.allowCustomImage) return refusal("custom-image", `${plan.name} runs a custom image that cannot move yet.`, { container: plan.name });
   const { adapter, signal } = inputs;
   const measured = await helperOutput(adapter, ["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "du",
     "--volume", `${plan.volume}:/measure:ro`, launch.imageId, "-sk", "/measure"], `Docker could not measure volume ${plan.volume}.`, signal ?? new AbortController().signal, [], helpers);
@@ -184,8 +192,7 @@ async function readLaunch(inputs: LaunchInputs, plan: ContainerPlan, kind: Model
   }
   const image = dockerInspection<InspectedImage>(await dockerText(adapter, ["image", "inspect", "--format", "{{json .}}", container.Image], `read ${name}'s image`, signal), `${name}'s image`);
   const reference = container.Config.Image;
-  const pin = findGatewayPin(kind, reference);
-  const digest = image.RepoDigests?.find(candidate => candidate === pin?.repoDigest);
+  const digest = approvedGatewayDigest(kind, reference, image.RepoDigests);
   const named = digest === undefined && kind === "codex" && inputs.codexGatewayImage === container.Image;
   if (!named && digest === undefined) {
     return refusal("image-unknown", `${name} runs an image that Cairn does not know.`, { gateway: kind, container: name });

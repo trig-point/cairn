@@ -1,3 +1,4 @@
+import { customCodexImageIdSchema } from "@cairn/contract/host-move-view";
 import { spawn } from "node:child_process";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -59,7 +60,10 @@ export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest,
     });
     child.on("message", value => {
       if (transfer && value === GATEWAY_TRANSFER_PROGRESS) progress?.();
-      else reply = value;
+      else if (value !== null && typeof value === "object" && "trialImageLeft" in value && !("step" in value)) {
+        const image = customCodexImageIdSchema.safeParse(value.trialImageLeft);
+        if (image.success) process.stderr.write(`Could not remove trial image ${image.data}.\n`);
+      } else reply = value;
     });
     child.once("close", code => {
       signal.removeEventListener("abort", stop);
@@ -68,7 +72,7 @@ export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest,
     });
     function finish(code: number | null) {
       if (forced) {
-        const detail = transfer ? "Gateway transfer did not stop in time. Retry the step or go back."
+        const detail = transfer ? "Gateway transfer did not stop in time. Start a new move after going back."
           : "Gateway prepare did not stop in time. A check helper may remain. Retry the check or run cairn role-move end.";
         reject(new GatewayPrepareRefusal(detail, { cause: failure }));
         return;
@@ -96,7 +100,7 @@ export async function runGatewayTransferChild({ cli, request, signal, environmen
   receiverKey: (fingerprint: string) => Promise<Awaited<ReturnType<typeof createMoveReceiver>> | undefined>; dial?: ReturnType<typeof dialMovePipe>; cleanup?: boolean;
 }): Promise<GatewayPrepareFacts | typeof GATEWAY_NO_CUSTOM_IMAGE | void> {
   const image = preOpenImageFor(request);
-  if (cleanup === true || request.step === "pack" || request.step === "send-image" || (request.step === "try-image" && image === undefined)) {
+  if (cleanup === true || request.step === "hold-source" || request.step === "pack" || request.step === "send-image" || (request.step === "try-image" && image === undefined)) {
     return runGatewayPrepareChild(cli, request, signal, undefined, { environment, ...(cleanup === undefined ? {} : { cleanup }) });
   }
   const entries = await readRecordEntries(environment);

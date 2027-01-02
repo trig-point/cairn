@@ -3,7 +3,7 @@ import type { SessionRotation } from "./agent-identities.ts";
 import type { LaneCopy } from "./lane-copies/store.ts";
 import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
 import { corpusHostConnectorNeedsRestartMessage, notCorpusHostMessage } from "@cairn/contract";
-import type { CorpusToolsReport, CorpusWireReadToolName, MachineDisks } from "@cairn/contract";
+import type { CorpusToolsReport, CorpusWireReadToolName, GeminiRouteModels, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import { LANE_COPY_SWEEP_INTERVAL_MS, type LaneCopies } from "./lane-copies/lane-copies.ts";
@@ -422,6 +422,7 @@ export type FleetConnectorOptions = Readonly<{
   codexModelEfforts?: () => CodexModelEfforts | undefined;
   /** Reads the current Gemini catalog for negotiated heartbeats without refreshing it. */
   readLaunchModels?: () => LaunchModels;
+  readGeminiRouteModels?: () => GeminiRouteModels | undefined;
   museCatalogRead?: () => boolean;
   stopLaunchModels?: () => void;
   agentCliPresence?: () => AgentCliPresence | undefined;
@@ -445,6 +446,7 @@ export type FleetConnectorOptions = Readonly<{
   providerUsage?: ProviderUsageOptions;
   paidConversationsPath?: string;
   codexSessionRoute?: ActionExecutorOptions["codexSessionRoute"];
+  codexThreadHome?: ActionExecutorOptions["codexThreadHome"];
   readPaidModel?: ActionExecutorOptions["readPaidModel"];
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
@@ -630,7 +632,7 @@ function transcriptOptions(
 
 /** Named once: the type and the copy both come from this list, so a key can't be in one and not the other. */
 const LAUNCH_OPTION_KEYS = ["corpusMcpFlags", "launchRoute", "paidConversationsPath", "readPaidModel", "codexSessionRoute", "ownSignIn",
-  "verifySpawnProfile", "codexResumeIsLegacy", "workspaceEnvironment", "claudeResume"] as const;
+  "verifySpawnProfile", "codexResumeIsLegacy", "workspaceEnvironment", "claudeResume", "codexThreadHome"] as const;
 
 // newGeminiStart stays outside the list, a required key here and in bin.ts: left out, a new start would silently use the own sign-in.
 function launchOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, typeof LAUNCH_OPTION_KEYS[number]> & { newGeminiStart: ActionExecutorOptions["newGeminiStart"] } {
@@ -1197,6 +1199,7 @@ export class FleetConnector {
   private laneAttemptsReadLink: OwnedSocket | undefined;
   private startOnlyRelayLink: OwnedSocket | undefined;
   private geminiKindLink: OwnedSocket | undefined;
+  private geminiRouteModelsLink: OwnedSocket | undefined;
   private directorRoleLink: OwnedSocket | undefined;
   private launchProofLink: OwnedSocket | undefined;
   private offeredLaunchProofLink: OwnedSocket | undefined;
@@ -2365,16 +2368,28 @@ export class FleetConnector {
   }
 
   /** The lists read after the hello, which only a heartbeat can carry. */
-  private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels; museCatalogWithdrawn?: true } {
+  private lateLaunchModels(currentControl: boolean): {
+    launchModels?: LaunchModels;
+    museCatalogWithdrawn?: true;
+    geminiRouteModels?: GeminiRouteModels;
+    geminiRouteModelsWithdrawn?: true;
+  } {
     if (!currentControl || this.options.readLaunchModels === undefined) return {};
     const { gemini, muse } = this.options.readLaunchModels();
     const late = {
       ...(gemini === undefined || !this.peerKnowsGemini() ? {} : { gemini }),
       ...(muse === undefined ? {} : { muse }),
     };
+    const geminiRouteModels = this.peerKnowsGemini() ? this.options.readGeminiRouteModels?.() : undefined;
+    if (geminiRouteModels !== undefined) this.geminiRouteModelsLink = this.controlLink;
+    const geminiRouteModelsWithdrawn = geminiRouteModels === undefined
+      && this.geminiRouteModelsLink !== undefined && this.geminiRouteModelsLink === this.controlLink;
+    if (geminiRouteModelsWithdrawn) this.geminiRouteModelsLink = undefined;
     if (muse !== undefined) this.museCatalogLink = this.controlLink;
     return {
       ...(Object.keys(late).length === 0 ? {} : { launchModels: late }),
+      ...(geminiRouteModels === undefined ? {} : { geminiRouteModels }),
+      ...(geminiRouteModelsWithdrawn ? { geminiRouteModelsWithdrawn: true as const } : {}),
       ...(muse === undefined && (this.options.museCatalogRead?.() === true
         || (this.museCatalogLink !== undefined && this.museCatalogLink === this.controlLink))
         ? { museCatalogWithdrawn: true as const } : {}),
