@@ -2,7 +2,7 @@ import { LiveAgentsProvider, type LiveAgent } from "@cairn/chat-view/agentHover"
 import { useRouter } from "@tanstack/react-router";
 import { useMemo, type ReactNode } from "react";
 
-import { agentWord, feedAsOfText, groupRows, nestedGroups, startingAgeText, unsaidText, workingLanesStatus } from "../features/fleet/index.ts";
+import { agentWord, feedAsOfText, groupAgents, groupRows, startingAgeText, unsaidText, workingLanesStatus } from "../features/fleet/index.ts";
 import { formatQuietAge } from "../shared/chromeFormat.ts";
 import { machineNamesFromFeeds } from "../shared/fleet/derive.ts";
 import type { AgentRow, FleetSnapshot } from "../shared/fleet/model.ts";
@@ -33,7 +33,7 @@ export function LiveAgents({ snapshot, children }: { snapshot: FleetSnapshot | u
   const agents = useMemo((): readonly LiveAgent[] => {
     if (snapshot === undefined) return [];
     // Nested as the rail nests them: an orchestrator under a director keeps its own lanes.
-    const groups = nestedGroups(snapshot.agents);
+    const groups = groupAgents(snapshot.agents, true).flatMap((group) => [group, ...(group.childGroups ?? [])]);
     const lanes = new Map(groups.flatMap((group) => (group.orchestrator === null ? [] : [[group.orchestrator, [...group.lanes, ...(group.childGroups ?? []).flatMap(groupRows)]] as const])));
     const machines = machineNamesFromFeeds(snapshot.feeds);
     // A stub stands in for a parent that is not there, so it is not an agent to link.

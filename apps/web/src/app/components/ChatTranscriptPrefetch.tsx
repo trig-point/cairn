@@ -5,8 +5,8 @@ import { prefetchedOrchestrators, useFleetSnapshot } from "../../features/fleet/
 import { useChatRefreshInterval } from "../../features/settings/index.ts";
 
 /**
- * Keeps the chat transcript cache in step with the fleet from the moment the app opens: the rail's
- * orchestrators are read at once and kept current, and a killed, closed or cleared session leaves.
+ * Keeps the chat transcript cache in step with the fleet from the moment the app opens: every
+ * director and orchestrator is read at once and kept current, and a killed, closed or cleared session leaves.
  */
 export function ChatTranscriptPrefetch(): null {
   const { data: snapshot } = useFleetSnapshot();

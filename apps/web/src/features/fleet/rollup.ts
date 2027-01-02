@@ -1,4 +1,4 @@
-import { agentIdentityRef, fleetParentRefKey, groupFleetAgents, realAgentName, resolveFleetParentRef, type FleetParentRef } from "@cairn/contract";
+import { agentIdentityRef, fleetParentRefKey, groupFleetAgents, isGroupLeader, realAgentName, resolveFleetParentRef, type FleetParentRef } from "@cairn/contract";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
 import { isInReview, statusWord, type StatusWord } from "../../shared/fleet/statusWord.ts";
@@ -13,20 +13,15 @@ export function groupAgents(rows: AgentRow[], nestDirectors = false): AgentGroup
   return groupFleetAgents(rows, parentStub, { nestDirectors });
 }
 
-/** The rail's groups with directors nested, flattened so each director and orchestrator appears once. */
-export function nestedGroups(rows: readonly AgentRow[]): AgentGroup[] {
-  return groupAgents([...rows], true).flatMap((group) => [group, ...(group.childGroups ?? [])]);
-}
-
-/** Agents whose chats are loaded ahead: every real head of a nested group, directors and their orchestrators included. */
+/** Agents whose chats are loaded ahead: every real director or orchestrator, regardless of grouping. */
 export function prefetchedOrchestrators(rows: readonly AgentRow[]): AgentRow[] {
-  return nestedGroups(rows).flatMap((group) =>
-    group.orchestrator === null || group.orchestrator.isParentStub === true ? [] : [group.orchestrator]);
+  return rows.filter((row) => row.isParentStub !== true && isGroupLeader(row.role));
 }
 
 /** Whether the agent is drawn as the head of its own card, as the rail nests the roster. */
 export function headsCard(row: AgentRow, rows: readonly AgentRow[]): boolean {
-  return nestedGroups(rows)
+  return groupAgents([...rows], true)
+    .flatMap((group) => [group, ...(group.childGroups ?? [])])
     .some((group) => group.orchestrator?.machine === row.machine && group.orchestrator.id === row.id);
 }
 
