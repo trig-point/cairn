@@ -493,7 +493,7 @@ export class LaneReservations {
     if (blocking.length > 0) {
       const listed = blocking.map(row => `${row.request.name} (${row.id})`).join(", ");
       throw new ReservationRefused(
-        `Previous starts are unresolved: ${listed}. Run cairn lane starts list --machine ${nodeId}, then cairn lane starts clear <attempt-id> --machine ${nodeId}`,
+        `Previous starts are unresolved: ${listed}. Close any open pane, then run cairn lane starts list --machine ${nodeId} and cairn lane starts clear <attempt-id> --machine ${nodeId}; if Cairn can't verify the pane or needs operator confirmation, use Stuck starts in Settings`,
       );
     }
   }
@@ -1448,8 +1448,8 @@ export class LaneReservations {
   }
 
   private canReleaseRow(key: string, row: Row): row is Row & { phase: "create" | "start" | "live" } {
-    return !this.#active.has(key) && (row.phase === "create" || row.phase === "start"
-      || (row.phase === "live" && (this.observedUncredited(row))));
+    if (this.#active.has(key) || (row.phase !== "create" && row.phase !== "start" && row.phase !== "live")) return false;
+    return row.phase === "live" || row.reply !== undefined ? this.observedUncredited(row) : true;
   }
 
   // No inventory, or a deferred terminal, says nothing about the lane, so only a current observation can call it stuck.
