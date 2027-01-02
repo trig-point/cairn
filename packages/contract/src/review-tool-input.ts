@@ -288,6 +288,8 @@ const setUpReviewer = z.strictObject({ seatId, state: z.enum(["set-up", "not-set
 export type ReviewSetUpAnswer = z.output<typeof setUpReviewer>;
 const setUpReviewers = z.array(setUpReviewer).max(100);
 
+export const MAX_PANEL_RUN_SEATS = 40;
+
 export const panelRunInput = z.strictObject({
   reviewServiceVersion: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u).optional(),
   modelSettings: reviewSettingsUsedSchema.optional(),
@@ -300,7 +302,7 @@ export const panelRunInput = z.strictObject({
   cleanBefore: z.boolean(), cleanAfter: z.boolean(),
   complete: z.boolean(), stopCode: z.enum(panelStopCodes).nullable(),
   brief: z.strictObject({ text: z.string(), bytes: count, sha256: z.string().regex(/^[a-f0-9]{64}$/u) }),
-  seats: z.array(storedSeat).min(1).max(40)
+  seats: z.array(storedSeat).min(1).max(MAX_PANEL_RUN_SEATS)
     .refine((seats) => new Set(seats.map((seat) => seat.seatId)).size === seats.length, { message: "Name each seat once" }),
   /** What the calling computer says about every reviewer it knows, chosen for this run or not. */
   setUp: setUpReviewers.optional(),

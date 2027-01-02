@@ -31,7 +31,7 @@ export interface NeedsYouStripProps {
 }
 
 function itemActivity(item: NeedsYouItem): string {
-  if (item.stale) {
+  if (item.stale && item.asOf !== null) {
     return formatAsOf(item.asOf);
   }
   return formatQuietAgeOrBlank(item.ageSeconds);

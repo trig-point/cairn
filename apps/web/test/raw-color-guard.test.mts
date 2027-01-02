@@ -44,3 +44,14 @@ void test("findRawColorLiterals detects raw color syntax", () => {
     [],
   );
 });
+
+void test("findRawColorLiterals detects raw Tailwind palette classes", () => {
+  assert.deepEqual(
+    findRawColorLiterals("text-white bg-black/50 bg-black/60 backdrop:bg-black/60 bg-red-500 hover:text-emerald-700/80 dark:border-slate-900"),
+    ["text-white", "bg-black/50", "bg-black/60", "backdrop:bg-black/60", "bg-red-500", "hover:text-emerald-700/80", "dark:border-slate-900"],
+  );
+  assert.deepEqual(
+    findRawColorLiterals("bg-backdrop bg-backdrop-strong text-destructive-foreground text-primary-foreground text-whitespace my-text-white"),
+    [],
+  );
+});

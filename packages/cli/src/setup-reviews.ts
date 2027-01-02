@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { ASK_COMMAND_DEADLINE_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { resolveConfigFilePath, type CairnConfigInput } from "@cairn/contract/config";
 import { enabledReviewSeats, fallbackReviewRoster, ReviewAdmission } from "@cairn/critic-harness";
 import { createReviewHistory } from "@cairn/review-store";
@@ -8,6 +9,7 @@ import { installHome } from "./install-receipt-writes.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { withOutsideCommandStepFallback } from "./outside-command.ts";
 import { REVIEWER_REPORT_MILLISECONDS } from "./outside-command-limits.ts";
+import { readReviewRosterSettings } from "./review-panel/settings.ts";
 import { activateReviewAdmission, activationInputs } from "./review-panel/activate.ts";
 import { readReviewConfig, reviewersSetUp } from "@cairn/connector/review-seat-login";
 import { companiesLine, recordSetUp, type SetUpRecord } from "./review-request.ts";
@@ -37,19 +39,27 @@ export async function reviewsNotActiveLine(context: ReviewContext, progress = bi
 
 /** Tells the host what is set up here; the line only when one company reviews, and nothing when the host can't be asked. */
 export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Context, "environment" | "platform">,
-  signal: AbortSignal, record: SetUpRecord = recordSetUp, progress = bindInstallProgress()): Promise<string | undefined> {
+  signal: AbortSignal, record: SetUpRecord = recordSetUp, progress = bindInstallProgress(), readSettings?: Parameters<typeof readReviewRosterSettings>[1]): Promise<string | undefined> {
   try {
     const companies = await installWait({ progress, elapsed: true }, "checking reviewers", admissionClock,
-      () => withOutsideCommandStepFallback(REVIEWER_REPORT_MILLISECONDS, limit => {
+      () => withOutsideCommandStepFallback(ASK_COMMAND_DEADLINE_MILLISECONDS + REVIEWER_REPORT_MILLISECONDS, limit => {
         const ended = AbortSignal.any([signal, limit]);
         const stopped = new Promise<never>((_resolve, reject) => {
           const stop = () => { reject(ended.reason as Error); };
           ended.addEventListener("abort", stop, { once: true });
           if (ended.aborted) stop();
         });
-        return Promise.race([stopped, record(
-          reviewersSetUp(enabledReviewSeats(fallbackReviewRoster), readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
-          ended, environment)]);
+        const report = async () => {
+          const roster = await readReviewRosterSettings(environment, readSettings, () => undefined).then(settings => settings.roster, (error: unknown) => {
+            ended.throwIfAborted();
+            console.error(`${firstLine(error)}. Reporting built-in reviewers.`);
+            return fallbackReviewRoster;
+          });
+          ended.throwIfAborted();
+          return record(reviewersSetUp(enabledReviewSeats(roster), readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
+            AbortSignal.any([ended, AbortSignal.timeout(REVIEWER_REPORT_MILLISECONDS)]), environment);
+        };
+        return Promise.race([stopped, report()]);
       }));
     return signal.aborted || companies.state === "not-read" ? undefined : companiesLine(companies);
   } catch (error) {

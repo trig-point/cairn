@@ -19,7 +19,7 @@ export type ReviewPanelSeat = SeatIdentity & { readonly callerId: string } & (
   // Codex is its own member so a lookup by that kind keeps a pool that is never null.
   | { readonly kind: "codex"; readonly pool: ReviewPool; readonly effort: string }
   | { readonly kind: Exclude<CliKind, "codex">; readonly pool: ReviewPool; readonly effort: string }
-  | { readonly kind: "neon"; readonly pool: null }
+  | { readonly kind: "neon"; readonly pool: null; readonly effort?: string }
   | { readonly kind: ApiRoute | "gemini"; readonly pool: ReviewPool | null; readonly provider: string; readonly effort: string; readonly tokens: number;
       readonly temperature?: number | "omit" }
 );
@@ -115,7 +115,7 @@ function resolvedRow(seat: ReviewPanelSeat, selection: ResolvedReviewRow["select
   const parsed = parseReviewSeatId(seat.id, "review");
   const names = [seat.id, seat.callerId, ...(modelNames ? [seat.model] : [])];
   return { seat, selection, company: seat.unavailableReason === undefined ? parsed?.company : undefined, provider: parsed?.provider ?? null,
-    effort: seat.kind === "neon" ? neonReviewEffort : seat.effort, names };
+    effort: seat.effort ?? neonReviewEffort, names };
 }
 
 export const fallbackReviewRoster = reviewPanelRoster.map(seat => resolvedRow(seat,
@@ -127,6 +127,16 @@ const gatewayProviders: Partial<Record<ReviewCompany, string>> = {
   xai: "grok", xiaomi: "mimo", openai: "codex", anthropic: "claude", meta: "muse",
 };
 
+function resolvePinnedReviewRow({ model, effort, provider }: ReviewModelSettings["full"][number], id: string, selection: ResolvedReviewRow["selection"]) {
+  const seat = reviewPanelRoster.find(candidate => !pausedSeatIds.includes(candidate.id) && candidate.model === model &&
+    candidate.kind !== "conventions" && parseReviewSeatId(candidate.id, "review")?.provider === provider);
+  if (seat === undefined) return undefined;
+  if (seat.id === id) return resolvedRow(seat, selection, seat.kind === "gateway");
+  const qualifier = seat.kind === "neon" ? "agy" : seat.kind === "gateway" ? "gateway" : undefined;
+  const displayName = formatReviewSeatDisplayName({ model, effort, ...(qualifier && { qualifier }) });
+  return resolvedRow({ ...seat, id, effort, displayName }, selection, seat.kind === "gateway");
+}
+
 export function resolveReviewRoster(rows: ReviewModelSettings["full"], conventions: ReviewModelSettings["conventions"]): readonly ResolvedReviewRow[] {
   const resolved = rows.map(row => {
     const { model, effort, provider, on } = row;
@@ -134,10 +144,8 @@ export function resolveReviewRoster(rows: ReviewModelSettings["full"], conventio
     const { id, callerName, temperature, whenAlone } = identity;
     const paused = isRetiredPaidGeminiReview(row);
     const selection = paused ? "paused" : !on ? "off" : whenAlone ? "alone" : "default";
-    const pinned = reviewPanelRoster.find(seat => seat.id === id);
-    if (pinned !== undefined && pinned.model === model && (pinned.kind === "neon" ? neonReviewEffort : pinned.effort) === effort) {
-      return resolvedRow(pinned, selection, pinned.kind === "gateway");
-    }
+    const pinned = paused ? undefined : resolvePinnedReviewRow(row, id, selection);
+    if (pinned !== undefined) return pinned;
     const alone = whenAlone ? { whenAlone: true as const } : {};
     const choices = { model, effort, callerId: callerName, ...alone };
     let seat: ReviewPanelSeat;
@@ -157,7 +165,10 @@ export function resolveReviewRoster(rows: ReviewModelSettings["full"], conventio
     return resolvedRow(seat, selection);
   });
   const { id, callerName, pool } = reviewConventionsIdentity;
-  return [...resolved, resolvedRow(cli(id, "conventions", pool, { ...conventions, callerId: callerName }), "default")];
+  const firstAgy = resolved.findIndex(row => row.seat.kind === "neon");
+  resolved.splice(firstAgy < 0 ? resolved.length : firstAgy, 0,
+    resolvedRow(cli(id, "conventions", pool, { ...conventions, callerId: callerName }), "default"));
+  return resolved;
 }
 
 export const enabledReviewSeats = (roster: readonly ResolvedReviewRow[]) =>
