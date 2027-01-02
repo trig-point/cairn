@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { compare } from "bcryptjs";
 import { parse } from "yaml";
-import { GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
+import { GATEWAY_KEY_PLACEHOLDER_PREFIX } from "@cairn/contract/fleet";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
 import { CLIPROXY_LOGS_PATH, CLIPROXY_LOG_LIMIT_KEY, CLIPROXY_LOG_LIMIT_PATH, CLIPROXY_PANEL_PATH, CLIPROXY_SERVER_PATH, CLIPROXY_SHUTDOWN_TIMEOUT_KEY, CLIPROXY_SHUTDOWN_TIMEOUT_PATH, CliproxyReadError, assertCliproxyDebugSafe, cliproxyHttpReadFailure, createCliproxyManagement, validCliproxyManagementSecret, cliproxyDeadline, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
 import { inspectInstalledGemini } from "./cliproxy-record.ts";
@@ -22,8 +22,9 @@ export const STOPPED = "CLIProxyAPI container is stopped.";
 export const CLIPROXY_LOG_LIMIT_MB = 12;
 export const LOG_LIMIT_UNCONFIRMED = "CLIProxyAPI did not confirm the log limit.";
 export const BAD_LOG_SETTINGS = "Invalid CLIProxyAPI log settings response.";
-// Leave five seconds of margin so CLIProxyAPI finishes open answers before the container stop deadline.
-export const CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS = Math.max(1, Math.floor(MODEL_GATEWAY_STOP_SECONDS.gemini) - 5);
+// CLIProxyAPI stops itself after 30 seconds regardless of the setting, reserving up to 5 seconds for usage records.
+export const CLIPROXY_OWN_STOP_SECONDS = 30;
+export const CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS = CLIPROXY_OWN_STOP_SECONDS - 5;
 export const SHUTDOWN_TIMEOUT_UNCONFIRMED = "CLIProxyAPI did not confirm the shutdown timeout.";
 export const BAD_SERVER_SETTINGS = "Invalid CLIProxyAPI server settings response.";
 

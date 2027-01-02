@@ -63,7 +63,7 @@ import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyName, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT } from "../src/teamclaude-company-account.ts";
-import { addGeminiLoginKey, finishMuseImageStages, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
+import { addGeminiLoginKey, finishMuseImageStages, openInstalledGeminiPool, stageMuseHelperImage } from "../src/cliproxy-install.ts";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { GEMINI_PAGE_SHA256 } from "@cairn/host-service/cliproxy-page-asset";
 import { verifyKeyOnly } from "@cairn/host-service/cliproxy-install";
@@ -3017,6 +3017,133 @@ void test("Gemini setup and repair finish while the optional Muse image pull is 
     }
   }
 });
+
+void test("an update that leaves Gemini running still fetches the Muse usage helper without touching the container", async context => {
+  const pin = earlierPin(context, "gemini");
+  const { adapter, docker } = fakeGemini("darwin");
+  const record = emptyRecord();
+  const home = await mkdtemp(join(tmpdir(), "cairn-muse-kept-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { HOME: home, XDG_STATE_HOME: home };
+  assert.equal(await installModelGatewayProduction({ adapter, record, platform: "darwin", stateDirectory: geminiStateDirectory,
+    balancers: ["gemini"], rerunCommand: "unused", persist: () => Promise.resolve(), print: () => {} }), undefined);
+  await finishMuseImageStages();
+  const container = docker.containers.get("cliproxyapi")!;
+  container.image = pin.repoDigest;
+  container.imageId = fixtureImageId(pin.repoDigest);
+  const gateway = record.modelGateway!;
+  assert.ok(gateway.resources.some(item => item.kind === "container" && item.name === "cliproxyapi"));
+  record.modelGateway = { ...gateway, resources: gateway.resources.map(item =>
+    item.kind === "container" && item.name === "cliproxyapi" ? { ...item, image: pin.repoDigest } : item) };
+  const imageId = fixtureImageId(CLIPROXY_MUSE_IMAGE);
+  for (const mode of ["missing", "present", "failed"] as const) {
+    docker.calls.length = 0;
+    const output: string[] = [];
+    const museCalls: string[][] = [];
+    const pulled = Promise.withResolvers<DockerCommandResult>();
+    const pullBegan = Promise.withResolvers<void>();
+    let installed = mode === "present";
+    const wrapped: ModelGatewayDockerAdapter = { ...adapter, run: (args, outputMode, signal) => {
+      if (args.at(-1) !== CLIPROXY_MUSE_IMAGE) return adapter.run(args, outputMode, signal);
+      museCalls.push([...args]);
+      if (args[0] === "image") return Promise.resolve(installed ? { exitCode: 0, stdout: imageId } : { exitCode: 1, stdout: "" });
+      pullBegan.resolve();
+      return pulled.promise;
+    } };
+    const problem = await installModelGatewayProduction({ adapter: wrapped, record, platform: "darwin", stateDirectory: geminiStateDirectory,
+      askForSignIn: false, balancers: ["gemini"], rerunCommand: "unused", persist: () => Promise.resolve(),
+      receipt: receiptSite(environment, "darwin", "model-gateway"),
+      print: line => { output.push(line); } });
+    assert.equal(problem, undefined, mode);
+    const drained = finishMuseImageStages();
+    if (mode !== "present") {
+      await pullBegan.promise;
+      if (mode === "failed") pulled.resolve({ exitCode: 1, stdout: "", stderr: "registry unreachable" });
+      else { installed = true; pulled.resolve({ exitCode: 0, stdout: "Pulled" }); }
+    }
+    await drained;
+    assert.ok(output.includes("Left Docker container cliproxyapi unchanged."), mode);
+    assert.deepEqual(docker.calls.filter(changesDocker).map(call => call.argumentsList), [], mode);
+    const warnings = output.filter(line => line.startsWith("Muse usage helper"));
+    const receipt = await readReceipt(receiptPath(environment, "darwin")!);
+    assert.equal(receipt?.runs.every(run => run.ended) ?? true, true, mode);
+    if (mode === "missing") {
+      assert.deepEqual(museCalls.map(call => call[0]), ["image", "pull", "image"]);
+      assert.deepEqual(warnings, []);
+      assert.ok(receipt?.entries.some(item => item.kind === "docker" && item.object === "image" && item.name === CLIPROXY_MUSE_IMAGE && item.id === imageId));
+    } else if (mode === "present") {
+      assert.deepEqual(museCalls.map(call => call[0]), ["image"]);
+      assert.deepEqual(warnings, []);
+    } else {
+      assert.deepEqual(museCalls.map(call => call[0]), ["image", "pull"]);
+      assert.deepEqual(warnings, ["Muse usage helper image is unavailable. Retry: cairn model-gateway login"]);
+    }
+  }
+});
+
+void test("a Muse helper receipt end error warns without rejecting or failing the run", async context => {
+  const warnings: string[] = [];
+  const unhandled: unknown[] = [];
+  const onUnhandled = (error: unknown) => { unhandled.push(error); };
+  process.on("unhandledRejection", onUnhandled);
+  context.after(() => { process.off("unhandledRejection", onUnhandled); });
+  const adapter: ModelGatewayDockerAdapter = {
+    run: () => Promise.resolve({ exitCode: 0, stdout: fixtureImageId(CLIPROXY_MUSE_IMAGE) }),
+    hostPath: path => Promise.resolve(path),
+  };
+  stageMuseHelperImage(adapter, line => { warnings.push(line); }, undefined, () => Promise.reject(new Error("receipt locked")));
+  await finishMuseImageStages();
+  await new Promise<void>(resolvePromise => { setImmediate(resolvePromise); });
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(warnings, ["Muse usage helper image is unavailable. Retry: cairn model-gateway login"]);
+});
+
+for (const mode of ["stops-on-abort", "ignores-abort"] as const) {
+  void test(`finishMuseImageStages ends the receipt once when a slow pull ${mode}`, async context => {
+    const home = await mkdtemp(join(tmpdir(), `cairn-muse-abort-${mode}-`));
+    context.after(() => rm(home, { recursive: true, force: true }));
+    const environment = { HOME: home, XDG_STATE_HOME: home };
+    const receipt = receiptSite(environment, "darwin", "model-gateway");
+    const pulled = Promise.withResolvers<DockerCommandResult>();
+    const pullBegan = Promise.withResolvers<void>();
+    const warnings: string[] = [];
+    let abortedSeen = false;
+    let endCalls = 0;
+    const base: ModelGatewayDockerAdapter = {
+      hostPath: path => Promise.resolve(path),
+      run: (args, _mode, signal) => {
+        if (args[0] === "image") return Promise.resolve({ exitCode: 1, stdout: "" });
+        if (mode === "stops-on-abort") {
+          signal?.addEventListener("abort", () => {
+            abortedSeen = true;
+            pulled.resolve({ exitCode: 1, stdout: "", stderr: "aborted" });
+          }, { once: true });
+        }
+        pullBegan.resolve();
+        return pulled.promise;
+      },
+    };
+    const { recordingDockerAdapter } = await import("../src/model-gateway-install.ts");
+    const { markInstallReceipt } = await import("../src/install-receipt-writes.ts");
+    const adapter = recordingDockerAdapter(base, receipt);
+    stageMuseHelperImage(adapter, line => { warnings.push(line); }, undefined, async () => {
+      endCalls += 1;
+      await markInstallReceipt(receipt, "end");
+    });
+    await pullBegan.promise;
+    await finishMuseImageStages(0, mode === "stops-on-abort" ? 5_000 : 0);
+    const saved = await readReceipt(receiptPath(environment, "darwin")!);
+    assert.equal(saved?.runs.every(run => run.ended), true, mode);
+    assert.equal(endCalls, 1, mode);
+    assert.deepEqual(warnings, ["Muse usage helper image is unavailable. Retry: cairn model-gateway login"], mode);
+    if (mode === "stops-on-abort") assert.equal(abortedSeen, true);
+    else {
+      pulled.resolve({ exitCode: 1, stdout: "", stderr: "late failure" });
+      await new Promise<void>(resolvePromise => { setImmediate(resolvePromise); });
+      assert.equal(endCalls, 1, "late settle must not write a second end mark");
+    }
+  });
+}
 
 void test("Gemini's container keeps its log folder in memory, and one without that is reported as different", async () => {
   const { adapter, docker, state } = fakeGemini("darwin");

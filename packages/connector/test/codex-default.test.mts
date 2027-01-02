@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "smol-toml";
+import { GROK_MODELS } from "@cairn/contract";
 import { checkCodexGateway } from "../src/model-gateway/codex-gateway-check.ts";
-import { codexDefaultsToCairn, codexProviderSettings, editCodexDefault, repairCodexDefault, writeCodexDefault } from "../src/model-gateway/codex-default.ts";
+import { codexDefaultsToCairn, codexGrokRouteFlags, codexPaidProviderSettings, codexProviderSettings, editCodexDefault, repairCodexDefault, writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 
 const value = { port: 4545, node: "/opt/node/bin/node", entry: "/srv/o'neil/release/bin.js" };
 const posix = { skip: process.platform === "win32" };
@@ -198,4 +199,30 @@ void test("the check prints only for a gateway that answers, and names it otherw
   const { failed, ...gone } = await run();
   assert.deepEqual(gone, { code: 1, printed: "" });
   assert.match(failed, new RegExp(`^Cairn gateway down on 127\\.0\\.0\\.1:${port} \\((ECONNREFUSED|ECONNRESET)\\)\\.\\n$`, "u"));
+});
+
+void test("Grok provider settings add retry and idle limits while other paid keys stay unchanged", () => {
+  const work = codexPaidProviderSettings(4545, "work");
+  assert.deepEqual(work, [
+    ["model_providers.cairn-gateway-paid.name", "'openai'"],
+    ["model_providers.cairn-gateway-paid.base_url", "'http://127.0.0.1:4545/paid/work/v1'"],
+    ["model_providers.cairn-gateway-paid.wire_api", "'responses'"],
+    ["model_providers.cairn-gateway-paid.supports_websockets", "false"],
+    ["model_provider", "'cairn-gateway-paid'"],
+  ]);
+  assert.deepEqual(codexPaidProviderSettings(4545, "grok"), [
+    ["model_providers.cairn-gateway-paid.name", "'openai'"],
+    ["model_providers.cairn-gateway-paid.base_url", "'http://127.0.0.1:4545/paid/grok/v1'"],
+    ["model_providers.cairn-gateway-paid.wire_api", "'responses'"],
+    ["model_providers.cairn-gateway-paid.supports_websockets", "false"],
+    ["model_provider", "'cairn-gateway-paid'"],
+    ["model_providers.cairn-gateway-paid.stream_max_retries", "0"],
+    ["model_providers.cairn-gateway-paid.request_max_retries", "0"],
+    ["model_providers.cairn-gateway-paid.stream_idle_timeout_ms", "900000"],
+  ]);
+  assert.deepEqual(codexGrokRouteFlags(GROK_MODELS["grok-4.7"]), [
+    "-c", "model_context_window=500000", "-c", "model_auto_compact_token_limit=180000",
+    "-c", "web_search='disabled'", "-c", "features.apps=false",
+    "-c", "agents.enabled=false", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
+  ]);
 });

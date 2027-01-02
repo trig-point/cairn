@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
 import { createCliGeminiPool, refreshGeminiModels } from "../src/cliproxy-install.ts";
-import { CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS, PANEL_OFF, PANEL_ON, PANEL_UNCONFIRMED, resolveInstalledGemini, setPanel, verifyConfig } from "@cairn/host-service/cliproxy-install";
+import { CLIPROXY_OWN_STOP_SECONDS, CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS, PANEL_OFF, PANEL_ON, PANEL_UNCONFIRMED, resolveInstalledGemini, setPanel, verifyConfig } from "@cairn/host-service/cliproxy-install";
 import { MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
 import { createCliproxyGeminiPool } from "@cairn/host-service/cliproxy-gemini-pool";
 import { applyGoogleModelNames, GOOGLE_MODEL_NAMES } from "@cairn/host-service/cliproxy-google";
@@ -184,7 +184,8 @@ void test("CLIProxyAPI first-start config contains one unissued client key and t
     assert.equal(config.management["allow-remote"], false);
     assert.equal(config.management["disable-control-panel"], true);
     assert.equal(Number.isInteger(CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS) && CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS > 0, true);
-    assert.equal(CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS < MODEL_GATEWAY_STOP_SECONDS.gemini, true);
+    assert.equal(CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS < CLIPROXY_OWN_STOP_SECONDS, true);
+    assert.equal(MODEL_GATEWAY_STOP_SECONDS.gemini > CLIPROXY_OWN_STOP_SECONDS, true);
     assert.deepEqual(config.server, { host: "", port: 8317, "shutdown-timeout": CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS });
     assert.deepEqual(config["api-keys"], { gemini: [] });
     assert.deepEqual(config.oauth, { "auth-dir": "/data/auth" });

@@ -1,2 +1,8 @@
 # Machine updates and agent checks
 Jan 1, 2027, session 01a2cf25-ed9c-7ac2-b1c1-cf38afdbbb95: "If you want to check that kind of stuff, that's fine but it needs to be separate from the Cairn services running" (not checked). A saved pass stays Updated; otherwise a running update keeps running. Once the current connection reports the wanted build and agent list, save a pass even after a failed or unstarted installer. Message 7ee739cd: "Somebody who repaired the machine by hand with \"Copy update command\" is on the wanted build, and \"Updated\" is the truth." Without readiness, installer failures and a reported wrong build stay failed. Message c4f02fa5: "A run that has ended with no exit code, on a machine that is still on the old build, stays failed and lets another update start." A finished successful run otherwise waits for the connection, agent list or build. The host starts no agent to decide update status.
+
+# The agent test uses a fake model
+Jan 1, 2027, message 23ce70903f4a3e3e9993160a5a518fd7: "Yeah I like the fake model idea". After an update Cairn tests each installed agent on that machine against a small fake model on a local address, without an account or usage. The test is its own thing beside the update and the accounts, and its result never decides the update status.
+
+# Administrator windows on Windows
+Jan 1, 2027, message 1e527bff0c794578ec61e900471d702d: "I just want to remove our explicit refusals for them". Ask 7c1f5a0e-3d84-4b6a-9e27-5f0b8c6d21a4: "Yes, and Cairn and its agents keep normal rights". Install, setup, update and uninstall run from an administrator window. The services, Herdr and every agent still run with the person's normal rights.
