@@ -1365,7 +1365,7 @@ async function composeStartedSidecar(
   const telemetryStopping = new AbortController();
   const eventLoopWatcher = new EventLoopWatcher({
     onRecord: (record) => {
-      process.stderr.write(`cairn-sidecar: ${JSON.stringify(record)}\n`);
+      console.error(`cairn-sidecar: ${JSON.stringify(record)}`);
       void emitEventLoopLag(record, telemetryStopping.signal).catch((error: unknown) => {
         if (!telemetryStopping.signal.aborted) diagnostics(error);
       });

@@ -128,13 +128,13 @@ export class BoardPasses {
     const startedMs = this.#now();
     this.#number += startedMs - this.#lastMs > BOARD_PASS_MISSED_AFTER_MS ? 2 : 1;
     this.#lastMs = startedMs;
-    const setting = store.boardSetting((error) => this.#report(`the setting was not read: ${messageOf(error)}`));
+    const setting = withStallSection("board-pass", () => store.boardSetting((error) => this.#report(`the setting was not read: ${messageOf(error)}`)));
     const memory = this.#memory ??= withStallSection("board-pass", () => readMemory(store));
     const isListRead = !setting.unreadable.includes("projects");
     if (isListRead && !withStallSection("board-pass", () => this.#endDamaged(memory))) return;
     // In a fixed order, whatever the setting's, so a ticket of two projects always has its answer from the same one.
-    const listed = setting.projects.flatMap((itemId) => store.item(itemId) ?? []).filter(({ abandonment }) => abandonment === null)
-      .sort((left, right) => refKey(left.projectRef) < refKey(right.projectRef) ? -1 : 1);
+    const listed = withStallSection("board-pass", () => setting.projects.flatMap((itemId) => store.item(itemId) ?? []).filter(({ abandonment }) => abandonment === null)
+      .sort((left, right) => refKey(left.projectRef) < refKey(right.projectRef) ? -1 : 1));
     const listedNow = listed.map(({ projectRef }) => projectRef);
     this.#listed = [...this.#listedNow, ...listedNow];
     this.#listedNow = listedNow;

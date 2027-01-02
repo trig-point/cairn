@@ -71,7 +71,7 @@ type TokensSnapshot = SourceSnapshot<"review-tokens">;
 function tokensAnswer(answer: HostReviewResult): TokensSnapshot | string {
   const stored = reviewStoreAnswer(answer);
   if ("reason" in stored) return stored.reason;
-  const snapshot = sourceSnapshotSchemas["review-tokens"].safeParse((stored.body as { tokens?: unknown } | null | undefined)?.tokens);
+  const snapshot = withStallSection("review-store-read", () => sourceSnapshotSchemas["review-tokens"].safeParse((stored.body as { tokens?: unknown } | null | undefined)?.tokens));
   return snapshot.success ? snapshot.data : "the answer cannot be read";
 }
 

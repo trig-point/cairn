@@ -806,12 +806,14 @@ export function createTrackedWorkDispositions(
       if (request.list === "review-tokens") return withStallSection("tracked-work-page", () => store.withObservationRows(() => readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context))));
       if (request.list === "board") return readBoard(requestId, store, request.project);
       if (request.list === "starts") throw new Error("starts are answered before the store is read");
-      const item = store.item(request.project);
-      const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
-        reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
-        prStatusOf: storedPrStatus(store), items: store.listItems().map((tracked) => ({ item: tracked, evidence: loadItemEvidence(store, tracked) })),
-        outsideTickets: readOncePerConnection((connectionId) => store.outsideTickets(connectionId)) });
-      return fitSlice(requestId, draft, encodeTrackedWorkSlice);
+      return withStallSection("tracked-work-page", () => {
+        const item = store.item(request.project);
+        const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
+          reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
+          prStatusOf: storedPrStatus(store), items: store.listItems().map((tracked) => ({ item: tracked, evidence: loadItemEvidence(store, tracked) })),
+          outsideTickets: readOncePerConnection((connectionId) => store.outsideTickets(connectionId)) });
+        return fitSlice(requestId, draft, encodeTrackedWorkSlice);
+      });
     }, (request) => request.list === "starts" ? readStarts(requestId, request) : undefined);
   }
 

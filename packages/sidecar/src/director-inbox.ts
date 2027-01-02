@@ -20,7 +20,6 @@ import { completionHeadline, type HostInboxNoticeKey, type QueuedReport, type Re
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { AgentRoleRef, SenderIdentityStore } from "./sender-identity.ts";
 import { existingDatabaseUri } from "./sqlite-uri.ts";
-import { withStallSection } from "./event-loop-watch.ts";
 import type { harnessSuccessors } from "./harness-successors.ts";
 
 type AgentInboxResult = AgentInboxResultMessage["result"];
@@ -623,9 +622,9 @@ function readTurnNotices(db: DatabaseSync) {
 
 /** Read all live notice state before changing the staged backup. */
 export function readInboxNoticeSnapshot(live: DatabaseSync) {
-  const checked = withStallSection("backup", () => live.prepare("PRAGMA quick_check").all());
+  const checked = live.prepare("PRAGMA quick_check").all();
   if (checked.length !== 1 || checked[0]?.quick_check !== "ok") throw new Error("The live inbox failed its integrity check");
-  const turns = withStallSection("backup", () => hasHostInboxTables(live) ? readTurnNotices(live) : { notices: [], pending: new Map<string, PendingNotice>() });
+  const turns = hasHostInboxTables(live) ? readTurnNotices(live) : { notices: [], pending: new Map<string, PendingNotice>() };
   const resets = live.prepare(`SELECT id, director, crew, ask_key, record FROM entries WHERE ${PENDING_RESET_NOTICE_SQL} ORDER BY sequence`)
     .all(DIRECTOR_RESET_NOTICE_SENDER);
   for (const { record } of resets) entrySchema.parse(JSON.parse(String(record)));

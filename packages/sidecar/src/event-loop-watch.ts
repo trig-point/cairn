@@ -65,7 +65,15 @@ export function createStallSectionTracker(now: () => number = () => performance.
   };
 }
 
-const defaultSections = createStallSectionTracker();
+let sectionNow: () => number = () => performance.now();
+const defaultSections = createStallSectionTracker(() => sectionNow());
+
+/** Replaces the default section tracker's monotonic clock and returns a restore function. */
+export function setDefaultStallSectionClock(now: () => number): () => void {
+  const previous = sectionNow;
+  sectionNow = now;
+  return () => { sectionNow = previous; };
+}
 
 /** Marks synchronous host work so an event-loop standstill attributes the delay to this section. */
 export function withStallSection<TResult>(section: StallSection, work: () => TResult): TResult {
@@ -148,16 +156,16 @@ export class EventLoopWatcher {
 
   /** Evaluates one lag reading directly so tests can drive the watcher without waiting on real timers. */
   public check(reading: EventLoopLagReading): EventLoopLagRecord | undefined {
-    const durationMs = Math.round(reading.lagMs);
     const elapsedMs = reading.elapsedMs ?? reading.lagMs;
+    const durationMs = Math.round(elapsedMs);
     const cpuMs = reading.cpuMs ?? (() => {
       const delta = this.#cpuUsage(this.#lastCpu);
       this.#lastCpu = this.#cpuUsage();
       return (delta.user + delta.system) / 1_000;
     })();
     // Always drain the window's longest section so a fast section cannot leak into a later stall.
-    const longestSection = this.#sections.takeLongest(reading.lagMs / 2);
-    if (reading.lagMs < this.#thresholdMs) return undefined;
+    const longestSection = this.#sections.takeLongest(elapsedMs / 2);
+    if (elapsedMs < this.#thresholdMs) return undefined;
 
     const now = this.#clock.now();
     if (this.#lastEmittedAt !== undefined && now - this.#lastEmittedAt < this.#rateLimitMs) {
@@ -169,7 +177,7 @@ export class EventLoopWatcher {
     const cpuRatio = elapsedMs > 0 ? cpuMs / elapsedMs : 0;
     // Low processor use can mean waiting for a disk or a suspended process.
     const cause: StallCause = cpuRatio >= this.#busyCpuRatio ? "busy" : "low processor use";
-    const startedAtMs = Math.max(0, Math.round(this.#wallNow() - reading.lagMs));
+    const startedAtMs = Math.max(0, Math.round(this.#wallNow() - elapsedMs));
     const record: EventLoopLagRecord = {
       event: "event-loop-lag", startedAt: new Date(startedAtMs).toISOString(), startedAtMs,
       durationMs, cpuMs: Math.round(cpuMs), cause, section, suppressedCount: this.#suppressedCount,

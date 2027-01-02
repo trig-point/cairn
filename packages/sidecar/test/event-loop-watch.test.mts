@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   createStallSectionTracker, EVENT_LOOP_LAG_THRESHOLD_MS, EVENT_LOOP_RATE_LIMIT_MS,
-  EventLoopWatcher, UNNAMED_SECTION, type EventLoopClock, type EventLoopLagRecord,
+  EventLoopWatcher, setDefaultStallSectionClock, UNNAMED_SECTION, type EventLoopClock, type EventLoopLagRecord,
 } from "../src/event-loop-watch.ts";
 import { BoardPasses } from "../src/tracked-work-board-pass.ts";
 import { fleetOf, host, MINUTE } from "./support/tracked-work-board-host.mts";
@@ -132,7 +132,7 @@ void test("nested sections record the inner name and a throwing section is close
   assert.equal(records.length, 3);
 });
 
-void test("timer polling detects a standstill within 100 ms of its length", () => {
+void test("timer polling records a 2,000 ms block that begins right after the timer was set", () => {
   const fakeClock = createFakeClock();
   const sections = createStallSectionTracker(fakeClock.now);
   const records: EventLoopLagRecord[] = [];
@@ -143,11 +143,11 @@ void test("timer polling detects a standstill within 100 ms of its length", () =
     sections, onRecord: (record) => records.push(record),
   });
   watcher.start();
-  sections.run("review-store-read", () => { fakeClock.advance(3_000); cpuMicroseconds += 2_900_000; });
+  sections.run("review-store-read", () => { fakeClock.advance(2_000); cpuMicroseconds += 1_900_000; });
   fakeClock.fireNext();
   watcher.stop();
   assert.equal(records.length, 1);
-  assert.equal(records[0]?.durationMs, 2_900);
+  assert.equal(records[0]?.durationMs, 2_000);
   assert.equal(records[0]?.section, "review-store-read");
   assert.equal(records[0]?.cause, "busy");
 });
@@ -174,12 +174,13 @@ void test("a failing record callback reports the error and keeps polling", () =>
 });
 
 void test("a slow project in the board pass is recorded as board-pass through default wiring", async (context) => {
+  const fakeClock = createFakeClock();
+  context.after(setDefaultStallSectionClock(fakeClock.now));
   const run = host(context, { "CAI-1": "started" }, ["CAI-1"]);
   const itemId = run.store.listItems()[0]!.itemId;
   assert.equal(run.store.changeBoardSetting({ projects: [itemId], limit: 9 }, { kind: "host-command" }).kind, "saved");
   run.now += MINUTE;
   run.poll();
-  const fakeClock = createFakeClock();
   const records: EventLoopLagRecord[] = [];
   const watcher = new EventLoopWatcher({
     clock: fakeClock.clock, wallNow: fakeClock.now, cpuUsage: () => ({ user: 0, system: 0 }),
@@ -188,12 +189,10 @@ void test("a slow project in the board pass is recorded as board-pass through de
   const passes = new BoardPasses({
     store: run.store, sessions: run.sessions, starts: run.pool,
     questions: () => [], hasTeam: () => true, now: () => run.now,
-    fleet: () => {
-      watcher.check({ lagMs: 2_100, elapsedMs: 2_100, cpuMs: 2_000 });
-      return fleetOf([]);
-    },
+    fleet: () => { fakeClock.advance(2_100); return fleetOf([]); },
   });
   await passes.pass(() => 60 * MINUTE, new AbortController().signal);
+  watcher.check({ lagMs: 2_000, elapsedMs: 2_100, cpuMs: 2_000 });
   assert.equal(records.length, 1);
   assert.equal(records[0]?.section, "board-pass");
 });
