@@ -426,7 +426,7 @@ void test("a pull flight outlives its caller and saves the reading for the next 
   assert.deepEqual(saved.reasons, []);
   assert.deepEqual([state.calls.length, candidates().length], [4, 13]);
   assert.equal(state.deadlines.length, 4);
-  assert.ok(state.deadlines.every(({ at, deadline }) => deadline - at > 100_000));
+  assert.ok(state.deadlines.every(({ at, deadline }) => deadline - at > 240_000));
 });
 
 void test("one failed part makes the whole pull reading not read and saves nothing", async context => {
@@ -446,7 +446,7 @@ void test("one failed part makes the whole pull reading not read and saves nothi
   assert.equal(candidates().length, 13);
 });
 
-void test("pull parts run three at a time with both models in each part", async context => {
+void test("pull parts run two at a time with both models in each part", async context => {
   const { state, read, candidates } = fixture(context);
   state.decisions = manyDecisions(37);
   state.vote = async (_model, ids) => {
@@ -456,7 +456,7 @@ void test("pull parts run three at a time with both models in each part", async 
   const result = await read();
   assert.deepEqual(result.reasons, []);
   assert.deepEqual([state.calls.length, candidates().length], [8, 37]);
-  assert.equal(state.maxActive, 6);
+  assert.equal(state.maxActive, 4);
 });
 
 void test("saved pull reading counts only for the same head, merge base, text and decisions", async context => {
@@ -540,4 +540,28 @@ void test("stopping the host ends running pull parts", async context => {
   await stop();
   assert.equal((await reading).reasons[0]?.kind, "design-decision-not-read");
   assert.ok(state.signals.length >= 3 && state.signals.every(signal => signal.aborted));
+});
+
+void test("a pull part with a bad first reply is asked once more and then reads", async context => {
+  const { state, read, candidates } = fixture(context);
+  state.decisions = manyDecisions(13);
+  const attempts = new Map<string, number>();
+  state.vote = (_model, ids) => {
+    const key = ids[0]!;
+    const attempt = (attempts.get(key) ?? 0) + 1;
+    attempts.set(key, attempt);
+    return attempt === 1 && key === "part-00" ? {} : followsRows(ids);
+  };
+  const result = await read();
+  assert.deepEqual(result.reasons, []);
+  assert.deepEqual([state.calls.length, candidates().length], [6, 13]);
+});
+
+void test("a pull part bad twice makes the whole reading not read and saves nothing", async context => {
+  const { state, read, candidates } = fixture(context);
+  state.decisions = manyDecisions(13);
+  state.vote = (_model, ids) => ids[0] === "part-00" ? {} : followsRows(ids);
+  const result = await read();
+  assert.equal(result.reasons[0]?.kind, "design-decision-not-read");
+  assert.deepEqual([state.calls.length, candidates()], [6, []]);
 });
