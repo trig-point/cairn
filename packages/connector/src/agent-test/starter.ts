@@ -1,7 +1,7 @@
 import { spawn, type StdioOptions } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { AtomicSessionError, processSignal, startWindowsJobTool } from "@cairn/host-service/windows-job-tool";
+import { AtomicOpenError, AtomicSessionError, processSignal, startWindowsJobTool } from "@cairn/host-service/windows-job-tool";
 
 export type AgentTestStarterSpec = Readonly<{
   command: string;
@@ -90,8 +90,9 @@ async function runWindowsStarter({ spec, deps, graceMs, signal, stopReason }: Ru
     tool.stderr.resume();
   }
   const exit = await tool.exited;
-  const reason: StarterExitReason = stopReason()
-    ?? (exit.failure instanceof AtomicSessionError && exit.failure.outcome === "deadline" ? "timeout" : "exited");
+  const timedOut = (exit.failure instanceof AtomicSessionError && exit.failure.outcome === "deadline")
+    || (exit.failure instanceof AtomicOpenError && (exit.failure.reason === "bounds" || exit.failure.reason === "timeout"));
+  const reason: StarterExitReason = stopReason() ?? (timedOut ? "timeout" : "exited");
   return { reason, exitCode: exit.workerExit ?? null, signal: null };
 }
 

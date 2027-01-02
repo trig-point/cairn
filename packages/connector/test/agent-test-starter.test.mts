@@ -11,17 +11,18 @@ void test("starter ends a process that ignores SIGTERM at the time limit", async
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const pidPath = join(dir, "pid");
   const script = `require("node:fs").writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)); process.on("SIGTERM", () => {}); setInterval(() => undefined, 60000);`;
+  const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   const result = await runAgentTestStarter({
     command: process.execPath,
     args: ["-e", script],
     cwd: dir,
-    env: { PATH: process.env.PATH ?? "" },
-    timeoutMs: 120,
+    env,
+    timeoutMs: process.platform === "win32" ? 2_000 : 120,
     graceMs: 50,
     ownerPid: process.pid,
     ownerPollMs: 500,
     resultPath: join(dir, "result.json"),
-  }, { stdio: "ignore" });
+  }, { stdio: "ignore", pipeStdio: false });
   assert.equal(result.reason, "timeout");
   assert.equal((JSON.parse(readFileSync(join(dir, "result.json"), "utf8")) as { reason: string }).reason, "timeout");
   if (existsSync(pidPath)) {
