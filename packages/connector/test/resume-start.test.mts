@@ -1638,7 +1638,8 @@ void test("a Codex resume whose flags define Cairn's server runs in its own proc
   assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
   assert.deepEqual(harness.daemon.starts[0]?.args, ["--no-daemon", "resume", THREAD,
     "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false", ...corpusMcpFlags.flags,
-    "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='w1:p1'"]);
+    "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='w1:p1'",
+    "-c", "mcp_servers.cairn-corpus.env_vars=['CAIRN_AGENT_KIND']"]);
 });
 
 async function assertResumeReport(context: test.TestContext, kind: "claude" | "codex", sessionId: string) {

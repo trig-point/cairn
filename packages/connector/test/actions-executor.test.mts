@@ -2158,6 +2158,8 @@ void test("a web-spawned codex agent on a machine with cairn-aidb gets its corpu
         + "'create_handoff','index_status','knowledge_read','knowledge_record','knowledge_name_topic']",
       "-c",
       "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'",
+      "-c",
+      "mcp_servers.cairn-corpus.env_vars=['CAIRN_AGENT_KIND']",
     ],
   });
 });
@@ -4585,6 +4587,8 @@ void test("a launch route comes first on the agent.start line, ahead of the payl
     `mcp_servers.cairn-corpus.args=['${CORPUS_MCP_HOST.serverPath}']`,
     "-c",
     "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'",
+    "-c",
+    "mcp_servers.cairn-corpus.env_vars=['CAIRN_AGENT_KIND']",
   ]);
 });
 
@@ -6589,7 +6593,7 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
   world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "codex", args: [], workingDirectory: root,
     attempt, resumeSessionId: sessionId, ...pinned.payload }, "saved-profile"), world.link);
   await until(() => replies(world.link).length > 0, context.signal);
-  assert.equal(launched.replace(/^exec '[^']+' /u, ""), shellArguments([...saved, "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'"]),
+  assert.equal(launched.replace(/^exec '[^']+' /u, ""), shellArguments([...saved, "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'", "-c", "mcp_servers.cairn-corpus.env_vars=['CAIRN_AGENT_KIND']"]),
     diagnostics.join("\n"));
 });
 

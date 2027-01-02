@@ -4,16 +4,19 @@ import { createConnection } from "node:net";
 import { promisify } from "node:util";
 import { loadConfig, resolveConfigFilePath } from "@cairn/contract/config";
 import { HerdrDaemonClient, HerdrDaemonClientError, HerdrDaemonResponseError } from "@cairn/herdr-client";
+import { darwinProcessProbeArguments, parseDarwinProcessProbe } from "./darwin-process-evidence.ts";
 import { runScript, withWindowsScriptSignal } from "./windows-powershell.ts";
 
 const run = promisify(execFile);
 
 /** The longest one check may take: the Herdr query and reading the parents together. */
 export const PANE_CHECK_MILLISECONDS = 5_000;
+const MAX_PARENT_CACHE_ENTRIES = 64;
 
 type PaneRefusal = Readonly<{ refusal: "not-in-pane" }> | Readonly<{ refusal: "pane-unchecked"; cause: string }>;
-/** Answers nothing when this process runs in the pane, else why the pane must not be named. */
-export type PaneCheck = (paneId: string) => Promise<PaneRefusal | undefined>;
+export type PaneCheckOptions = Readonly<{ targetPid?: number; processStartTime?: string; environment?: NodeJS.ProcessEnv; signal?: AbortSignal }>;
+/** Answers nothing when the target process runs in the pane, else why the pane must not be named. */
+export type PaneCheck = (paneId: string, options?: PaneCheckOptions) => Promise<PaneRefusal | undefined>;
 
 /** This process and its parents, up to the top or to the one that `cut` says could not be read. */
 type Parents = Readonly<{
@@ -40,11 +43,10 @@ const PARENTS_SCRIPT = `try {
 }
 `;
 
-function consoleParentsScript(selfPid: number): string {
-  // The using line is spaced so the config guard does not read the namespace as a hostname.
-  // Reads console membership before Win32_Process so both come from the same fresh snapshot.
-  // Attaching resets control handlers, so Ctrl+C is ignored after attach and FreeConsole always runs in finally.
-  return `try {
+// The using line is spaced so the config guard does not read the namespace as a hostname.
+// Reads console membership before Win32_Process so both come from the same fresh snapshot.
+// Attaching resets control handlers, so Ctrl+C is ignored after attach and FreeConsole always runs in finally.
+const CONSOLE_PARENTS_SCRIPT = `try {
   $consolePids = @()
   $consoleError = ''
   try {
@@ -99,11 +101,16 @@ public static class CairnConsoleProcesses {
 '@
     $errCode = 0
     $errStep = ''
-    $list = [CairnConsoleProcesses]::Read([uint32]${String(selfPid)}, [ref]$errCode, [ref]$errStep)
-    if ($errStep -ne '') {
-      $consoleError = "$errStep ($errCode)"
+    $targetPid = [uint32]0
+    if (-not [uint32]::TryParse($env:CAIRN_PANE_TARGET_PID, [ref]$targetPid) -or $targetPid -eq 0) {
+      $consoleError = 'invalid-target-pid'
     } else {
-      $consolePids = @($list | ForEach-Object { [long]$_ })
+      $list = [CairnConsoleProcesses]::Read($targetPid, [ref]$errCode, [ref]$errStep)
+      if ($errStep -ne '') {
+        $consoleError = "$errStep ($errCode)"
+      } else {
+        $consolePids = @($list | ForEach-Object { [long]$_ })
+      }
     }
   } catch {
     $consoleError = $_.Exception.Message
@@ -116,7 +123,6 @@ public static class CairnConsoleProcesses {
   exit 1
 }
 `;
-}
 
 function windowsParentWalk(rows: readonly WindowsProcess[], self: number): Readonly<{ pids: ReadonlySet<number>; cut?: unknown; exitedParent: boolean }> {
   const byPid = new Map(rows.map(row => [row.pid, row]));
@@ -207,19 +213,52 @@ async function posixParent(pid: number, signal: AbortSignal): Promise<number> {
   return Number(parent);
 }
 
-async function readWindowsParents(includeConsole = false): Promise<Parents> {
-  // Standalone, so no PowerShell helper stays running as long as the server does.
-  const script = includeConsole ? consoleParentsScript(process.pid) : PARENTS_SCRIPT;
-  const outcome = await runScript(undefined, "read-parents", script, undefined, [], undefined, true);
-  if ("failure" in outcome) throw new Error(outcome.failure.message);
-  return parseWindowsParents(outcome.answer, process.pid, includeConsole);
+const raceAbort = <Value>(promise: Promise<Value>, signal: AbortSignal): Promise<Value> => signal.aborted ? Promise.reject(new Error("pane check cancelled"))
+  : new Promise<Value>((resolve, reject) => {
+    const onAbort = () => reject(new Error("pane check cancelled"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(value => { signal.removeEventListener("abort", onAbort); resolve(value); }, error => { signal.removeEventListener("abort", onAbort); reject(error instanceof Error ? error : new Error(String(error))); });
+  });
+function createSerialQueue() {
+  let tail: Promise<void> = Promise.resolve();
+  return async <Result>(signal: AbortSignal, work: () => Promise<Result>): Promise<Result> => {
+    if (signal.aborted) throw new Error("pane check cancelled");
+    const prior = tail; let release!: () => void; let acquired = false;
+    tail = new Promise<void>(resolve => { release = resolve; });
+    try { await raceAbort(prior, signal); acquired = true; return await work(); }
+    finally { if (acquired) release(); else void prior.finally(release); }
+  };
+}
+const windowsReadQueue = createSerialQueue();
+async function readProcessStartTime(pid: number, signal: AbortSignal): Promise<Readonly<{ startTime?: string; error?: unknown }>> {
+  if (!Number.isInteger(pid) || pid <= 0) return {};
+  if (pid === process.pid) return { startTime: "self" };
+  try {
+    if (process.platform === "linux") {
+      const started = (await readFile(`/proc/${String(pid)}/stat`, { encoding: "utf8", signal })).split(") ").at(-1)?.split(" ")[19];
+      return started !== undefined && /^\d+$/u.test(started) ? { startTime: started } : {};
+    }
+    if (process.platform !== "darwin") return {};
+    const parsed = parseDarwinProcessProbe((await run("/usr/bin/ruby", [...darwinProcessProbeArguments(pid, "birth")], { signal, killSignal: "SIGKILL", windowsHide: true })).stdout);
+    return parsed !== undefined && !parsed.dead ? { startTime: parsed.birth } : {};
+  } catch (error) { return { error }; }
 }
 
-async function readParents(signal: AbortSignal, includeConsole = false): Promise<Parents> {
-  const pids = new Set([process.pid]);
+async function readWindowsParents(targetPid: number, includeConsole = false): Promise<Parents> {
+  // Standalone, so no PowerShell helper stays running as long as the server does.
+  const script = includeConsole ? CONSOLE_PARENTS_SCRIPT : PARENTS_SCRIPT;
+  const outcome = await runScript(undefined, "read-parents", script, undefined, [], undefined, true);
+  if ("failure" in outcome) throw new Error(outcome.failure.message);
+  return parseWindowsParents(outcome.answer, targetPid, includeConsole);
+}
+
+async function readParents(signal: AbortSignal, includeConsole = false, targetPid = process.pid): Promise<Parents> {
+  if (!Number.isInteger(targetPid) || targetPid <= 0 || targetPid > 0xffffffff) return { pids: new Set(), cut: new Error("invalid target PID") };
+  const pids = new Set([targetPid]);
   try {
-    if (process.platform === "win32") return await withWindowsScriptSignal(signal, () => readWindowsParents(includeConsole));
-    for (let pid = process.ppid; pid > 1; pid = await posixParent(pid, signal)) pids.add(pid);
+    if (process.platform === "win32") return await windowsReadQueue(signal, () => withWindowsScriptSignal(signal, () => readWindowsParents(targetPid, includeConsole), undefined, includeConsole ? targetPid : undefined));
+    const firstParent = targetPid === process.pid ? process.ppid : await posixParent(targetPid, signal);
+    for (let pid = firstParent; pid > 1 && !pids.has(pid); pid = await posixParent(pid, signal)) pids.add(pid);
     return { pids };
   } catch (cut) { return { pids, cut }; }
 }
@@ -253,46 +292,59 @@ function evaluateConsoleFallback(fresh: Parents, selfPid: number, shellPid: numb
   return { refusal: "not-in-pane" };
 }
 
+async function cachedParentsFor(cache: Map<string, Promise<Parents>>, maxCacheEntries: number, targetPid: number, options: PaneCheckOptions, budget: AbortSignal, signal: AbortSignal, readOne: (readSignal: AbortSignal) => Promise<Parents>, readStartTime?: (pid: number, startSignal: AbortSignal) => Promise<string | undefined>): Promise<Readonly<{ promise: Promise<Parents> }>> {
+  const startTime = options.processStartTime !== undefined ? (options.processStartTime || undefined)
+    : options.targetPid === undefined && readStartTime === undefined ? "self"
+    : readStartTime !== undefined ? await readStartTime(targetPid, signal) : (await readProcessStartTime(targetPid, signal)).startTime;
+  if (startTime === undefined) return { promise: readOne(signal) };
+  const cacheKey = `${String(targetPid)}:${startTime}`, existing = cache.get(cacheKey);
+  if (existing !== undefined) { cache.delete(cacheKey); cache.set(cacheKey, existing); return { promise: existing }; }
+  const pending = readOne(budget).then(answer => { if (answer.cut !== undefined || budget.aborted) cache.delete(cacheKey); return answer; });
+  if (cache.size >= maxCacheEntries) cache.delete(cache.keys().next().value!);
+  cache.set(cacheKey, pending);
+  return { promise: pending };
+}
+
 /**
  * Proves with Herdr that this process runs in a pane: the pane's shell must be among its parents,
  * or on Windows (when an intermediate parent exited, such as MSYS2 timeout.exe) share its ConPTY console.
  * A pane ID alone proves nothing, because Herdr can give a moved pane's old ID to a new pane.
  */
 export function createPaneCheck(environment: NodeJS.ProcessEnv, {
-  limit = () => AbortSignal.timeout(PANE_CHECK_MILLISECONDS),
-  read = readParents,
-  selfPid = process.pid,
-}: Readonly<{
-  limit?: () => AbortSignal;
-  read?: (signal: AbortSignal, includeConsole?: boolean) => Promise<Parents>;
-  selfPid?: number;
-}> = {}): PaneCheck {
-  let kept: Promise<Parents> | undefined;
-  return async paneId => {
-    const signal = limit();
-    // Only the lightweight parent-table read is cached; console evidence is read lazily and never cached across checks.
-    const parents = kept ??= read(signal, false).then(answer => {
-      if (answer.cut !== undefined || signal.aborted) kept = undefined;
-      return answer;
-    });
+  limit = () => AbortSignal.timeout(PANE_CHECK_MILLISECONDS), read = readParents, selfPid = process.pid,
+  readStartTime, serializeReads = process.platform === "win32", maxCacheEntries = MAX_PARENT_CACHE_ENTRIES,
+}: Readonly<{ limit?: () => AbortSignal; read?: (signal: AbortSignal, includeConsole?: boolean, targetPid?: number) => Promise<Parents>; selfPid?: number; readStartTime?: (pid: number, signal: AbortSignal) => Promise<string | undefined>; serializeReads?: boolean; maxCacheEntries?: number }> = {}): PaneCheck {
+  const cache = new Map<string, Promise<Parents>>(), queue = serializeReads ? createSerialQueue() : undefined;
+  const runRead = async (signal: AbortSignal, includeConsole: boolean, targetPid: number): Promise<Parents> => {
+    try { return queue === undefined ? await read(signal, includeConsole, targetPid) : await queue(signal, () => read(signal, includeConsole, targetPid)); }
+    catch (cut) { return { pids: new Set([targetPid]), cut }; }
+  };
+  return async (paneId, options = {}) => {
+    const targetPid = options.targetPid ?? selfPid, callerSignal = options.signal;
+    const withCaller = (budget: AbortSignal) => callerSignal === undefined ? budget : AbortSignal.any([budget, callerSignal]);
+    const budget = limit(), signal = withCaller(budget);
+    if (callerSignal?.aborted) return { refusal: "pane-unchecked", cause: "cancelled" };
     try {
-      const pane = await askHerdr(paneId, environment, signal);
+      // Only the lightweight parent-table read is cached; console evidence is read lazily and never cached across checks.
+      const { promise: parents } = await cachedParentsFor(cache, maxCacheEntries, targetPid, options, budget, signal, readSignal => runRead(readSignal, false, targetPid), readStartTime);
+      const pane = await askHerdr(paneId, options.environment ?? environment, signal);
       // Until a handoff, Herdr answers a moved pane's old ID with the pane's new one.
       if (pane.pane_id !== paneId) return { refusal: "not-in-pane" };
       if (typeof pane.shell_pid !== "number") return { refusal: "pane-unchecked", cause: "no-shell" };
-      const { pids, cut, exitedParent } = await parents;
-      if (signal.aborted) return { refusal: "pane-unchecked", cause: "parents-timed-out" };
+      const { pids, cut, exitedParent } = callerSignal === undefined ? await parents : await raceAbort(parents, callerSignal);
+      if (budget.aborted) return { refusal: "pane-unchecked", cause: "parents-timed-out" };
       if (pids.has(pane.shell_pid)) return undefined;
       if (cut !== undefined) return { refusal: "pane-unchecked", cause: "parents-unread" };
       if (exitedParent === true) {
         // Give the lazy console fallback its own fresh budget so cold Add-CairnType compilation does not starve.
-        const fallbackSignal = limit();
-        const fresh = await read(fallbackSignal, true);
-        if (fallbackSignal.aborted) return { refusal: "pane-unchecked", cause: "parents-timed-out" };
-        return evaluateConsoleFallback(fresh, selfPid, pane.shell_pid);
+        const fallbackBudget = limit(), fresh = await runRead(withCaller(fallbackBudget), true, targetPid);
+        if (callerSignal?.aborted) return { refusal: "pane-unchecked", cause: "cancelled" };
+        if (fallbackBudget.aborted) return { refusal: "pane-unchecked", cause: "parents-timed-out" };
+        return evaluateConsoleFallback(fresh, targetPid, pane.shell_pid);
       }
       return { refusal: "not-in-pane" };
     } catch (error) {
+      if (callerSignal?.aborted) return { refusal: "pane-unchecked", cause: "cancelled" };
       return error instanceof HerdrDaemonResponseError && error.daemonError.code === "pane_not_found" ? { refusal: "not-in-pane" } : unchecked(error);
     }
   };

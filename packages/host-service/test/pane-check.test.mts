@@ -319,3 +319,35 @@ void test("CAI-7961: a Windows broken parent chain accepts a shared console with
   assert.ok(parseWindowsParents({ rows: "not-array" }, 50, false).cut instanceof Error, "non-array rows sets cut");
   assert.ok(parseWindowsParents({ rows: [{ pid: "x", parent: 1, started: early }] }, 50, false).cut instanceof Error, "malformed row sets cut");
 });
+
+void test("CAI-8395: pane checks walk per-call targetPid, key cache by (pid, startTime) with eviction, serialize reads, and cancel per request", { timeout }, async context => {
+  const { environment } = await herdr(context, pane({ shell_pid: 20 }));
+  const calls: [number, boolean][] = [], startTimes = new Map([[101, "t1"], [102, "t1"], [103, "t1"]]);
+  const check = createPaneCheck(environment, {
+    maxCacheEntries: 2, readStartTime: pid => Promise.resolve(startTimes.get(pid)),
+    read: (_signal, includeConsole = false, targetPid = process.pid) => { calls.push([targetPid, includeConsole]); return Promise.resolve({ pids: new Set([targetPid, 20]) }); },
+  });
+  assert.deepEqual([await check(PANE, { targetPid: 101 }), await check(PANE, { targetPid: 101 })], [undefined, undefined]);
+  startTimes.set(101, "t2"); // PID reuse changes startTime, forcing a fresh read.
+  for (const pid of [101, 102, 103, 101]) assert.equal(await check(PANE, { targetPid: pid }), undefined);
+  assert.deepEqual(calls, [[101, false], [101, false], [102, false], [103, false], [101, false]]);
+  let active = 0, maxActive = 0, markEntered!: () => void, releaseFirst!: () => void;
+  const firstEntered = new Promise<void>(resolve => { markEntered = resolve; });
+  const serial = createPaneCheck(environment, {
+    serializeReads: true, readStartTime: () => Promise.resolve(undefined),
+    read: async (_signal, _includeConsole, targetPid = process.pid) => {
+      active += 1; maxActive = Math.max(maxActive, active);
+      try { if (targetPid === 201) { markEntered(); await new Promise<void>(done => { releaseFirst = done; }); } return { pids: new Set([targetPid, 20]) }; }
+      finally { active -= 1; }
+    },
+  });
+  const cancelSecond = new AbortController(), first = serial(PANE, { targetPid: 201 });
+  await firstEntered;
+  const second = serial(PANE, { targetPid: 202, signal: cancelSecond.signal }), third = serial(PANE, { targetPid: 203 });
+  cancelSecond.abort();
+  assert.deepEqual(await second, { refusal: "pane-unchecked", cause: "cancelled" });
+  releaseFirst();
+  assert.deepEqual(await Promise.all([first, third]), [undefined, undefined]);
+  assert.equal(maxActive, 1);
+  assert.deepEqual(await createPaneCheck(environment, { limit: () => AbortSignal.timeout(timeout) })(PANE, { targetPid: process.pid }), { refusal: "not-in-pane" });
+});

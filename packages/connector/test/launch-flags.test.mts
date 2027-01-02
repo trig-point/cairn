@@ -128,6 +128,10 @@ void test("a codex launch carries the cairn-corpus MCP server as two config over
 
 void test("a Codex profile start without Cairn's server gets --no-daemon and no pane setting", () => {
   assert.deepEqual(codexOwnPaneFlags([], "w1:p1", true), { process: ["--no-daemon"], pane: [] });
+  assert.deepEqual(codexOwnPaneFlags(CAIRN_CORPUS_FLAGS, "w1:p1", false), {
+    process: ["--no-daemon"],
+    pane: ["-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='w1:p1'", "-c", "mcp_servers.cairn-corpus.env_vars=['CAIRN_AGENT_KIND']"],
+  });
 });
 
 void test("a claude launch carries no corpus MCP override, configured or not", () => {

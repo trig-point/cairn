@@ -110,8 +110,9 @@ import {
 } from "@cairn/contract/tracked-work-page";
 import {shellCommandLine} from "@cairn/host-service";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
-import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, closeLaneAndReport, findLane, laneKill, LaneLookupError, LANE_STOP_MILLISECONDS, readLaneSnapshot, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, planeConnectFailure, readPlaneUsageOnConnection, sendAndWait, USAGE_TOTAL_DEADLINE_MS, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, createPaneCheck, closeLaneAndReport, findLane, laneKill, LaneLookupError, LANE_STOP_MILLISECONDS, readLaneSnapshot, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, planeConnectFailure, readPlaneUsageOnConnection, sendAndWait, USAGE_TOTAL_DEADLINE_MS, type PaneCheck, type PaneCheckOptions, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
+import {callerPaneFromContext, combineSignals, currentCallerContext, currentRequestSignal, type CallerContext} from "./caller-context.ts";
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
 import {askPullRequestAgent, originRepository, PullRequestAgentError} from "@cairn/host-service/pull-request-agent-client";
@@ -121,8 +122,10 @@ type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
 type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "usage-too-large" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "board-unreadable" | "project-changed" | "asks-unavailable" | "machines-unavailable" | "move-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
-interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn; readonly timeoutSignal?: (milliseconds: number) => AbortSignal}
+interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn; readonly timeoutSignal?: (milliseconds: number) => AbortSignal; readonly caller?: CallerContext; readonly signal?: AbortSignal}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
+const requestCallerPane = (options: DirectorToolOptions) => callerPaneFromContext({environment: options.environment, ...(options.caller?.paneId !== undefined && {paneId: options.caller.paneId})});
+const paneCheckOptions = (options: DirectorToolOptions, signal: AbortSignal): PaneCheckOptions => ({...(options.caller?.targetPid !== undefined && {targetPid: options.caller.targetPid}), ...(options.caller?.processStartTime !== undefined && {processStartTime: options.caller.processStartTime}), environment: options.environment, signal});
 
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
 const LINK_FOR_WHOM = "Only the director is given this tool; the command does the same for anybody on a connected computer.";
@@ -224,7 +227,7 @@ type Link = Readonly<{connection: PlaneConnection; signal: AbortSignal; nodeId: 
 async function connectHost(options: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number, callerSignal?: AbortSignal): Promise<Link | PullRequestConnectFailure> {
 	const {timeoutSignal} = options;
 	const timeout = (timeoutSignal ?? AbortSignal.timeout)(CONNECT_RETRY_BUDGET_MILLISECONDS + replyMilliseconds);
-	const signal = callerSignal === undefined ? timeout : AbortSignal.any([timeout, callerSignal]);
+	const signal = combineSignals(timeout, combineSignals(options.signal, callerSignal))!;
 	return await connectHostWithin(options, maxReplyBytes, signal);
 }
 
@@ -248,7 +251,7 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 	noAnswer: LocalCode, {undoable, refuse = failure}: {readonly undoable: boolean; readonly refuse?: (code: LocalCode) => ReturnType<typeof line>},
 	options: SessionToolOptions, replyMilliseconds = REPLY_MILLISECONDS,
 	isReply?: (reply: ServerMessage) => boolean) {
-	const caller = callerPane(options.environment);
+	const caller = requestCallerPane(options);
 	if ("refusal" in caller) return refuse(caller.refusal);
 	const shared = isSharedToolServer(options.environment);
 	if (shared && !undoable) return refuse("pane-proof-needed");
@@ -256,7 +259,7 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 	if (typeof link === "string") return refuse(link);
 	try {
 		// Last before the send, because the pane can change hands while the connection opens.
-		const refused = shared ? undefined : await options.checkPane(caller.paneId);
+		const refused = shared ? undefined : await options.checkPane(caller.paneId, paneCheckOptions(options, link.signal));
 		if (refused !== undefined) {
 			if ("cause" in refused) console.error("[cairn-mcp] pane not checked:", refused.cause);
 			return refuse(refused.refusal);
@@ -403,10 +406,10 @@ async function stopCrewAgent(options: DirectorToolOptions, {agent, machine, with
 	if (isSharedToolServer(options.environment)) {
 		return stopRefusal(`[pane-proof-needed] Run \`cairn lane stop ${agent}${machine === undefined ? "" : ` --machine ${machine}`}${withLanesLeft === true ? " --with-lanes-left" : ""}\` instead.`);
 	}
-	const caller = callerPane(options.environment);
+	const caller = requestCallerPane(options);
 	if ("refusal" in caller) return failure(caller.refusal);
 	const budget = (options.timeoutSignal ?? AbortSignal.timeout)(LANE_STOP_MILLISECONDS);
-	const signal = AbortSignal.any([budget, callerSignal]);
+	const signal = combineSignals(budget, combineSignals(options.signal, callerSignal))!;
 	if (signal.aborted) return stopRefusal("Stop canceled before sending.");
 	const link = await connectHostWithin(options, MAX_RESTARTS_REPLY_BYTES, signal);
 	if (typeof link === "string") return failure(link);
@@ -421,7 +424,7 @@ async function stopCrewAgent(options: DirectorToolOptions, {agent, machine, with
 			limit: () => AbortSignal.any([signal, AbortSignal.timeout(PANE_CHECK_MILLISECONDS)]),
 		});
 		signal.throwIfAborted();
-		const pane = await check(caller.paneId);
+		const pane = await check(caller.paneId, paneCheckOptions(options, signal));
 		signal.throwIfAborted();
 		if (pane !== undefined) {
 			if ("cause" in pane) console.error("[cairn-mcp] pane not checked:", pane.cause);
@@ -743,10 +746,10 @@ async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link, 
 type ReadyScope = {kind: "all" | "unknown"} | {kind: "director"; crews: string[]};
 
 async function directedCrewsScope(options: SessionToolOptions, link: Link): Promise<ReadyScope> {
-	const caller = callerPane(options.environment);
+	const caller = requestCallerPane(options);
 	if ("refusal" in caller) return {kind: "unknown"};
 	try {
-		const refused = isSharedToolServer(options.environment) ? undefined : await options.checkPane(caller.paneId);
+		const refused = isSharedToolServer(options.environment) ? undefined : await options.checkPane(caller.paneId, paneCheckOptions(options, link.signal));
 		if (refused !== undefined) return {kind: "unknown"};
 		const signal = AbortSignal.any([link.signal, (options.timeoutSignal ?? AbortSignal.timeout)(DIRECTED_CREWS_READ_TIMEOUT_MS)]);
 		const reply = await sendAndWait(link.connection, {type: "tracked-work.director.request", requestId: randomUUID(), paneId: caller.paneId, operation: {action: "directed-crews"}}, signal);
@@ -799,10 +802,10 @@ async function readReady(options: SessionToolOptions, name: string | undefined, 
 		boardRequest(null), async (reply, link) => {
 			const board = boardOf(reply);
 			if (typeof board === "string") return failure(board);
-			const shouldCheck = name === undefined && all !== true && options.environment.HERDR_PANE_ID?.trim();
+			const shouldCheck = name === undefined && all !== true && Boolean(options.caller?.paneId?.trim() || options.environment.HERDR_PANE_ID?.trim());
 			const scope: ReadyScope = shouldCheck ? await directedCrewsScope(options, link) : {kind: "all"};
-			const readLink = shouldCheck && link.signal.aborted
-				? {...link, signal: (options.timeoutSignal ?? AbortSignal.timeout)(REPLY_MILLISECONDS)} : link;
+			const readLink = shouldCheck && link.signal.aborted && options.signal?.aborted !== true
+				? {...link, signal: combineSignals((options.timeoutSignal ?? AbortSignal.timeout)(REPLY_MILLISECONDS), options.signal)!} : link;
 			return readyAnswer(reply, readLink, name, scope);
 		});
 }
@@ -918,9 +921,10 @@ async function readMayStart(options: DirectorToolOptions, key: string) {
 async function readPullRequest(options: DirectorToolOptions, repository: string, number: number | undefined, callerSignal?: AbortSignal) {
 	const normalized = repository.toLowerCase();
 	const answerWith = (read: PullRequestReadAnswer) => line(JSON.stringify(pullRequestReadPayload(normalized, number, read)));
-	const cancelled = () => callerSignal?.aborted === true;
+	const requestSignal = combineSignals(options.signal, callerSignal);
+	const cancelled = () => requestSignal?.aborted === true;
 	if (cancelled()) return answerWith(pullRequestNotRead("No answer in time"));
-	const link = await connectHost(options, MAX_REPLY_BYTES, PULL_REQUEST_READ_DEADLINE_MS, callerSignal);
+	const link = await connectHost(options, MAX_REPLY_BYTES, PULL_REQUEST_READ_DEADLINE_MS, requestSignal);
 	if (typeof link === "string") {
 		return answerWith(cancelled() ? pullRequestNotRead("No answer in time") : pullRequestNotRead(pullRequestConnectReason(link)));
 	}
@@ -1040,7 +1044,8 @@ async function recordFindings(options: DirectorToolOptions, input: FindingsRecor
 }
 
 /** The route `cairn review-request` takes: this machine's connector, which reaches the machine that holds the store. */
-async function askReviewHistory({environment}: DirectorToolOptions, operation: ReviewHistoryOperation) {
+async function askReviewHistory({environment, signal}: DirectorToolOptions, operation: ReviewHistoryOperation) {
+	if (signal?.aborted) return reportFailure("delivery-unconfirmed");
 	let config: Awaited<ReturnType<typeof loadConfig>>;
 	try { config = await loadConfig({environment, onWarning: warnOncePerProcess}); }
 	catch (error) {
@@ -1163,14 +1168,14 @@ async function askedPullRequest(environment: NodeJS.ProcessEnv, {number, reposit
 	return asked.success ? {pull: asked.data} : {answer: refusedInput("repository must be owner/name")};
 }
 
-function namingPane(environment: NodeJS.ProcessEnv, {number, agent, machine}: PullRequestAgentToolInput, repository: string):
+function namingPane(environment: NodeJS.ProcessEnv, {number, agent, machine}: PullRequestAgentToolInput, repository: string, paneId?: string):
 	{paneId: string} | {answer: ReturnType<typeof refusedInput> | ReturnType<typeof failure>} {
 	// The shared server of a Mac host cannot prove who asks.
 	if (isSharedToolServer(environment)) {
 		const named = `${agent ?? "--self"}${machine === undefined ? "" : ` --machine ${machine}`} --repository ${repository}`;
 		return {answer: {...line(`[pane-proof-needed] Run \`cairn lane pull-request ${number} ${named}\` instead.`), isError: true as const}};
 	}
-	const caller = callerPane(environment);
+	const caller = callerPaneFromContext({environment, ...(paneId === undefined ? {} : {paneId})});
 	return "refusal" in caller ? {answer: failure(caller.refusal)} : {paneId: caller.paneId};
 }
 
@@ -1188,13 +1193,14 @@ async function pullRequestAgent(options: SessionToolOptions, input: PullRequestA
 		const asked = await askedPullRequest(environment, input);
 		if ("answer" in asked) return asked.answer;
 		if (naming) {
-			const pane = namingPane(environment, input, asked.pull.repository);
+			const pane = namingPane(environment, input, asked.pull.repository, options.caller?.paneId);
 			if ("answer" in pane) return pane.answer;
 			paneId = pane.paneId;
 		}
-		const result = await askPullRequestAgent({environment, ...asked.pull, paneId, checkPane: options.checkPane,
-			operation: pullRequestOperation(naming, input),
-			signal: AbortSignal.timeout(PANE_CHECK_MILLISECONDS + REPLY_MILLISECONDS)});
+		const signal = combineSignals((options.timeoutSignal ?? AbortSignal.timeout)(PANE_CHECK_MILLISECONDS + REPLY_MILLISECONDS), options.signal)!;
+		const result = await askPullRequestAgent({environment, ...asked.pull, paneId,
+			checkPane: (pane, checkOptions) => options.checkPane(pane, {...paneCheckOptions(options, checkOptions?.signal ?? signal), ...checkOptions}),
+			operation: pullRequestOperation(naming, input), signal});
 		const answer = line(pullRequestAgentLines(number, result).join("\n"));
 		return result.kind === "error" ? {...answer, isError: true as const} : answer;
 	} catch (error) {
@@ -1232,7 +1238,9 @@ function agentInbox(options: SessionToolOptions, operation: AgentInboxRequestMes
 }
 
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
-	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
+	const baseCheck = checkPane ?? createPaneCheck(given.environment);
+	// Read active per-request caller context dynamically so concurrent callers never share state.
+	const options: SessionToolOptions = {...given, checkPane: baseCheck, get environment() { return currentCallerContext()?.environment ?? given.environment; }, get caller() { return currentCallerContext() ?? given.caller; }, get signal() { return combineSignals(given.signal, currentRequestSignal()); }};
 	registrar.registerTool("fleet_agents_read", {
 		roles: CAIRN_TOOLS.fleet_agents_read.listing.roles, title: "List fleet agents", description: "Lists agents visible to your role.", annotations: {readOnlyHint: true},
 	}, () => {

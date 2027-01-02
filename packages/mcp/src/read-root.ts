@@ -21,6 +21,7 @@ import {resolveAidbRoot} from "@cairn/corpus-core/aidb-root";
 import {type CorpusReadRefusalCode, CorpusReadRefusedError, NoCorpusConfiguredError} from "@cairn/corpus-core/errors";
 
 import {warnOncePerProcess} from "./config-warning.ts";
+import {currentCallerContext} from "./caller-context.ts";
 import {relayRouteFor, type WriteRoute} from "./forward/route.ts";
 
 const CONFIG_FAILURE_REFUSALS: Readonly<Record<ConfigFailure, CorpusReadRefusalCode>> = {
@@ -37,7 +38,7 @@ export const READ_RELAY_MIN_TIMEOUT_MILLISECONDS =
 
 /** Selects the canonical host folder for the host reader and publisher; agent reads use the connector relay. */
 export async function resolveReadRoot(
-	environment: ConfigEnvironment & {readonly AIDB_ROOT?: string} = process.env,
+	environment: ConfigEnvironment & {readonly AIDB_ROOT?: string} = currentCallerContext()?.environment ?? {},
 ): Promise<ReadRootSelection> {
 	const config = await loadReadConfig(environment);
 	const canonicalNodeId = config.corpus.canonicalNodeId;
@@ -48,7 +49,7 @@ export async function resolveReadRoot(
 }
 
 export async function resolveReadRoute(
-	environment: ConfigEnvironment = process.env,
+	environment: ConfigEnvironment = currentCallerContext()?.environment ?? {},
 	allowLocalCanonical = false,
 ): Promise<WriteRoute> {
 	const config = await loadReadConfig(environment);
@@ -79,26 +80,26 @@ export async function resolveReadRoute(
 		: route;
 }
 
-let cachedReadConfig:
-	| {readonly configPath: string; readonly home: string | undefined; readonly contents: string; readonly config: CairnConfig}
-	| undefined;
+const MAX_READ_CONFIG_CACHE_ENTRIES = 32;
+const cachedReadConfigs = new Map<string, Readonly<{contents: string; config: CairnConfig}>>();
 
 // Only key paths cross into the refusal: the loader's own message carries the config path.
 async function loadReadConfig(environment: ConfigEnvironment): Promise<CairnConfig> {
 	try {
 		const configPath = resolveConfigFilePath(environment);
 		const contents = await readFile(configPath, "utf8");
-		if (
-			cachedReadConfig !== undefined
-			&& cachedReadConfig.configPath === configPath
-			&& cachedReadConfig.home === environment.HOME
-			&& cachedReadConfig.contents === contents
-		) {
-			return cachedReadConfig.config;
+		const cacheKey = `${configPath}\0${environment.HOME ?? ""}`;
+		const cached = cachedReadConfigs.get(cacheKey);
+		if (cached !== undefined && cached.contents === contents) {
+			cachedReadConfigs.delete(cacheKey);
+			cachedReadConfigs.set(cacheKey, cached);
+			return cached.config;
 		}
 		// Reuse the parsed config while its bytes stay identical so repeated reads do not rebuild Zod schemas.
 		const config = parseExistingConfig(contents, configPath, {environment, onWarning: warnOncePerProcess});
-		cachedReadConfig = {configPath, home: environment.HOME, contents, config};
+		cachedReadConfigs.delete(cacheKey);
+		if (cachedReadConfigs.size >= MAX_READ_CONFIG_CACHE_ENTRIES) cachedReadConfigs.delete(cachedReadConfigs.keys().next().value!);
+		cachedReadConfigs.set(cacheKey, {contents, config});
 		return config;
 	} catch (error) {
 		if (error instanceof ConfigResolutionError && error.failure !== undefined) {
