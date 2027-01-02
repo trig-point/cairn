@@ -77,7 +77,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["decision pivot", ["Asks the operator to change or end a design decision, which stays in force until the answer.", "features.md#design-decisions", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "The caller must be in a registered agent pane." }]],
   ["receipt check", ["Says whether you wrote given words in a message or answer, and changes nothing.", "features.md#design-decisions", ["anyone on this machine"], "any"]],
   ["knowledge reads", ["Counts how often agents read the knowledge log, by status, on the corpus host.", "install/reference.md#knowledge-read-count", ["anyone on this machine"], "host"]],
-  ["tracked-work list", ["Lists tracked projects with their tier and status.", "tracked-work-states.md", ["anyone on this machine"], "any"]],
+  ["tracked-work list", ["A director sees their crews' projects by default and others see all, with --all showing every project.", "tracked-work-states.md", ["anyone on this machine"], "any"]],
   ["tracked-work show", ["Shows one tracked item's status, orchestrator, next step, tickets and pull requests.", "tracked-work-states.md", ["anyone on this machine"], "any"]],
   ["tracked-work review-tokens", ["Shows the tokens that reviews and builds used for recently merged pull requests.", "tracked-work-states.md", ["anyone on this machine"], "any"]],
   ["tracked-work may-start", ["Says whether a lane may start on a ticket, or what it waits for.", "tracked-work-states.md#whether-a-lane-may-start", ["anyone on this machine"], "any"]],

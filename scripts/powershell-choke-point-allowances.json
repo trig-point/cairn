@@ -306,6 +306,14 @@
       "arguments": "launch",
       "reason": "runCorpusRestoreCommand: a parameter reaches putCorpusInPlace"
     },
+    "packages/cli/src/gateway-move-prepare.ts#prepareGatewayMachine": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "prepareGatewayMachine: a parameter reaches checkMachine"
+    },
     "packages/cli/src/gateway-move-prepare.ts#serveGatewayPrepare": {
       "value": [
         ""
@@ -3376,6 +3384,9 @@
     "packages/sidecar/src/credential-vault.ts#writeOwnerOnlyFile": {
       "reason": "writeOwnerOnlyFile starts PowerShell inside and hands callers data only"
     },
+    "packages/sidecar/src/reset-news.ts#ResetNews": {
+      "reason": "ResetNews starts PowerShell inside and hands callers data only"
+    },
     "packages/sidecar/src/sent-images.ts#SentImageStore": {
       "reason": "SentImageStore starts PowerShell inside and hands callers data only"
     },
@@ -3576,8 +3587,8 @@
       "reason": "createWindowsConfigWriteOperations in writes"
     },
     "packages/cli/src/gateway-move-prepare.ts": {
-      "count": 2,
-      "reason": "transfer in serveGatewayPrepare; transferGatewayMachine in transfer"
+      "count": 5,
+      "reason": "checkMachine in prepareGatewayMachine; createWindowsConfigWriteOperations in recover; prepareGatewayMachine in serveGatewayPrepare; transfer in serveGatewayPrepare; transferGatewayMachine in transfer"
     },
     "packages/cli/src/gateway-move-transfer-step.ts": {
       "count": 2,
@@ -4302,6 +4313,10 @@
     "packages/sidecar/src/private-secret.ts": {
       "count": 2,
       "reason": "inspectNativeFile in readPrivateSecret (2)"
+    },
+    "packages/sidecar/src/reset-news.ts": {
+      "count": 1,
+      "reason": "readPrivateSecret in readPostsKey"
     },
     "packages/sidecar/src/sent-images.ts": {
       "count": 1,

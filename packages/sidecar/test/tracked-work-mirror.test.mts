@@ -196,6 +196,25 @@ void test("CAI-5795: a hand-edited status is repaired once an interval has passe
   assert.deepEqual([lab.row().outcome, lab.row().version, lab.row().driftCheckedAt], ["synced", 1, new Date(lab.clock.at).toISOString()]);
 });
 
+void test("a scheduled mirror drift check uses polling capacity", async () => {
+  let quota: LinearQuota | undefined;
+  const lab = mirrorLab({ quota: (now) => quota = new LinearQuota(now) });
+  const refresher = lab.boot();
+  await refresher.start();
+  assert.ok(quota);
+  while (quota.usedByKind().single.requests < 250) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  lab.clock.at += INTERVAL_MS;
+  const before = lab.calls.length;
+  await lab.poll(refresher);
+  assert.equal(lab.row().driftCheckedAt, new Date(lab.clock.at).toISOString());
+  assert.ok(lab.sent(before).includes("MirrorProject"));
+  await refresher.stop();
+});
+
 void test("CAI-5795: a held connection's drain sends no mirror request until release", async () => {
   const readStarted = Promise.withResolvers<void>();
   const finishRead = Promise.withResolvers<void>();
@@ -228,18 +247,17 @@ void test("CAI-5795: a held connection's drain sends no mirror request until rel
   await refresher.stop();
 });
 
-void test("CAI-5795: a quota deferral sends no mirror request and charges no attempt", async () => {
+void test("a quota deferral charges no mirror attempt after its poll catalog", async () => {
   const lab = mirrorLab({ quota: (now) => {
     const quota = new LinearQuota(now);
-    // Past this, a mirror send would eat into a follow-up read's reserve, while the pass's own reads still fit.
-    for (let spent = 0; spent < 1_000; spent += 1) {
-      const admission = quota.admit();
+    for (let spent = 0; spent < 250; spent += 1) {
+      const admission = quota.admit("single");
       if ("spend" in admission) quota.settle(admission.spend, 1);
     }
     return quota;
   } });
   await lab.boot().start();
-  assert.deepEqual(lab.sent(), []);
+  assert.deepEqual(lab.sent(), ["MirrorStatuses"]);
   assert.deepEqual([lab.row().outcome, lab.row().attempts, lab.row().attemptedAt], ["pending", 0, null]);
 });
 

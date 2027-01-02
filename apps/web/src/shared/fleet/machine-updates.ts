@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from "react";
-import { machineUpdateOutcome, type MachineUpdateRun, isFailureOver, updateOffered } from "@cairn/contract";
+import { machineUpdateOutcome, machineUpdateStanding, type MachineUpdateRun, isFailureOver, updateOffered } from "@cairn/contract";
 import { create } from "zustand";
 import type { MachineFeed } from "./model.ts";
 
@@ -49,6 +49,7 @@ export type SeenUpdate = Readonly<{
   completedAt?: number;
   /** True once the operator dismissed this run's "Updated" confirmation. */
   dismissed?: true;
+  dismissedRuns?: readonly string[];
 }>;
 
 /** Accepts both the structured record and the legacy plain-runId string stored by earlier builds. */
@@ -70,10 +71,12 @@ function normalizeSeenUpdate(entry: unknown, now?: number): SeenUpdate | undefin
     ? undefined
     : now === undefined ? rawCompletedAt : Math.min(rawCompletedAt, now);
   const dismissed = candidate.dismissed === true ? true : undefined;
+  const dismissedRuns = Array.isArray(candidate.dismissedRuns) ? candidate.dismissedRuns.filter((runId): runId is string => typeof runId === "string") : [];
   return {
     runId: candidate.runId,
     ...(completedAt === undefined ? {} : { completedAt }),
     ...(dismissed === undefined ? {} : { dismissed }),
+    ...(dismissedRuns.length === 0 ? {} : { dismissedRuns }),
   };
 }
 
@@ -124,15 +127,22 @@ function reconcileEntry(
 ): SeenUpdate | undefined {
   if (localEntry === undefined) return remoteEntry;
   if (remoteEntry === undefined) return localEntry;
-  if (localEntry.runId !== remoteEntry.runId) return preserveLocalUnsaved ? localEntry : remoteEntry;
+  if (localEntry.runId !== remoteEntry.runId) {
+    const current = preserveLocalUnsaved ? localEntry : remoteEntry;
+    const dismissedRuns = [...new Set([...localEntry.dismissedRuns ?? [], ...remoteEntry.dismissedRuns ?? [],
+      ...(localEntry.dismissed === true ? [localEntry.runId] : []), ...(remoteEntry.dismissed === true ? [remoteEntry.runId] : [])])];
+    return { ...current, ...(dismissedRuns.length === 0 ? {} : { dismissedRuns }) };
+  }
   const completedAt = localEntry.completedAt !== undefined && remoteEntry.completedAt !== undefined
     ? Math.min(localEntry.completedAt, remoteEntry.completedAt)
     : (localEntry.completedAt ?? remoteEntry.completedAt);
   const dismissed = localEntry.dismissed === true || remoteEntry.dismissed === true ? true : undefined;
+  const dismissedRuns = [...new Set([...localEntry.dismissedRuns ?? [], ...remoteEntry.dismissedRuns ?? []])];
   return {
     runId: localEntry.runId,
     ...(completedAt === undefined ? {} : { completedAt }),
     ...(dismissed === undefined ? {} : { dismissed }),
+    ...(dismissedRuns.length === 0 ? {} : { dismissedRuns }),
   };
 }
 
@@ -172,7 +182,8 @@ function seenEqual(left: Seen, right: Seen): boolean {
   for (const key of leftKeys) {
     const a = left[key];
     const b = right[key];
-    if (a?.runId !== b?.runId || a?.completedAt !== b?.completedAt || a?.dismissed !== b?.dismissed) return false;
+    if (a?.runId !== b?.runId || a?.completedAt !== b?.completedAt || a?.dismissed !== b?.dismissed
+      || JSON.stringify(a?.dismissedRuns) !== JSON.stringify(b?.dismissedRuns)) return false;
   }
   return true;
 }
@@ -191,7 +202,8 @@ export const useSeenUpdates = create<SeenUpdatesState>()((set, get) => ({
     // Another tab may have written since this one read.
     const merged = readMergedSeen(get().seen);
     const existing = merged[nodeId];
-    const next: SeenUpdate = existing?.runId === runId ? existing : { runId };
+    const dismissedRuns = [...new Set([...existing?.dismissedRuns ?? [], ...(existing?.dismissed === true ? [existing.runId] : [])])];
+    const next: SeenUpdate = existing?.runId === runId ? existing : { runId, ...(dismissedRuns.length === 0 ? {} : { dismissedRuns }) };
     const seen = { ...merged, [nodeId]: next };
     set({ seen });
     persistSeen(seen);
@@ -215,11 +227,14 @@ export const useSeenUpdates = create<SeenUpdatesState>()((set, get) => ({
     const merged = readMergedSeen(get().seen, now);
     const existing = merged[nodeId];
     if (existing !== undefined && existing.runId !== runId) {
-      if (!seenEqual(get().seen, merged)) set({ seen: merged });
+      const dismissedRuns = [...new Set([...existing.dismissedRuns ?? [], runId])];
+      const seen = { ...merged, [nodeId]: { ...existing, dismissedRuns } };
+      set({ seen });
+      persistSeen(seen);
       return;
     }
     const completedAt = existing?.completedAt === undefined ? now : Math.min(existing.completedAt, now);
-    const seen = { ...merged, [nodeId]: { runId, completedAt, dismissed: true as const } };
+    const seen = { ...merged, [nodeId]: { ...existing, runId, completedAt, dismissed: true as const } };
     set({ seen });
     persistSeen(seen);
   },
@@ -245,14 +260,18 @@ export function updatedBuildLabel(run: Pick<MachineUpdateRun, "wantedBuild" | "r
   return `Updated to ${label}`;
 }
 
-/** A finished update reads "Updated" only where it was seen going, until dismissed or its window expires. */
+/** A missing-program notice stays until dismissed; other confirmations expire. */
 export function isUpdateShown(
   run: MachineUpdateRun,
   seen: SeenUpdateEntry | undefined,
   now: number = Date.now(),
+  machine?: UpdatableMachine,
 ): boolean {
   if (machineUpdateOutcome(run) !== "updated") return true;
   const entry = normalizeSeenUpdate(seen);
+  if (entry?.dismissedRuns?.includes(run.id) === true) return false;
+  if (run.check?.reason !== undefined && (machine === undefined || machineUpdateStanding(machine, run)?.kind === "updated")
+    && (entry?.runId !== run.id || entry.dismissed !== true)) return true;
   if (entry === undefined || entry.runId !== run.id) return false;
   if (entry.dismissed === true) return false;
   if (entry.completedAt !== undefined && now - entry.completedAt >= UPDATED_NOTICE_TTL_MS) return false;
@@ -342,5 +361,8 @@ export function useShownUpdates(feeds: readonly MachineFeed[]): ReadonlySet<stri
   const view = useMachineUpdateView();
   const seen = useSeenUpdates((state) => state.seen);
   const now = useUpdateExpiryNow(view?.runs);
-  return new Set(view?.runs.filter((run) => isUpdateShown(run, seen[run.nodeId], now) && !isFailureOver(run, feeds.find((feed) => feed.machine === run.nodeId))).map(({ nodeId }) => nodeId));
+  return new Set(view?.runs.filter((run) => {
+    const machine = feeds.find((feed) => feed.machine === run.nodeId);
+    return isUpdateShown(run, seen[run.nodeId], now, machine) && !isFailureOver(run, machine);
+  }).map(({ nodeId }) => nodeId));
 }

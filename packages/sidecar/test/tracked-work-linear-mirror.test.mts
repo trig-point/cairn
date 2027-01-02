@@ -53,11 +53,12 @@ void test("one fresh Linear request reads move evidence and the write uses the i
     team: { states: page(statuses) }, attachments: page([{ url: `https://${GITHUB_HOST}/example/project/pull/6` }]),
     history: page([{ createdAt, toStateId, sourceActor }]) };
   const now = () => new Date(createdAt);
+  const quota = new LinearQuota(now);
   let deleted = false;
   const driver = new LinearDriver({
     connectionId: "linear-work",
     connection: { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 },
-    keySource: keyFileSource(tokenPath), now, quota: new LinearQuota(now),
+    keySource: keyFileSource(tokenPath), now, quota,
     fetchRequest: (_url, init) => {
       const { body } = init;
       assert.ok(typeof body === "string");
@@ -104,6 +105,15 @@ void test("one fresh Linear request reads move evidence and the write uses the i
       try { assert.deepEqual(await read(), expected); } finally { Object.assign(issue, previous); }
     });
   }
+  while (quota.usedByKind().single.requests < 250) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  const before = calls.length;
+  assert.deepEqual(await read(), { kind: "deferred", reason: "hourly-request-budget" });
+  assert.deepEqual(await driver.writeMoveTicket(issue.id, "state-waiting", signal, spend), { kind: "deferred", reason: "hourly-request-budget" });
+  assert.equal(calls.length, before);
 });
 
 void test("a mapped state's status and update are written and read back as both confirmed, with a null health left to Linear", async () => {
@@ -164,15 +174,21 @@ void test("the catalog is read once per interval, and a status Linear rejects dr
   assert.equal(reads(), 6);
 });
 
-void test("with no room past one follow-up read's reserve, every mirror send defers and nothing is sent", async () => {
+void test("mirror polls use the poll share while write attempts use the single share", async () => {
   const now = () => new Date("2026-12-05T12:00:00.000Z");
   const quota = new LinearQuota(now);
-  for (let sends = 0; sends < 1_000; sends += 1) quota.settle((quota.admit() as { spend: { at: number; points: number } }).spend, 1);
+  for (let sends = 0; sends < 250; sends += 1) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
   assert.equal(quota.headroom(), null, "a follow-up read still fits");
   const { mirror, calls } = linear({}, { quota, now });
+  assert.equal((await mirror.readStatuses(signal)).kind, "read");
+  assert.equal((await mirror.readProject("tracked-work", signal, "poll")).kind, "read");
   assert.deepEqual(await mirror.readProject("tracked-work", signal), { kind: "deferred", reason: "hourly-request-budget" });
   assert.deepEqual(await mirror.setStatus(PROJECT_UUID, "status-started", signal), { kind: "deferred", reason: "hourly-request-budget" });
-  assert.equal(calls.length, 0);
+  assert.deepEqual(calls.map((call) => call.name), ["MirrorStatuses", "MirrorStatuses", "MirrorProject"]);
 });
 
 void test("each refusal is classified once: missing, archived, refused or unreadable fail; limits and server errors are transient or unresolved", async () => {

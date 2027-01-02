@@ -5,12 +5,11 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { machineUpdateOutcome, serverMessageSchema, UPDATE_RUNNING_CLOSE, type MachineUpdateCheck, type UpdateHold } from "@cairn/contract";
+import { checkOffered, machineUpdateLine, machineUpdateOutcome, serverMessageSchema, UPDATE_RUNNING_CLOSE, type UpdateHold } from "@cairn/contract";
 import { LANE_MESSAGE_TYPES } from "@cairn/contract/fleet";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
 import { resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { createMachineUpdates, updateHoldReader } from "../src/machine-update.ts";
-import type { MachineCheck } from "../src/machine-check.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { createTerminalOperator } from "../src/terminal-operator.ts";
 import { TerminalProtection, TerminalRecord } from "../src/terminal-record.ts";
@@ -54,16 +53,9 @@ function world(context: TestContext) {
   const machine = { admitted: true, terminals: true, signedIn: true, moving: undefined as UpdateHold | undefined, update: { command: "SECRET-COMMAND", build: "new" } as { command: string; build: string; needsPassword?: true } | undefined };
 
   const kinds = ["claude", "gemini"];
-  /** Every check the host started; `answer` settles the oldest one still open. */
-  const checks: { target: Reply; verdict: PromiseWithResolvers<MachineUpdateCheck>; signal: AbortSignal }[] = [];
-  const held = { checks: false };
+  const reading: { status: string; rosterComplete: boolean; build?: string; agentCliPresence?: { claude?: string; codex?: string; gemini?: string; muse?: string } } =
+    { status: "feed-available", rosterComplete: true, build: "old", agentCliPresence: { claude: "present", codex: "present" } };
   const host = { build: "new" };
-  const check: MachineCheck = (target, signal) => {
-    const verdict = Promise.withResolvers<MachineUpdateCheck>();
-    checks.push({ target, verdict, signal });
-    if (!held.checks) verdict.resolve({ state: "passed" });
-    return verdict.promise;
-  };
 
   function start() {
     const record = new TerminalRecord({ path: join(root, "terminals.sqlite"), diagnostics: () => undefined, nowMs: () => 0 });
@@ -88,13 +80,15 @@ function world(context: TestContext) {
     const told: (boolean | UpdateHold | undefined)[] = [];
     const updates = createMachineUpdates({ onFailedChange: () => { told.push(updates.lastUpdateFailed(NODE)); }, database: asks.openDatabase, outputs: asks.openOutputs, record, protection, authority, terminal,
       deadlineMs: 50, monotonicNow: () => 0, diagnostics: (message) => logs.push(message),
-      installedKinds: () => kinds, check, hostBuild: host.build,
+      installedKinds: () => kinds, hostBuild: host.build, machineStatus: () => reading as never,
       updateFor: () => machine.update, admitted: () => new Set(machine.admitted ? [NODE] : []), moving: () => machine.moving, onMoveChange: () => { told.push(machine.moving); }, opensTerminals: () => machine.terminals, runsCommands: () => machine.terminals,
       timer: (expire) => {
         const fire = () => { timers.delete(fire); expire(); };
         timers.add(fire);
         return () => timers.delete(fire);
       } });
+    const reported = updates.reported;
+    updates.reported = (nodeId, build) => { reading.build = build; reported(nodeId, build); };
     protection.useRunHolds(updates);
     let stopped = false;
     const stop = () => {
@@ -140,11 +134,12 @@ function world(context: TestContext) {
     answer("terminal.close", ok({ alreadyGone: false }));
     answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] }));
   };
-  return { start, machine, answer, opens, ends, sent, count, logs, filesHolding, kinds, checks, held, host };
+  return { start, machine, answer, opens, ends, sent, count, logs, filesHolding, kinds, host, reading };
 }
 
-async function clicked(context: TestContext, line: Reply = sentLine) {
+async function clicked(context: TestContext, line: Reply = sentLine, installedKinds?: readonly string[]) {
   const state = world(context);
+  if (installedKinds !== undefined) state.kinds.splice(0, state.kinds.length, ...installedKinds);
   const sidecar = state.start();
   state.opens(line);
   const runId = randomUUID();
@@ -426,123 +421,262 @@ void test("CAI-7075: a start removes output that a crash left, and a broken data
   assert.equal(state.logs.filter((line) => line.startsWith("Machine update failed: no such table")).length, 5);
 });
 
-/** An update whose installer ended and whose machine is back, with the check still open. */
-async function checking(context: TestContext, ends: "exit 0" | "no exit code" = "exit 0") {
-  const state = await clicked(context);
-  state.held.checks = true;
-  // Read at the click: what the machine loses afterwards is still expected.
-  state.kinds.length = 0;
-  if (ends === "exit 0") {
+for (const [name, hide, restore] of [
+  ["connection", (reading: ReturnType<typeof world>["reading"]) => { reading.status = "feed-unavailable"; },
+    (reading: ReturnType<typeof world>["reading"]) => { reading.status = "feed-available"; }],
+  ["agent list", (reading: ReturnType<typeof world>["reading"]) => { reading.rosterComplete = false; },
+    (reading: ReturnType<typeof world>["reading"]) => { reading.rosterComplete = true; }],
+  ["wanted build", (reading: ReturnType<typeof world>["reading"]) => { reading.build = "old"; },
+    (reading: ReturnType<typeof world>["reading"]) => { reading.build = "new"; }],
+] as const) {
+  void test(`CAI-8288: ${name} arriving updates the row`, async (context) => {
+    const state = await clicked(context);
+    hide(state.reading);
     state.ends(0);
     await state.sidecar.tick();
-  } else {
-    state.answer("terminal.run.read", refused("not-found"));
-    state.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] }));
-    await state.sidecar.tick();
-  }
-  state.sidecar.updates.reported(NODE, "new");
-  return state;
+    if (name !== "wanted build") state.sidecar.updates.reported(NODE, "new");
+    hide(state.reading);
+    assert.equal(machineUpdateOutcome((await state.sidecar.state())! as never), "checking");
+    restore(state.reading);
+    state.sidecar.updates.statusChanged(NODE);
+    assert.equal(machineUpdateOutcome((await state.sidecar.state())! as never), "updated");
+  });
 }
 
-void test("CAI-7329: an ended installer and the wanted build start the check, and only its pass reads Updated", async (context) => {
-  for (const ends of ["exit 0", "no exit code"] as const) {
-    const state = await checking(context, ends);
-    const { sidecar, runId } = state;
-    assert.deepEqual((await sidecar.state())!.check, { state: "checking" }, ends);
-    assert.deepEqual(state.checks.map(({ target }) => target), [{ nodeId: NODE, build: "new", kinds: ["claude", "gemini"] }], ends);
-    assert.equal((await sidecar.click(randomUUID(), runId)).result!.run!.id, runId, `${ends}: no other update while it checks`);
-    sidecar.updates.reported(NODE, "new");
-    assert.deepEqual([state.count("terminal.open"), state.checks.length, sidecar.updates.updateBlocked(NODE)], [1, 1, "updating"], ends);
-    state.checks[0]!.verdict.resolve({ state: "passed" });
-    await settle();
-    assert.deepEqual([(await sidecar.state())!.check, sidecar.updates.lastUpdateFailed(NODE)], [{ state: "passed" }, false], ends);
-  }
+void test("CAI-8288: an old failed agent check is read again from the live machine", async (context) => {
+  const state = await clicked(context);
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  state.sidecar.asks.openDatabase()!.exec(`UPDATE update_runs SET record = json_set(record, '$.check', json('{"state":"failed","fault":"outside","code":"limit","reason":"limit"}'))`);
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateOutcome((await state.sidecar.state())! as never), "updated");
+  state.sidecar.asks.openDatabase()!.exec("UPDATE update_runs SET record = json_remove(record, '$.check', '$.expectKinds')");
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateOutcome((await state.sidecar.state())! as never), "updated");
+  state.sidecar.updates.reported(NODE, "old");
+  assert.equal(machineUpdateOutcome((await state.sidecar.state())! as never), "updated");
 });
 
-void test("CAI-7329: after any fault, Check again runs the check alone", async (context) => {
-  for (const fault of ["outside", "uncertain", "build"] as const) {
-    const state = await checking(context);
-    const { sidecar, runId } = state;
-    const verdict = { state: "failed", fault, code: "some-code", reason: "Claude is signed out" } as const;
-    state.checks[0]!.verdict.resolve(verdict);
-    await settle();
-    assert.deepEqual([(await sidecar.state())!.check, sidecar.updates.lastUpdateFailed(NODE)], [verdict, true], fault);
-    const reply = await sidecar.call({ type: "machine.update.check", nodeId: NODE, runId });
-    await sidecar.call({ type: "machine.update.check", nodeId: NODE, runId });
-    assert.deepEqual([(reply.result!.run!.check as MachineUpdateCheck).state, state.checks.length, state.count("terminal.open")],
-      ["checking", 2, 1], fault);
-  }
+for (const scenario of [
+  { name: "confirmed, then offline", saved: undefined, offline: true, oldBuild: false, exitCode: 0, expected: "updated" },
+  { name: "confirmed, then another build", saved: undefined, offline: false, oldBuild: true, exitCode: 0, expected: "updated" },
+  { name: "failed exit code while offline", saved: undefined, offline: true, oldBuild: false, exitCode: 1, expected: "failed" },
+  { name: "not started while offline", saved: undefined, offline: true, oldBuild: false, exitCode: 0, expected: "failed" },
+  { name: "old saved passed", saved: "passed", offline: true, oldBuild: false, exitCode: 0, expected: "updated" },
+  { name: "old saved failed", saved: "failed", offline: false, oldBuild: false, exitCode: 0, expected: "updated" },
+  { name: "cannot save a pass", saved: undefined, offline: false, oldBuild: false, exitCode: 0, expected: "checking" },
+  { name: "failed exit then ready", saved: undefined, offline: false, oldBuild: false, exitCode: 1, expected: "updated" },
+  { name: "not started then ready", saved: undefined, offline: false, oldBuild: false, exitCode: 0, expected: "updated" },
+  { name: "saved pass with failed exit", saved: "passed", offline: true, oldBuild: false, exitCode: 1, expected: "updated" },
+  { name: "old build while offline", saved: undefined, offline: true, oldBuild: true, exitCode: 0, expected: "failed" },
+  { name: "old build while online", saved: undefined, offline: false, oldBuild: true, exitCode: 0, expected: "failed" },
+  { name: "old build without agent list", saved: undefined, offline: false, oldBuild: true, exitCode: 0, expected: "failed" },
+  { name: "old build after restart", saved: undefined, offline: false, oldBuild: true, exitCode: 0, expected: "failed" },
+  { name: "superseded saved failure", saved: "failed", offline: true, oldBuild: false, exitCode: 0, expected: "removed" },
+  { name: "superseded saved checking", saved: "checking", offline: true, oldBuild: false, exitCode: 0, expected: "removed" },
+  { name: "ended without exit on old build", saved: undefined, offline: false, oldBuild: true, exitCode: 0, expected: "failed" },
+  { name: "ended without exit then ready", saved: undefined, offline: false, oldBuild: false, exitCode: 0, expected: "updated" },
+] as const) {
+  void test(scenario.name, async (context) => {
+    const state = await clicked(context);
+    const endedWithoutExit = scenario.name.startsWith("ended without exit ");
+    const prepareRun = async () => {
+      if (scenario.name === "cannot save a pass") {
+        state.sidecar.asks.openDatabase()!.exec("CREATE TRIGGER refuse_pass BEFORE UPDATE ON update_runs WHEN json_extract(NEW.record, '$.check.state') = 'passed' BEGIN SELECT RAISE(FAIL, 'write refused'); END");
+      }
+      if (scenario.exitCode !== 0 || scenario.name === "not started then ready" || scenario.name.startsWith("old build ")) state.reading.status = "feed-unavailable";
+      if (endedWithoutExit) {
+        state.answer("terminal.run.read", refused("not-found"));
+        state.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] }));
+      } else state.ends(scenario.exitCode);
+      await state.sidecar.tick();
+      if ((scenario.exitCode === 0 && !endedWithoutExit) || scenario.name === "failed exit code while offline") state.sidecar.updates.reported(NODE, "new");
+      if (scenario.exitCode !== 0) {
+        const record = state.sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
+        assert.equal((JSON.parse(String(record?.record)) as { check?: unknown }).check, undefined);
+      }
+      if (scenario.name.startsWith("confirmed, then ")) {
+        const record = state.sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
+        assert.equal((JSON.parse(String(record?.record)) as { check?: { state: string } }).check?.state, "passed");
+      }
+      if (scenario.name.startsWith("not started ")) {
+        state.sidecar.asks.openDatabase()!.exec("UPDATE update_runs SET record = json_remove(json_set(record, '$.state', 'not-started'), '$.exitCode', '$.check')");
+      }
+      if (scenario.name === "old build without agent list") state.reading.rosterComplete = false;
+      if (scenario.oldBuild) state.sidecar.updates.reported(NODE, "old");
+      if (scenario.name.endsWith("then ready") && !endedWithoutExit) state.sidecar.updates.reported(NODE, "new");
+      if (scenario.name === "ended without exit then ready") state.reading.build = "new";
+    };
+    await prepareRun();
+    let sidecar = state.sidecar;
+    state.reading.status = scenario.offline ? "feed-unavailable" : "feed-available";
+    if (scenario.saved !== undefined) {
+      const check = scenario.saved === "passed" ? { state: "passed" } : scenario.saved === "checking" ? { state: "checking" } : { state: "failed", fault: "outside", code: "limit", reason: "limit" };
+      sidecar.asks.openDatabase()!.prepare("UPDATE update_runs SET record = json_set(record, '$.check', json(?))").run(JSON.stringify(check));
+      state.host.build = "newer";
+    } else {
+      sidecar.updates.statusChanged(NODE);
+    }
+    if (scenario.saved !== undefined || scenario.name === "old build after restart") {
+      sidecar.stop();
+      sidecar = state.start();
+      sidecar.updates.resume();
+    }
+    const run = await sidecar.state();
+    assert.equal(run === undefined ? "removed" : machineUpdateOutcome(run as never), scenario.expected, scenario.name);
+    if (run === undefined) return;
+    if (scenario.name.endsWith("then ready")) {
+      const record = sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
+      assert.equal((JSON.parse(String(record?.record)) as { check?: { state: string } }).check?.state, "passed");
+    }
+    if (scenario.oldBuild) assert.deepEqual([sidecar.updates.updateBlocked(NODE), checkOffered(run as never)], [undefined, false]);
+    if (scenario.name === "cannot save a pass") {
+      sidecar.asks.openDatabase()!.exec("DROP TRIGGER refuse_pass");
+      sidecar.updates.statusChanged(NODE);
+      assert.equal(machineUpdateOutcome((await sidecar.state())! as never), "updated");
+    }
+  });
+}
+
+for (const scenario of [
+  { name: "one missing program", presence: { claude: "missing", codex: "present" }, expected: "Updated. Claude is missing" },
+  { name: "two missing programs", presence: { claude: "missing", codex: "missing" }, expected: "Updated. Claude, Codex are missing" },
+] as const) {
+  void test(`CAI-8300: ${scenario.name}`, async (context) => {
+    const state = await clicked(context, sentLine, ["claude", "codex"]);
+    state.reading.agentCliPresence = scenario.presence;
+    state.ends(0);
+    await state.sidecar.tick();
+    state.sidecar.updates.reported(NODE, "new");
+    const run = (await state.sidecar.state())!;
+    assert.equal(machineUpdateLine({}, run as never), scenario.expected);
+    assert.equal(machineUpdateOutcome(run as never), "updated");
+  });
+}
+
+void test("CAI-8300: a later missing report updates a subscribed page", async (context) => {
+  const state = await clicked(context, sentLine, ["claude"]);
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  const page = state.sidecar.operator();
+  await state.sidecar.call({ type: "machine.update.subscribe" }, page);
+  state.reading.agentCliPresence = { claude: "missing" };
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateLine({}, page.frames.at(-1)!.runs![0]! as never), "Updated. Claude is missing");
+  assert.equal(page.frames.length, 2);
 });
 
-void test("CAI-7329: a host restart starts a going check again, and a run saved before there was a check stays updated", async (context) => {
-  const state = await checking(context);
+void test("CAI-8300: an unreported program has no finding", async (context) => {
+  const state = await clicked(context, sentLine, ["claude", "codex"]);
+  state.reading.agentCliPresence = { claude: "missing", codex: "present" };
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated. Claude is missing");
+  state.reading.agentCliPresence = { codex: "present" };
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
+});
+
+void test("CAI-8300: unreported Gemini and Muse are not missing", async (context) => {
+  const state = await clicked(context, sentLine, ["claude", "gemini", "muse"]);
+  state.reading.agentCliPresence = { claude: "present" };
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
+});
+
+void test("CAI-8300: a missing program when the machine goes offline", async (context) => {
+  const state = await clicked(context, sentLine, ["claude"]);
+  state.reading.agentCliPresence = { claude: "missing" };
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated. Claude is missing");
+  state.reading.status = "feed-unavailable";
+  delete state.reading.agentCliPresence;
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
+});
+
+void test("CAI-8288: restarting while checking keeps the wait", async (context) => {
+  const state = await clicked(context);
+  state.reading.rosterComplete = false;
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
   state.sidecar.stop();
-  assert.equal(state.checks[0]!.signal.aborted, true);
   const next = state.start();
   next.updates.resume();
-  assert.deepEqual(state.checks.map(({ target }) => target.kinds), [["claude", "gemini"], ["claude", "gemini"]]);
-  next.asks.openDatabase()!.exec("UPDATE update_runs SET record = json_remove(record, '$.check', '$.expectKinds')");
-  next.stop();
-  const old = state.start();
-  old.updates.resume();
-  const run = (await old.state())!;
-  assert.deepEqual([run.reportedBuild, run.check, machineUpdateOutcome(run as never), state.checks.length], ["new", undefined, "updated", 2]);
+  assert.equal(machineUpdateOutcome((await next.state())! as never), "checking");
 });
 
-void test("CAI-7329: another build ends a check that has not passed, and the wanted build is then checked again", async (context) => {
-  for (const before of ["going", "failed"] as const) {
-    const state = await checking(context);
-    const { sidecar } = state;
-    if (before === "failed") {
-      state.checks[0]!.verdict.resolve({ state: "failed", fault: "outside", code: "c", reason: "r" });
-      await settle();
-    }
-    const other = "b".repeat(40);
-    sidecar.updates.reported(NODE, other);
-    const run = (await sidecar.state())!;
-    assert.deepEqual([run.check, run.reportedBuild, state.checks[0]!.signal.aborted, sidecar.updates.updateBlocked(NODE)],
-      [undefined, other, before === "going", undefined], before);
-    sidecar.updates.reported(NODE, "new");
-    assert.deepEqual([(await sidecar.state())!.check, state.checks.length], [{ state: "checking" }, 2], before);
-  }
+void test("CAI-8288: a late agent list names the wait and then clears it", async (context) => {
+  const state = await clicked(context);
+  state.reading.rosterComplete = false;
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  await state.sidecar.tick();
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Waiting for agent list");
+  const record = state.sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
+  assert.equal((JSON.parse(String(record?.record)) as { check?: unknown }).check, undefined);
+  state.reading.rosterComplete = true;
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
 });
 
-void test("CAI-7329: a stopping host waits for the check's helper to end, at most a short while, and saves no result", async (context) => {
-  for (const ends of ["helper ends", "helper hangs"] as const) {
-    const state = await checking(context);
-    const { sidecar } = state;
-    let stopped = false;
-    void sidecar.updates.stopChecks()!.then(() => { stopped = true; });
-    await settle();
-    assert.deepEqual([state.checks[0]!.signal.aborted, stopped], [true, false], ends);
-    if (ends === "helper ends") {
-      state.checks[0]!.verdict.resolve({ state: "failed", fault: "uncertain", code: "connection-lost", reason: "r" });
-      await settle();
-    } else await sidecar.tick();
-    assert.equal(stopped, true, ends);
-    sidecar.updates.reported(NODE, "new");
-    assert.deepEqual([(await sidecar.state())!.check, state.checks.length], [{ state: "checking" }, 1], ends);
-  }
+void test("CAI-8288: an arriving list updates a subscribed page", async (context) => {
+  const state = await clicked(context);
+  state.reading.rosterComplete = false;
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  const page = state.sidecar.operator();
+  await state.sidecar.call({ type: "machine.update.subscribe" }, page);
+  assert.equal(machineUpdateOutcome(page.frames.at(-1)!.runs![0]! as never), "checking");
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(page.frames.length, 1, "an unchanged status sends no list");
+  state.reading.rosterComplete = true;
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateOutcome(page.frames.at(-1)!.runs![0]! as never), "updated");
 });
 
-void test("CAI-7329: an updated host removes a run of the older build that has no pass, never reading it Updated", async (context) => {
-  for (const before of ["going", "failed"] as const) {
-    const state = await checking(context);
-    if (before === "failed") {
-      state.checks[0]!.verdict.resolve({ state: "failed", fault: "outside", code: "c", reason: "r" });
-      await settle();
-    }
-    state.sidecar.stop();
-    state.host.build = "newer";
-    const next = state.start();
-    next.updates.resume();
-    assert.deepEqual([await next.state(), state.checks.length, next.updates.updateBlocked(NODE)], [undefined, 1, undefined], before);
-    const reply = await next.call({ type: "machine.update.check", nodeId: NODE, runId: state.runId });
-    assert.equal(reply.message, "No check for this machine", before);
-  }
+void test("CAI-8288: a missing build names the wait and recovers", async (context) => {
+  const state = await clicked(context);
+  delete state.reading.build;
+  state.ends(0);
+  await state.sidecar.tick();
+  await state.sidecar.tick();
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Waiting for build");
+  state.sidecar.updates.reported(NODE, "new");
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
 });
 
-void test("CAI-7329: a run still in its terminal when the host was updated is removed once it reaches the old build", async (context) => {
+void test("CAI-8288: an old page can request a check without changing the run", async (context) => {
+  const state = await clicked(context);
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  state.sidecar.asks.openDatabase()!.exec(`UPDATE update_runs SET record = json_set(record, '$.check', json('{"state":"failed","fault":"outside","code":"limit","reason":"limit"}'))`);
+  const reply = await state.sidecar.call({ type: "machine.update.check", nodeId: NODE, runId: state.runId });
+  assert.equal(machineUpdateOutcome(reply.result!.run! as never), "updated");
+});
+
+void test("CAI-8288: a stopped update on the old build stays failed", async (context) => {
+  const state = await clicked(context);
+  state.answer("terminal.run.read", refused("not-found"));
+  state.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] }));
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "old");
+  assert.equal(state.sidecar.updates.lastUpdateFailed(NODE), true);
+  assert.equal(state.sidecar.updates.updateBlocked(NODE), undefined);
+});
+
+void test("a run finishing after a host update stays updated on its wanted build", async (context) => {
   const state = await clicked(context);
   state.sidecar.stop();
   state.host.build = "newer";
@@ -552,17 +686,5 @@ void test("CAI-7329: a run still in its terminal when the host was updated is re
   assert.equal((await next.state())!.state, "running");
   state.ends(0);
   await next.tick();
-  assert.deepEqual([await next.state(), state.checks.length, state.count("terminal.close")], [undefined, 0, 1]);
-});
-
-void test("CAI-7329: a result that cannot be saved is saved again later", async (context) => {
-  const state = await checking(context);
-  const { sidecar } = state;
-  sidecar.asks.openDatabase()!.exec("ALTER TABLE update_runs RENAME TO away");
-  state.checks[0]!.verdict.resolve({ state: "passed" });
-  await settle();
-  sidecar.asks.openDatabase()!.exec("ALTER TABLE away RENAME TO update_runs");
-  assert.deepEqual((await sidecar.state())!.check, { state: "checking" });
-  await sidecar.tick();
-  assert.deepEqual([(await sidecar.state())!.check, state.checks.length], [{ state: "passed" }, 1]);
+  assert.deepEqual([machineUpdateOutcome((await next.state())! as never), state.count("terminal.close")], ["updated", 1]);
 });

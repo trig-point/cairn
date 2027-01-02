@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -155,6 +156,48 @@ void test("--panel auto stores no choice with the switch off or an unknown risk 
     assert.equal(sent[0]!.arguments.panelChoice, undefined, id);
     assert.deepEqual([sent[0]!.arguments.pullRequestAgent?.state, sent[0]!.arguments.pullRequestAgent?.commit], ["worker", head], id);
   }
+});
+
+void test("auto replay refuses a new checkout head before asking for risk or a worker", posix, async context => {
+  const fixture = await autoFixture(context);
+  const id = "auto-head-replay";
+  assert.equal((await fixture.auto(id)).exitCode, 0);
+  writeFileSync(join(fixture.repo, "new.txt"), "another commit");
+  fixture.commit();
+  fixture.asked.length = 0;
+  const replay = await fixture.auto(id, { askWhoWorks: () => assert.fail("Asked for a worker") });
+  assert.deepEqual([replay.exitCode, replay.output, fixture.asked], [2, [], []]);
+  assert.match(replay.said, /Request ID was used for a different review/u);
+  assert.equal(fixture.sent.length, 1);
+});
+
+void test("an older queued automatic request keeps its fingerprint through selection", posix, async context => {
+  const fixture = await autoFixture(context);
+  const id = "legacy-auto-queue";
+  const prompt = readFileSync(fixture.prompt, "utf8");
+  const fingerprint = createHash("sha256").update(JSON.stringify(["review-panel-auto-v1", fixture.repo, "main", "origin",
+    null, 1_200_000, "undetermined", null, null, null, null, prompt])).digest("hex");
+  const owner = await fixture.execution.openAdmission();
+  context.after(() => owner.close());
+  assert.equal(owner.admit(id, "legacy-profile", fingerprint).kind, "queued");
+  const run = await fixture.auto(id, {
+    openAdmission: async () => {
+      const admission = await fixture.execution.openAdmission();
+      const lookup = admission.lookup.bind(admission);
+      context.mock.method(admission, "lookup", (...args: Parameters<typeof lookup>) => {
+        const state = lookup(...args);
+        if (state?.kind === "wait") void owner.finish(id, true);
+        return state;
+      });
+      const admit = admission.admit.bind(admission);
+      context.mock.method(admission, "admit", (...args: Parameters<typeof admit>) => {
+        assert.equal(args[2], fingerprint);
+        return admit(...args);
+      });
+      return admission;
+    },
+  });
+  assert.equal(run.exitCode, 0, run.said);
 });
 
 void test("a finished skip replays in ship run after the risk level and checkout change", posix, async context => {

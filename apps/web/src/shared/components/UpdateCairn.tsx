@@ -212,7 +212,7 @@ export function UpdateCairn({ machine, canAct = () => true }: Readonly<{ machine
   if (standing === undefined) return null;
   // The host has no update button yet, so its row only says what stands.
   if (standing.kind === "host") return <span className="text-step--1 text-ink-2">{standing.text}</span>;
-  if (standing.kind === "checking") return <span role="status">{view?.problem ?? "Checking"}</span>;
+  if (standing.kind === "checking") return <span role="status">{view?.problem ?? run?.check?.reason ?? "Checking"}</span>;
   if (standing.kind === "updating") {
     return (
       <span className="inline-flex flex-wrap items-center gap-2">
@@ -224,8 +224,9 @@ export function UpdateCairn({ machine, canAct = () => true }: Readonly<{ machine
   if (standing.kind === "updated") {
     if (run === undefined || !isUpdateShown(run, seen, now)) return null;
     return (
-      <span className="inline-flex flex-wrap items-center gap-2 text-ok" data-update-standing="updated">
-        <span role="status">{updatedBuildLabel(run)}</span>
+      <span className="inline-flex flex-wrap items-center gap-2" data-update-standing="updated">
+        <span role="status" className="text-ok">{updatedBuildLabel(run)}</span>
+        {run.check?.reason === undefined ? null : <span>{run.check.reason}</span>}
         <DismissUpdate run={run} name={machine.machineName ?? machine.machine ?? run.nodeId} canAct={canAct} />
       </span>
     );

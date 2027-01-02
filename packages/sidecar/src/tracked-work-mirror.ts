@@ -80,7 +80,7 @@ export async function drainMirrors(drain: MirrorDrain): Promise<void> {
 /** A drifted status moves the row to pending with its update still confirmed, so the repair sets the status and posts nothing. */
 async function checkDrift(drain: MirrorDrain, entry: Entry): Promise<Next> {
   const { row } = entry;
-  const read = await drain.mirror.readProject(entry.item.projectRef.externalId, drain.signal);
+  const read = await drain.mirror.readProject(entry.item.projectRef.externalId, drain.signal, "poll");
   if (drain.signal.aborted || read.kind === "deferred") return "stop";
   if (read.kind === "transient") return "next";
   const at = drain.now().toISOString();

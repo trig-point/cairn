@@ -782,7 +782,9 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
 - `cairn usage` and `account_usage_read` show reset news for providers with accounts.
   The director's inbox gets announcements, reset reports and instructions for claiming saved
   resets. The sources are [SI Resets](https://si-resets.com/) and
-  [WhenAIReset](https://whenaireset.com/). Set `sidecar.resetNews` to `false` in the host config
+  [WhenAIReset](https://whenaireset.com/). Set `sidecar.resetPosts.keyPath` to the absolute path
+  of a private SocialData key file on the host to read posts once an hour. Usage shows when the
+  search is incomplete, unread, unpaid or refused. The director gets a notice when one of those posts mentions a reset. Set `sidecar.resetNews` to `false` in the host config
   to turn off reset news.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the

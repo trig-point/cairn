@@ -27,6 +27,8 @@ import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-st
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
+import { FeedConsumer } from "../src/feed/consumer.ts";
+import { openAsks } from "../src/operator-asks.ts";
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { gatewayHealthBinding } from "@cairn/connector";
@@ -207,6 +209,8 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     laneModelSettings?: true;
     savedLanes?: readonly (object | undefined)[];
     savedMessages?: readonly NewAgentMessage[];
+    beforeCompose?: (statePath: string) => void;
+    feedSources?: NonNullable<Parameters<typeof composeSidecar>[1]>["feedSources"];
     killTiming?: Partial<CairnConfig["kill"]>;
     minimumActionBudgetMs?: number;
     boundPrompt?: true;
@@ -249,6 +253,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     record.close();
   }
   await saveStores(root, config.sidecar.fleet!.statePath, report?.savedLanes, report?.savedMessages);
+  report?.beforeCompose?.(config.sidecar.fleet!.statePath);
   seedTrackedItem(config, config.sidecar.fleet!.statePath, report?.trackedItem);
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
@@ -283,6 +288,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   }
   const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
     stateEnvironment: { XDG_STATE_HOME: stateHome },
+    feedSources: report?.feedSources,
     resetNewsIO: report?.resetNewsIO,
     ...(report?.laneModelSettings ? { laneTemplatesPath: join(root, "lane-templates.json") } : {}),
     ...(keys === undefined ? {} : {
@@ -1655,6 +1661,85 @@ void test("the composed host stores a lane message in its orchestrator inbox wit
   } finally { db.close(); }
 });
 
+void test("the composed host reads the predecessor inbox and routes new parent mail to the successor", async context => {
+  const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true, reportParentRole: "orchestrator" });
+  const state = rig.world.config.sidecar.fleet!.statePath;
+  const predecessor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const successor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["codex", "successor-session"]) } as const;
+  const send = async (requestId: string) => {
+    rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId, parent: true, question: false,
+      text: requestId, senderRef: { kind: "pane", value: completingLane.pane_id } }));
+    await waitFor(() => replyTo(rig.lane.messages, requestId, "agent.message.result") !== undefined, "the host answers");
+    return replyTo(rig.lane.messages, requestId, "agent.message.result");
+  };
+  assert.partialDeepStrictEqual(await send("before-switch"), { outcome: "delivered" });
+  const asks = new DatabaseSync(`${state}.operator-asks`);
+  const roles = new SenderIdentityStore({ path: `${state}.sender-identity.sqlite` });
+  try {
+    asks.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", predecessor.value,
+      JSON.stringify({ predecessor: { ref: predecessor, sessionRef: predecessor, name: "lane-target", agentId: "lane-target-terminal" },
+        children: [{ kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["codex", completingSession]) }] }),
+      JSON.stringify({ ref: successor, sessionRef: successor, name: "next-orch", agentId: "next-terminal" }));
+    roles.setRole(successor, "orchestrator");
+  } finally { roles.close(); asks.close(); }
+  rig.world.control.send(agentList("idle", [completingLane, { ...completingLane, terminal_id: "next-terminal", name: "next-orch",
+    pane_id: "next-pane", workspace_id: "next-workspace", agent: "codex",
+    agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: "successor-session" } }]));
+  await waitFor(() => rig.lane.messages.some(message => message.type === "agent.state" && message.sessionId === "successor-session"), "the successor appears");
+  assert.partialDeepStrictEqual(await send("after-switch"), { outcome: "delivered", target: { name: "next-orch" } });
+  rig.lane.socket.send(JSON.stringify({ type: "agent.inbox.request", requestId: "next-inbox", paneId: "next-pane", operation: { action: "read", box: "lanes" } }));
+  await waitFor(() => replyTo(rig.lane.messages, "next-inbox", "agent.inbox.result") !== undefined, "the successor inbox answers");
+  const reply = replyTo(rig.lane.messages, "next-inbox", "agent.inbox.result");
+  assert.ok(reply?.type === "agent.inbox.result" && reply.result.kind === "entries");
+  assert.deepEqual(reply.result.entries.map(entry => entry.text).sort(), ["after-switch", "before-switch"]);
+});
+
+void test("a composed host restates saved parents at startup and refuses the replaced spawn parent", async context => {
+  const predecessor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const successor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["codex", "successor-session"]) } as const;
+  const child = { ...completingLane, parent_link: { ref: predecessor, label: "lane-target" } };
+  const restated: Array<NonNullable<RawAgentSnapshot["parent_link"]>["ref"] | undefined> = [];
+  const restate: unknown = Reflect.get(FeedConsumer.prototype, "restateSuccessorParents");
+  assert.ok(typeof restate === "function");
+  context.mock.method(FeedConsumer.prototype, "restateSuccessorParents", function (this: FeedConsumer) {
+    let replaying = true;
+    const unsubscribe = this.subscribe(({ message }) => {
+      if (!replaying && message.type === "agent.state" && message.sessionId === completingSession) restated.push(message.parentRef);
+    });
+    replaying = false;
+    try { Reflect.apply(restate, this, []); } finally { unsubscribe(); }
+  });
+  const world = await startWorld(context, undefined, {
+    feedSources: [{ nodeId: OTHER_NODE_ID, subscribe(listener, lifecycle) {
+      lifecycle.open(1);
+      listener({ event: "agent.list", agents: [child] });
+      return () => {};
+    } }],
+    beforeCompose(statePath) {
+      const database = openAsks(`${statePath}.operator-asks`);
+      try {
+        database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", predecessor.value,
+          JSON.stringify({ predecessor: { ref: predecessor, sessionRef: predecessor }, children: [] }),
+          JSON.stringify({ ref: successor, sessionRef: successor }));
+      } finally { database.close(); }
+    },
+  });
+  setReportParentRole(world, "orchestrator");
+  world.control.send(agentList("idle", [child]));
+  const browser = await openBrowser(world);
+  browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+  const lane = () => browser.messages.findLast(message => message.type === "agent.state" && message.sessionId === completingSession
+    && message.nodeId === LANE_NODE_ID);
+  await waitFor(() => lane() !== undefined, "the lane is listed");
+  assert.partialDeepStrictEqual(lane(), { parentRef: successor });
+  assert.deepEqual(restated, [successor], "composition republishes the early lane with its saved successor");
+  browser.socket.send(JSON.stringify({ type: "agent.spawn", requestId: "start", nodeId: LANE_NODE_ID, name: "worker", kind: "claude",
+    workingDirectory: "/repo", parentAgentId: "lane-target-terminal" }));
+  await waitFor(() => browser.messages.some(message => "requestId" in message && message.requestId === "start"), "the start answers");
+  assert.partialDeepStrictEqual(replyTo(browser.messages, "start", "error"),
+    { message: "Parent agent lane-target-terminal is not live on machine lane-member" });
+});
+
 async function orchestratorWakeWorld(context: TestContext, requireIdleComposer?: true) {
   const now = Date.now();
   context.mock.timers.enable({ apis: ["Date"], now });
@@ -2944,18 +3029,21 @@ void test("the operator's status of an out-of-date machine carries its update co
 void test("CAI-7075: a click updates an out-of-date machine, a failed one is offered again, and the command goes with the new build", async (context) => {
   const [build, oldBuild] = ["a".repeat(40), "b".repeat(40)];
   const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
-  const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
+  const diagnostics: string[] = [];
+  const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl }, diagnostics });
   world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
   const operator = await openBrowser(world);
   const status = () => operator.messages.filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === OTHER_NODE_ID).at(-1);
   const run = () => operator.messages.filter((message) => message.type === "machine.update.list").at(-1)?.runs[0];
   const sent: ConnectorActionRequestFrame[] = [];
+  const heartbeats = new Set<string>();
   let exitCode: number | undefined;
   let heldAcknowledgements: (() => void)[] | undefined = [];
   const dial = async (release: string, generation: number, reports: Readonly<{ os?: string; updateNeedsPassword?: true }> = {}) => {
     const member = await openUplinkSocket(world.register, world.uplinkPort, machineSubprotocols(OTHER_SECRET));
     member.on("message", (data: RawData) => {
       const frame = frameOf(data);
+      if (frame.type === "connector.heartbeat.ack") heartbeats.add(frame.nonce);
       if (frame.type === "connector.fence") {
         const acknowledge = () => member.send(serializeFrame({ type: "connector.fence.ack", fence: Number(frame.fence), legId: release, daemonGeneration: 1 }));
         if (heldAcknowledgements === undefined) acknowledge();
@@ -2976,7 +3064,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
       member.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId, action: request.action, outcome: "ok", result: results[request.action] } as ConnectorActionReplyFrame));
     });
     member.send(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, os: "win32",
-      build: release, corpusTools: { claude: "registered", codex: "missing" }, harness: harness(release, generation), capabilities: ["directory.resolve"], terminals: true, terminalRun: true, terminalClose: true, ...reports }));
+      build: release, corpusTools: { claude: "registered", codex: "missing" }, agentCliPresence: { claude: "present", codex: "present" }, harness: harness(release, generation), capabilities: ["directory.resolve"], terminals: true, terminalRun: true, terminalClose: true, ...reports }));
     member.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
     return member;
   };
@@ -2994,11 +3082,15 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   // Changing actions are listed only once the machine has acknowledged the fence.
   await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true && status()?.actionCapabilities?.includes("terminal.run") === true,
     "the command of a machine behind that runs commands, which the page needs to offer Update");
+  old.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [] } }));
+  await waitFor(() => status()?.rosterComplete === true, "the old connection's agent list");
+  assert.deepEqual(status()?.agentCliPresence, { claude: "present", codex: "present" });
   const { updateCommand } = status()!;
   assert.deepEqual([status()?.build, status()?.corpusTools], [oldBuild, { claude: "registered", codex: "missing" }]);
   // Setup registers the tools while the machine stays connected; an unreadable file leaves its kind out.
   for (const corpusTools of [{ codex: "missing" }, { claude: "missing", codex: "registered" }] as const) {
-    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "tools", sentAtMilliseconds: 1, corpusTools, harness: harness(oldBuild, 8) }));
+    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "tools", sentAtMilliseconds: 1, corpusTools,
+      agentCliPresence: { claude: "present", codex: "present" }, harness: harness(oldBuild, 8) }));
     await waitFor(() => isDeepStrictEqual(status()?.corpusTools, corpusTools), "the pages to hear the machine's new tool report");
   }
   const click = async (runId: string, endedRunId?: string) => {
@@ -3006,7 +3098,8 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
     await waitFor(() => run()?.id === runId && run()?.state === "running", "the update's command running");
   };
   const heartbeat = (release: string, generation: number) =>
-    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "2", sentAtMilliseconds: 2, harness: harness(release, generation) }));
+    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "2", sentAtMilliseconds: 2,
+      agentCliPresence: { claude: "present", codex: "present" }, harness: harness(release, generation) }));
   const failedRun = randomUUID();
   await click(failedRun);
   await waitFor(() => status()?.updateBlocked === "updating", "the machine reads as updating");
@@ -3026,12 +3119,38 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   await click(randomUUID(), failedRun);
   exitCode = 0;
   await waitFor(() => run()?.state === "exited", "the update's exit code");
-  assert.equal(machineUpdateOutcome(run()!), "waiting");
+  assert.equal(machineUpdateOutcome(run()!), "checking");
   assert.equal(status()?.updateCommand, updateCommand, "the old connector is still the one connected");
+  old.send(serializeFrame({ type: "connector.feed.status", status: "feed-unavailable", reason: "herdr event socket closed" }));
+  old.send(serializeFrame({ type: "connector.heartbeat", nonce: "feed-lost", sentAtMilliseconds: 3 }));
+  await waitFor(() => heartbeats.has("feed-lost"), "the unavailable feed to be read");
   old.terminate();
+  await waitFor(() => diagnostics.some(line => line.includes('"action":"control-close"') && line.includes(OTHER_NODE_ID)), "the control connection to close");
+  operator.socket.send(JSON.stringify({ type: "machine.update.output", requestId: "close-barrier", nodeId: OTHER_NODE_ID }));
+  await waitFor(() => operator.messages.some(message => "requestId" in message && message.requestId === "close-barrier"), "the close barrier");
+  assert.equal(run()?.check?.reason, "Not connected");
+  const preceding = await dial(oldBuild, 8);
+  preceding.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [] } }));
+  await waitFor(() => status()?.status === "feed-available" && status()?.rosterComplete === true, "the preceding connection's agent list");
   const updated = await dial(build, 9);
   await waitFor(() => run()?.reportedBuild !== undefined && status()?.status === "feed-available" && status()?.updateCommand === undefined, "the updated machine without a command");
   assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "checking"]);
+  updated.send(moveList([moveSnapshot("replacement", "claude", "working")]));
+  await waitFor(() => operator.messages.some(message => message.type === "agent.state" && message.agentId === "replacement-terminal"), "the replacement list");
+  operator.socket.send(JSON.stringify({ type: "machine.update.output", requestId: "list-barrier", nodeId: OTHER_NODE_ID }));
+  await waitFor(() => operator.messages.some(message => "requestId" in message && message.requestId === "list-barrier"), "the list barrier");
+  assert.equal(machineUpdateOutcome(run()!), "updated", "the update list arrived without a request");
+  operator.socket.send(JSON.stringify({ type: "machine.update.check", requestId: "list-received", nodeId: OTHER_NODE_ID, runId: run()!.id }));
+  await waitFor(() => operator.messages.some(message => message.type === "machine.update.result" && message.requestId === "list-received"), "the old page's reply");
+  assert.equal(machineUpdateOutcome(run()!), "updated");
+  await context.test("CAI-8300: the composed host publishes a missing program after an update", async () => {
+    updated.send(serializeFrame({ type: "connector.heartbeat", nonce: "missing-codex", sentAtMilliseconds: 4,
+      agentCliPresence: { claude: "present", codex: "missing" } }));
+    await waitFor(() => status()?.agentCliPresence?.codex === "missing", "the missing Codex report");
+    operator.socket.send(JSON.stringify({ type: "machine.update.output", requestId: "presence-barrier", nodeId: OTHER_NODE_ID }));
+    await waitFor(() => operator.messages.some(message => "requestId" in message && message.requestId === "presence-barrier"), "the presence barrier");
+    assert.equal(run()?.check?.reason, "Codex is missing");
+  });
   // The composed host has to pass the word to stop an update on to the run.
   updated.terminate();
   const behind = await dial(oldBuild, 8);

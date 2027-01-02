@@ -4,18 +4,25 @@ import { checkOffered, machineUpdateLine, machineUpdateOutcome, updateOffered } 
 
 const wantedBuild = "new";
 
-void test("CAI-7075: an update is done once the machine reports the wanted build, however the run ended", () => {
+void test("CAI-8288: an installer failure stays failed when the wanted build reports", () => {
+  assert.equal(machineUpdateOutcome({ state: "exited", exitCode: 1, wantedBuild, reportedBuild: wantedBuild }), "failed");
+  assert.equal(machineUpdateLine({}, { id: "1", nodeId: "node", state: "exited", exitCode: 1, wantedBuild, reportedBuild: wantedBuild }), "Update failed (code 1)");
+});
+
+void test("CAI-7075: an update needs the wanted build and no installer failure", () => {
   for (const [name, run, expected] of [
     ["running, although the new connector is back", { state: "running", reportedBuild: "new" }, "unfinished"],
     ["exit code 0, no report yet", { state: "exited", exitCode: 0 }, "waiting"],
     ["both agree", { state: "exited", exitCode: 0, reportedBuild: "new" }, "updated"],
     ["still on the old build", { state: "exited", exitCode: 0, reportedBuild: "old" }, "failed"],
-    ["a failure on a machine that then reports the wanted build", { state: "exited", exitCode: 1, reportedBuild: "new" }, "updated"],
+    ["a failure on a machine that then reports the wanted build", { state: "exited", exitCode: 1, reportedBuild: "new" }, "failed"],
     ["the terminal was closed before the exit code was read", { state: "ended", reportedBuild: "new" }, "updated"],
     ["the terminal went away, and the machine is still on the old build", { state: "ended", reportedBuild: "old" }, "failed"],
     ["the terminal went away, no report yet", { state: "ended" }, "failed"],
     ["nothing was typed", { state: "not-started" }, "failed"],
-    ["nothing was typed, and somebody updated the machine by hand", { state: "not-started", reportedBuild: "new" }, "updated"],
+    ["saved pass and failed exit", { state: "exited", exitCode: 1, reportedBuild: "new", check: { state: "passed" } }, "updated"],
+    ["saved pass and running", { state: "running", check: { state: "passed" } }, "updated"],
+    ["nothing was typed and there is no readiness pass", { state: "not-started", reportedBuild: "new" }, "failed"],
   ] as const) {
     assert.equal(machineUpdateOutcome({ wantedBuild, ...run }), expected, name);
   }

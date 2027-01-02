@@ -107,7 +107,7 @@ void test("each state of an update reads in a few words, and an unusable folder 
   ];
   for (const [name, run, line, reason] of lines) assert.deepEqual([updateLine(run), updateReason(run, true)], [line, reason], name);
   assert.equal(updateReason(ran("not-started", { note: "Folder is invalid" }), false), undefined, "no command to copy");
-  assert.equal(updateLine(ran("exited", { exitCode: 7, reportedBuild: WANTED })), "Updated", "installed by hand");
+  assert.equal(updateLine(ran("exited", { exitCode: 7, reportedBuild: WANTED })), "Update failed (code 7)", "installer failed");
 });
 
 void test("the host's command and block decide an offer, and a going update takes it away", () => {
@@ -147,8 +147,33 @@ void test("a finished update hides once dismissed or past its five-minute window
   // Dismissing an older run must not clobber a newer run recorded for the same machine.
   useSeenUpdates.setState({ seen: { [NODE]: { runId: SECOND } } });
   useSeenUpdates.getState().dismiss(NODE, FIRST, 1_000);
-  assert.deepEqual(useSeenUpdates.getState().seen[NODE], { runId: SECOND });
+  assert.equal(useSeenUpdates.getState().seen[NODE]?.runId, SECOND);
+  assert.notEqual(useSeenUpdates.getState().seen[NODE]?.dismissed, true);
   useSeenUpdates.setState({ seen: {} });
+});
+
+void test("CAI-8300: a missing program can be dismissed for its update", () => {
+  const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
+  assert.equal(isUpdateShown(run, { runId: FIRST, completedAt: 1_000 }, 1_000 + UPDATED_NOTICE_TTL_MS), true);
+  assert.equal(isUpdateShown(run, { runId: FIRST, completedAt: 1_000, dismissed: true }, 1_000), false);
+});
+
+void test("CAI-8300: dismissing a notice with another run saved hides only the clicked run", () => {
+  const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
+  useSeenUpdates.setState({ seen: { [NODE]: { runId: SECOND } } });
+  useSeenUpdates.getState().dismiss(NODE, FIRST, 1_000);
+  const seen = useSeenUpdates.getState().seen[NODE];
+  assert.equal(isUpdateShown(run, seen, 1_000), false);
+  const restored = JSON.parse(JSON.stringify(seen)) as typeof seen;
+  assert.equal(isUpdateShown(run, restored, 1_000), false);
+  assert.equal(isUpdateShown({ ...run, id: SECOND }, seen, 1_000), true);
+  useSeenUpdates.setState({ seen: {} });
+});
+
+void test("CAI-8300: a hidden missing notice does not keep an offered or held row", () => {
+  const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
+  const machines = [behind, { ...behind, updateBlocked: "moving" as const }];
+  assert.deepEqual(machines.map(machine => isUpdateShown(run, undefined, 1_000, machine)), [false, false]);
 });
 
 const report: HarnessReport = {
@@ -376,9 +401,8 @@ void test("a failed line goes once the host has no update for that machine", () 
     assert.equal(await page.getByText("Update failed (code 7)").count(), 0);
   }));
 
-void test("a failed check shows its reason and Check again, which asks for the check alone", () =>
+void test("an updated machine does not offer Check again", () =>
   withFleet(async (page) => {
-    // As after a finished update: the host has nothing to update the machine to.
     const current = notBehind();
     await page.evaluate((next) => window.storyFleet!.push(next), { ...current, feeds: current.feeds.map((feed) => {
       const offered = { ...feed };
@@ -386,21 +410,16 @@ void test("a failed check shows its reason and Check again, which asks for the c
       delete offered.updateBuild;
       return offered;
     }) });
-    const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "checking" } });
-    await listed(page, run);
-    await line(page).getByText("Checking").waitFor();
-    const failed = ran("exited", { exitCode: 0, reportedBuild: WANTED,
-      check: { state: "failed", fault: "outside", code: "signed-out", reason: "Claude is signed out" } });
-    await listed(page, failed);
-    await line(page).getByText("Claude is signed out").waitFor();
-    assert.equal(await line(page).getByRole("button", { name: "Update", exact: true }).count(), 0);
-    await line(page).getByRole("button", { name: "Check again" }).click();
-    await nextFrame(page, "machine.update.subscribe", 1);
-    await listed(page, failed);
-    const asked = await nextFrame(page, "machine.update.check");
-    assert.deepEqual([asked.nodeId, asked.runId, (await sentFrames(page, "machine.update.run")).length], [NODE, FIRST, 0]);
-    await receive(page, { type: "machine.update.result", requestId: asked.requestId, result: { kind: "run", run } });
-    await line(page).getByText("Checking").waitFor();
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    await listed(page, ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed" } }));
+    await line(page).getByText("Updated to aaaaaaa").waitFor();
+    assert.equal(await line(page).getByRole("button", { name: "Check again" }).count(), 0);
+    assert.equal(await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).count(), 1);
+    await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).click();
+    await line(page).waitFor({ state: "detached" });
+    await listed(page, ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed" } }));
+    assert.equal(await line(page).count(), 0);
   }));
 
 function updatedSnapshot(): FleetSnapshot {

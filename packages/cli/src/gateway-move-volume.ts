@@ -1,6 +1,7 @@
 /** What runs in a throwaway container of a gateway's own image to read a volume. Nothing here writes into one. */
 import { randomUUID } from "node:crypto";
 import type { ModelBalancerId } from "@cairn/contract/config";
+import { customCodexImageIdSchema } from "@cairn/contract/host-move-view";
 import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { moveLabel, removeOwnedContainer } from "./gateway-move-plan.ts";
 import { GATEWAY_STORES } from "./gateway-move-items.ts";
@@ -10,6 +11,7 @@ import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 /** Root keeps owners and rights; codex-lb's image runs as `app`. */
 export const helperArguments = (image: string, volume: string, entrypoint: string, readOnly: boolean, input = false) =>
   ["run", "--rm", ...input ? ["-i"] : [], "--network", "none", "--log-driver", "none", "--user", "0",
+    ...customCodexImageIdSchema.safeParse(image).success ? ["--pull", "never"] : [],
     "--mount", `type=volume,src=${volume},dst=/v,volume-nocopy${readOnly ? ",readonly" : ""}`, "--entrypoint", entrypoint, image];
 
 /** Kinds, rights and owners of everything, a checksum per file and the target per link. A socket is no data, so tar skips it. */
@@ -133,7 +135,8 @@ export async function readCodexStore(adapter: ModelGatewayDockerAdapter, image: 
 
 /** The version of an image and the newest store revisions it knows. */
 export async function readCodexImage(adapter: ModelGatewayDockerAdapter, image: string, signal: AbortSignal, journal?: HelperJournal): Promise<CodexStore> {
-  return JSON.parse(await helperOutput(adapter, ["run", "--rm", "--network", "none", "--log-driver", "none", "--entrypoint", "python3", image, "-c", CODEX_IMAGE_SCRIPT],
+  return JSON.parse(await helperOutput(adapter, ["run", "--rm", "--network", "none", "--log-driver", "none",
+    ...customCodexImageIdSchema.safeParse(image).success ? ["--pull", "never"] : [], "--entrypoint", "python3", image, "-c", CODEX_IMAGE_SCRIPT],
     "codex-lb's image could not be read.", signal, undefined, journal)) as CodexStore;
 }
 

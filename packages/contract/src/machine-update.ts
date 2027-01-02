@@ -18,19 +18,20 @@ export type MachineUpdateCheck = NonNullable<MachineUpdateRun["check"]>;
 
 /**
  * How a machine's update stands. The installer's exit code and the machine's own report may come in any order.
- * A machine that reports the wanted build is updated, however the run ended, once the host's check of it passed.
- * A run from before there was a check has none and stays updated. `waiting` is exit code 0 with no report since
- * the click.
+ * A saved pass wins; otherwise an active run continues and a failed or unstarted installer stays failed.
+ * An ended terminal without an exit stays failed until ready; a successful run waits for readiness.
  */
 export function machineUpdateOutcome(
   { state, exitCode, wantedBuild, reportedBuild, check }: Pick<MachineUpdateRun, "state" | "exitCode" | "wantedBuild" | "reportedBuild" | "check">,
 ): "unfinished" | "waiting" | "checking" | "updated" | "failed" {
+  if (check?.state === "passed") return "updated";
   if (state === "opening" || state === "sending" || state === "running") return "unfinished";
+  if (state === "not-started" || (state === "exited" && exitCode !== 0)) return "failed";
+  if (check?.state === "checking") return "checking";
+  if (check?.state === "failed") return "failed";
   if (reportedBuild === wantedBuild) {
-    if (check?.state === "checking") return "checking";
-    return check?.state === "failed" ? "failed" : "updated";
+    return "updated";
   }
-  if (state === "exited" && exitCode !== 0) return "failed";
   return state === "exited" && reportedBuild === undefined ? "waiting" : "failed";
 }
 
@@ -39,8 +40,8 @@ export function updateLine(run: MachineUpdateRun): string {
   switch (machineUpdateOutcome(run)) {
     case "unfinished":
     case "waiting": return "Updating";
-    case "checking": return "Checking";
-    case "updated": return "Updated";
+    case "checking": return run.check?.reason ?? "Checking";
+    case "updated": return run.check?.reason === undefined ? "Updated" : `Updated. ${run.check.reason}`;
     case "failed":
       if (run.check?.state === "failed") return run.check.reason ?? "Check failed";
       if (run.state === "not-started") return "Update did not start";
@@ -93,7 +94,8 @@ export function updateOffered(machine: MachineUpdateStatus, run: MachineUpdateRu
  * A failed check stays: its machine is on the wanted build, so the host has nothing for it.
  */
 export function isFailureOver(run: MachineUpdateRun, machine: MachineUpdateStatus | undefined): boolean {
-  return machineUpdateOutcome(run) === "failed" && run.check === undefined && machine?.updateCommand === undefined;
+  return machineUpdateOutcome(run) === "failed" && run.check === undefined && machine?.updateCommand === undefined
+    && !(run.state === "exited" && run.exitCode !== undefined && run.exitCode !== 0 && run.reportedBuild === run.wantedBuild);
 }
 
 /** What a machine's update line says, from its status and its latest run. Undefined for no line. */
@@ -122,8 +124,8 @@ export function machineUpdateLine(machine: MachineUpdateStatus, run: MachineUpda
   const standing = machineUpdateStanding(machine, run);
   if (standing === undefined) return undefined;
   if (standing.kind === "host") return standing.text;
-  if (standing.kind === "checking") return "Checking";
-  if (standing.kind !== "offer") return standing.kind === "updating" ? "Updating" : "Updated";
+  if (standing.kind === "checking") return run === undefined ? "Checking" : updateLine(run);
+  if (standing.kind !== "offer") return standing.kind === "updating" ? "Updating" : run === undefined ? "Updated" : updateLine(run);
   const { failure } = standing;
   const parts = [
     ...(failure === undefined ? [] : [updateLine(failure), updateReason(failure, standing.offered)]),

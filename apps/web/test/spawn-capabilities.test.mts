@@ -72,6 +72,12 @@ void test("a live remote feed without action capabilities is disabled with a vis
   );
 });
 
+void test("spawn and directory browsing show the reconnecting reason while the connector is away", () => {
+  const feed = { ...liveFeed("remote", []), reason: "Reconnecting to remote." };
+  assert.equal(missingSpawnCapability(feed), "Reconnecting to remote.");
+  assert.equal(missingDirectoryCapability(feed), "Reconnecting to remote.");
+});
+
 void test("changing the machine clears the directory and keeps the parent selection", () => {
   // Test contract corrected because: a parent may now run on any machine, so only the working
   // directory belongs to the machine being spawned onto.

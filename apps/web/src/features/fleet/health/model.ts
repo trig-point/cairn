@@ -1,4 +1,5 @@
 import type { FleetHealthSnapshotMessage } from "@cairn/contract";
+import type { MachineFeed } from "../../../shared/fleet/model.ts";
 
 export type ServiceReading = FleetHealthSnapshotMessage["readings"][number];
 export type LaneReading = NonNullable<FleetHealthSnapshotMessage["laneCredentials"]>[number];
@@ -15,6 +16,11 @@ export function healthClock(readings: readonly ServiceReading[], requestedAt: nu
 
 export function evidenceCurrent(reading: Evidence, clock: HealthClock): boolean {
   return clock.hostCurrent && clock.elapsedMs < reading.expiresInMs;
+}
+
+export function memberFeedState(reading: ServiceReading, clock: HealthClock, feed: MachineFeed | undefined): ServiceReading["state"] {
+  if (clock.hostCurrent && feed?.feed === "live" && feed.reason !== undefined) return "live";
+  return evidenceCurrent(reading, clock) ? reading.state : "stale";
 }
 
 /** A machine the host has no disk row for counts as not read. */

@@ -268,11 +268,10 @@ export class ReviewAdmission {
   }
 
   /** Checks for a prior owner without admitting, reconciling or claiming the ID. */
-  static async hasRequest(id: string, directory = installedAdmissionDirectory()): Promise<boolean> {
+  static async requestFingerprint(id: string, directory = installedAdmissionDirectory()): Promise<string | undefined> {
     const admission = await ReviewAdmission.openDatabase(directory, undefined, false, undefined, "request");
     try {
-      return admission.database.prepare("SELECT 1 FROM requests WHERE id=? UNION ALL SELECT 1 FROM panels WHERE id=? LIMIT 1")
-        .get(id, id) !== undefined;
+      return admission.fingerprintOf(id);
     } finally { admission.close(); }
   }
 
@@ -961,13 +960,17 @@ export class ReviewAdmission {
   }
 
   /** A null profile holds the ID while the host records a skip, without waiting for panel capacity. */
-  admit(id: string, profile: string | null, fingerprint: string): ReviewRequestState {
+  admit(id: string, profile: string | null, fingerprint: string, selection?: string): ReviewRequestState {
     if (profile?.startsWith("@")) throw new Error("Invalid review profile");
     let queued = false;
     return this.withNewLock(id, lock => this.reconcile((): ReviewRequestState => {
       const known = this.requestState(id, fingerprint);
       if (known) return known;
       this.insertHeld(id, profile ?? noPanelProfile, lock, reviewSlotWaitMs, fingerprint);
+      if (selection !== undefined) {
+        this.database.prepare("INSERT INTO request_notes VALUES (?, ?, ?) ON CONFLICT(id, fingerprint) DO UPDATE SET note=excluded.note")
+          .run(id, `selection:${fingerprint}`, selection);
+      }
       queued = true;
       return { kind: "queued" };
     }), () => queued);
@@ -981,10 +984,15 @@ export class ReviewAdmission {
     });
   }
 
+  fingerprintOf(id: string): string | undefined {
+    const row = this.database.prepare("SELECT fingerprint FROM requests WHERE id=? UNION ALL SELECT fingerprint FROM panels WHERE id=? LIMIT 1")
+      .get(id, id) as { fingerprint: string | null } | undefined;
+    return row === undefined ? undefined : row.fingerprint ?? "";
+  }
+
   private requestState(id: string, fingerprint: string): ReviewRequestState | undefined {
     const request = this.database.prepare("SELECT * FROM requests WHERE id=?").get(id) as RequestRow | undefined;
-    const panel = this.database.prepare("SELECT fingerprint FROM panels WHERE id=?").get(id) as { fingerprint: string | null } | undefined;
-    const held = request?.fingerprint ?? (panel ? panel.fingerprint ?? "" : undefined);
+    const held = request?.fingerprint ?? this.fingerprintOf(id);
     if (held === undefined) return undefined;
     if (held !== fingerprint) throw new Error("Request ID was used for a different review");
     if (request?.state !== "finished") return { kind: "wait" };
