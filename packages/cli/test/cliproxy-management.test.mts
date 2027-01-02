@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
 import { createCliGeminiPool, refreshGeminiModels } from "../src/cliproxy-install.ts";
-import { CLIPROXY_OWN_STOP_SECONDS, CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS, PANEL_OFF, PANEL_ON, PANEL_UNCONFIRMED, resolveInstalledGemini, setPanel, verifyConfig } from "@cairn/host-service/cliproxy-install";
+import { CLIPROXY_OWN_STOP_SECONDS, CLIPROXY_REFRESH_THRESHOLD, CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS, PANEL_OFF, PANEL_ON, PANEL_UNCONFIRMED, resolveInstalledGemini, setPanel, verifyConfig } from "@cairn/host-service/cliproxy-install";
 import { MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
 import { createCliproxyGeminiPool } from "@cairn/host-service/cliproxy-gemini-pool";
 import { applyGoogleModelNames, GOOGLE_MODEL_NAMES } from "@cairn/host-service/cliproxy-google";
@@ -186,7 +186,8 @@ void test("CLIProxyAPI first-start config contains one unissued client key and t
     assert.equal(Number.isInteger(CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS) && CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS > 0, true);
     assert.equal(CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS < CLIPROXY_OWN_STOP_SECONDS, true);
     assert.equal(MODEL_GATEWAY_STOP_SECONDS.gemini > CLIPROXY_OWN_STOP_SECONDS, true);
-    assert.deepEqual(config.server, { host: "", port: 8317, "shutdown-timeout": CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS });
+    assert.deepEqual(config.server, { host: "", port: 8317, "shutdown-timeout": CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS,
+      "kv-store": { "ttl-refresh-threshold": CLIPROXY_REFRESH_THRESHOLD } });
     assert.deepEqual(config["api-keys"], { gemini: [] });
     assert.deepEqual(config.oauth, { "auth-dir": "/data/auth" });
     assert.deepEqual(config.observability, { logs: { "request-log": false, "error-logs-max-files": 1, "logs-max-total-size-mb": 12 }, usage: { "usage-statistics-enabled": true } });
@@ -521,7 +522,7 @@ function logLimitGateway(initial: unknown, firstWrite?: "conflict" | "lost" | "r
       "model-alias": { antigravity: GOOGLE_MODEL_NAMES.map(([alias, name]) => ({ alias, name, fork: true })) },
       providers: { antigravity: { "antigravity-credits": false } },
     }) });
-    if (path === "/config/server") return Promise.resolve({ status: 200, etag, body: JSON.stringify({ host: "", port: 8317, "shutdown-timeout": CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS }) });
+    if (path === "/config/server") return Promise.resolve({ status: 200, etag, body: JSON.stringify({ host: "", port: 8317, "shutdown-timeout": CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS, "kv-store": { "ttl-refresh-threshold": CLIPROXY_REFRESH_THRESHOLD } }) });
     calls.push(request);
     if (request.method === "GET" && path === logsPath) {
       return Promise.resolve({ status: 200, etag, body: JSON.stringify({ "logs-max-total-size-mb": limit, "error-logs-max-files": 3 }) });
@@ -599,7 +600,7 @@ function shutdownTimeoutGateway(initial: unknown, firstWrite?: "conflict" | "los
     }
     calls.push(request);
     if (request.method === "GET" && path === serverPath) {
-      return Promise.resolve({ status: 200, etag, body: JSON.stringify({ host: "", port: 8317, ...(timeout === undefined ? {} : { "shutdown-timeout": timeout }) }) });
+      return Promise.resolve({ status: 200, etag, body: JSON.stringify({ host: "", port: 8317, ...(timeout === undefined ? {} : { "shutdown-timeout": timeout }), "kv-store": { "ttl-refresh-threshold": CLIPROXY_REFRESH_THRESHOLD } }) });
     }
     assert.ok(request.method === "PUT" && path === `${serverPath}/shutdown-timeout`);
     assert.equal(request.ifMatch, etag);
@@ -624,7 +625,7 @@ for (const [state, timeout] of [["missing", undefined], ["zero", 0], ["negative"
     const { refresh, calls, read, write } = shutdownTimeoutGateway(timeout);
     await refresh();
     await refresh();
-    assert.deepEqual(calls, [read, write(ETAG), read, read]);
+    assert.deepEqual(calls, [read, write(ETAG), read, read, read, read]);
   });
 }
 
@@ -632,20 +633,20 @@ void test("Gemini setup preserves a custom shutdown timeout", async () => {
   for (const timeout of [10, 45]) {
     const { refresh, calls, read } = shutdownTimeoutGateway(timeout);
     await refresh();
-    assert.deepEqual(calls, [read], `${timeout} s`);
+    assert.deepEqual(calls, [read, read], `${timeout} s`);
   }
 });
 
 void test("Gemini setup reads a new ETag after a shutdown timeout conflict", async () => {
   const { refresh, calls, read, write } = shutdownTimeoutGateway(0, "conflict");
   await refresh();
-  assert.deepEqual(calls, [read, write(ETAG), read, write(NEXT_ETAG), read]);
+  assert.deepEqual(calls, [read, write(ETAG), read, write(NEXT_ETAG), read, read]);
 });
 
 void test("Gemini setup confirms a shutdown timeout after a lost write reply", async () => {
   const { refresh, calls, read, write } = shutdownTimeoutGateway(0, "lost");
   await refresh();
-  assert.deepEqual(calls, [read, write(ETAG), read]);
+  assert.deepEqual(calls, [read, write(ETAG), read, read]);
 });
 
 void test("Gemini setup stops after two unconfirmed shutdown timeout writes", async () => {
@@ -665,7 +666,84 @@ void test("Gemini setup still sets shutdown timeout when log limit fails with a 
   const failed: string[] = [];
   await refresh(label => { failed.push(label); });
   assert.deepEqual(failed, ["log limit"]);
-  assert.deepEqual(calls, [read, write(ETAG), read]);
+  assert.deepEqual(calls, [read, write(ETAG), read, read]);
+});
+
+function serverSettingsGateway(server: Record<string, unknown>) {
+  const held = { ...server };
+  const etags = [ETAG, NEXT_ETAG, ROTATED_ETAG];
+  let version = 0;
+  const etag = () => etags[version]!;
+  const calls: unknown[] = [];
+  const serverPath = "/config/server";
+  const thresholdPath = `${serverPath}/kv-store/ttl-refresh-threshold`;
+  const manage: CliproxyManagement = request => {
+    const path: string = request.path;
+    if (path === "/config/api-keys/gemini") return Promise.resolve({ status: 200, etag: etag(), body: "[]" });
+    if (path === "/config/oauth") return Promise.resolve({ status: 200, etag: etag(), body: JSON.stringify({
+      "model-alias": { antigravity: GOOGLE_MODEL_NAMES.map(([alias, name]) => ({ alias, name, fork: true })) },
+      providers: { antigravity: { "antigravity-credits": false } },
+    }) });
+    if (path === "/config/observability/logs") {
+      return Promise.resolve({ status: 200, etag: etag(), body: JSON.stringify({ "logs-max-total-size-mb": 12 }) });
+    }
+    calls.push(request);
+    if (request.method === "GET" && path === serverPath) {
+      return Promise.resolve({ status: 200, etag: etag(), body: JSON.stringify(held) });
+    }
+    assert.ok(request.method === "PUT" && (path === `${serverPath}/shutdown-timeout` || path === thresholdPath));
+    assert.equal(request.ifMatch, etag());
+    version += 1;
+    if (path === `${serverPath}/shutdown-timeout`) held["shutdown-timeout"] = request.body;
+    else held["kv-store"] = { "ttl-refresh-threshold": request.body };
+    return Promise.resolve({ status: 200, etag: etag(), body: "{}" });
+  };
+  const read = { method: "GET", path: serverPath };
+  const writeThreshold = (ifMatch: string) => ({ method: "PUT", path: thresholdPath, ifMatch, body: CLIPROXY_REFRESH_THRESHOLD });
+  const writeShutdown = (ifMatch: string) => ({ method: "PUT", path: `${serverPath}/shutdown-timeout`, ifMatch, body: CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS });
+  return { refresh: () => refreshGeminiModels(createCliGeminiPool(manage)), calls, read, writeThreshold, writeShutdown, held };
+}
+
+for (const [title, kvStore] of [
+  ["Gemini setup sets the refresh threshold once when kv-store is missing", undefined],
+  ["Gemini setup sets the refresh threshold once when the threshold is missing", {}],
+  ["Gemini setup sets the refresh threshold once when it is zero", { "ttl-refresh-threshold": 0 }],
+  ["Gemini setup sets the refresh threshold once when it is negative", { "ttl-refresh-threshold": -0.5 }],
+] as const) {
+  void test(title, async () => {
+    const { refresh, calls, read, writeThreshold } = serverSettingsGateway({ host: "", port: 8317,
+      "shutdown-timeout": CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS, ...(kvStore === undefined ? {} : { "kv-store": kvStore }) });
+    await refresh();
+    await refresh();
+    assert.deepEqual(calls, [read, read, writeThreshold(ETAG), read, read, read]);
+  });
+}
+
+void test("Gemini setup preserves a custom refresh threshold", async () => {
+  for (const threshold of [0.5, 0.9, 2]) {
+    const { refresh, calls, read } = serverSettingsGateway({ host: "", port: 8317,
+      "shutdown-timeout": CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS, "kv-store": { "ttl-refresh-threshold": threshold } });
+    await refresh();
+    assert.deepEqual(calls, [read, read], `${threshold}`);
+  }
+});
+
+void test("Gemini setup refuses a malformed refresh threshold without writing", async () => {
+  for (const kvStore of ["half", null, [0.5], { "ttl-refresh-threshold": "0.5" }] as const) {
+    const { refresh, calls, read } = serverSettingsGateway({ host: "", port: 8317,
+      "shutdown-timeout": CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS, "kv-store": kvStore });
+    await assert.rejects(refresh(), { message: "Invalid CLIProxyAPI server settings response." });
+    assert.deepEqual(calls, [read, read], JSON.stringify(kvStore));
+  }
+});
+
+void test("Gemini setup sets both missing server settings on one gateway", async () => {
+  const { refresh, calls, read, writeShutdown, writeThreshold, held } = serverSettingsGateway({ host: "", port: 8317 });
+  await refresh();
+  await refresh();
+  assert.deepEqual(calls, [read, writeShutdown(ETAG), read, read, writeThreshold(NEXT_ETAG), read, read, read]);
+  assert.deepEqual(held, { host: "", port: 8317, "shutdown-timeout": CLIPROXY_SHUTDOWN_TIMEOUT_SECONDS,
+    "kv-store": { "ttl-refresh-threshold": CLIPROXY_REFRESH_THRESHOLD } });
 });
 
 void test("a Google model name keeps the fields a person set on it", async () => {
