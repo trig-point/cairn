@@ -1,6 +1,6 @@
 import type { RailRowMenuItem } from "../../features/fleet/index.ts";
-import { isOpenSwitch } from "../../features/fleet/switchWords.ts";
-import { RESTART_MENU_LABELS } from "../../features/restart/state.ts";
+import { isOpenSwitch, runsOnRow, switchReading, type SwitchStartState } from "../../features/fleet/switchWords.ts";
+import { RESTART_MENU_LABELS, restartInFlight } from "../../features/restart/state.ts";
 import type { AgentRestartControl } from "../../features/restart/index.ts";
 import type { AgentRow, MachineFeed } from "../../shared/fleet/model.ts";
 
@@ -31,22 +31,31 @@ function codexWaitReason(row: AgentRow): string | undefined {
   return row.sessionId === null ? "No conversation yet" : "Permission mode not read yet";
 }
 
+function switchUnavailableReason(row: AgentRow, restart: AgentRestartControl, startState: SwitchStartState): string | undefined {
+  if (restartInFlight(restart.record) || (startState.kind === "starting" && startState.switchId === row.agentSwitch?.id)) return "Restarting";
+  const saved = row.agentSwitch;
+  if (saved?.state === "stopped") return switchReading(saved, { running: runsOnRow(row) })?.line ?? "Restarting";
+  return restart.busy || isOpenSwitch(saved) ? "Restarting" : undefined;
+}
+
 export function restartItem(
   row: AgentRow,
   machineFeed: MachineFeed | undefined,
   restart: AgentRestartControl,
   choose: (bypass: boolean) => void,
+  startState: SwitchStartState = { kind: "idle" },
 ): RailRowMenuItem {
   const toBypass = (row.livePermissionMode ?? row.permissionMode) !== "bypass";
-  const blockedBy = unavailableReason(row, machineFeed) ?? (restart.busy || isOpenSwitch(row.agentSwitch)
-      ? "Restarting"
-      : codexWaitReason(row) ?? (toBypass && machineFeed?.bypass !== "allowed"
-        ? "Bypass not allowed on this machine"
-        : row.sessionId === null
-          ? "No conversation yet"
-          : row.agentKind === "muse" && (machineFeed?.museSwitch !== true || row.livePermissionMode === undefined)
-            ? "Muse permissions unavailable"
-            : undefined));
+  const blockedBy = unavailableReason(row, machineFeed)
+    ?? switchUnavailableReason(row, restart, startState)
+    ?? codexWaitReason(row)
+    ?? (toBypass && machineFeed?.bypass !== "allowed"
+      ? "Bypass not allowed on this machine"
+      : row.sessionId === null
+        ? "No conversation yet"
+        : row.agentKind === "muse" && (machineFeed?.museSwitch !== true || row.livePermissionMode === undefined)
+          ? "Muse permissions unavailable"
+          : undefined);
   return {
     label: toBypass ? RESTART_MENU_LABELS.bypass : RESTART_MENU_LABELS.default,
     onSelect: () => choose(toBypass),

@@ -1,7 +1,7 @@
 import { USAGE_REQUEST_DEADLINE_MS, type ProviderAccountsResult } from "@cairn/contract";
 import {
   GEMINI_STALE_MS, GOOGLE_LIMITS_OLD_MS, type GeminiAccountReading, type GeminiAccountUsage, type GeminiKeyUsage, type GeminiLists,
-  type GeminiReadingWindow, type GeminiUsage, type GeminiUsageWindow,
+  type GeminiPausedModel, type GeminiReadingWindow, type GeminiUsage, type GeminiUsageWindow,
 } from "@cairn/contract/fleet";
 import type { ReviewCapacityClock } from "./review-capacity.ts";
 
@@ -61,6 +61,7 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
 }: Options) {
   const accounts: Half<GeminiAccountReading> = {};
   const keys: Half<GeminiKeyUsage> = {};
+  let pausedModels: readonly GeminiPausedModel[] | undefined;
   let notInstalled = false;
   let startedAt: number | undefined;
   let limitsStartedAt: number | undefined;
@@ -83,6 +84,7 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
   function keep(lists: GeminiLists): void {
     take(accounts, lists.accounts);
     take(keys, lists.keys);
+    if (lists.accounts.status === "read") pausedModels = lists.pausedModels;
   }
 
   async function read(askLimits: boolean): Promise<void> {
@@ -91,6 +93,7 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
       notInstalled = result.status === "unavailable" && (result.reason === "not-configured" || result.reason === "not-in-gateway");
       if (notInstalled) {
         for (const half of [accounts, keys]) Object.assign(half, { last: undefined, failure: undefined });
+        pausedModels = undefined;
       } else if (result.status === "usage") {
         keep(result);
       } else {
@@ -133,13 +136,16 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
 
   function answer(now: Failure | undefined, limits: boolean, limitsInFlight: boolean): GeminiUsage {
     const [readHalf, second] = [view(accounts, now, limitsInFlight), view(keys, now, false)];
+    const wall = clock().wallMs;
     const first = readHalf.status === "not-read"
       ? readHalf
-      : { ...readHalf, rows: readHalf.rows.map(row => accountRow(row, limits, limitsInFlight, clock().wallMs)) };
+      : { ...readHalf, rows: readHalf.rows.map(row => accountRow(row, limits, limitsInFlight, wall)) };
+    const paused = first.status === "read"
+      ? (pausedModels ?? []).filter(({ until }) => until === null || Date.parse(until) > wall) : [];
     const pending = limitsInFlight ? { limitsReading: true as const } : {};
     return first.status === "not-read" && second.status === "not-read"
       ? { status: "unavailable", reason: first.reason, ...pending }
-      : { status: "available", accounts: first, keys: second, ...pending };
+      : { status: "available", accounts: first, keys: second, ...(paused.length > 0 ? { pausedModels: paused } : {}), ...pending };
   }
 
   const readUsage = ({ limits } = { limits: false }): GeminiUsage => {

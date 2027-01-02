@@ -89,5 +89,18 @@ export const BUILT_IN_LAUNCH_MODELS = {
   gemini: [],
 } as const satisfies Record<SupportedAgentKind, readonly string[]>;
 
+export const CHECK_AGENT_MODELS = {
+  claude: { model: "claude-haiku-5-5", effort: "low" },
+  codex: { model: "gpt-6-luna", effort: "low" },
+  gemini: { model: "gemini-3.8-flash", effort: "low" },
+} as const satisfies Record<SetupAgentKind, Readonly<{ model: string; effort: string }>>;
+
+export function checkAgentModelAvailability(kind: SetupAgentKind, models: Readonly<Partial<Record<SupportedAgentKind, readonly string[] | undefined>>> | undefined): "available" | "unavailable" | "unknown" {
+  const offered = models?.[kind];
+  if (offered === undefined) return "unknown";
+  const { model, effort } = CHECK_AGENT_MODELS[kind];
+  return offered.includes(model) || (kind === "gemini" && offered.includes(`${model}-${effort}`)) ? "available" : "unavailable";
+}
+
 /** The aliases `claude --help` documents for `--model`; each resolves to that family's latest. */
 export const CLAUDE_MODEL_ALIASES = ["opus", "fable", "sonnet", "haiku"] as const;

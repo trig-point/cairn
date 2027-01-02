@@ -130,6 +130,9 @@ and reports **Not delivered**.
   Use **Attach image**, paste, or drop PNG or JPEG images into the reply. Include a note or choose an option.
   You can open saved images from the answered ask.
   **Retry delivery** appears when a failed delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
+- **Desktop notifications** in Settings shows a notification when a new ask arrives. Select it to open the
+  ask. It works while the web app is open in that browser, even minimized, and is off until you switch it on.
+  In a window that stays hidden, a notification can take about a minute.
 - **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
   `Director · <name> · <node> · <state>`, where the name is the agent's current one (the name it had
