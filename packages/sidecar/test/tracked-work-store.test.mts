@@ -93,25 +93,38 @@ void test("a migrated head is baseline and a later running episode survives rest
   assert.equal(firstSeenIdle.kind === "accepted" && firstSeenIdle.checkEvent?.kind === "wake" && firstSeenIdle.checkEvent.result, "none");
 });
 
-void test("confirmed failure spends an episode and unknown activity resets the idle pair", context => {
+void test("check readings produce one wake per finished run", context => {
   const store = openStore(scratch(context, () => store.close()));
-  const firstFailureAt = at(1);
-  checkRead(store, 0, "failed", "unknown");
-  checkRead(store, 1, "pending", "running", { wakeResult: "failed", draft: true });
-  assert.deepEqual(checkRead(store, 15, "pending", "running", { wakeResult: "failed" }), { kind: "accepted" });
-  const failedWhileRunning = checkRead(store, 16, "pending", "running", { wakeResult: "failed", draft: true });
-  assert.equal(failedWhileRunning.kind === "accepted" && failedWhileRunning.checkEvent?.kind === "wake" && failedWhileRunning.checkEvent.waiting, true);
-  assert.deepEqual(checkRead(store, 17, "failed", "running", { firstFailureAt }), { kind: "accepted" });
-  assert.deepEqual(checkRead(store, 18, "failed", "idle", { firstFailureAt }), { kind: "accepted" });
-  assert.deepEqual(checkRead(store, 20, "pending", "running"), { kind: "accepted" }, "a single idle read leaves the earlier episode unfinished");
-  const failedAtIdle = checkRead(store, 22, "failed", "idle", { firstFailureAt: at(20) });
-  assert.deepEqual(failedAtIdle, { kind: "accepted" }, "this head already has its wake");
-  const nextHead = { headOid: "b".repeat(40) };
-  checkRead(store, 26, "failed", "idle", { ...nextHead, wakeResult: "unknown" });
-  checkRead(store, 27, "unknown", "unknown", nextHead);
-  assert.deepEqual(checkRead(store, 28, "failed", "idle", { ...nextHead, wakeResult: "unknown" }), { kind: "accepted" });
-  const unknown = checkRead(store, 30, "failed", "idle", { ...nextHead, wakeResult: "unknown" });
-  assert.equal(unknown.kind === "accepted" && unknown.checkEvent?.kind === "wake" && unknown.checkEvent.result, "unknown");
+  const rows = [
+    [0, "pending", "running", {}, undefined],
+    [1, "pending", "running", { wakeResult: "failed" }, undefined],
+    [3, "failed", "idle", {}, undefined],
+    [5, "failed", "idle", {}, "failed"],
+    [7, "pending", "running", {}, undefined],
+    [9, "passed", "idle", {}, undefined],
+    [11, "passed", "idle", {}, "passed"],
+    [12, "passed", "idle", {}, undefined],
+    [13, "pending", "running", { headOid: "b".repeat(40), draft: true, wakeResult: "failed" }, undefined],
+    [27, "pending", "running", { headOid: "b".repeat(40), draft: true, wakeResult: "failed" }, undefined],
+    [28, "pending", "running", { headOid: "b".repeat(40), draft: true, wakeResult: "failed" }, "failed"],
+    [30, "failed", "idle", { headOid: "b".repeat(40), draft: true }, undefined],
+    [32, "failed", "idle", { headOid: "b".repeat(40), draft: true }, undefined],
+    [34, "passed", "idle", { headOid: "b".repeat(40) }, undefined],
+    [36, "passed", "idle", { headOid: "b".repeat(40) }, "passed"],
+    [38, "none", "idle", { headOid: "c".repeat(40) }, undefined],
+    [40, "failed-read", undefined, {}, undefined],
+    [42, "none", "idle", { headOid: "c".repeat(40) }, undefined],
+    [44, "none", "idle", { headOid: "c".repeat(40) }, "none"],
+    [46, "unknown", "idle", { headOid: "d".repeat(40) }, undefined],
+    [48, "unknown", "idle", { headOid: "d".repeat(40) }, "unknown"],
+  ] as const;
+  for (const [minute, checks, activity, snapshot, expected] of rows) {
+    const result = checks === "failed-read"
+      ? store.commitRefresh(begin(store, checkPull, { role: "pr-status" }, minute), { ...failed, readAt: at(minute) })
+      : checkRead(store, minute, checks, activity, snapshot);
+    assert.equal(result.kind, "accepted");
+    assert.equal(result.checkEvent?.kind === "wake" ? result.checkEvent.result : undefined, expected, at(minute));
+  }
 });
 
 void test("a failed wake write keeps its status and pending wakes survive closure and expiry", context => {
@@ -137,9 +150,10 @@ void test("a failed wake write keeps its status and pending wakes survive closur
   assert.equal(count("pr_check_episodes"), 1, "exactly seven days is still kept");
   store.pruneCheckEpisodes(cutoff + 1);
   assert.equal(count("pr_check_episodes"), 0);
-  assert.equal(count("pr_check_wakes"), 1);
+  assert.equal(count("pr_check_wakes"), 0);
   checkRead(store, 8, "failed", "idle");
-  assert.deepEqual(checkRead(store, 10, "failed", "idle"), { kind: "accepted" }, "a retained wake suppresses a second one after expiry");
+  const returned = checkRead(store, 10, "failed", "idle");
+  assert.equal(returned.kind === "accepted" && returned.checkEvent?.kind, "wake");
   checkRead(store, 11, "failed", "idle", { state: "closed" });
   assert.equal(count("pr_check_episodes"), 0);
   checkRead(store, 13, "pending", "running");
@@ -147,7 +161,7 @@ void test("a failed wake write keeps its status and pending wakes survive closur
   store.commitRefresh(begin(store, checkPull, mergeScope, 15), read<"merge">({ ...merged, repositoryRef: checkSnapshot.repositoryRef }, 15));
   assert.equal(count("pr_check_episodes"), 0);
   assert.deepEqual(raw.prepare("SELECT result, head FROM pr_check_wakes ORDER BY episode").all().map(row => [row.result, row.head]),
-    [["passed", checkHead]]);
+    [["failed", checkHead]]);
 });
 
 void test("the first onMerge observation stays until cleared", (context) => {
