@@ -720,9 +720,14 @@ void test("an abandoned transcript page does not mark a sent prompt as seen", ()
   assert.equal(bridge.sendPrompt(leaseKey, 4, "hello"), true);
   const sendId = (JSON.parse(sentPayloads[0] ?? "null") as { requestId: string }).requestId;
   chatTranscriptStore.begin("read-lost", { ...leaseKey, vendor: "claude", direction: "after", limit: 50 }, () => undefined);
-  chatTranscriptStore.abandon("read-lost");
-  deliverMessage(bridge, { type: "transcript.page", requestId: "read-lost", ...leaseKey, cursor: "c1", reachedEnd: true, items: [
+  chatTranscriptStore.abandon("read-lost", true);
+  const latePage = (requestId: string) => ({ type: "transcript.page", requestId, ...leaseKey, cursor: "c1", reachedEnd: true, items: [
     { kind: "you", itemId: "rec-1", revision: 1, recordedAt: null, text: "hello", clip: { clipped: false }, abandoned: false, sends: [sendId] },
   ] });
+  deliverMessage(bridge, latePage("read-lost"));
   assert.equal(sendStore.list(leaseKey.nodeId, leaseKey.sessionId)[0]?.status, "sent");
+  chatTranscriptStore.begin("read-left", { ...leaseKey, vendor: "claude", direction: "after", limit: 50 }, () => undefined);
+  chatTranscriptStore.abandon("read-left");
+  deliverMessage(bridge, latePage("read-left"));
+  assert.equal(sendStore.list(leaseKey.nodeId, leaseKey.sessionId)[0]?.status, "seen");
 });

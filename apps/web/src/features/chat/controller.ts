@@ -21,6 +21,8 @@ export const TRANSCRIPT_READ_FLOOR_MS = 500;
 export const TRANSCRIPT_READ_DEADLINE_MS = 10_000;
 /** An active first read still waiting after this gets one extra request; the first answer wins. */
 export const FIRST_READ_RETRY_DELAY_MS = 2_000;
+/** Absence long enough that reopening jumps to newest instead of paging forward from an old cursor. */
+const LONG_ABSENCE_MS = 5 * 60 * 1_000;
 const TRANSCRIPT_PAGE_LIMIT = 50;
 /** Older pages read automatically to fill a gap before the chat stops and offers a button. */
 const BRIDGE_PAGE_LIMIT = 4;
@@ -58,7 +60,7 @@ export interface ChatSessionOptions {
   readonly vendor: TranscriptReadMessage["vendor"];
   readonly readTranscript: ChatTranscriptTransport["readTranscript"];
   /** Ends a read that will get no reply, so the transport stops holding it. */
-  readonly abandonRead: (requestId: string) => void;
+  readonly abandonRead: (requestId: string, ignoreLatePage?: boolean) => void;
   readonly clock: ChatClock;
   readonly intervalMs: number;
   /** Called when this chat starts or stops blocking background reads while opening. */
@@ -67,6 +69,7 @@ export interface ChatSessionOptions {
 
 export interface ChatSessionController {
   readonly getState: () => ChatSessionState;
+  readonly isActive: () => boolean;
   readonly subscribe: (listener: () => void) => () => void;
   /** Chat shown: read and poll. Hidden: no poll is sent until it is shown again. */
   readonly setActive: (active: boolean) => void;
@@ -139,6 +142,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
   let active = false;
   let disposed = false;
   let wasOpening = false;
+  let leftAt: number | null = null;
   /** The next poll after reopening must jump to newest if it has not reached the end. */
   let jumpToNewest = false;
   let thread: TranscriptThread = emptyTranscriptThread;
@@ -394,7 +398,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
     };
     const abandonOther = (keepRequestId: string | null): void => {
       for (const attemptId of attempts) {
-        if (attemptId !== keepRequestId) options.abandonRead(attemptId);
+        if (attemptId !== keepRequestId) options.abandonRead(attemptId, keepRequestId !== null);
       }
       attempts.clear();
     };
@@ -529,10 +533,6 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       publish({ status: "ready", failure: null });
     }
     const ordered = placedItems();
-    if (takeJumpToNewest(purpose, outcome.reachedEnd)) {
-      replace();
-      return;
-    }
     // An empty newest page gives a cursor with no item behind it, and the history read may have
     // shown items from either side of it, so nothing on the page can be placed against it.
     if (purpose === "poll" && sentTailCursor?.anchorId === undefined && ordered.length > 0) {
@@ -547,7 +547,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
         newestLoaded = true;
         lastPollSentAt = lastSentAt;
         publish({ status: "ready" });
-      } else if (!active && state.items.length > CACHED_TRANSCRIPT_ITEM_BOUND) {
+      } else if (takeJumpToNewest(purpose, outcome.reachedEnd) || (!active && state.items.length > CACHED_TRANSCRIPT_ITEM_BOUND)) {
         replace();
       }
       return;
@@ -637,6 +637,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
 
   return {
     getState: () => state,
+    isActive: () => active,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -648,6 +649,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       active = nextActive;
       clearWake();
       if (!active) {
+        leftAt = clock.now();
         jumpToNewest = false;
         cancelHedge?.();
         cancelHedge = null;
@@ -665,7 +667,8 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       if (state.status === "failed") {
         retryFailed();
       }
-      jumpToNewest = newestLoaded;
+      jumpToNewest = newestLoaded && leftAt !== null && clock.now() - leftAt >= LONG_ABSENCE_MS;
+      leftAt = null;
       lastPollSentAt = null;
       retryNotBefore = null;
       if (inFlight === "newest") {

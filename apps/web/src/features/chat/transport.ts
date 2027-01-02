@@ -110,9 +110,9 @@ export class ChatTranscriptStore {
     return this.#pending.size;
   }
 
-  /** Forgets a read its caller has ended, so a reply that comes later is not claimed. */
-  public abandon(requestId: string): void {
-    if (this.#pending.delete(requestId)) {
+  /** Forgets a read its caller has ended; pass `ignoreLatePage` only for the losing first-read hedge. */
+  public abandon(requestId: string, ignoreLatePage = false): void {
+    if (this.#pending.delete(requestId) && ignoreLatePage) {
       if (this.#abandoned.size >= MAX_ABANDONED_READS) {
         const oldest = this.#abandoned.values().next().value;
         if (oldest !== undefined) this.#abandoned.delete(oldest);

@@ -2,7 +2,8 @@ import { hashKey, QueryClient, QueryObserver, type Query } from "@tanstack/react
 import { useEffect } from "react";
 import type { TranscriptReadMessage } from "@cairn/contract";
 
-import type { AgentRow, MachineFeed } from "../../shared/fleet/model.ts";
+import { machineRosterComplete } from "../../shared/fleet/derive.ts";
+import type { AgentRow, FleetSnapshot, MachineFeed } from "../../shared/fleet/model.ts";
 import { chatAvailability } from "./availability.ts";
 import { createChatSessionController, type ChatClock, type ChatSessionController } from "./controller.ts";
 import { ChatEchoStore } from "./echo.ts";
@@ -78,9 +79,9 @@ export function chatTranscriptListing(
   const liveNodes = new Set(feeds
     .filter((feed) => feed.feed === "live" && feed.actionCapabilities?.includes(TRANSCRIPT_READ_CAPABILITY) === true)
     .map((feed) => feed.machine));
-  const pendingMachines = new Set(agents.filter((agent) => agent.rosterPending === true).map((agent) => agent.machine));
+  const roster = { agents, feeds } as FleetSnapshot;
   const completeNodes = new Set(feeds
-    .filter((feed) => liveNodes.has(feed.machine) && feed.rosterComplete === true && !pendingMachines.has(feed.machine))
+    .filter((feed) => liveNodes.has(feed.machine) && machineRosterComplete(roster, feed.machine))
     .map((feed) => feed.machine));
   const sessionlessPanes = new Set(agents
     .filter((agent) => agent.sessionId === null)
@@ -131,7 +132,7 @@ interface CachedTranscript {
 
 interface ChatTranscriptHold {
   readonly controller: ChatSessionController;
-  /** The chat stopped showing the transcript; the cache keeps it for its garbage-collection time. */
+  /** The chat stopped showing the transcript; the cache keeps it until the idle bound or removal. */
   readonly release: () => void;
 }
 
@@ -276,7 +277,7 @@ export class ChatTranscriptCache {
       sessionId: key.sessionId,
       vendor: key.vendor,
       readTranscript: this.#transport.readTranscript,
-      abandonRead: (requestId) => this.#transport.store.abandon(requestId),
+      abandonRead: (requestId, ignoreLatePage) => this.#transport.store.abandon(requestId, ignoreLatePage),
       clock: this.#clock,
       intervalMs: this.#intervalMs,
       onOpeningChange: (opening) => {
@@ -346,7 +347,7 @@ export class ChatTranscriptCache {
   }
 
   #applyBackground(entry: CachedTranscript, defer = this.#hasOpeningViewer()): void {
-    const following = entry.listed && entry.unpin !== null && !this.#visibility.hidden() && (entry.viewers > 0 || !defer);
+    const following = entry.listed && entry.unpin !== null && !this.#visibility.hidden() && (entry.controller.isActive() || !defer);
     const pinnedMs = following ? this.#backgroundRefreshMs : null;
     entry.controller.setBackgroundIntervalMs(pinnedMs);
   }

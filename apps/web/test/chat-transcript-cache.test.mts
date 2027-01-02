@@ -105,13 +105,7 @@ function createHarness(options: { readonly maxCachedIdle?: number } = {}) {
       sent.push(read);
     },
   });
-  const cache = new ChatTranscriptCache({
-    transport: floor.transport,
-    clock,
-    intervalMs: SETTING_MS,
-    visibility,
-    ...(options.maxCachedIdle === undefined ? {} : { maxCachedIdle: options.maxCachedIdle }),
-  });
+  const cache = new ChatTranscriptCache({ transport: floor.transport, clock, intervalMs: SETTING_MS, visibility, ...options });
   harnessCaches.push(cache);
   return { clock, sent, cache, visibility, floor };
 }
@@ -524,38 +518,30 @@ void test("a socket flap that withdraws every transcript capability keeps the ca
   reopened.release();
 });
 
+const ORCH_AGENT: AgentRow = {
+  id: "term-orch", name: "orch", machine: "orbit", parentId: null, sessionId: ORCHESTRATOR.sessionId,
+  occurrenceId: "occ-orch", paneId: "orch", agentKind: "claude", questionId: null,
+  liveness: "live", assignment: "waiting", quietSeconds: 1, asOf: null, feed: "live", role: "orchestrator",
+};
+const COMPLETE_FEED: MachineFeed = { machine: "orbit", feed: "live", since: null, rosterComplete: true, actionCapabilities: ["transcript.read"] };
+
 void test("an incomplete feed, a pending browser recovery, or a sessionless row never drops cached transcripts", () => {
   const harness = prefetchedOrchestrator();
   const orchestratorController = controllerFor(harness, ORCHESTRATOR);
-  const orchAgent: AgentRow = {
-    id: "term-orch", name: "orch", machine: "orbit", parentId: null, sessionId: ORCHESTRATOR.sessionId,
-    occurrenceId: "occ-orch", paneId: "orch", agentKind: "claude", questionId: null,
-    liveness: "live", assignment: "waiting", quietSeconds: 1, asOf: null, feed: "live", role: "orchestrator",
-  };
-  const completeFeed: MachineFeed = { machine: "orbit", feed: "live", since: null, rosterComplete: true, actionCapabilities: ["transcript.read"] };
-  const incompleteFeed: MachineFeed = { ...completeFeed, rosterComplete: false };
-  harness.cache.sync(chatTranscriptListing([orchAgent], [completeFeed], [orchAgent]));
-
-  // Feed reopens with rosterComplete=false before the roster arrives.
-  harness.cache.sync(chatTranscriptListing([], [incompleteFeed], []));
+  harness.cache.sync(chatTranscriptListing([ORCH_AGENT], [COMPLETE_FEED], [ORCH_AGENT]));
+  harness.cache.sync(chatTranscriptListing([], [{ ...COMPLETE_FEED, rosterComplete: false }], []));
   assert.equal(controllerFor(harness, ORCHESTRATOR), orchestratorController, "incomplete feed keeps cached orchestrator");
-
-  // Browser recovery with LiveFleetSource emitting feed-available and rosterComplete=false.
   const source = new LiveFleetSource({
-    initialSnapshot: { agents: [orchAgent], feeds: [completeFeed], departures: [], transport: { state: "live", since: null, reason: null } },
+    initialSnapshot: { agents: [ORCH_AGENT], feeds: [COMPLETE_FEED], departures: [], transport: { state: "live", since: null, reason: null } },
   });
   source.beginTransportRecovery();
   source.setTransportState("live");
   source.receive({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available", rosterComplete: false, actionCapabilities: ["transcript.read"] });
   harness.cache.sync(chatTranscriptListing(source.snapshot().agents, source.snapshot().feeds, []));
   assert.equal(controllerFor(harness, ORCHESTRATOR), orchestratorController, "browser recovery keeps cached orchestrator");
-
-  // Complete list where the row is present with sessionId=null keeps the cached entry.
-  harness.cache.sync(chatTranscriptListing([{ ...orchAgent, sessionId: null }], [completeFeed], []));
+  harness.cache.sync(chatTranscriptListing([{ ...ORCH_AGENT, sessionId: null }], [COMPLETE_FEED], []));
   assert.equal(controllerFor(harness, ORCHESTRATOR), orchestratorController, "sessionless row keeps cached orchestrator");
-
-  // Complete list without the agent drops it.
-  harness.cache.sync(chatTranscriptListing([], [completeFeed], []));
+  harness.cache.sync(chatTranscriptListing([], [COMPLETE_FEED], []));
   assert.equal(controllerFor(harness, ORCHESTRATOR), undefined, "complete list without agent removes it");
 });
 
@@ -582,13 +568,15 @@ void test("opening an uncached chat pauses unviewed orchestrator reads until it 
   const harness = createHarness();
   harness.cache.sync(listing([ORCHESTRATOR], [LANE]));
   assert.equal(readsFor(harness, ORCHESTRATOR).length, 1);
+  const holdOrchTerminal = harness.cache.hold(ORCHESTRATOR);
   const holdLane = harness.cache.hold(LANE);
   holdLane.controller.setActive(true);
-  assert.equal(harness.floor.transcriptStore.abandoned.length, 1, "unviewed orchestrator read pauses for opened chat");
+  assert.equal(harness.floor.transcriptStore.abandoned.length, 1, "orchestrator on Terminal side still pauses for opened chat");
   assert.equal(readsFor(harness, LANE).length, 1);
   pending(harness, LANE).settle(page([message(5)], "lane-after-5"));
   harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
   assert.equal(readsFor(harness, ORCHESTRATOR).length, 2, "orchestrator read resumes after opened chat lands");
+  holdOrchTerminal.release();
   holdLane.release();
 });
 
@@ -617,21 +605,15 @@ void test("a held chat that is never shown does not pause orchestrators, and Ter
 
 void test("an incomplete list with thirty-two idle chats keeps orchestrators pinned and cached", () => {
   const harness = createHarness();
-  const orchAgent: AgentRow = {
-    id: "term-orch", name: "orch", machine: "orbit", parentId: null, sessionId: ORCHESTRATOR.sessionId,
-    occurrenceId: "occ-orch", paneId: "orch", agentKind: "claude", questionId: null,
-    liveness: "live", assignment: "waiting", quietSeconds: 1, asOf: null, feed: "live", role: "orchestrator",
-  };
-  const completeFeed: MachineFeed = { machine: "orbit", feed: "live", since: null, rosterComplete: true, actionCapabilities: ["transcript.read"] };
-  harness.cache.sync(chatTranscriptListing([orchAgent], [completeFeed], [orchAgent]));
+  harness.cache.sync(chatTranscriptListing([ORCH_AGENT], [COMPLETE_FEED], [ORCH_AGENT]));
   answerOpening(harness, ORCHESTRATOR, [message(1)], "after-1");
   for (let index = 0; index < 32; index += 1) {
     harness.cache.hold({ nodeId: "orbit", vendor: "claude", sessionId: `idle-${String(index)}` }).release();
   }
-  harness.cache.sync(chatTranscriptListing([], [{ ...completeFeed, rosterComplete: false }], []));
+  harness.cache.sync(chatTranscriptListing([], [{ ...COMPLETE_FEED, rosterComplete: false }], []));
   assert.equal(isCached(harness, ORCHESTRATOR), true, "incomplete list keeps orchestrator cached");
   assert.equal(queryOf(harness, ORCHESTRATOR)?.getObserversCount(), 1, "incomplete list keeps orchestrator pinned");
-  harness.cache.sync(chatTranscriptListing([{ ...orchAgent, sessionId: null }], [completeFeed], []));
+  harness.cache.sync(chatTranscriptListing([{ ...ORCH_AGENT, sessionId: null }], [COMPLETE_FEED], []));
   assert.equal(isCached(harness, ORCHESTRATOR), true, "sessionless row keeps chat cached");
   assert.equal(queryOf(harness, ORCHESTRATOR)?.getObserversCount(), 0, "sessionless row unpins orchestrator");
 });

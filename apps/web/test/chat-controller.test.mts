@@ -24,6 +24,7 @@ interface SentRead {
 function createHarness(intervalMs = 1_000) {
   const clock = new SteppedClock();
   const sent: SentRead[] = [];
+  const abandoned: string[] = [];
   const controller = createChatSessionController({
     nodeId: "orbit",
     sessionId: "session-a",
@@ -34,9 +35,9 @@ function createHarness(intervalMs = 1_000) {
       sent.push({ request, atMs: clock.now(), settle: onSettle });
       return `read-${String(sent.length)}`;
     },
-    abandonRead: () => undefined,
+    abandonRead: (requestId) => { abandoned.push(requestId); },
   });
-  return { clock, sent, controller };
+  return { clock, sent, abandoned, controller };
 }
 
 function message(itemId: string, revision = 1, kind: "you" | "agent" = "agent"): TranscriptItem {
@@ -432,6 +433,7 @@ void test("a lost first read is asked again after two seconds, the second answer
   harness.clock.advance(TRANSCRIPT_READ_DEADLINE_MS - FIRST_READ_RETRY_DELAY_MS - 1);
   assert.equal(harness.sent.length, 2, "at most one extra request is sent for the same page");
   harness.sent[1]?.settle(page([message(sid(2))], "after-2"));
+  assert.deepEqual(harness.abandoned, ["read-1"], "losing first read is abandoned");
   assert.equal(harness.controller.getState().status, "ready");
   assert.deepEqual(itemIds(harness.controller), [sid(2)]);
   harness.sent[0]?.settle(page([message(sid(9))], "after-9"));
@@ -444,6 +446,7 @@ void test("a slow first read sends at most one extra request, the first answer w
   harness.clock.advance(FIRST_READ_RETRY_DELAY_MS);
   assert.equal(harness.sent.length, 2);
   harness.sent[0]?.settle(page([message(sid(1))], "after-1"));
+  assert.deepEqual(harness.abandoned, ["read-2"], "losing hedge read is abandoned");
   assert.equal(harness.controller.getState().status, "ready");
   assert.deepEqual(itemIds(harness.controller), [sid(1)]);
   harness.sent[1]?.settle(page([message(sid(9))], "after-9"));
@@ -463,21 +466,7 @@ void test("a too-soon refusal of the second first-read request does not end the 
 });
 
 void test("stopping a background opening read abandons it and opening an in-flight background read arms the hedge", () => {
-  const abandoned: string[] = [];
-  const clock = new SteppedClock();
-  const sent: SentRead[] = [];
-  const controller = createChatSessionController({
-    nodeId: "orbit",
-    sessionId: "session-a",
-    vendor: "claude",
-    clock,
-    intervalMs: 1_000,
-    readTranscript: (request, onSettle) => {
-      sent.push({ request, atMs: clock.now(), settle: onSettle });
-      return `read-${String(sent.length)}`;
-    },
-    abandonRead: (requestId) => { abandoned.push(requestId); },
-  });
+  const { clock, sent, abandoned, controller } = createHarness();
   controller.setBackgroundIntervalMs(30_000);
   assert.equal(sent.length, 1);
   controller.setBackgroundIntervalMs(null);
@@ -496,9 +485,15 @@ void test("reopening a chat whose poll has not reached the end reads the newest 
   harness.controller.setActive(false);
   harness.clock.advance(60_000);
   harness.controller.setActive(true);
-  assert.equal(harness.sent.at(-1)?.request.cursor, "after-3");
   harness.sent.at(-1)?.settle(page([message(sid(4))], "after-4", false));
-  assert.deepEqual(itemIds(harness.controller), [2, 3].map(sid), "old items stay shown until newest lands");
+  harness.clock.advance(1_000);
+  assert.equal(harness.sent.at(-1)?.request.cursor, "after-4", "short absence keeps paging forward");
+  harness.controller.setActive(false);
+  harness.clock.advance(5 * 60 * 1_000);
+  harness.controller.setActive(true);
+  assert.equal(harness.sent.at(-1)?.request.cursor, "after-4");
+  harness.sent.at(-1)?.settle(page([message(sid(5))], "after-5", false));
+  assert.deepEqual(itemIds(harness.controller), [2, 3, 4, 5].map(sid), "poll page is shown before newest lands");
   harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
   assert.deepEqual({ direction: harness.sent.at(-1)?.request.direction, cursor: harness.sent.at(-1)?.request.cursor }, { direction: "after", cursor: undefined });
   harness.sent.at(-1)?.settle(page([message(sid(9)), message(sid(10))], "after-10", true));
