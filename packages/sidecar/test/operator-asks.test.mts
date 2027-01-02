@@ -2357,6 +2357,33 @@ void test("CAI-5886/CAI-8424: every machine reads any ask, cannot change another
   assert.equal((await send({ action: "get", id: memberAsk }, "m5") as { status: string }).status, "open", "the member ask stays open");
 });
 
+void test("CAI-8424: an answer holding a key is withheld from other machines and shown to the poster and operator", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-key-read-"));
+  const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
+  context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
+  const sendAs = async (operation: AskOperation, caller: Record<string, unknown>) => {
+    const sent: ServerMessage[] = [];
+    await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "request-1", operation },
+      { nodeIdDefault: "host", version: PROTOCOL_VERSION_MAX, ...caller, send: (message: ServerMessage) => sent.push(message) } as unknown as RouterHandlerContext);
+    const [reply] = sent.map(message => parseServerMessage(JSON.parse(JSON.stringify(message))));
+    return reply?.type === "operator.ask.result" && reply.result.kind === "detail" ? reply.result.ask : assert.fail(JSON.stringify(reply));
+  };
+  const lane = (nodeId: string) => ({ laneNodeId: nodeId, laneAskOwner: `${nodeId}-owner`, revoked: { aborted: false }, laneCredentialCurrent: () => true });
+  const askId = randomUUID();
+  const fakeKey = ["ghp", "a".repeat(36)].join("_");
+  const answerText = `Use ${fakeKey}`;
+  const posted = await sendAs({ action: "post", id: askId, crew: "build", title: "Token?", body: "Which token?", options: [] }, lane("m5"));
+  const answered = await sendAs({ action: "answer", id: askId, updatedAt: posted.updatedAt, answer: answerText }, operatorCaller);
+
+  assert.equal(answered.answer, answerText, "the operator sees the full answer");
+  const fromPoster = await sendAs({ action: "get", id: askId }, lane("m5"));
+  assert.equal(fromPoster.answer, answerText, "the posting machine sees the full answer");
+  const fromOther = await sendAs({ action: "get", id: askId }, lane("m1"));
+  assert.equal(fromOther.answer, "Answer withheld, it holds a key", "another member gets the note instead of the answer");
+  assert.equal(fromOther.answer?.includes(fakeKey), false, "another member never receives the key");
+  assert.equal(fromOther.body, "Which token?", "only the answer is withheld");
+});
+
 void test("CAI-6450: a failure part way through schema creation leaves no new table and no lock", async context => {
   const directory = await mkdtemp(join(tmpdir(), "operator-asks-schema-"));
   context.after(() => rm(directory, { recursive: true, force: true }));

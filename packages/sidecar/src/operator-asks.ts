@@ -680,7 +680,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
       repositoryNames: crews.repositoryNames, stillOperator: () => isLiveOperator(context) };
     const outcome = await saveWithPerson(database, operation, context, access, current);
     if ("code" in outcome) return fail(outcome.code, outcome.message);
-    send({ kind: "detail", link, ask: askDetail(database, outcome.ask, operator && isLiveOperator(context)), ...folder });
+    send({ kind: "detail", link, ask: askDetail(database, outcome.ask, operator && isLiveOperator(context), machine), ...folder });
   }
 
   async function saveWithPerson(database: DatabaseSync, operation: StoredAskOperation, context: RouterHandlerContext,
@@ -719,11 +719,15 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     dispatchAskAnswer(outcome.ask, retry, outcome.attachments);
   }
 
-  function askDetail(database: DatabaseSync, ask: StoredAsk, operator: boolean): OperatorAsk {
+  function askDetail(database: DatabaseSync, ask: StoredAsk, operator: boolean, callerMachine: string | undefined): OperatorAsk {
     const run = askRunFor(latestRun(database, ask.id), operator);
     const refs = operator ? images.refs(database, ask.id) : [];
+    // Another machine must not receive an answer that holds a key, while the poster and operator still read it.
+    const crossMachineKey = !operator && callerMachine !== ask.machine && ask.answer !== null && holdsKey(ask.answer);
     // The rows come from an agent's input line, so only the operator reads them.
-    const shown = operator ? ask : { ...ask, deliveryInputLine: undefined,
+    const shown = operator ? ask : { ...ask,
+      ...(crossMachineKey ? { answer: "Answer withheld, it holds a key" } : {}),
+      deliveryInputLine: undefined,
       directorDelivery: ask.directorDelivery && { ...ask.directorDelivery, deliveryInputLine: undefined } };
     const detail = askSchema.parse({ ...shown, run, answerImages: refs.length > 0 ? refs : undefined, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
     if (detail.directorDelivery?.delivery === "not-delivered" && delivery?.copiesCrew(ask.crew) !== true) {
