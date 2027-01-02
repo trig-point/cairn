@@ -156,6 +156,7 @@ export interface ApproachAnswer {
   exitCode: 0 | 2 | 3 | 4;
   text?: string | undefined;
   reason?: string;
+  cannotRunHere?: boolean | undefined;
   observedModel?: string | undefined;
   reasoningTokens?: number | undefined;
   repoAccess?: string | undefined;
@@ -277,7 +278,7 @@ async function harnessSeat(input: ApproachSeatInput, route: SeatProviderRoute, v
 
 async function cliSeat(input: ApproachSeatInput, binary: "codex" | "claude" | "muse"): Promise<ApproachAnswer> {
   const { launcher, view, signal } = input;
-  if (binary === "muse" && process.platform === "win32") return { exitCode: 3, reason: "Muse approach seats are unavailable on Windows" };
+  if (binary === "muse" && process.platform === "win32") return { exitCode: 3, reason: "Muse approach seats are unavailable on Windows", cannotRunHere: true };
   if (binary === "muse" && view) return { exitCode: 3, reason: "Muse repository reads are unqualified" };
   if (!launcher) return { exitCode: 3, reason: binary === "muse" ? `Muse launcher is unavailable: ${museFloorNotice}` : "CLI executable check failed (unknown version)" };
   const deadline = Date.now() + 3 * cliCheckLimitMs;
