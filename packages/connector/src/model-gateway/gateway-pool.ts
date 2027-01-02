@@ -11,6 +11,13 @@ import { bridgeCounts } from "./client-ports.ts";
 /** First redial delay after a refused or failed pool dial; it doubles up to the ceiling. */
 export const POOL_REDIAL_INITIAL_MILLISECONDS = 1_000;
 const POOL_REDIAL_MAX_MILLISECONDS = 30_000;
+/** A dial without an answer by then stops counting toward the target so a replacement starts before the relay's 2 s wait expires. */
+export const POOL_DIAL_GRACE_MILLISECONDS = 1_000;
+
+/** Caps idle plus in-flight dials from the pool target so a dead relay is hedged without flooding it. */
+export function poolDialLimit(target: number): number {
+  return target * 2;
+}
 
 /**
  * The balancer probe behind an open settles at three quarters of the relay's open deadline, so a
@@ -57,12 +64,15 @@ export class GatewayStreamPool {
   private readonly dialLog: RelayDialLog;
   private readonly idle = new Set<WebSocket>();
   private readonly dialing = new Set<WebSocket>();
+  private readonly slowDials = new Set<WebSocket>();
+  private readonly dialTimers = new Map<WebSocket, unknown>();
   private readonly serving = new Set<WebSocket>();
   private readonly bridges = new Set<BridgeState>();
   private target: number;
   private readonly filters = new Map<ModelBalancerId, Promise<LaneIngress>>();
   private redialTimer: unknown;
   private redialDelay = POOL_REDIAL_INITIAL_MILLISECONDS;
+  private heldBackDials = 0;
   private stopped = false;
 
   public constructor(options: GatewayStreamPoolOptions) {
@@ -84,14 +94,41 @@ export class GatewayStreamPool {
 
   public async stop(): Promise<void> {
     this.stopped = true;
-    if (this.redialTimer !== undefined) this.options.clock.clearTimeout(this.redialTimer);
+    this.clearRedialTimer();
+    for (const timer of this.dialTimers.values()) this.options.clock.clearTimeout(timer);
+    this.dialTimers.clear();
+    this.slowDials.clear();
     await terminateRelaySockets([...this.idle, ...this.dialing, ...this.serving]);
     for (const [balancer, opening] of this.filters) (await opening.catch((error: unknown) => { this.reportFilter(balancer, error); }))?.close();
   }
 
+  private missingConnections(): number {
+    return this.target - this.idle.size - (this.dialing.size - this.slowDials.size);
+  }
+
+  private clearRedialTimer(): void {
+    if (this.redialTimer !== undefined) {
+      this.options.clock.clearTimeout(this.redialTimer);
+      this.redialTimer = undefined;
+    }
+    this.heldBackDials = 0;
+  }
+
+  private finishDial(socket: WebSocket): boolean {
+    const timer = this.dialTimers.get(socket);
+    if (timer !== undefined) {
+      this.options.clock.clearTimeout(timer);
+      this.dialTimers.delete(socket);
+    }
+    this.slowDials.delete(socket);
+    return this.dialing.delete(socket);
+  }
+
   private replenish(): void {
-    if (this.stopped || this.redialTimer !== undefined) return;
-    const missing = this.target - this.idle.size - this.dialing.size;
+    if (this.stopped) return;
+    const dialRoom = poolDialLimit(this.target) - this.idle.size - this.dialing.size;
+    // Failed dials hold back only their own slots, so slow-dial replacements and serving refills go ahead at once.
+    const missing = Math.min(this.missingConnections() - this.heldBackDials, dialRoom);
     for (let dialed = 0; dialed < missing; dialed += 1) this.openPoolSocket();
   }
 
@@ -101,6 +138,7 @@ export class GatewayStreamPool {
     this.redialDelay = Math.min(delay * 2, POOL_REDIAL_MAX_MILLISECONDS);
     this.redialTimer = this.options.clock.setTimeout(() => {
       this.redialTimer = undefined;
+      this.heldBackDials = 0;
       this.replenish();
     }, delay);
   }
@@ -112,6 +150,13 @@ export class GatewayStreamPool {
     if (!review) url.searchParams.set(MODEL_RELAY_CONNECTION_IDS_PARAMETER, "1");
     const socket = relayWebSocket(url, this.options.secret, this.options.clock, this.options.lookup);
     this.dialing.add(socket);
+    const slowTimer = this.options.clock.setTimeout(() => {
+      this.dialTimers.delete(socket);
+      if (this.stopped || !this.dialing.has(socket)) return;
+      this.slowDials.add(socket);
+      this.replenish();
+    }, POOL_DIAL_GRACE_MILLISECONDS);
+    this.dialTimers.set(socket, slowTimer);
     this.dialLog.watch(socket, "pool");
     socket.once("unexpected-response", (_request, response: IncomingMessage) => {
       this.options.onRefusal?.(refusalOf(response));
@@ -119,17 +164,25 @@ export class GatewayStreamPool {
       socket.terminate();
     });
     socket.once("open", () => {
-      this.dialing.delete(socket);
+      this.finishDial(socket);
       this.idle.add(socket);
       this.redialDelay = POOL_REDIAL_INITIAL_MILLISECONDS;
+      this.clearRedialTimer();
       watchHeartbeats(socket, this.options.clock);
+      this.replenish();
     });
     socket.on("close", () => {
-      const failedDial = this.dialing.delete(socket);
+      const failedDial = this.finishDial(socket);
       this.idle.delete(socket);
       this.serving.delete(socket);
-      if (failedDial) this.scheduleRedial();
-      else this.replenish();
+      if (failedDial) {
+        if (this.missingConnections() > 0) {
+          this.heldBackDials = Math.min(this.heldBackDials + 1, this.target);
+          this.scheduleRedial();
+        }
+      } else {
+        this.replenish();
+      }
     });
     const parse: (text: string) => ControlFrame | ReviewControlFrame | undefined = review ? parseReviewControlFrame : parseControlFrame;
     socket.on("message", (data: RawData, isBinary: boolean) => {

@@ -56,7 +56,7 @@ async function startFleet(
   };
   try {
     pool.start();
-    await until(() => harness.relay.counts().idlePool === 2, signal);
+    await until(() => harness.relay.counts().idlePool === 2 && pool.counts().idle === 2, signal);
     const { claude: claudePort, codex: codexPort } = await client.start();
     assert.ok(claudePort && codexPort);
     return { harness, pool, client, claudePort, codexPort, refusals, close };
@@ -569,14 +569,194 @@ void test("a pool dial the relay never answers is abandoned at the handshake dea
   try {
     await until(() => relay.accepted() === 1, context.signal);
     clock.advance(RELAY_HANDSHAKE_MILLISECONDS - 1);
-    assert.equal(pool.counts().dialing, 1);
+    await until(() => relay.accepted() === 2, context.signal);
+    assert.equal(pool.counts().dialing, 2);
     clock.advance(1);
-    await until(() => pool.counts().dialing === 0, context.signal);
+    await until(() => pool.counts().dialing === 1, context.signal);
     clock.advance(POOL_REDIAL_INITIAL_MILLISECONDS);
-    await until(() => relay.accepted() === 2 && pool.counts().dialing === 1, context.signal);
+    await until(() => relay.accepted() === 3 && pool.counts().dialing === 1, context.signal);
   } finally {
     await pool.stop();
     await relay.close();
+  }
+});
+
+/** Forwards TCP to `upstreamPort` except for one numbered connection, which it accepts and never answers. */
+async function startSwallowProxy(upstreamPort: number, swallowedConnection: number): Promise<Readonly<{ url: string; accepted: () => number; close(): Promise<void> }>> {
+  let accepted = 0;
+  const sockets = new Set<Socket>();
+  const server = createServer((downstream) => {
+    accepted += 1;
+    sockets.add(downstream);
+    downstream.on("error", () => undefined);
+    downstream.once("close", () => sockets.delete(downstream));
+    if (accepted === swallowedConnection) {
+      downstream.pause();
+      return;
+    }
+    const upstream = connect({ host: "127.0.0.1", port: upstreamPort });
+    sockets.add(upstream);
+    upstream.on("error", () => downstream.destroy());
+    downstream.on("error", () => upstream.destroy());
+    upstream.once("close", () => sockets.delete(upstream));
+    downstream.pipe(upstream);
+    upstream.pipe(downstream);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    url: `ws://127.0.0.1:${portOf(server)}`,
+    accepted: () => accepted,
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+void test("a stream waiting on pool-empty is served within 2 seconds when the first replacement dial hangs", options, async (context) => {
+  const harness = await startRelay(1);
+  const balancer = await startBalancer(answering(echo));
+  const proxy = await startSwallowProxy(harness.relay.port, 2);
+  const refusals: ModelRelayRefusal[] = [];
+  const pool = new GatewayStreamPool({
+    relayUrl: proxy.url,
+    secret: GATEWAY_SECRET,
+    ports: { codex: balancer.port },
+    clock: harness.clock,
+  });
+  const client = new GatewayClientPorts({
+    relayUrl: harness.relayUrl,
+    secret: FLEET_SECRET,
+    ports: { codex: 0 },
+    clock: harness.clock,
+    onRefusal: (_balancerId, refusal) => {
+      if (refusal.reason !== "unreadable") refusals.push(refusal.reason);
+    },
+  });
+  let holder: Socket | undefined;
+  try {
+    pool.start();
+    await until(() => harness.relay.counts().idlePool === 1, context.signal);
+    const { codex: clientPort } = await client.start(context.signal);
+    assert.ok(clientPort);
+    holder = connect({ host: "127.0.0.1", port: clientPort, allowHalfOpen: true });
+    holder.on("error", () => undefined);
+    await once(holder, "connect");
+    holder.write("hold");
+    await until(() => harness.relay.counts().pairedStreams === 1 && harness.relay.counts().idlePool === 0 && proxy.accepted() === 2, context.signal);
+    const startedAt = harness.clock.now();
+    const waiting = exchangeThrough(clientPort, Buffer.from("waiting"));
+    await until(() => harness.relay.counts().pendingStreams === 1, context.signal);
+    harness.clock.advance(1_000);
+    if (pool.counts().dialing !== 2) {
+      // Advance through the relay's 2 s wait so the red failure records the real pool-empty refusal.
+      harness.clock.advance(1_000);
+      await waiting;
+      assert.deepEqual(refusals, [], "waiting stream was refused before a replacement dial opened");
+      assert.fail("a replacement dial did not open at 1 s while the hung dial stayed counted in dialing");
+    }
+    await until(() => proxy.accepted() === 3, context.signal);
+    const reply = await waiting;
+    assert.equal(reply.ending, "end");
+    assert.equal(reply.received.toString("utf8"), "waiting");
+    assert.deepEqual(refusals, []);
+    assert.ok(harness.clock.now() - startedAt < 2_000);
+  } finally {
+    holder?.destroy();
+    await client.stop();
+    await pool.stop();
+    await proxy.close();
+    await balancer.close();
+    await harness.close();
+  }
+});
+
+void test("all hanging pool dials stay capped at twice the target and stop clears dials and timers", options, async (context) => {
+  const relay = await startHungRelay();
+  const clock = new StepClock();
+  const pool = new GatewayStreamPool({
+    relayUrl: relay.url,
+    secret: GATEWAY_SECRET,
+    ports: { claude: 1 },
+    clock,
+    initialTarget: 2,
+  });
+  pool.start();
+  try {
+    await until(() => relay.accepted() === 2, context.signal);
+    assert.equal(pool.counts().dialing, 2);
+    clock.advance(1_000);
+    await until(() => relay.accepted() === 4, context.signal);
+    assert.equal(pool.counts().dialing, 4);
+    clock.advance(1_000);
+    await nextTurn();
+    assert.equal(relay.accepted(), 4);
+    assert.equal(pool.counts().dialing, 4);
+    clock.advance(5_000);
+    await nextTurn();
+    assert.equal(relay.accepted(), 4);
+    assert.equal(pool.counts().dialing, 4);
+    assert.equal(pool.counts().idle, 0);
+    assert.equal(pool.counts().serving, 0);
+  } finally {
+    await pool.stop();
+    assert.equal(clock.pending(), 0);
+    assert.deepEqual(pool.counts(), { idle: 0, dialing: 0, serving: 0, relayPaused: 0, heldBytes: 0 });
+    await relay.close();
+  }
+});
+
+void test("a refused replacement dial backs off while a connection is serving", options, async (context) => {
+  const balancer = await startBalancer(answering(echo));
+  let poolRequests = 0;
+  let refusedCount = 0;
+  const sockets: WebSocket[] = [];
+  const webSocketServer = new WebSocketServer({ noServer: true, perMessageDeflate: false, handleProtocols: (protocols) => [...protocols][0] ?? false });
+  const server = createHttpServer();
+  server.on("upgrade", (request, socket, head) => {
+    poolRequests += 1;
+    if (poolRequests > 1) {
+      socket.end("HTTP/1.1 503 Service Unavailable\r\nx-cairn-relay-refusal: pool-cap\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+      sockets.push(webSocket);
+      webSocket.send(JSON.stringify({ type: "welcome", poolTarget: 1 }));
+      webSocket.send(JSON.stringify({ type: "open", balancer: "codex" }));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const clock = new StepClock();
+  const pool = new GatewayStreamPool({
+    relayUrl: `ws://127.0.0.1:${portOf(server)}`,
+    secret: GATEWAY_SECRET,
+    ports: { codex: balancer.port },
+    clock,
+    initialTarget: 1,
+    onRefusal: () => { refusedCount += 1; },
+  });
+  try {
+    pool.start();
+    await until(() => pool.counts().serving === 1 && refusedCount === 1, context.signal);
+    // Retries fire at 0 s, 1 s, 3 s and 7 s (delays 1 s, 2 s, 4 s, 8 s), so 10 s sees 4 refusals.
+    for (let second = 1; second <= 10; second += 1) {
+      const before = refusedCount;
+      clock.advance(1_000);
+      if (second === 1 || second === 3 || second === 7) {
+        await until(() => refusedCount === before + 1, context.signal);
+      }
+    }
+    await nextTurn();
+    assert.equal(refusedCount, 4);
+    assert.equal(pool.counts().serving, 1);
+  } finally {
+    await pool.stop();
+    for (const socket of sockets) socket.terminate();
+    await new Promise<void>((resolve) => webSocketServer.close(() => resolve()));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await balancer.close();
   }
 });
 
