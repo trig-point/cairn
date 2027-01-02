@@ -13,7 +13,7 @@
 .cairn-transport-notice {
   position: absolute;
   pointer-events: none;
-  z-index: 20;
+  z-index: var(--z-sticky);
   top: 3.75rem;
   right: calc(var(--cairn-titlebar-inset-right, 0px) + var(--spacing-2));
   max-width: calc(100vw - var(--cairn-titlebar-inset-left, 0px) - var(--cairn-titlebar-inset-right, 0px) - var(--spacing-2) - var(--spacing-2));
