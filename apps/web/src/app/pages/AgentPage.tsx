@@ -377,6 +377,7 @@ function createAgentSurfaceProps({
     sendStore: sendTransport.store,
     controlsUnavailableReason: unavailableReason,
     promptUnavailableReason: unavailableReason,
+    controlsHeld: !mayAct,
     ...surfaceSenders(agent, machineFeed, leaseState, sendTransport, answerTransport, stopControl, mayAct),
     takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
     attachmentsAvailable: machineFeed.promptAttachments === true && sendTransport.attachmentsNegotiated?.() === true,
@@ -759,6 +760,7 @@ interface PreSessionAgentCenterInput {
   terminalPane: ReturnType<typeof useTerminalPane>;
   stopControl: StopControl;
   canAct: boolean;
+  mayAct: boolean;
   occurrenceSendRecords: NonNullable<AgentSurfaceProps["sends"]>;
   phoneBack: PhoneBack;
 }
@@ -778,6 +780,7 @@ function renderPreSessionAgentCenter({
   terminalPane,
   stopControl,
   canAct,
+  mayAct,
   occurrenceSendRecords,
   phoneBack,
 }: PreSessionAgentCenterInput): AgentCenter {
@@ -808,6 +811,7 @@ function renderPreSessionAgentCenter({
       keyboardOutcome={stopControl.outcome}
       keyboardPendingCount={stopControl.pendingCount}
       controlsUnavailableReason={canAct ? undefined : "machine has not acknowledged keyboard authority"}
+      controlsHeld={!mayAct}
       promptUnavailableReason={agent.inputReady === true && canAct
         ? undefined
         : "agent is starting"}
@@ -1062,6 +1066,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
   const departure = pinnedView.kind === "departed" ? pinnedView.departure : undefined;
   const machineFeed = snapshot?.feeds.find((candidate) => candidate.machine === nodeId);
   const canAct = mayActWithKeys(fleetQuery.data, nodeId, machineFeed);
+  const mayAct = mayActOnMachine(fleetQuery.data, nodeId);
   const activeLeaseKey = agent === undefined || machineFeed === undefined || leaseState === undefined
     ? null
     : leaseKey;
@@ -1198,6 +1203,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
     terminalPane,
     stopControl,
     canAct,
+    mayAct,
     occurrenceSendRecords,
     phoneBack: phoneBackFor(navigate, needsYouForDisplay(fleetQuery.data), null),
   });

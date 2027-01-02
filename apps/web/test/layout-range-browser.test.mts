@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Browser, FileChooser, Page } from "playwright";
+import type { Browser, FileChooser, Locator, Page } from "playwright";
 import type { ComponentType, createElement as CreateElement } from "react";
 
 import type { AgentSurfaceProps } from "../src/features/agent/components/AgentSurface.tsx";
@@ -62,6 +62,83 @@ void test("home keeps its rows and a two-page output read through a rerender and
       await page.evaluate(async () => window.storyFleet?.reconnect());
       assert.equal(await page.evaluate(() => window.storyTranscriptReads?.()), reads);
       assert.deepEqual(await positions(), beforeRows);
+      await closeDashboardPage(page);
+    }
+  });
+});
+
+void test("the agent page keeps its controls through a browser drop and refuses them", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const original = dashboardStorySnapshot();
+    const agents = original.agents.filter((agent) => ["claude-cairn-orch", "cairn-web-cai-2565"].includes(agent.name)).map((agent) => agent.name === "claude-cairn-orch"
+      ? { ...agent, assignment: "working" as const, occurrenceId: "occurrence-working-one" }
+      : agent);
+    const snapshot = {
+      ...original, agents,
+      feeds: original.feeds.filter((feed) => ["mac", "jetliner"].includes(feed.machine))
+        .map((feed) => feed.machine === "mac" ? { ...feed, guardedStop: true, clearLine: true } : feed),
+    };
+    const transcript = { sessionId: "session-claude-cairn-orch", page: transcriptPage([toolItem()], false, "older"), nextPage: transcriptPage([agentItem("Working on the drop.")]) };
+    for (const [viewport, context] of [
+      [{ width: 1280, height: 900 }, {}],
+      [{ width: 390, height: 844 }, { hasTouch: true, isMobile: true }],
+    ] as const) {
+      const page = await openDashboardPage(browser, viewport, {
+        route: "/agents/session-claude-cairn-orch", snapshot, wire: "fleet", transcript, context, sessionCommands: true,
+        heldLeases: [{ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "story-operator" }],
+      });
+      await page.clock.runFor(50);
+      await page.clock.resume();
+      const composer = page.locator("[data-composer-slot] textarea").first();
+      await composer.waitFor();
+      assert.equal(await composer.isEnabled(), true);
+      const visibleStops = (): Promise<{ text: string; box: number[]; disabled: boolean }[]> => page.locator('button[data-walk="agent-stop"]').evaluateAll((elements) => elements.flatMap((element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 ? [{ text: element.textContent?.trim() ?? "", box: [rect.x, rect.y, rect.width, rect.height], disabled: (element as HTMLButtonElement).disabled }] : [];
+      }));
+      const stateOf = async (locator: Locator): Promise<{ box: number[] | null; disabled: boolean }> => locator.first().evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return { box: rect.width > 0 ? [rect.x, rect.y, rect.width, rect.height] : null, disabled: (element as HTMLButtonElement).disabled };
+      });
+      const model = page.locator('select[aria-label="Model"]');
+      const newConversation = page.locator("button", { hasText: "New conversation" });
+      const kill = page.locator('[data-walk="agent-kill"]');
+      const chatStopsBefore = await visibleStops();
+      assert.deepEqual(chatStopsBefore.map((stop) => [stop.text, stop.disabled]), [["stop", false]]);
+      // A working agent's Model and New conversation are off already; the drop must not move them.
+      const modelBefore = await stateOf(model);
+      assert.equal(modelBefore.disabled, true);
+      const newConversationBefore = await stateOf(newConversation);
+      assert.equal(newConversationBefore.disabled, true);
+      const killBefore = await stateOf(kill);
+      assert.equal(await page.locator("[data-terminal-key-row]").count(), 0);
+      await page.locator('[data-view-tab="terminal"]').click();
+      const headerStopsBefore = await visibleStops();
+      assert.deepEqual(headerStopsBefore.map((stop) => [stop.text, stop.disabled]), [["Stop", false]]);
+      await page.locator('[data-view-tab="chat"]').click();
+      await page.evaluate(async () => window.storyFleet?.disconnect());
+      assert.deepEqual(await visibleStops(), chatStopsBefore.map((stop) => ({ ...stop, disabled: true })));
+      assert.equal(await composer.isDisabled(), true);
+      assert.deepEqual(await stateOf(model), { ...modelBefore, disabled: true });
+      assert.deepEqual(await stateOf(newConversation), { ...newConversationBefore, disabled: true });
+      assert.deepEqual(await stateOf(kill), killBefore);
+      assert.equal(await kill.evaluate((element) => {
+        let node: Element | null = element;
+        while (node !== null) {
+          if ((node as HTMLElement).inert === true) return true;
+          node = node.parentElement;
+        }
+        return false;
+      }), true);
+      assert.equal(await page.locator("[data-terminal-key-row]").count(), 0);
+      await page.locator('[data-view-tab="terminal"]').click();
+      assert.deepEqual(await visibleStops(), headerStopsBefore.map((stop) => ({ ...stop, disabled: true })));
+      await page.locator('[data-view-tab="chat"]').click();
+      await page.clock.runFor(5_000);
+      await page.locator(".cairn-transport-notice").waitFor();
+      const stripItem = page.locator(".needs-you-strip__item").first();
+      if (await stripItem.count() > 0) assert.equal(await stripItem.getAttribute("data-stale"), "true");
+      assert.deepEqual((await visibleStops()).map((stop) => stop.box), chatStopsBefore.map((stop) => stop.box));
       await closeDashboardPage(page);
     }
   });

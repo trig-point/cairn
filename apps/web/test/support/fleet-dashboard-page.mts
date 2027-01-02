@@ -190,6 +190,8 @@ export interface DashboardPageOptions {
   readonly roles?: boolean;
   /** Leases held before the page opens; needs `wire`. The operator's own owner id is `story-operator`. */
   readonly heldLeases?: readonly StoryHeldLease[];
+  /** Session commands are offered (Model, New conversation); the story answers them refused. */
+  readonly sessionCommands?: boolean;
 }
 
 export interface StoryHeldLease {
@@ -222,7 +224,7 @@ export async function openDashboardPage(
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`, { waitUntil: "load" });
   if (options.transcript?.nextPage !== undefined) { await page.clock.install({ time: 0 }); await page.clock.pauseAt(86_400_000); }
-  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, protocolMax, heldLeases, health, trackedWorkHost, trackedWorkDetail, trackedWorkNumbers, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules, roles, clearLineFinds, usageReading }) => {
+  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, protocolMax, heldLeases, health, trackedWorkHost, trackedWorkDetail, trackedWorkNumbers, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules, roles, clearLineFinds, usageReading, sessionCommands }) => {
     const harness = await import(`${harnessOrigin}/session-replacement-browser-harness.js`) as unknown as PageHarness;
     const fleet = await import(`${harnessOrigin}/src/features/fleet/dashboard/dashboardStoryFleet.ts`) as
       typeof import("../../src/features/fleet/dashboard/dashboardStoryFleet.ts");
@@ -372,6 +374,7 @@ export async function openDashboardPage(
     }
     const liveFleet = liveFleetFixture();
     const fleetSource = liveFleet?.source ?? fixtureSource;
+    const sessionCommandTransport = !sessionCommands ? undefined : { ...storySendTransport(), sessionCommandsAvailable: () => true, sendSessionCommand: () => Promise.resolve({ outcome: "refused" as const, reason: "story" }) };
     const clearing = clearLineFinds === null ? undefined : { ...storySendTransport(), clearInputLine: (_key: unknown, _epoch: number, rows: readonly string[]) => {
       document.body.dataset["cleared"] = rows.join("/");
       return Promise.resolve({ rows: clearLineFinds });
@@ -694,6 +697,7 @@ export async function openDashboardPage(
           ...(leaseTransport === undefined ? {} : { leaseTransport }),
           ...(keyboardTransport === undefined ? {} : { sendTransport: keyboardTransport }),
           ...(clearing === undefined ? {} : { sendTransport: clearing }),
+          ...(sessionCommandTransport === undefined ? {} : { sendTransport: sessionCommandTransport }),
         })),
       );
       // Outside the page story, so that a test which wraps the story in a provider of its own is not hidden by this one.
@@ -707,7 +711,7 @@ export async function openDashboardPage(
         : harness.createElement("div", { className: "contents" }, rendered, harness.createElement(askToaster, {})));
       await Promise.resolve();
     });
-  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, protocolMax: PROTOCOL_VERSION_MAX, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, trackedWorkNumbers: options.trackedWorkNumbers ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true, clearLineFinds: options.clearLineFinds ?? null, usageReading: options.usage ?? null });
+  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, protocolMax: PROTOCOL_VERSION_MAX, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, trackedWorkNumbers: options.trackedWorkNumbers ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true, clearLineFinds: options.clearLineFinds ?? null, usageReading: options.usage ?? null, sessionCommands: options.sessionCommands === true });
   await page.locator("[data-layout-range]").first().waitFor();
   return page;
 }

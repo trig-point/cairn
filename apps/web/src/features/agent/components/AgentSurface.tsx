@@ -208,7 +208,7 @@ interface SurfaceTopBarProps {
   killAvailable?: boolean | undefined;
   killBusy?: boolean | undefined;
   takeoverAvailable?: boolean | undefined;
-  controlsUnavailableReason?: string | undefined;
+  controlsHeld?: boolean | undefined;
 }
 
 
@@ -524,6 +524,8 @@ interface AgentSurfaceBaseProps {
   machineWaiting?: boolean;
   hostTransportState?: FleetTransportState;
   controlsUnavailableReason?: string | undefined;
+  /** Drawn but inert while the host is not answering, so Kill keeps its place and cannot be pressed. */
+  controlsHeld?: boolean | undefined;
   killAvailable?: boolean | undefined;
   /** A kill in flight from elsewhere or a refusal, in plain words; busy keeps Kill disabled. */
   killStatus?: { readonly notice: string; readonly busy: boolean } | null | undefined;
@@ -662,7 +664,7 @@ function SurfaceTopBar({
   killAvailable = true,
   killBusy = false,
   takeoverAvailable = true,
-  controlsUnavailableReason,
+  controlsHeld,
   onBack,
   backCount,
   wide,
@@ -679,7 +681,7 @@ function SurfaceTopBar({
     ? "no session yet"
     : formatTerminalAge(agent.quietSeconds, agent.feed, agent.asOf, agent.quietSecondsUnavailableReason);
   const displayedLeaseState = leaseState ?? legacyLeaseState(leaseOwner, currentUser);
-  const controlsActive = agent.feed === "live" && ownershipControlsAvailable(displayedLeaseState) && controlsUnavailableReason === undefined;
+  const controlsActive = agent.feed === "live" && ownershipControlsAvailable(displayedLeaseState) && controlsHeld !== true;
   return (
     <AgentTopBar
       onBack={onBack}
@@ -1783,7 +1785,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     killAvailable,
     killBusy: killStatus?.busy === true,
     takeoverAvailable,
-    controlsUnavailableReason,
+    controlsHeld: props.controlsHeld,
   };
   const answer: AnswerFormInput | null = question === null ? null : {
     question,
