@@ -28,7 +28,7 @@ function mayActOnMachine(snapshot: FleetSnapshot | undefined, machine: string | 
   return feed?.feed === "live" && feed.rosterPending !== true;
 }
 
-export function actPhaseFor(snapshot: FleetSnapshot | undefined, machine: string | null | undefined): ActPhase {
+function actPhaseFor(snapshot: FleetSnapshot | undefined, machine: string | null | undefined): ActPhase {
   if (mayActOnMachine(snapshot, machine)) return "live";
   return snapshot?.transport.noticeDelay === "waiting" ? "waiting" : "finished";
 }
