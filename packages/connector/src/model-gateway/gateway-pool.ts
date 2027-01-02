@@ -140,17 +140,18 @@ export class GatewayStreamPool {
     return nextWakeAt;
   }
 
-  private takeYoungestUnassigned(): DialAttempt | undefined {
+  private takeYoungestUnassigned(maxAge?: number, now = 0): DialAttempt | undefined {
     let youngest: DialAttempt | undefined;
     for (const [socket, startedAt] of this.dialing) {
       if (this.slotBySocket.has(socket)) continue;
+      if (maxAge !== undefined && now - startedAt >= maxAge) continue;
       if (youngest === undefined || startedAt >= youngest.startedAt) youngest = { socket, startedAt };
     }
     return youngest;
   }
 
-  private fillSlot(slot: PoolSlot, now: number, dialRoom: number, adopt: boolean): boolean {
-    const adopted = adopt ? this.takeYoungestUnassigned() : undefined;
+  private fillSlot(slot: PoolSlot, now: number, dialRoom: number, maxAge?: number): boolean {
+    const adopted = this.takeYoungestUnassigned(maxAge, now);
     if (adopted !== undefined) {
       this.slotBySocket.set(adopted.socket, slot);
       slot.attempts.push(adopted);
@@ -179,10 +180,11 @@ export class GatewayStreamPool {
     while (this.slots.length < needed) this.slots.push({ attempts: [], nextDialAt: 0 });
     const now = this.options.clock.now();
     let dialRoom = poolDialLimit(this.target) - this.idle.size - this.dialing.size;
-    // Empty slots take unassigned dials first; hedging always opens a fresh dial.
+    // Empty slots adopt any unassigned dial; second dials adopt only one younger than grace.
     for (const wantCount of [0, 1]) {
+      const maxAge = wantCount === 0 ? undefined : POOL_DIAL_GRACE_MILLISECONDS;
       for (const slot of this.slots) {
-        if (this.slotCanDial(slot, now, wantCount) && this.fillSlot(slot, now, dialRoom, wantCount === 0)) dialRoom -= 1;
+        if (this.slotCanDial(slot, now, wantCount) && this.fillSlot(slot, now, dialRoom, maxAge)) dialRoom -= 1;
       }
     }
     const nextWakeAt = this.nextSettleTime(now);

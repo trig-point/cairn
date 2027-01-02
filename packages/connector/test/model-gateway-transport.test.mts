@@ -979,7 +979,7 @@ void test("random walk over pool dial outcomes preserves the slot invariant afte
     pool.start(); assertPoolInvariant(pool);
     for (const [kind, value] of actions) {
       await nextTurn();
-      const before = pool.slotsSnapshot(), beforeRequests = server.requests();
+      const before = pool.slotsSnapshot();
       if (kind === "advance") clock.advance(value);
       else if (kind === "open" && pending.length > 0) pending.splice(value % pending.length, 1)[0]?.open();
       else if (kind === "refuse" && pending.length > 0) pending.splice(value % pending.length, 1)[0]?.refuse();
@@ -988,10 +988,10 @@ void test("random walk over pool dial outcomes preserves the slot invariant afte
       await nextTurn(); await nextTurn();
       const after = pool.slotsSnapshot();
       assertPoolInvariant(pool);
-      if (server.requests() > beforeRequests) {
-        const newest = Math.max(-1, ...after.slots.flatMap((slot) => slot.attempts));
-        const openedFirst = after.slots.some((slot) => slot.attempts.length === 1 && slot.attempts[0] === newest);
-        if (openedFirst) assert.ok(before.unassigned.every((startedAt) => newest - startedAt >= 1_000), `dialed while fresh unassigned dial existed: ${JSON.stringify({ before, after })}`);
+      const beforeStarts = [...before.unassigned, ...before.slots.flatMap((slot) => slot.attempts)].filter((startedAt) => startedAt === after.now).length;
+      const afterStarts = [...after.unassigned, ...after.slots.flatMap((slot) => slot.attempts)].filter((startedAt) => startedAt === after.now).length;
+      if (afterStarts > beforeStarts) {
+        assert.ok(after.unassigned.every((startedAt) => after.now - startedAt >= 1_000), `dialed while fresh unassigned dial existed: ${JSON.stringify({ before, after })}`);
         if (after.target >= before.target) assert.ok(after.idle + after.dialing <= after.target * 2, `exceeded dial cap: ${JSON.stringify(after)}`);
       }
     }
