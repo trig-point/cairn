@@ -29,6 +29,7 @@ export {
   type TrackedWorkAccess,
   type TrackedWorkFailure,
   type OrchestratorSave,
+  type WorkflowSave,
   type TrackedWorkReader,
   type TrackedWorkReading,
   type TrackedWorkRegisterOutcome,

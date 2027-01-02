@@ -74,7 +74,7 @@
       "name": "GitHub",
       "technology": "GraphQL and REST API",
       "description": "Pull requests, checks and merges for Tracked Work, repository maps, and single pull requests and commits on request.",
-      "details": "Harborwall reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, single lookups, and merged pull requests by branch for lane copies. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host reads public builds and proofs hourly without a token. Each owner has a token in the host's vault. Before recording a rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for maps; the readiness ledger has a share of its own.",
+      "details": "Harborwall reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, single lookups, and merged pull requests by branch for lane copies. When GitHub hides checks, Harborwall reads workflow runs over REST on status polls and on lookups with failing checks. An installed host reads public builds and proofs hourly without a token. Each owner has a token in the host's vault. Before recording a rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for maps; the readiness ledger has a share of its own.",
       "parent": null,
       "pointers": [
         {
@@ -167,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "The host serves the web build, /healthz, browser WebSockets and connector uplinks. In a host switch the old sidecar can serve just the move record. It checks origin and Access or a token, tracks machines and revocations, routes spawns, input and model retries, owns typing leases and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it afterward. It saves redacted app-agent events before delivery, runs hourly checks and schedules director and guarded orchestrator wakes. Mail and wakes follow harness successors.",
+      "details": "Serves the web build, /healthz, browser WebSockets and connector uplinks; during a host switch the old sidecar can serve just the move record. Checks origin and Access or token, tracks machines and revocations, routes spawns, input and retries, owns leases and relays the corpus. Reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens and closes a terminal. Saves redacted app-agent events, runs hourly checks and wakes directors and orchestrators, following harness successors. Watches for its own 2 s+ standstills, logs and exports them.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -195,7 +195,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector signs in to the sidecar and uses Herdr to run, type into and resume agents. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync uses shared PowerShell for presence locks and checks the starter record before updating Herdr. It checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus, lane starts, gateway traffic and reviews. Gemini readback checks start times. Failed switches can retry the old model. Its app-agent bridge uses private IPC. It leases Claude workers.",
+      "details": "The connector signs in to the sidecar and controls agents in Herdr. It rejects stale writes and closes unused restores. Windows Gemini sync uses shared PowerShell for presence locks and checks the starter record before updating Herdr. It checks for merged work before removing lane copies and records recovery in SQLite. It handles roles, models, transcripts, corpus, lanes, gateways and reviews. Gemini readback checks start times. Switches can retry the old model. Its app-agent bridge uses private IPC. It leases Claude workers. Fast risk replies use Settings.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -245,7 +245,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Fresh setup defaults to this computer. Updates confirm saved answers. After local setup, cairn open requests a one-time sign-in code and opens the browser. Setup can print a five-minute permit to enroll the first device key. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved copy. Admission saves selected seats and their source. New receipts replay before live seat checks. Local gateway unpack holds the install lock through volume flush and stopped container staging.",
+      "details": "Setup defaults to this computer and confirms saved answers. cairn open gets a sign-in code. Setup can print a five-minute device permit. Setup reports built-in reviewers if Settings cannot be read. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. Reviews read Settings once from the host or a saved copy. Full and fast panels report full setup. Unusable pool keys block admission. Admission saves seats and source. Retries replay before Settings. Local gateway unpack locks installation through volume flush and stopped container staging.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -486,7 +486,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
-      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, director checks, lanes, roster, asks and harness switches, decisions, notices, cached readings, candidates, PRs, readiness answers, lifts, rulings, receipt checks. Inboxes: director mail, two orchestrator boxes, send receipts, turn notices, fault reasons, prompt attempts. Reset news, agent messages, senders, workflow changes, presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat, answer images, Keychain vaults, device keys, history, latch, recovery permit.",
+      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, director checks, lanes, roster, asks and harness switches, decisions, notices, readings, candidates, PRs, check episodes and wakes, readiness answers, lifts, rulings, receipt checks. Inboxes: director mail, orchestrator boxes, send receipts, turn notices, fault reasons, prompt attempts. Reset news, agent messages, senders, workflow changes, presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat, answer images, Keychain vaults, device keys, history, latch, recovery permit.",
       "parent": "cairn",
       "pointers": [
         {
@@ -708,7 +708,7 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests can ask for Gemini and Muse limits. The host ages each reading and omits Muse if adding it would exceed the snapshot cap. The router sends subscription updates and host update notices, and records transport drops once per outage for OTLP export. It routes fleet_agents_read, inbox reads of urgent reasons, and urgent sends.",
+      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests can ask for Gemini and Muse limits; the host ages readings and omits Muse over the cap. The router sends subscription updates and host update notices, records transport drops once per outage for OTLP export, and routes fleet_agents_read, inbox reads, urgent sends, and previous conversation reads.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -899,7 +899,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds Tracked Work from Linear and GitHub reads and webhooks, moves merged tickets and records PR verification.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, author companies, end reasons, order and commits. Records eligible moves, updates Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and its director, if any, or the director if unknown. Notifies orchestrators, marks lane progress.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, author companies, end reasons, order and commits. Records PR check episodes and wakes; logs who would be woken. Moves eligible tickets in Linear. Refreshes on webhooks. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and its director, or the director if unknown. Notifies orchestrators, marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1864,7 +1864,7 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads PRs, checks, queue, plans and repository workflows",
+      "label": "Reads PRs, checks, runs, queue, plans and repo workflows",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",
@@ -2787,6 +2787,10 @@
         },
         {
           "path": "packages/mcp/src/director-tools.ts",
+          "symbol": "registrar.registerTool(\"previous_conversation_read\""
+        },
+        {
+          "path": "packages/mcp/src/director-tools.ts",
           "symbol": "registrar.registerTool(\"review_model_settings_read\""
         },
         {
@@ -2974,7 +2978,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn agent list and inbox: read agents, ack entries",
+      "label": "cairn agent list, inbox and previous-conversation",
       "pointers": [
         {
           "path": "packages/cli/src/agent-inbox.ts",
@@ -2986,11 +2990,19 @@
         },
         {
           "path": "packages/cli/src/agent-inbox.ts",
+          "symbol": "type: \"agent.previous-conversation.request\""
+        },
+        {
+          "path": "packages/cli/src/agent-inbox.ts",
           "symbol": "message.type === \"agent.inbox.result\""
         },
         {
           "path": "packages/sidecar/src/director-inbox.ts",
           "symbol": "function dispatchAgentInbox("
+        },
+        {
+          "path": "packages/sidecar/src/previous-conversation.ts",
+          "symbol": "export function previousConversationDisposition("
         }
       ]
     },

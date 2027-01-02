@@ -1,5 +1,5 @@
 {
-  "projects": ["Source cut", "Test diet", "CI pipeline", "Guardrails", "Web V1: cross-machine control plane", "Tracked work board", "PR review loop: integrity, cost, and enforcement", "PR review service on every fleet machine", "Lanes of every kind on every machine", "Director tier", "Cairn 1.0: Reliable Fleet & Green Nightlies", "Public open-source cutover", "Plain operator terminals", "Provider settings", "Security: secrets and agent access", "Setup, uninstall and deploys", "Agent status, connections and moving lanes", "Web fleet pages, asks and alerts", "Agent profiles", "Architecture map", "Chat View: links, live hovers and its own package", "Agent setup cleanup", "Muse Code harness", "Readiness ledger", "Website, README and documentation", "Rename Cairn to Tidewaiter", "Rename Cairn to Harborwall", "App surface: external-app agent driver and keys", "Phase R — Verified Research Service", "Look, themes and Settings"],
+  "projects": ["Source cut", "Test diet", "CI pipeline", "Guardrails", "Web V1: cross-machine control plane", "Tracked work board", "PR review loop: integrity, cost, and enforcement", "PR review service on every fleet machine", "Lanes of every kind on every machine", "Director tier", "Cairn 1.0: Reliable Fleet & Green Nightlies", "Public open-source cutover", "Plain operator terminals", "Provider settings", "Security: secrets and agent access", "Setup, uninstall and deploys", "Agent status, connections and moving lanes", "Web fleet pages, asks and alerts", "Agent profiles", "Architecture map", "Chat View: links, live hovers and its own package", "Agent setup cleanup", "Muse Code harness", "Readiness ledger", "Website, README and documentation", "Rename Cairn to Tidewaiter", "Rename Cairn to Harborwall", "App surface: external-app agent driver and keys", "Phase R — Verified Research Service", "Look, themes and Settings", "MCP hub: shared, supervised MCP servers"],
   "tickets": {
     "CAI-7990": { "reason": "operator-request" },
     "CAI-7991": { "reason": "operator-request" },
@@ -677,6 +677,7 @@
     "CAI-8141": { "reason": "operator-request" },
     "CAI-8112": { "reason": "operator-request" },
     "CAI-7864": { "reason": "operator-request" },
-    "CAI-7969": { "reason": "operator-request" }
+    "CAI-7969": { "reason": "operator-request" },
+    "CAI-8142": { "reason": "operator-request" }
   }
 }

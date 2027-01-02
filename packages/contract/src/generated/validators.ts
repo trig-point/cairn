@@ -49,6 +49,8 @@ import type {
   FleetAgentsResultMessage,
   AgentInboxRequestMessage,
   AgentInboxResultMessage,
+  AgentPreviousConversationRequestMessage,
+  AgentPreviousConversationResultMessage,
   WorkflowChangeRequestMessage,
   WorkflowChangeResultMessage,
   DesignDecisionRequestMessage,
@@ -64,7 +66,6 @@ import type {
   OperatorAskRunMessage,
   OperatorAskOutputMessage,
   MachineUpdateRunMessage,
-  MachineUpdateCheckMessage,
   MachineUpdateOutputMessage,
   MachineUpdateSubscribeMessage,
   MachineUpdateResultMessage,
@@ -90,6 +91,8 @@ import type {
   TrackedWorkRemovedMessage,
   TrackedWorkOrchestratorSetMessage,
   TrackedWorkOrchestratorSavedMessage,
+  TrackedWorkWorkflowSetMessage,
+  TrackedWorkWorkflowSavedMessage,
   TrackedWorkLiftedStopsGetMessage,
   TrackedWorkLiftedStopsResultMessage,
   DirectorStartupAsksRequestMessage,
@@ -717,6 +720,190 @@ export const agentInboxResultSchema = zod.object({
     "kind": zod.literal("error"),
     "code": zod.enum(["unauthenticated", "unauthorized", "invalid", "not-found", "conflict", "unavailable"]),
     "detail": zod.string().min(1).optional(),
+  }).strict()]),
+}).strip();
+export const agentPreviousConversationRequestSchema = zod.object({
+  "type": zod.literal("agent.previous-conversation.request"),
+  "requestId": zod.string().min(1),
+  "paneId": zod.string().min(1),
+  "cursor": zod.string().min(1).optional(),
+}).strict();
+export const agentPreviousConversationResultSchema = zod.object({
+  "type": zod.literal("agent.previous-conversation.result"),
+  "requestId": zod.string().min(1),
+  "result": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("page"),
+    "items": zod.array(zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("you"),
+      "itemId": zod.string().min(1),
+      "revision": zod.number().int().min(0),
+      "recordedAt": zod.string().min(1).nullable(),
+      "text": zod.string(),
+      "clip": zod.object({
+        "clipped": zod.boolean(),
+        "shownBytes": zod.number().int().min(0).optional(),
+        "totalBytes": zod.number().int().min(1).optional(),
+      }).strip().superRefine((message, context) => {
+  if (message["clipped"] === true && (message["shownBytes"] === null || message["shownBytes"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["shownBytes"],
+      message: "shownBytes must be present when clipped equals true",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["clipped"] === true && (message["totalBytes"] === null || message["totalBytes"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["totalBytes"],
+      message: "totalBytes must be present when clipped equals true",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["clipped"] === false && (message["shownBytes"] !== null && message["shownBytes"] !== undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["shownBytes"],
+      message: "shownBytes must be absent or null when clipped equals false",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["clipped"] === false && (message["totalBytes"] !== null && message["totalBytes"] !== undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["totalBytes"],
+      message: "totalBytes must be absent or null when clipped equals false",
+    });
+  }
+}),
+      "abandoned": zod.boolean(),
+      "sender": zod.object({
+        "kind": zod.enum(["operator", "director", "orchestrator", "lane", "automation"]),
+        "relation": zod.enum(["your", "other"]).optional(),
+        "name": zod.string().min(1).optional(),
+        "machine": zod.string().min(1).optional(),
+        "via": zod.enum(["web", "ask"]).optional(),
+      }).strip().optional(),
+      "images": zod.array(zod.object({
+        "id": zod.string().min(1),
+        "type": zod.enum(["png", "jpeg"]),
+        "sizeBytes": zod.number().int().min(1),
+        "state": zod.enum(["kept", "gone", "not-kept"]),
+      }).strip()).optional(),
+      "sends": zod.array(zod.string().min(1)).optional(),
+      "canceled": zod.boolean().optional(),
+    }).strict(), zod.object({
+      "kind": zod.literal("agent"),
+      "itemId": zod.string().min(1),
+      "revision": zod.number().int().min(0),
+      "recordedAt": zod.string().min(1).nullable(),
+      "text": zod.string(),
+      "clip": zod.object({
+        "clipped": zod.boolean(),
+        "shownBytes": zod.number().int().min(0).optional(),
+        "totalBytes": zod.number().int().min(1).optional(),
+      }).strip().superRefine((message, context) => {
+  if (message["clipped"] === true && (message["shownBytes"] === null || message["shownBytes"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["shownBytes"],
+      message: "shownBytes must be present when clipped equals true",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["clipped"] === true && (message["totalBytes"] === null || message["totalBytes"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["totalBytes"],
+      message: "totalBytes must be present when clipped equals true",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["clipped"] === false && (message["shownBytes"] !== null && message["shownBytes"] !== undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["shownBytes"],
+      message: "shownBytes must be absent or null when clipped equals false",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["clipped"] === false && (message["totalBytes"] !== null && message["totalBytes"] !== undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["totalBytes"],
+      message: "totalBytes must be absent or null when clipped equals false",
+    });
+  }
+}),
+      "abandoned": zod.boolean(),
+    }).strict(), zod.object({
+      "kind": zod.literal("tool"),
+      "itemId": zod.string().min(1),
+      "revision": zod.number().int().min(0),
+      "recordedAt": zod.string().min(1).nullable(),
+      "toolName": zod.string().min(1),
+      "inputSummary": zod.string(),
+      "text": zod.string().nullable(),
+      "clip": zod.object({
+        "clipped": zod.boolean(),
+        "shownBytes": zod.number().int().min(0).optional(),
+        "totalBytes": zod.number().int().min(1).optional(),
+      }).strip().superRefine((message, context) => {
+  if (message["clipped"] === true && (message["shownBytes"] === null || message["shownBytes"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["shownBytes"],
+      message: "shownBytes must be present when clipped equals true",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["clipped"] === true && (message["totalBytes"] === null || message["totalBytes"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["totalBytes"],
+      message: "totalBytes must be present when clipped equals true",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["clipped"] === false && (message["shownBytes"] !== null && message["shownBytes"] !== undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["shownBytes"],
+      message: "shownBytes must be absent or null when clipped equals false",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["clipped"] === false && (message["totalBytes"] !== null && message["totalBytes"] !== undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["totalBytes"],
+      message: "totalBytes must be absent or null when clipped equals false",
+    });
+  }
+}),
+      "abandoned": zod.boolean(),
+      "noFullOutput": zod.boolean().optional(),
+      "failed": zod.boolean().optional(),
+    }).strict(), zod.object({
+      "kind": zod.literal("divider"),
+      "itemId": zod.string().min(1),
+      "revision": zod.number().int().min(0),
+      "recordedAt": zod.string().min(1).nullable(),
+      "reason": zod.enum(["compaction", "rewind", "tools-reconnected"]),
+      "sender": zod.object({
+        "kind": zod.enum(["operator", "director", "orchestrator", "lane", "automation"]),
+        "relation": zod.enum(["your", "other"]).optional(),
+        "name": zod.string().min(1).optional(),
+        "machine": zod.string().min(1).optional(),
+        "via": zod.enum(["web", "ask"]).optional(),
+      }).strip().optional(),
+    }).strict()])),
+    "cursor": zod.string().min(1),
+    "reachedEnd": zod.boolean(),
+  }).strict(), zod.object({
+    "kind": zod.literal("error"),
+    "code": zod.enum(["unauthenticated", "caller-not-live", "identity-unproven", "no-predecessor", "record-unreadable", "operator-only", "visibility-unreadable", "machine-not-connected", "not-found", "reader-unavailable"]),
+    "detail": zod.string().min(1),
   }).strict()]),
 }).strip();
 export const workflowChangeRequestSchema = zod.object({
@@ -1519,12 +1706,6 @@ export const machineUpdateRunSchema = zod.object({
   "runId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
   "build": zod.string().min(1),
   "endedRunId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
-}).strip();
-export const machineUpdateCheckSchema = zod.object({
-  "type": zod.literal("machine.update.check"),
-  "requestId": zod.string().min(1),
-  "nodeId": zod.string().min(1),
-  "runId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
 }).strip();
 export const machineUpdateOutputSchema = zod.object({
   "type": zod.literal("machine.update.output"),
@@ -2467,6 +2648,18 @@ export const trackedWorkOrchestratorSavedSchema = zod.object({
   "itemId": zod.string().min(1),
   "roleMissing": zod.literal(true).optional(),
 }).strip();
+export const trackedWorkWorkflowSetSchema = zod.object({
+  "type": zod.literal("tracked-work.workflow.set"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "version": zod.literal("1"),
+  "itemId": zod.string().min(1),
+  "value": zod.string().nullable(),
+}).strict();
+export const trackedWorkWorkflowSavedSchema = zod.object({
+  "type": zod.literal("tracked-work.workflow.saved"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "itemId": zod.string().min(1),
+}).strict();
 export const trackedWorkLiftedStopsGetSchema = zod.object({
   "type": zod.literal("tracked-work.lifted-stops.get"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
@@ -3797,6 +3990,10 @@ export const agentFeedStatusSchema = zod.object({
     "muse": zod.array(zod.string().min(1)).min(1).optional(),
     "gemini": zod.array(zod.string().min(1)).min(1).optional(),
   }).strip().optional(),
+  "geminiRouteModels": zod.object({
+    "gateway": zod.array(zod.string().min(1)).min(1).optional(),
+    "own-login": zod.array(zod.string().min(1)).min(1).optional(),
+  }).strip().optional(),
   "codexModelEfforts": zod.array(zod.object({
     "model": zod.string().min(1),
     "efforts": zod.array(zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal"])).min(1),
@@ -4269,7 +4466,7 @@ export const agentStateSchema = zod.object({
       "message": zod.string(),
     }).strip().optional(),
   }).strip().optional(),
-  "geminiRoute": zod.enum(["gateway"]).optional(),
+  "geminiRoute": zod.enum(["gateway", "own-login"]).optional(),
   "paidKey": zod.string().min(1).optional(),
   "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
   "ticket": zod.discriminatedUnion("status", [zod.object({
@@ -5513,6 +5710,8 @@ export const wireMessageSchemas = {
   "fleet-agents-result": fleetAgentsResultSchema,
   "agent.inbox.request": agentInboxRequestSchema,
   "agent.inbox.result": agentInboxResultSchema,
+  "agent.previous-conversation.request": agentPreviousConversationRequestSchema,
+  "agent.previous-conversation.result": agentPreviousConversationResultSchema,
   "workflow-change.request": workflowChangeRequestSchema,
   "workflow-change.result": workflowChangeResultSchema,
   "design-decision.request": designDecisionRequestSchema,
@@ -5528,7 +5727,6 @@ export const wireMessageSchemas = {
   "operator.ask.run": operatorAskRunSchema,
   "operator.ask.output": operatorAskOutputSchema,
   "machine.update.run": machineUpdateRunSchema,
-  "machine.update.check": machineUpdateCheckSchema,
   "machine.update.output": machineUpdateOutputSchema,
   "machine.update.subscribe": machineUpdateSubscribeSchema,
   "machine.update.result": machineUpdateResultSchema,
@@ -5554,6 +5752,8 @@ export const wireMessageSchemas = {
   "tracked-work.removed": trackedWorkRemovedSchema,
   "tracked-work.orchestrator.set": trackedWorkOrchestratorSetSchema,
   "tracked-work.orchestrator.saved": trackedWorkOrchestratorSavedSchema,
+  "tracked-work.workflow.set": trackedWorkWorkflowSetSchema,
+  "tracked-work.workflow.saved": trackedWorkWorkflowSavedSchema,
   "tracked-work.lifted-stops.get": trackedWorkLiftedStopsGetSchema,
   "tracked-work.lifted-stops.result": trackedWorkLiftedStopsResultSchema,
   "director.startup-asks.request": directorStartupAsksRequestSchema,
@@ -5713,6 +5913,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   directorInboxRequestSchema,
   fleetAgentsRequestSchema,
   agentInboxRequestSchema,
+  agentPreviousConversationRequestSchema,
   workflowChangeRequestSchema,
   designDecisionRequestSchema,
   receiptCheckRequestSchema,
@@ -5723,7 +5924,6 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   operatorAskRunSchema,
   operatorAskOutputSchema,
   machineUpdateRunSchema,
-  machineUpdateCheckSchema,
   machineUpdateOutputSchema,
   machineUpdateSubscribeSchema,
   usageGetSchema,
@@ -5736,6 +5936,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   trackedWorkRegisterSchema,
   trackedWorkRemoveSchema,
   trackedWorkOrchestratorSetSchema,
+  trackedWorkWorkflowSetSchema,
   trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
   laneModelSettingsRequestSchema,
@@ -5819,6 +6020,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   directorInboxResultSchema,
   fleetAgentsResultSchema,
   agentInboxResultSchema,
+  agentPreviousConversationResultSchema,
   workflowChangeResultSchema,
   receiptCheckResultSchema,
   designDecisionResultSchema,
@@ -5837,6 +6039,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   trackedWorkRegisteredSchema,
   trackedWorkRemovedSchema,
   trackedWorkOrchestratorSavedSchema,
+  trackedWorkWorkflowSavedSchema,
   trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
   laneModelSettingsResultSchema,
@@ -5930,6 +6133,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   directorInboxRequestSchema,
   fleetAgentsRequestSchema,
   agentInboxRequestSchema,
+  agentPreviousConversationRequestSchema,
   workflowChangeRequestSchema,
   designDecisionRequestSchema,
   receiptCheckRequestSchema,
@@ -5940,7 +6144,6 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   operatorAskRunSchema,
   operatorAskOutputSchema,
   machineUpdateRunSchema,
-  machineUpdateCheckSchema,
   machineUpdateOutputSchema,
   machineUpdateSubscribeSchema,
   usageGetSchema,
@@ -5953,6 +6156,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkRegisterSchema,
   trackedWorkRemoveSchema,
   trackedWorkOrchestratorSetSchema,
+  trackedWorkWorkflowSetSchema,
   trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
   laneModelSettingsRequestSchema,
@@ -6034,6 +6238,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   directorInboxResultSchema,
   fleetAgentsResultSchema,
   agentInboxResultSchema,
+  agentPreviousConversationResultSchema,
   workflowChangeResultSchema,
   receiptCheckResultSchema,
   designDecisionResultSchema,
@@ -6052,6 +6257,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkRegisteredSchema,
   trackedWorkRemovedSchema,
   trackedWorkOrchestratorSavedSchema,
+  trackedWorkWorkflowSavedSchema,
   trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
   laneModelSettingsResultSchema,
@@ -6199,6 +6405,10 @@ type AgentInboxRequestMessageConformance = AssertMutuallyAssignable<AgentInboxRe
 void (true satisfies AgentInboxRequestMessageConformance);
 type AgentInboxResultMessageConformance = AssertMutuallyAssignable<AgentInboxResultMessage, zod.infer<typeof agentInboxResultSchema>>;
 void (true satisfies AgentInboxResultMessageConformance);
+type AgentPreviousConversationRequestMessageConformance = AssertMutuallyAssignable<AgentPreviousConversationRequestMessage, zod.infer<typeof agentPreviousConversationRequestSchema>>;
+void (true satisfies AgentPreviousConversationRequestMessageConformance);
+type AgentPreviousConversationResultMessageConformance = AssertMutuallyAssignable<AgentPreviousConversationResultMessage, zod.infer<typeof agentPreviousConversationResultSchema>>;
+void (true satisfies AgentPreviousConversationResultMessageConformance);
 type WorkflowChangeRequestMessageConformance = AssertMutuallyAssignable<WorkflowChangeRequestMessage, zod.infer<typeof workflowChangeRequestSchema>>;
 void (true satisfies WorkflowChangeRequestMessageConformance);
 type WorkflowChangeResultMessageConformance = AssertMutuallyAssignable<WorkflowChangeResultMessage, zod.infer<typeof workflowChangeResultSchema>>;
@@ -6229,8 +6439,6 @@ type OperatorAskOutputMessageConformance = AssertMutuallyAssignable<OperatorAskO
 void (true satisfies OperatorAskOutputMessageConformance);
 type MachineUpdateRunMessageConformance = AssertMutuallyAssignable<MachineUpdateRunMessage, zod.infer<typeof machineUpdateRunSchema>>;
 void (true satisfies MachineUpdateRunMessageConformance);
-type MachineUpdateCheckMessageConformance = AssertMutuallyAssignable<MachineUpdateCheckMessage, zod.infer<typeof machineUpdateCheckSchema>>;
-void (true satisfies MachineUpdateCheckMessageConformance);
 type MachineUpdateOutputMessageConformance = AssertMutuallyAssignable<MachineUpdateOutputMessage, zod.infer<typeof machineUpdateOutputSchema>>;
 void (true satisfies MachineUpdateOutputMessageConformance);
 type MachineUpdateSubscribeMessageConformance = AssertMutuallyAssignable<MachineUpdateSubscribeMessage, zod.infer<typeof machineUpdateSubscribeSchema>>;
@@ -6281,6 +6489,10 @@ type TrackedWorkOrchestratorSetMessageConformance = AssertMutuallyAssignable<Tra
 void (true satisfies TrackedWorkOrchestratorSetMessageConformance);
 type TrackedWorkOrchestratorSavedMessageConformance = AssertMutuallyAssignable<TrackedWorkOrchestratorSavedMessage, zod.infer<typeof trackedWorkOrchestratorSavedSchema>>;
 void (true satisfies TrackedWorkOrchestratorSavedMessageConformance);
+type TrackedWorkWorkflowSetMessageConformance = AssertMutuallyAssignable<TrackedWorkWorkflowSetMessage, zod.infer<typeof trackedWorkWorkflowSetSchema>>;
+void (true satisfies TrackedWorkWorkflowSetMessageConformance);
+type TrackedWorkWorkflowSavedMessageConformance = AssertMutuallyAssignable<TrackedWorkWorkflowSavedMessage, zod.infer<typeof trackedWorkWorkflowSavedSchema>>;
+void (true satisfies TrackedWorkWorkflowSavedMessageConformance);
 type TrackedWorkLiftedStopsGetMessageConformance = AssertMutuallyAssignable<TrackedWorkLiftedStopsGetMessage, zod.infer<typeof trackedWorkLiftedStopsGetSchema>>;
 void (true satisfies TrackedWorkLiftedStopsGetMessageConformance);
 type TrackedWorkLiftedStopsResultMessageConformance = AssertMutuallyAssignable<TrackedWorkLiftedStopsResultMessage, zod.infer<typeof trackedWorkLiftedStopsResultSchema>>;

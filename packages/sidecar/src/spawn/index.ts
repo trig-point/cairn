@@ -1,5 +1,5 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
-import { paidCodexModelAnswer, PAID_MODELS_UNREAD } from "../paid-codex-model.ts";
+import { GROK_MODELS_UNREAD, paidCodexModelAnswer, PAID_MODELS_UNREAD } from "../paid-codex-model.ts";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { AGENT_SWITCH_REFUSALS, CAIRN_AGENT_ID_PATTERN, SIGN_IN_START_REFUSALS, isWaitingHarness, isWaitingStartName, waitingStartName,
   type HarnessSwitchSource, type WaitingHarness, type WaitingStartAnswer } from "@cairn/contract/fleet";
@@ -26,6 +26,8 @@ import {
   agentSpawnedSchema,
   checkAgentLaunchArgs,
   fleetParentRefToWire,
+  grokModelLimits,
+  isGrokAccount,
   isValidAgentName,
   parseDirectoryRelativePath,
   UNLINKABLE_PARENT_REASON,
@@ -2126,10 +2128,17 @@ export class SpawnHandler {
   }
 
   private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<PaidKeyRefusal | undefined> {
+    const grok = isGrokAccount(name);
     // Lane automation may start agents, but money is the operator's.
-    if (requester.operator !== true) return paidStartRefusal("Only the operator can start on a paid key.");
-    if (message.kind !== "claude" && message.kind !== "codex") return paidStartRefusal("A paid key starts Claude or Codex only.");
-    if (requester.profile != null) return paidStartRefusal("A pinned profile cannot use a paid key.");
+    if (requester.operator !== true) {
+      return paidStartRefusal(grok ? "Only the operator can start on the Grok account." : "Only the operator can start on a paid key.");
+    }
+    if (grok ? message.kind !== "codex" : message.kind !== "claude" && message.kind !== "codex") {
+      return paidStartRefusal(grok ? "The Grok account starts Codex only." : "A paid key starts Claude or Codex only.");
+    }
+    if (requester.profile != null) {
+      return paidStartRefusal(grok ? "A pinned profile cannot use the Grok account." : "A pinned profile cannot use a paid key.");
+    }
     // OpenAI keys are not among the Claude accounts: the machine's answer about key and model proves a Codex start.
     if (message.kind === "codex") return undefined;
     if (this.#paidKeyRefusalFor === undefined) return paidStartRefusal("Paid keys could not be read. Try again.");
@@ -2145,15 +2154,24 @@ export class SpawnHandler {
 
   /** Asked before anything is made: the model has to be served, and the start takes the route of the answer. */
   private async paidCodexAnswer(message: AgentSpawnMessage, name: string, placed: boolean): Promise<ManagedRoute | PaidKeyRefusal> {
+    const grok = isGrokAccount(name);
     // Only a placed start carries the route the connector compares.
-    if (!placed) return paidStartRefusal("A paid Codex agent starts from the start form.");
+    if (!placed) return paidStartRefusal(grok ? "A Grok agent starts from the start form." : "A paid Codex agent starts from the start form.");
     const asked = message.resumeSessionId === undefined ? undefined : { name, sessionId: message.resumeSessionId };
     const payload = message.model === undefined ? asked : { name, model: message.model };
-    if (payload === undefined) return paidStartRefusal("Choose a model for a paid key.");
-    const answer = await paidCodexModelAnswer(() => this.#readPaidModel?.(message.nodeId, payload),
+    if (payload === undefined) return paidStartRefusal(grok ? "Choose a model for the Grok account." : "Choose a model for a paid key.");
+    if (grok && message.model !== undefined) {
+      const limits = grokModelLimits(message.model);
+      if (limits === undefined) return paidStartRefusal("The Grok account does not support that model.");
+      if (message.resumeSessionId === undefined && message.effort !== undefined
+        && !(limits.levels as readonly string[]).includes(message.effort)) {
+        return paidStartRefusal("That Grok model does not accept that reasoning effort.");
+      }
+    }
+    const answer = await paidCodexModelAnswer(name, () => this.#readPaidModel?.(message.nodeId, payload),
       error => this.#onDiagnostic(`Paid model question on ${message.nodeId} failed: ${describeFailure(error)}`));
     if (typeof answer !== "string") return answer;
-    return answer === PAID_MODELS_UNREAD ? { message: answer, scope: "machine" } : paidStartRefusal(answer);
+    return answer === (grok ? GROK_MODELS_UNREAD : PAID_MODELS_UNREAD) ? { message: answer, scope: "machine" } : paidStartRefusal(answer);
   }
 
   /** The connector checks the conversation again; this only spares an empty pane. */

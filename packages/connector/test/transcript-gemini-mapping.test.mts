@@ -253,10 +253,14 @@ void test("falls back to transcript.jsonl, refuses symlinked files, and handles 
 
     const fallbackPath = await writeTranscript(geminiHome, [
       { step_index: 0, type: "PLANNER_RESPONSE", created_at: "2026-12-09T14:00:00Z", content: "From compact log" },
+      { step_index: 1, type: "USER_INPUT", content: "Untimed prompt" },
+      { step_index: 2, type: "USER_INPUT", created_at: "2026-12-09T14:05:00Z", content: "After handover" },
     ], "transcript.jsonl");
+    const bounded = await emptyReader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, envelopeBytes: 128, signal, requireExisting: true, recordedAtOrBefore: "2026-12-09T14:01:00Z" });
+    assert.deepEqual([bounded.entries.map((entry) => entry.item.kind === "agent" ? entry.item.text : ""), bounded.reachedEnd], [["From compact log"], true]);
     const fallback = await emptyReader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, envelopeBytes: 128, signal });
-    assert.equal(fallback.entries.length, 1);
-    const itemId = fallback.entries[0]!.item.itemId;
+    assert.equal(fallback.entries.length, 3);
+    const itemId = fallback.entries.at(-1)!.item.itemId;
     await assert.rejects(
       () => emptyReader.readItem({ sessionId: SESSION_ID, itemId, offset: 0, maxBytes: 1024, signal }),
       (error: unknown) => error instanceof TranscriptReadRefusal && error.code === "output-unavailable",
@@ -282,6 +286,8 @@ void test("falls back to transcript.jsonl, refuses symlinked files, and handles 
     });
     const refused = await symlinkReader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, envelopeBytes: 128, signal });
     assert.deepEqual(refused, { entries: [], cursor: "g1.none", reachedEnd: true });
+    await rm(fallbackPath);
+    await assert.rejects(emptyReader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, cursor: bounded.cursor, envelopeBytes: 128, signal, requireExisting: true }), (error: unknown) => error instanceof TranscriptReadRefusal && error.code === "not-found");
   });
 });
 
