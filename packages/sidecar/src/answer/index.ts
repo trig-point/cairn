@@ -1679,7 +1679,7 @@ export function recognizeTurnInProgress(paneText: string, agentKind: SupportedAg
 }
 
 export function recognizeMuseWorkingEmptyPrompt(paneText: string): boolean {
-  return readMusePrompt(promptRows(paneText).map(row => row.text)) === "working";
+  return readMusePrompt(paneText) === "working";
 }
 
 export function hasEmptyPromptRecognizer(agentKind: SupportedAgentKind | undefined): boolean {
@@ -1701,6 +1701,7 @@ export function recognizeEmptyPrompt(
     return frame?.kind === "empty" && frame.footer.kind === "idle" && frame.activity.status === "clear"
       && !frame.activity.hasSpinner && !frame.activity.hasQueuedRow;
   }
+  if (agentKind === "muse") return readMusePrompt(paneText) === "empty";
   const rows = promptRows(paneText);
   if (agentKind === "claude") {
     return isClaudePrompt(rows, isClaudeEmptyPromptRow);
@@ -1708,7 +1709,7 @@ export function recognizeEmptyPrompt(
   if (agentKind === "codex") {
     return isCodexEmptyPrompt(rows);
   }
-  return agentKind === "muse" && readMusePrompt(rows.map(row => row.text)) === "empty";
+  return false;
 }
 
 function isClaudeDraftRow(row: PromptRow | undefined, draft: string): boolean {

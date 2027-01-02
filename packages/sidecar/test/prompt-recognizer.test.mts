@@ -31,6 +31,9 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "muse-1.5.5-ask-me-plain.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.5.5-after-tool-idle-plain.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.5.5-after-tool-working-plain.txt", agentKind: "muse", emptyPrompt: false },
+  { fileName: "muse-1.5.5-mac-tip-ansi.txt", agentKind: "muse", emptyPrompt: true },
+  { fileName: "muse-1.5.5-mac-draft-ansi.txt", agentKind: "muse", emptyPrompt: false },
+  { fileName: "muse-1.5.5-mac-partial-ansi.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "muse-1.5.5-windows-empty-ansi.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.5.5-windows-draft-ansi.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "muse-1.4.25-typed-plain.txt", agentKind: "muse", emptyPrompt: false },
@@ -181,6 +184,14 @@ void test("every captured prompt screen reads as the README says, and the table 
   }
   // The working footer is agy's own; another kind never reads it as a running turn.
   assert.equal(recognizeTurnInProgress(readPromptFixture("agy-1.5.27-working-plain.txt"), "muse"), false);
+});
+
+void test("the agent list keeps Muse working with a tip in its composer", () => {
+  const tip = readPromptFixture("muse-1.5.5-mac-tip-ansi.txt");
+  const working = readPromptFixture("muse-1.5.5-after-tool-working-plain.txt");
+  const activity = working.split("\n").find(row => row.includes("esc to interrupt"));
+  assert.ok(activity);
+  assert.equal(answer.recognizeMuseWorkingEmptyPrompt(`${activity}\n${tip}`), true);
 });
 
 void test("a Gemini empty composer permits multiple styled background task rows", () => {
