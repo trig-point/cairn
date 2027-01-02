@@ -249,7 +249,7 @@ function readClaudeDeliveryScreen(screen: string): DeliveryScreenReading {
   const typed = composer.contentLines.some((_, offset) => !(offset === 0 && claudeSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "") !== undefined)
     && styled[composer.topRuleIndex + 1 + offset]!.filter(({ character }) => character.trim() !== "").slice(offset === 0 ? 1 : 0).some(({ dim }) => !dim));
   const rows = composer.contentLines.map((row) => row.trimEnd());
-  if (blockAbove(lines, composer.topRuleIndex).some((line) => CLAUDE_ABOVE_LIST_MARKERS.some((marker) => marker.test(line)))
+  if ((typed && blockAbove(lines, composer.topRuleIndex).some((line) => CLAUDE_ABOVE_LIST_MARKERS.some((marker) => marker.test(line))))
     || belowMenu(lines.slice(composer.topRuleIndex + composer.contentLines.length + 2), CLAUDE_CURSOR_ROW, CLAUDE_MENU_FOOTER)
     || hasMenuStructure(lines, composer.topRuleIndex - 1, CLAUDE_MENU_FOOTER, (line) => MENU_FRAME_RULE.test(line), isClaudeTurnLine)) {
     return typed ? { state: "blocked", draftRows: rows } : { state: "blocked" };

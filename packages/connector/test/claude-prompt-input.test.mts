@@ -658,8 +658,12 @@ void test("readDeliveryScreen handles wrapped footers, working Claude dialogs, t
   const configSearch = [RULE, "  Settings  Status   Config", "  ❯ Auto-compact   on",
     ...Array.from({ length: 24 }, (_, row) => `    Setting ${String(row + 1)}   on`), "  ↓ to navigate · ↑ to switch tabs · esc to go back"].join("\n");
   const twoRowDimSuggestion = [RULE, "❯\u00a0\x1b[2mAsk about the build and then\x1b[0m", "  \x1b[2mabout the tests\x1b[0m", RULE].join("\n");
+  const bulletReply = (bullets: readonly string[]) => ["● Summary:", ...bullets, RULE, "❯\u00a0", RULE, "  project │ Ctx: 7%"].join("\n");
   const noBoxProse = "  • The marker list mentions Esc to cancel, Enter to select, Do you want to proceed?, and esc to close.";
   assert.deepEqual([readDeliveryScreen("claude", workingMcp).state, readIdleEmptyComposer(workingMcp),
-    readDeliveryScreen("claude", configSearch).state, readDeliveryScreen("claude", twoRowDimSuggestion).state], ["blocked", "menu", "blocked", "empty"]);
+    readDeliveryScreen("claude", configSearch).state, readDeliveryScreen("claude", twoRowDimSuggestion).state,
+    readDeliveryScreen("claude", bulletReply(["  › first item", "  - second item"])).state,
+    readDeliveryScreen("claude", bulletReply(["  * third item", "  ❯ fourth item"])).state],
+    ["blocked", "menu", "blocked", "empty", "empty", "empty"]);
   for (const agent of ["claude", "codex", "gemini"] as const) assert.equal(readDeliveryScreen(agent, noBoxProse).state, "unclear", agent);
 });
