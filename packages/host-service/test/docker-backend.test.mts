@@ -35,14 +35,37 @@ void test("Docker backend selection retries failure and caches the recovered bac
 
 void test("findGatewayDockerBackend selects native before WSL by recorded container ID and separates absent from unavailable", async () => {
   const id = "a".repeat(64);
-  const ids = new Set([id, ""]);
+  const targets = { ids: new Set([id, ""]), names: new Set(["owned"]) };
   const asked: string[] = [];
-  assert.deepEqual(await findGatewayDockerBackend((program, args) => { asked.push(`${program} ${args.join(" ")}`); return Promise.resolve({ exitCode: 0, stdout: `${id}\n` }); }, ids), { kind: "found", backend: "native" });
-  assert.deepEqual(asked, ["docker container ls --all --no-trunc --format {{.ID}}"]);
-  assert.deepEqual(await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: 0, stdout: program === "docker" ? "\nother\n" : `other\n${id}\n` }), ids),
-    { kind: "found", backend: "wsl", native: { status: "absent", result: { exitCode: 0, stdout: "\nother\n" } } });
-  const bothAbsent = await findGatewayDockerBackend(() => Promise.resolve({ exitCode: 0, stdout: "\n" }), ids);
-  assert.deepEqual(bothAbsent, { kind: "not-found", native: { status: "absent", result: { exitCode: 0, stdout: "\n" } }, wsl: { status: "absent", result: { exitCode: 0, stdout: "\n" } } });
-  const wslTimedOut = await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: program === "docker" ? 0 : 124, stdout: "" }), ids);
-  assert.deepEqual(wslTimedOut, { kind: "not-found", native: { status: "absent", result: { exitCode: 0, stdout: "" } }, wsl: { status: "unavailable", result: { exitCode: 124, stdout: "" } } });
+  assert.deepEqual(await findGatewayDockerBackend((program, args) => { asked.push(`${program} ${args.join(" ")}`); return Promise.resolve({ exitCode: 0, stdout: `${id}\tteamclaude\n` }); }, targets), { kind: "found", backend: "native", matchedBy: "id" });
+  assert.deepEqual(asked, ["docker container ls --all --no-trunc --format {{.ID}}\t{{.Names}}"]);
+  // Recorded ID on WSL beats a recorded name on native.
+  assert.deepEqual(await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: 0, stdout: program === "docker" ? "other\towned\n" : `${id}\tteamclaude\n` }), targets), { kind: "found", backend: "wsl", matchedBy: "id" });
+  // Recorded name wins only when neither Docker has a recorded ID.
+  assert.deepEqual(await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: 0, stdout: program === "docker" ? "other\towned\n" : "" }), targets), { kind: "found", backend: "native", matchedBy: "name" });
+  assert.deepEqual((await findGatewayDockerBackend(() => Promise.resolve({ exitCode: 0, stdout: "\n" }), targets)).kind, "absent");
+  assert.deepEqual((await findGatewayDockerBackend((program) => Promise.resolve(program === "docker" ? { exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" } : { exitCode: 0, stdout: "" }), targets)).kind, "absent");
+  // Exit 127 without ENOENT means Docker ran and failed, not that it is missing.
+  assert.deepEqual((await findGatewayDockerBackend((program) => Promise.resolve(program === "docker" ? { exitCode: 127, stdout: "" } : { exitCode: 0, stdout: "" }), targets)).kind, "unavailable");
+  // WSL listing failure asks sh -c whether docker is installed; only "missing" counts as not installed.
+  for (const [shReply, expected] of [
+    [{ exitCode: 0, stdout: "missing\n" }, "absent"],
+    [{ exitCode: 0, stdout: "installed\n" }, "unavailable"],
+    [{ exitCode: 1, stdout: "" }, "unavailable"],
+  ] as const) {
+    const result = await findGatewayDockerBackend((program, args) => Promise.resolve(
+      program === "docker" ? { exitCode: 0, stdout: "" } : args.includes("sh") ? shReply : { exitCode: 1, stdout: "" }), targets);
+    assert.equal(result.kind, expected);
+  }
+  const wslMissingCalls: string[] = [];
+  const wslMissing = await findGatewayDockerBackend((program, args) => {
+    wslMissingCalls.push(`${program}:${args[0] ?? ""}`);
+    return Promise.resolve(program === "docker" ? { exitCode: 0, stdout: "" } : { exitCode: 127, stdout: "", spawnErrorCode: "ENOENT" });
+  }, targets);
+  assert.equal(wslMissing.kind, "absent");
+  assert.equal(wslMissing.wsl.status, "not-installed");
+  assert.deepEqual(wslMissingCalls, ["docker:container", "wsl.exe:--exec"]);
+  const wslTimedOut = await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: program === "docker" ? 0 : 124, stdout: "" }), targets);
+  assert.equal(wslTimedOut.kind, "unavailable");
+  assert.equal(wslTimedOut.wsl.result.exitCode, 124);
 });
