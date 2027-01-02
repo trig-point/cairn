@@ -681,6 +681,25 @@ void test("saved Settings choose the approach reviewers once and a repeat replay
   assert.equal(readSettings.mock.callCount(), 1, "the repeat returned the stored run before Settings were read again");
 });
 
+void test("a repeat returns the stored run even when its reviewer was switched off since", posix, async context => {
+  const { prompt, openAdmission, directory } = await approachGateway(context, () => "APPROVE");
+  const document = defaultReviewModelSettings();
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const on = { status: "fresh", revision: "f".repeat(64), readAt, savedAt: readAt, savedBy: "fixture", document, previous: null } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
+  const off = { ...on, document: { ...document, approach: document.approach.map(row => row.provider === "gateway" ? { ...row, on: false } : row) } } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
+  let current: ReviewModelSettingsAnswer = { status: "saved-copy", copy: on };
+  const readSettings = context.mock.fn(() => Promise.resolve(current));
+  const args = [...approachArgs(prompt, "approach-off-replay").slice(0, -1), "qwen3.8"];
+  const execution = { openAdmission, admissionDirectory: directory, readSettings };
+  const output: string[] = [];
+  assert.equal(await runReviewPanelCommand(args, line => output.push(line), execution), 0);
+  current = { status: "saved-copy", copy: off };
+  const repeated: string[] = [];
+  assert.equal(await runReviewPanelCommand(args, line => repeated.push(line), execution), 0);
+  assert.deepEqual(repeated, output);
+  assert.equal(readSettings.mock.callCount(), 1, "the repeat returned the stored run before Settings were read again");
+});
+
 void test("a Settings read error starts no approach reviewer", posix, async context => {
   const { prompt } = requestSandbox(context);
   const code = await runReviewPanelCommand(approachArgs(prompt, "approach-settings-error"), () => assert.fail("Review started"), {
