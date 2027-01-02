@@ -999,6 +999,7 @@ void test("terminal links and buttons stay in place during a short browser drop"
     await page.evaluate((row) => window.terminalGrace.reconnect([row]), { ...ROW, state: "pending" });
     assert.equal(await close.isDisabled(), true);
     await page.evaluate(() => window.terminalGrace.drop());
+    assert.equal(await close.isDisabled(), true);
     await page.clock.runFor(5_000);
     assert.equal(await group.count(), 0);
   } finally { await page.close(); }
