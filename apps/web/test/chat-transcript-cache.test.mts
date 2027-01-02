@@ -22,6 +22,7 @@ import {
 } from "../src/features/chat/transcriptCache.ts";
 import type { TranscriptReadOutcome, TranscriptReadRequest } from "../src/features/chat/transport.ts";
 import { SendStateStore } from "../src/features/send/state.ts";
+import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import type { AgentRow, MachineFeed } from "../src/shared/fleet/model.ts";
 import { floorTransport, SteppedClock } from "./support/transcript-test-support.mts";
 
@@ -35,8 +36,7 @@ interface SentRead {
 const ORCHESTRATOR: ChatTranscriptKey = { nodeId: "orbit", vendor: "claude", sessionId: "orch-session" };
 const LANE: ChatTranscriptKey = { nodeId: "orbit", vendor: "claude", sessionId: "lane-session" };
 const SETTING_MS = 1_000;
-/** TanStack's default garbage-collection time, which the cache states for every entry. */
-const GC_TIME_MS = 5 * 60 * 1_000;
+const SIX_MINUTES_MS = 6 * 60 * 1_000;
 
 class ToggleVisibility implements PageVisibility {
   #hidden = false;
@@ -86,7 +86,7 @@ afterEach(() => {
   currentClock = null;
 });
 
-function createHarness() {
+function createHarness(options: { readonly maxCachedIdle?: number } = {}) {
   const clock = new SteppedClock();
   currentClock = clock;
   const sent: SentRead[] = [];
@@ -105,15 +105,16 @@ function createHarness() {
       sent.push(read);
     },
   });
-  const cache = new ChatTranscriptCache({ transport: floor.transport, clock, intervalMs: SETTING_MS, visibility });
+  const cache = new ChatTranscriptCache({ transport: floor.transport, clock, intervalMs: SETTING_MS, visibility, ...options });
   harnessCaches.push(cache);
   return { clock, sent, cache, visibility, floor };
 }
 
 type Harness = ReturnType<typeof createHarness>;
 
-void test("a closed chat with an unreceived prompt stays cached until its receipt, its refusal or the time limit", () => {
+void test("a closed chat with an unreceived prompt resists idle eviction until its receipt, its refusal or the time limit", () => {
   const scope = { nodeId: LANE.nodeId, vendor: LANE.vendor, paneId: "pane-lane" };
+  const other: ChatTranscriptKey = { nodeId: "orbit", vendor: "claude", sessionId: "lane-other" };
   const { nodeId, sessionId } = LANE;
   const requestId = "send";
   let endWait: () => void = () => undefined;
@@ -125,8 +126,7 @@ void test("a closed chat with an unreceived prompt stays cached until its receip
     ["time limit", () => endWait()],
   ];
   for (const [name, settle] of settled) {
-    const { cache, clock } = createHarness();
-    const cached = () => cache.queryClient.getQueryCache().getAll().length;
+    const { cache, clock } = createHarness({ maxCachedIdle: 1 });
     const store = new SendStateStore({ schedule: (callback) => { endWait = callback; return () => undefined; } });
     cache.echoes.follow(store);
     const hold = cache.hold(LANE);
@@ -135,12 +135,13 @@ void test("a closed chat with an unreceived prompt stays cached until its receip
     const sends = chatSentPrompts(store.list(nodeId, sessionId));
     assert.deepEqual(cache.echoes.pending(scope, sends, sessionId), sends);
     hold.release();
-    clock.advance(GC_TIME_MS * 2);
-    assert.equal(cached(), 1, `${name}: an unreceived prompt prevents idle eviction`);
+    cache.hold(other).release();
+    cache.hold({ ...other, sessionId: "lane-third" }).release();
+    clock.advance(SIX_MINUTES_MS);
+    assert.ok(cache.queryClient.getQueryCache().find({ queryKey: chatTranscriptQueryKey(LANE), exact: true }), `${name}: an unreceived prompt resists eviction`);
     settle(store);
     assert.equal(cache.echoes.hasPending(LANE), false, name);
-    clock.advance(GC_TIME_MS);
-    assert.equal(cached(), 0, name);
+    assert.equal(cache.queryClient.getQueryCache().find({ queryKey: chatTranscriptQueryKey(LANE), exact: true }), undefined, name);
   }
 });
 
@@ -214,7 +215,7 @@ function itemIds(harness: Harness, key: ChatTranscriptKey): readonly string[] {
 }
 
 function listing(orchestrators: readonly ChatTranscriptKey[], sessions: readonly ChatTranscriptKey[] = [], liveNodes = ["orbit"]): ChatTranscriptListing {
-  return { liveNodes: new Set(liveNodes), panes: [], sessions: [...orchestrators, ...sessions], orchestrators };
+  return { liveNodes: new Set(liveNodes), completeNodes: new Set(liveNodes), panes: [], sessions: [...orchestrators, ...sessions], orchestrators };
 }
 
 function prefetchedOrchestrator(): Harness {
@@ -224,7 +225,7 @@ function prefetchedOrchestrator(): Harness {
   return harness;
 }
 
-void test("orchestrators are read when the app opens and never collected; other agents wait until opened and are collected after the default gcTime", () => {
+void test("orchestrators are read when the app opens and never collected; a lane reopened after six minutes stays ready", () => {
   const harness = createHarness();
   harness.cache.sync(listing([ORCHESTRATOR], [LANE]));
   assert.equal(readsFor(harness, ORCHESTRATOR).length, 1, "the orchestrator is read without being opened");
@@ -234,15 +235,19 @@ void test("orchestrators are read when the app opens and never collected; other 
 
   const hold = harness.cache.hold(LANE);
   hold.controller.setActive(true);
-  pending(harness, LANE).settle(page([], "lane-after"));
+  answerOpening(harness, LANE, range(10, 11), "lane-after-11");
   hold.controller.setActive(false);
   hold.release();
-  assert.equal(queryOf(harness, LANE)?.gcTime, GC_TIME_MS);
-  harness.clock.advance(GC_TIME_MS - 1);
-  assert.equal(isCached(harness, LANE), true, "kept until its gcTime has passed");
-  harness.clock.advance(1);
-  assert.equal(isCached(harness, LANE), false, "collected by TanStack after the default gcTime");
-  assert.equal(controllerFor(harness, LANE), undefined);
+  assert.equal(queryOf(harness, LANE)?.gcTime, Number.POSITIVE_INFINITY);
+  harness.clock.advance(SIX_MINUTES_MS);
+  assert.equal(isCached(harness, LANE), true, "kept past the old five-minute limit");
+  const reopened = harness.cache.hold(LANE);
+  assert.equal(reopened.controller.getState().status, "ready");
+  assert.deepEqual(itemIds(harness, LANE), ["item-00010", "item-00011"]);
+  reopened.controller.setActive(true);
+  assert.equal(pending(harness, LANE).request.cursor, "lane-after-11", "refreshes incrementally on reopen");
+  reopened.controller.setActive(false);
+  reopened.release();
 
   harness.clock.advance(60 * 60 * 1_000);
   assert.equal(isCached(harness, ORCHESTRATOR), true, "an orchestrator is never collected");
@@ -511,4 +516,104 @@ void test("a socket flap that withdraws every transcript capability keeps the ca
   const refresh = pending(harness, LANE);
   assert.deepEqual({ direction: refresh.request.direction, cursor: refresh.request.cursor }, { direction: "after", cursor: "lane-after-1" });
   reopened.release();
+});
+
+const ORCH_AGENT: AgentRow = {
+  id: "term-orch", name: "orch", machine: "orbit", parentId: null, sessionId: ORCHESTRATOR.sessionId,
+  occurrenceId: "occ-orch", paneId: "orch", agentKind: "claude", questionId: null,
+  liveness: "live", assignment: "waiting", quietSeconds: 1, asOf: null, feed: "live", role: "orchestrator",
+};
+const COMPLETE_FEED: MachineFeed = { machine: "orbit", feed: "live", since: null, rosterComplete: true, actionCapabilities: ["transcript.read"] };
+
+void test("an incomplete feed, a pending browser recovery, or a sessionless row never drops cached transcripts", () => {
+  const harness = prefetchedOrchestrator();
+  const orchestratorController = controllerFor(harness, ORCHESTRATOR);
+  harness.cache.sync(chatTranscriptListing([ORCH_AGENT], [COMPLETE_FEED], [ORCH_AGENT]));
+  harness.cache.sync(chatTranscriptListing([], [{ ...COMPLETE_FEED, rosterComplete: false }], []));
+  assert.equal(controllerFor(harness, ORCHESTRATOR), orchestratorController, "incomplete feed keeps cached orchestrator");
+  const source = new LiveFleetSource({
+    initialSnapshot: { agents: [ORCH_AGENT], feeds: [COMPLETE_FEED], departures: [], transport: { state: "live", since: null, reason: null } },
+  });
+  source.beginTransportRecovery();
+  source.setTransportState("live");
+  source.receive({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available", rosterComplete: false, actionCapabilities: ["transcript.read"] });
+  harness.cache.sync(chatTranscriptListing(source.snapshot().agents, source.snapshot().feeds, []));
+  assert.equal(controllerFor(harness, ORCHESTRATOR), orchestratorController, "browser recovery keeps cached orchestrator");
+  harness.cache.sync(chatTranscriptListing([{ ...ORCH_AGENT, sessionId: null }], [COMPLETE_FEED], []));
+  assert.equal(controllerFor(harness, ORCHESTRATOR), orchestratorController, "sessionless row keeps cached orchestrator");
+  harness.cache.sync(chatTranscriptListing([], [COMPLETE_FEED], []));
+  assert.equal(controllerFor(harness, ORCHESTRATOR), undefined, "complete list without agent removes it");
+});
+
+void test("the idle cache limit drops the least recently used lane while keeping viewed and pinned entries", () => {
+  const harness = createHarness({ maxCachedIdle: 2 });
+  const laneA: ChatTranscriptKey = { nodeId: "orbit", vendor: "claude", sessionId: "lane-a" };
+  const laneB: ChatTranscriptKey = { nodeId: "orbit", vendor: "claude", sessionId: "lane-b" };
+  const laneC: ChatTranscriptKey = { nodeId: "orbit", vendor: "claude", sessionId: "lane-c" };
+  harness.cache.sync(listing([ORCHESTRATOR], [laneA, laneB, laneC]));
+  harness.cache.hold(laneA).release();
+  harness.cache.hold(laneB).release();
+  harness.cache.hold(laneA).release();
+  const holdC = harness.cache.hold(laneC);
+  assert.equal(isCached(harness, laneA), true, "recently used lane stays");
+  assert.equal(isCached(harness, laneB), true, "still within limit while C is viewed");
+  holdC.release();
+  assert.equal(isCached(harness, laneB), false, "least recently used idle lane is dropped");
+  assert.equal(isCached(harness, laneA), true);
+  assert.equal(isCached(harness, laneC), true);
+  assert.equal(isCached(harness, ORCHESTRATOR), true, "pinned orchestrator is not dropped");
+});
+
+void test("opening an uncached chat pauses unviewed orchestrator reads until it lands", () => {
+  const harness = createHarness();
+  harness.cache.sync(listing([ORCHESTRATOR], [LANE]));
+  assert.equal(readsFor(harness, ORCHESTRATOR).length, 1);
+  const holdOrchTerminal = harness.cache.hold(ORCHESTRATOR);
+  const holdLane = harness.cache.hold(LANE);
+  holdLane.controller.setActive(true);
+  assert.equal(harness.floor.transcriptStore.abandoned.length, 1, "orchestrator on Terminal side still pauses for opened chat");
+  assert.equal(readsFor(harness, LANE).length, 1);
+  pending(harness, LANE).settle(page([message(5)], "lane-after-5"));
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  assert.equal(readsFor(harness, ORCHESTRATOR).length, 2, "orchestrator read resumes after opened chat lands");
+  holdOrchTerminal.release();
+  holdLane.release();
+});
+
+void test("a held chat that is never shown does not pause orchestrators, and Terminal, failure or leaving lets them resume", () => {
+  const harness = createHarness();
+  harness.cache.sync(listing([ORCHESTRATOR], [LANE]));
+  const hiddenHold = harness.cache.hold(LANE);
+  assert.equal(readsFor(harness, ORCHESTRATOR).length, 1, "held while Terminal is shown never pauses orchestrators");
+  hiddenHold.controller.setActive(true);
+  assert.equal(harness.floor.transcriptStore.abandoned.length, 1, "switching to Chat pauses orchestrators");
+  hiddenHold.controller.setActive(false);
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  assert.equal(readsFor(harness, ORCHESTRATOR).length, 2, "switching back to Terminal resumes orchestrators");
+  hiddenHold.controller.setActive(true);
+  pending(harness, LANE).settle({ kind: "refused", code: "transcript-refused", transcriptRefusal: "vendor-unsupported", message: "no reader" });
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  assert.equal(readsFor(harness, ORCHESTRATOR).length, 3, "failure resumes orchestrators");
+  const leaving = harness.cache.hold({ ...LANE, sessionId: "lane-leave" });
+  leaving.controller.setActive(true);
+  leaving.controller.setActive(false);
+  leaving.release();
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  assert.equal(readsFor(harness, ORCHESTRATOR).length, 4, "leaving resumes orchestrators");
+  hiddenHold.release();
+});
+
+void test("an incomplete list with thirty-two idle chats keeps orchestrators pinned and cached", () => {
+  const harness = createHarness();
+  harness.cache.sync(chatTranscriptListing([ORCH_AGENT], [COMPLETE_FEED], [ORCH_AGENT]));
+  answerOpening(harness, ORCHESTRATOR, [message(1)], "after-1");
+  for (let index = 0; index < 32; index += 1) {
+    harness.cache.hold({ nodeId: "orbit", vendor: "claude", sessionId: `idle-${String(index)}` }).release();
+  }
+  harness.cache.sync(chatTranscriptListing([], [{ ...COMPLETE_FEED, rosterComplete: false }], []));
+  assert.equal(isCached(harness, ORCHESTRATOR), true, "incomplete list keeps orchestrator cached");
+  assert.equal(queryOf(harness, ORCHESTRATOR)?.getObserversCount(), 1, "incomplete list keeps orchestrator pinned");
+  harness.cache.sync(chatTranscriptListing([{ ...ORCH_AGENT, sessionId: null }], [COMPLETE_FEED], []));
+  assert.equal(isCached(harness, ORCHESTRATOR), true, "sessionless row keeps chat cached");
+  assert.equal(queryOf(harness, ORCHESTRATOR)?.getObserversCount(), 0, "sessionless row unpins orchestrator");
 });

@@ -329,6 +329,7 @@ void test("the help text explains Windows gateway selection with and without a h
   assert.ok(help.includes("cairn-review-credential-owner.cmd --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel ..."));
   assert.ok(help.includes("With the handoff, enabled gateway seats run by default and --include is optional."));
   assert.ok(help.includes("Without the handoff, use --include to select a gateway seat explicitly. It still needs a handoff to run."));
+  assert.ok(help.includes("With saved Settings, turn on Muse reviewers there before using --include."));
   assert.ok(help.includes("--include replaces the default selection."));
   assert.ok(help.includes("To pin a Windows CLI-only round without the gateway, pass --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000"));
   assert.ok(!help.includes("GLM-5.4"));
@@ -2491,6 +2492,8 @@ void test("refuses configured API seats before admission when credential handoff
   assert.equal(openAdmission.mock.callCount(), 0);
   assert.match(stderr.join(""), /gateway-key-missing/u);
   config.connector!.modelGateway.gemini = { port: 10 };
+  const agy = join(bin, process.platform === "win32" ? "agy.exe" : "agy");
+  writeFileSync(agy, "fixture", { mode: 0o700 });
   delete config.connector!.reviewSeatsUsePool;
   writeFileSync(configPath, JSON.stringify(config));
   process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:4142/v1";
@@ -2507,6 +2510,12 @@ void test("refuses configured API seats before admission when credential handoff
     () => assert.fail("Unexpected stdout"), { openAdmission, artifactRoot }), 2);
   assert.equal(openAdmission.mock.callCount(), 0);
   assert.match(stderr.join(""), /gateway-key-unsafe/u);
+  rmSync(agy);
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("agy-missing"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot }), 2);
+  assert.match(stderr.join(""), /Admission fixture reached/u);
+  openAdmission.mock.resetCalls();
   delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
   delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE;
   delete config.connector!.modelGateway;

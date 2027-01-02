@@ -157,7 +157,7 @@ void test("the command reference check accepts the generated page and rejects a 
     ...["install", "setup", "setup install"].map(name => [name, "A new member needs approval on the host."]),
     ["machine rename", "--node works only on the host."],
     ["ask post", "Reuse an ID only from the machine that posted it."],
-    ["ask get", "Use the posting machine, or any machine if the ask was posted on the host."],
+    ["ask get", "Any paired machine can read an ask; an answer that holds a key is returned only to the posting machine."],
     ...["ask update", "ask withdraw", "answer get"].map(name => [name, "Use the machine that posted it."]),
     ["answer post", "Reuse an ID only from the machine that posted it."],
   ];
