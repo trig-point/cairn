@@ -1,7 +1,7 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { parseAgyScreen } from "@cairn/connector";
 import { isGrokAccount, type AgentPermissionMode, type AgentRole, type CodexSpeed } from "@cairn/contract";
-import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, ModelPair, PromptSubmission, RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, ModelPair, RawAgentSnapshot } from "@cairn/contract/fleet";
 
 import type { AuthoritativeList, FeedConsumer } from "../feed/index.ts";
 import {
@@ -17,7 +17,7 @@ export type SwitchStep =
   | Readonly<{ kind: "unknown" }>;
 
 export type SwitchPromptStep =
-  | Readonly<{ kind: "done"; submission: PromptSubmission }>
+  | Readonly<{ kind: "done"; submission: "confirmed" | "held" | "unconfirmed" }>
   | Exclude<RestartStep, Readonly<{ kind: "done" }>>;
 
 export interface SavedSwitchPort {

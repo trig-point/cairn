@@ -9719,8 +9719,7 @@ for (const scenario of [
     const agent = { agent: "agy", agent_status: "working", pane_id: "pane-a", terminal_id: "term-a",
       agent_session: { agent: "agy", value: "session-a" } };
     const mode = "mode" in scenario ? scenario.mode : "success";
-    const outcome = "outcome" in scenario ? scenario.outcome
-      : scenario.reason === "screen-empty" ? "not-sent" : "held";
+    const outcome = "outcome" in scenario ? scenario.outcome : "held";
     const budgetMs = mode === "no-poll-budget" ? 1_000 : mode === "last-poll" ? 1_050 : 8_000;
     client.enqueue("pane.process_info", { result: { process_info: { foreground_process_group_id: 101,
       foreground_processes: [{ pid: 101, cwd: home, argv: ["agy"] }] } } });
@@ -9782,28 +9781,24 @@ void test("a marked idle operator send refuses a seen Claude menu without refusi
   }
 });
 
-void test("a delivery prompt settles as not-sent only when empty in every reading, and held once seen in the box", async () => {
+void test("a delivery prompt stays held when every reading after an accepted paste is empty even if text appears later", async () => {
   const rule = "─".repeat(60);
   const emptyBox = [rule, "❯\u00a0", rule].join("\n");
   const claudeWorking = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
-  const runDelivery = async (postReads: readonly string[]) => {
-    const client = new FakeDaemonClient();
-    for (let count = 0; count < 4; count += 1) client.enqueue("agent.get", { result: { agent: claudeWorking } });
-    client.enqueue("pane.read", { result: { read: { text: emptyBox } } });
-    client.enqueue("pane.send_text", { result: { type: "ok" } });
-    client.enqueue("pane.send_keys", { result: { type: "ok" } });
-    for (const screen of postReads) client.enqueue("pane.read", { result: { read: { text: screen } } });
-    const clock = new FakeClock();
-    const world = actionWorld(client, { clock, platform: "win32", timer: (callback, delayMs) => {
-      const cancel = clock.timer(callback, delayMs);
-      if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
-      return cancel;
-    } });
-    world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "lost text", delivery: "queue" }, "claude-empty", 5_000), world.link);
-    while (replies(world.link).length === 0) await new Promise(setImmediate);
-    return [(successfulResult(world.link) as { submission?: string }).submission, client.calls.filter((call) => call.method === "pane.send_keys" && call.written).length] as const;
-  };
-  assert.deepEqual(await runDelivery(Array.from({ length: 25 }, () => emptyBox)), ["not-sent", 0]);
-  assert.deepEqual(await runDelivery([[rule, "❯\u00a0lost text", rule].join("\n"), emptyBox]), ["held", 0]);
-  assert.deepEqual(await runDelivery([[rule, "❯\u00a0lost", rule].join("\n"), ...Array.from({ length: 25 }, () => emptyBox)]), ["held", 0]);
+  const client = new FakeDaemonClient();
+  for (let count = 0; count < 4; count += 1) client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: emptyBox } } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  for (let count = 0; count < 25; count += 1) client.enqueue("pane.read", { result: { read: { text: emptyBox } } });
+  client.enqueue("pane.read", { result: { read: { text: [rule, "❯\u00a0lost text", rule].join("\n") } } });
+  const clock = new FakeClock();
+  const world = actionWorld(client, { clock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "lost text", delivery: "queue" }, "claude-empty", 5_000), world.link);
+  while (replies(world.link).length === 0) await new Promise(setImmediate);
+  assert.deepEqual([(successfulResult(world.link) as { submission?: string }).submission, client.calls.filter((call) => call.method === "pane.send_keys" && call.written).length], ["held", 0]);
 });

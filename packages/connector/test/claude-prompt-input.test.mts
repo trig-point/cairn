@@ -77,6 +77,7 @@ void test("Claude readers distinguish highlighted hints from drafts", () => {
     ["typed with completion", "Send\u001b[2m a message\u001b[0m", "text", "draft", "draft"],
     ["cursor on completion", "Send \u001b[7;2ma\u001b[0;2m message\u001b[0m", "text", "draft", "draft"],
     ["queued hint", "\u001b[2mPress up to edit queued messages\u001b[0m", "empty", "queued", "empty"],
+    ["typed queued text", "Press up to edit queued messages", "text", "draft", "draft"],
   ] as const;
   for (const [name, content, input, idle, delivery] of cases) {
     const visible = [RULE, `❯\u00a0${content}\r`, RULE].join("\n");
@@ -275,7 +276,7 @@ void test("only an empty or suggested composer with no turn on screen reads as r
     [framed("❯", "✶ Imagining… (4s · ↓ 82 tokens)"), "busy"],
     [captured("queued-while-busy"), "busy"],
     [captured("image-prompt-pasting"), "draft"],
-    [framed("❯\u00a0Press up to edit queued messages"), "queued"],
+    [framed("❯\u00a0Press up to edit queued messages"), "draft"],
     // Claude paints that row dim, as it paints a suggestion.
     [framed("❯\u00a0\u001B[2mPress up to edit queued messages\u001B[0m"), "queued"],
     // A draft of line breaks alone.
@@ -585,6 +586,7 @@ const FIXTURE_ROOTS = new Map<string, string>([
   ["c", fileURLToPath(new URL("fixtures/claude-input", import.meta.url))],
   ["m", fileURLToPath(new URL("fixtures/model-menu", import.meta.url))],
   ["p", fileURLToPath(new URL("../../sidecar/test/fixtures/prompt", import.meta.url))],
+  ["s", fileURLToPath(new URL("../../sidecar/test/fixtures", import.meta.url))],
 ]);
 // Every prompt fixture in connector and sidecar, checked by hand against its capture.
 const PROMPT_FIXTURE_GROUPS: readonly (readonly [agent: "claude" | "codex" | "gemini" | "muse", state: DeliveryScreenReading["state"], root: string, files: string])[] = [
@@ -598,17 +600,23 @@ const PROMPT_FIXTURE_GROUPS: readonly (readonly [agent: "claude" | "codex" | "ge
     "claude-free-text-numbered-draft-ansi claude-free-text-numbered-draft-plain claude-free-text-ordinary-label-ansi claude-free-text-ordinary-label-field-selected-plain claude-free-text-ordinary-label-plain claude-free-text-slash-draft-plain claude-free-text-tabs-field-selected-ansi claude-free-text-tabs-first-ansi",
     "claude-free-text-tabs-first-plain claude-free-text-tabs-typed-ansi claude-free-text-wrapped-draft-plain claude-multi-question-menu-plain claude-single-question-plain live-boxes/claude-2.1.289-model-picker-ansi live-boxes/claude-2.1.289-permission-ls-ansi live-boxes/claude-2.1.289-permission-warning-ansi live-boxes/claude-2.1.289-permission-warning-plain",
   ].join(" ")],
-  ["claude", "draft", "c", "first-brief-placeholder-11-lines first-brief-placeholder-12-lines first-brief-placeholder-3-lines first-brief-wrapped idle-draft-ansi image-prompt-held-fresh-session image-prompt-held image-prompt-pasting input-line-pasted-ansi input-line-wrapped-ansi long-paste-held text-review-idle text-review-literal unrelated-draft"],
+  ["claude", "blocked", "s", "answer/claude-approval-visible answer/claude-question-narrow-visible-ansi answer/claude-question-narrow-visible answer/claude-question-visible-ansi answer/claude-question-visible"],
+  ["claude", "draft", "c", "first-brief-placeholder-11-lines first-brief-placeholder-12-lines first-brief-placeholder-3-lines first-brief-wrapped idle-draft-ansi image-prompt-held-fresh-session image-prompt-held image-prompt-pasting input-line-pasted-ansi input-line-wrapped-ansi long-paste-held queued-while-busy text-review-idle text-review-literal unrelated-draft"],
   ["claude", "draft", "p", "claude-2.1.319-windows-update-installed-plain claude-2.1.330-mac-exit-draft-plain claude-2.1.358-windows-named-draft-ansi claude-mac-typed-suggestion-ansi"],
-  ["claude", "empty", "c", "bare-composer-rules effort-high effort-low effort-max effort-medium effort-xhigh idle-effort-badge idle-suggestion-ansi image-prompt-submitted input-line-queued-ansi input-line-suggestion-ansi onrule-high-cutorch onrule-medium-director queued-while-busy text-review-busy turn-running-ansi two-image-paths-macos"],
+  ["claude", "empty", "c", "bare-composer-rules effort-high effort-low effort-max effort-medium effort-xhigh idle-effort-badge idle-suggestion-ansi image-prompt-submitted input-line-queued-ansi input-line-suggestion-ansi onrule-high-cutorch onrule-medium-director text-review-busy turn-running-ansi two-image-paths-macos"],
   ["claude", "empty", "p", "claude-2.1.296-auto-pr-idle-ansi claude-2.1.296-auto-pr-idle-plain claude-2.1.296-auto-shell-idle-ansi claude-2.1.296-auto-shell-idle-plain claude-2.1.319-mac-update-installed-plain claude-2.1.355-mac-compact-next-idle-ansi claude-2.1.355-mac-compact-percent-idle-ansi claude-2.1.355-mac-compact-percent-turn-ansi claude-2.1.358-windows-named-idle-ansi claude-effort-label-idle-plain claude-mac-fresh-suggestion-ansi claude-mac-idle-pr-footer claude-mac-idle claude-windows-idle live-boxes/claude-2.1.289-idle-box-ansi live-boxes/claude-2.1.289-shortcuts-ansi live-boxes/meeting-orch-box-ansi"],
+  ["claude", "empty", "s", "claude-input/onrule-medium-director"],
   ["claude", "unclear", "p", "live-footers/claude-onboarding-orch-bypass-permissions-ansi"],
   ["codex", "blocked", "m", "codex-effort-menu codex-model-menu"],
   ["codex", "blocked", "p", "codex-0.162.1-queued-question-long-open-ansi codex-0.162.1-queued-question-long-open-plain codex-0.162.1-queued-question-open-ansi codex-0.162.1-queued-question-open-plain codex-0.162.1-windows-queued-question-open-ansi codex-0.162.1-windows-queued-question-open-plain codex-0.162.1-windows-queued-question-other-plain codex-0.175.0-permissions-modal-ansi codex-mac-approval-ansi codex-windows-approval-ansi codex-windows-approval-visible codex-windows-update-prompt-ansi"],
+  ["codex", "blocked", "s", "answer/codex-structured-question-visible-herdr-0-9-1 answer/codex-update-prompt-visible-herdr-0-9-1 cai-1805-model-picker-pane cai-1805-reasoning-picker-pane"],
   ["codex", "draft", "c", "codex-0.179.0-twoline-ansi"],
   ["codex", "draft", "p", "codex-0.162.1-branch-status-idle-plain codex-0.162.1-new-activity-idle-plain codex-0.162.1-queued-question-collapsed-plain codex-0.162.1-queued-question-long-collapsed-plain codex-0.162.1-resumed-idle-plain codex-0.162.1-windows-queued-question-footer-only-plain codex-0.171.0-inline-context-warning-draft-ansi codex-0.174.0-draft-ansi codex-0.174.0-question-placeholder-draft-ansi codex-0.179.0-pasted-brief-ansi codex-mac-idle-plain codex-mac-postanswer-0159-plain codex-mac-prose-question-0159-no-tip-derived-plain codex-mac-prose-question-0159-plain codex-windows-queued-question-footer-plain"],
+  ["codex", "draft", "s", "answer/codex-mac-unsent-2260-ansi answer/codex-prose-question-after-statement-visible-herdr-0-9-1 answer/codex-statement-after-questions-visible-herdr-0-9-1 stop/codex-0.179.0-working-plain"],
   ["codex", "empty", "c", "codex-0.179.0-empty-ansi"],
   ["codex", "empty", "p", "codex-0.162.1-branch-status-idle-ansi codex-0.162.1-new-activity-idle-ansi codex-0.162.1-queued-question-collapsed-ansi codex-0.162.1-queued-question-long-collapsed-ansi codex-0.162.1-resumed-idle-ansi codex-0.162.1-windows-queued-question-footer-only-ansi codex-0.169.1-idle-ansi codex-0.169.1-working-ansi codex-0.171.0-inline-context-warning-ansi codex-0.172.0-resumed-inline-context-ansi codex-0.174.0-fresh-start-idle-ansi codex-0.174.0-idle-ansi codex-0.174.0-question-12h-ansi codex-0.174.0-question-24h-ansi codex-0.174.0-working-ansi codex-mac-idle-ansi codex-mac-postanswer-0159-ansi codex-mac-postturn-idle-ansi codex-mac-prose-question-0159-ansi codex-mac-prose-question-0159-no-tip-derived-ansi codex-windows-idle-ansi"],
+  ["codex", "empty", "s", "answer/codex-code-block-visible-ansi-herdr-0-9-1 answer/codex-mac-submitted-2260-ansi answer/codex-windows-submitted-2260-ansi"],
+  ["codex", "unclear", "s", "answer/codex-startup-visible answer/codex-windows-unsent-2260-ansi stop/codex-0.179.0-streaming-plain"],
   ["gemini", "blocked", "p", "agy-1.5.27-approval-plain"],
   ["gemini", "draft", "c", "agy-1.6.4-twoline-ansi"],
   ["gemini", "draft", "p", "agy-1.5.27-typed-plain agy-background-draft-derived-plain"],
@@ -621,9 +629,10 @@ const PROMPT_FIXTURE_GROUPS: readonly (readonly [agent: "claude" | "codex" | "ge
 
 function listFixtureFiles(directory: string, prefix: string): string[] {
   return readdirSync(directory).flatMap((entry) => {
+    if (prefix === "s" && entry === "prompt") return [];
     const fullPath = join(directory, entry);
     return statSync(fullPath).isDirectory() ? listFixtureFiles(fullPath, `${prefix}/${entry}`)
-      : entry.endsWith(".txt") && !entry.endsWith(".input.txt") ? [`${prefix}/${entry.slice(0, -4)}`] : [];
+      : entry.endsWith(".txt") && !entry.endsWith(".input.txt") && !entry.endsWith(".json.txt") ? [`${prefix}/${entry.slice(0, -4)}`] : [];
   });
 }
 
@@ -658,12 +667,15 @@ void test("readDeliveryScreen handles wrapped footers, working Claude dialogs, t
   const configSearch = [RULE, "  Settings  Status   Config", "  ❯ Auto-compact   on",
     ...Array.from({ length: 24 }, (_, row) => `    Setting ${String(row + 1)}   on`), "  ↓ to navigate · ↑ to switch tabs · esc to go back"].join("\n");
   const twoRowDimSuggestion = [RULE, "❯\u00a0\x1b[2mAsk about the build and then\x1b[0m", "  \x1b[2mabout the tests\x1b[0m", RULE].join("\n");
-  const bulletReply = (bullets: readonly string[]) => ["● Summary:", ...bullets, RULE, "❯\u00a0", RULE, "  project │ Ctx: 7%"].join("\n");
+  const bulletReply = (bullets: readonly string[], typed = "") => ["● Summary:", ...bullets, RULE, `❯\u00a0${typed}`, RULE, "  project │ Ctx: 7%"].join("\n");
   const noBoxProse = "  • The marker list mentions Esc to cancel, Enter to select, Do you want to proceed?, and esc to close.";
   assert.deepEqual([readDeliveryScreen("claude", workingMcp).state, readIdleEmptyComposer(workingMcp),
     readDeliveryScreen("claude", configSearch).state, readDeliveryScreen("claude", twoRowDimSuggestion).state,
     readDeliveryScreen("claude", bulletReply(["  › first item", "  - second item"])).state,
-    readDeliveryScreen("claude", bulletReply(["  * third item", "  ❯ fourth item"])).state],
-    ["blocked", "menu", "blocked", "empty", "empty", "empty"]);
+    readDeliveryScreen("claude", bulletReply(["  * third item", "  ❯ fourth item"])).state,
+    readDeliveryScreen("claude", bulletReply(["  * third item", "  ❯ fourth item"], "hello")).state,
+    readDeliveryScreen("claude", screen("slash-autocomplete").replace("❯\u00a0/mo", "❯\u00a0")).state,
+    readDeliveryScreen("claude", screen("at-autocomplete").replace("❯\u00a0compare these with @notes", "❯\u00a0")).state],
+    ["blocked", "menu", "blocked", "empty", "empty", "empty", "draft", "blocked", "blocked"]);
   for (const agent of ["claude", "codex", "gemini"] as const) assert.equal(readDeliveryScreen(agent, noBoxProse).state, "unclear", agent);
 });

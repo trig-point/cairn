@@ -571,9 +571,6 @@ export function latestSendOutcomeLine(sends: readonly RecentSend[]): SendOutcome
   if (latest === undefined || (latest.kind === "input" && latest.status === "seen")) {
     return null;
   }
-  if (latest.status === "failed" && latest.errorCode === "not-sent") {
-    return { text: NOT_SENT_NOTICE, detail: latest.errorMessage ?? null };
-  }
   if (latest.deliveryOutcome === "held" && (latest.status === "not-seen" || latest.status === "unconfirmed")) {
     return { text: "Send held", detail: latest.errorMessage ?? latest.unknownReason ?? latest.deliveryNote ?? null };
   }

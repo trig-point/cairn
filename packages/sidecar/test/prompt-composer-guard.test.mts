@@ -39,6 +39,7 @@ void test("Claude readers distinguish highlighted hints from drafts", () => {
     ["typed with completion", "Send\u001b[2m a message\u001b[0m", true],
     ["cursor on completion", "Send \u001b[7;2ma\u001b[0;2m message\u001b[0m", true],
     ["queued hint", "\u001b[2mPress up to edit queued messages\u001b[0m", false],
+    ["typed queued text", "Press up to edit queued messages", true],
   ] as const;
   for (const [name, content, occupied] of cases) {
     const screen = [rule, `❯\u00a0${content}\r`, rule].join("\n");
@@ -47,7 +48,7 @@ void test("Claude readers distinguish highlighted hints from drafts", () => {
 });
 
 type Settlement =
-  | Readonly<{ outcome: "ok"; submission?: "held" | "not-sent"; attachmentPaths?: readonly string[]; onDispatch?: (() => void) | undefined }>
+  | Readonly<{ outcome: "ok"; submission?: "held"; attachmentPaths?: readonly string[]; onDispatch?: (() => void) | undefined }>
   | Readonly<{ outcome: "refused"; code: string }>
   | Readonly<{ outcome: "unknown" }>;
 
@@ -91,7 +92,8 @@ type Pane = { screen: string; kind: SupportedAgentKind | undefined; status: stri
  * Reports simulate an already-working agent whose feed state stays fixed, so only a receipt can settle them.
  */
 function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["state"], screen = "", onRead?: () => void,
-  report?: { leases: LeaseRegistry; questionOpen: boolean }, onFollowUpWritten?: () => void, pane?: Pane, promptSender?: PromptSenderRecorder): SessionInputHandler {
+  report?: { leases: LeaseRegistry; questionOpen: boolean }, onFollowUpWritten?: () => void, pane?: Pane, promptSender?: PromptSenderRecorder,
+  sentImages?: { save: () => Promise<never[]>; settle: (id: string) => void; discard: (id: string) => void }): SessionInputHandler {
   const leases = report?.leases ?? new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
   if (report === undefined) {
     assert.equal(leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, "claim-1").type, "lease.granted");
@@ -100,6 +102,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
   return new SessionInputHandler({
     leases,
     promptSender,
+    ...(sentImages === undefined ? {} : { sentImages }),
     ...(onFollowUpWritten === undefined ? {} : { onFollowUpWritten }),
     locator: { locate: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, ...(pane === undefined ? {} : { occurrenceId: "occurrence-a" }) }) },
     occurrenceLocator: { locateOccurrence: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, agentId: "agent-a", sessionId: SESSION_ID,
@@ -1025,10 +1028,21 @@ void test("a Gemini or Codex pane quoting menu words above its box is not refuse
 });
 
 const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-void test("submission not-sent maps to error code not-sent for plain text and images", hang, async () => {
-  const operator = await sendAs("operator", { outcome: "ok", submission: "not-sent" });
-  assert.deepEqual(operator.reply.type === "error" && [operator.reply.code, operator.reply.message], ["not-sent", "Prompt not sent"]);
-  const imageReply = await handlerOver(remotePort({ outcome: "ok", submission: "not-sent", attachmentPaths: ["/tmp/img.png"] }).remote).handleClientMessage(
-    { ...promptMessage(), attachments: [{ mediaType: "image/png", data: TINY_PNG }] }, OWNER_ID, undefined, undefined, undefined, "operator");
-  assert.deepEqual(imageReply.type === "error" && [imageReply.code, imageReply.message], ["not-sent", "Image message was not sent."]);
+void test("a held image delivery keeps the delivery claim and saved images", hang, async () => {
+  const events: string[] = [];
+  const promptSender: PromptSenderRecorder = {
+    mintDeliveryId: () => "0123456789abcdef",
+    recordDelivery: () => "recorded",
+    recordImages: () => true,
+    deleteDelivery: (id) => { events.push(`delete:${id}`); },
+  };
+  const sentImages = {
+    save: () => { events.push("save"); return Promise.resolve([]); },
+    settle: (id: string) => { events.push(`settle:${id}`); },
+    discard: (id: string) => { events.push(`discard:${id}`); },
+  };
+  const reply = await handlerOver(remotePort({ outcome: "ok", submission: "held", attachmentPaths: ["/tmp/img.png"] }).remote,
+    undefined, "", undefined, undefined, undefined, undefined, promptSender, sentImages).handleClientMessage(
+    { ...promptMessage(), delivery: "queue", attachments: [{ mediaType: "image/png", data: TINY_PNG }] }, OWNER_ID, undefined, undefined, undefined, "operator");
+  assert.deepEqual([reply.type === "error" ? reply.code : reply.type, events], ["delivery-unconfirmed", ["save", "settle:0123456789abcdef"]]);
 });

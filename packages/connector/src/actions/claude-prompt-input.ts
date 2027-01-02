@@ -49,12 +49,10 @@ const RESULT_MARKER = /^\s*⎿/u;
 // autocomplete lists, where Enter picks an option instead of submitting.
 const MENU_FRAME_RULE = /^(?:─{10,}|▔{10,}|╌{10,})\s*$/u;
 const CLAUDE_CURSOR_ROW = /^(?:\s+❯\s*\S|❯\s*\d+\.\s)/u;
-const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
-const CLAUDE_ABOVE_LIST_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, LIST_ITEM_ABOVE_COMPOSER];
 const CLAUDE_MENU_FOOTER = /^(?:esc to (?:cancel|close|go back)(?: · \S.*)?|\S.* · esc to (?:cancel|close|go back)|enter to select)$/iu;
 const CODEX_CURSOR_ROW = /^\s*›\s*\d+\.\s/u;
-const CODEX_MENU_FOOTER = /^(?:press enter to confirm\b.*\besc to cancel|enter (?:select|session|continue)\s*·\s*esc (?:back|skip|cancel)|enter submit\b.*\bmain prompt)$/iu;
-const CODEX_STATUS_FOOTER = /\b(?:\? (?:for )?shortcuts|Context \d+% used|\d+% context left|tab to queue|f2 to view)\b/iu;
+const CODEX_MENU_FOOTER = /^(?:press enter to (?:confirm\b.*\besc to (?:cancel|go back)|continue)|enter (?:select|session|continue)\s*·\s*esc (?:back|skip|cancel)|enter submit\b.*\bmain prompt|tab to add notes\s*\|\s*enter to submit answer\b)/iu;
+const CODEX_STATUS_FOOTER = /(?:\? (?:for )?shortcuts|\b(?:Context \d+% used|\d+% context left|tab to queue|f2 to view)\b)/iu;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 const MAX_RULED_MENU_LINES = 40;
 /** Claude counts pastes up in one session, so only the first one can be the first brief. */
@@ -249,13 +247,13 @@ function readClaudeDeliveryScreen(screen: string): DeliveryScreenReading {
   const typed = composer.contentLines.some((_, offset) => !(offset === 0 && claudeSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "") !== undefined)
     && styled[composer.topRuleIndex + 1 + offset]!.filter(({ character }) => character.trim() !== "").slice(offset === 0 ? 1 : 0).some(({ dim }) => !dim));
   const rows = composer.contentLines.map((row) => row.trimEnd());
-  if ((typed && blockAbove(lines, composer.topRuleIndex).some((line) => CLAUDE_ABOVE_LIST_MARKERS.some((marker) => marker.test(line))))
+  if (aboveBoxMenu(blockAbove(lines, composer.topRuleIndex))
     || belowMenu(lines.slice(composer.topRuleIndex + composer.contentLines.length + 2), CLAUDE_CURSOR_ROW, CLAUDE_MENU_FOOTER)
     || hasMenuStructure(lines, composer.topRuleIndex - 1, CLAUDE_MENU_FOOTER, (line) => MENU_FRAME_RULE.test(line), isClaudeTurnLine)) {
     return typed ? { state: "blocked", draftRows: rows } : { state: "blocked" };
   }
   const content = composer.contentLines.join("\n").trim();
-  return pastingBelow(lines, composer) || (!QUEUED_MESSAGES.test(content) && (typed || (composer.contentLines.length > 1 && content === "")))
+  return pastingBelow(lines, composer) || typed || (composer.contentLines.length > 1 && content === "")
     ? { state: "draft", rows } : { state: "empty" };
 }
 
@@ -443,6 +441,17 @@ function blockAbove(lines: readonly string[], topRuleIndex: number): string[] {
     block.unshift(line);
   }
   return block;
+}
+
+/** Recognizes Claude's above-composer slash and @-mention popups independently of what sits in the box. */
+function aboveBoxMenu(block: readonly string[]): boolean {
+  if (block.length === 0) return false;
+  if (block.some((line) => NUMBERED_OPTION.test(line))) return true;
+  const slashMenu = block.some((line) => /^\s{2}❯\s+\/\S/u.test(line))
+    && block.every((line) => /^(?:\s{2}❯\s|\s{4})\/\S|^\s{6,}\S/u.test(line));
+  const atMenu = block.some((line) => /^(?:\s{2}❯\s|\s{4})(?:[+◇]\s|\*\s\S+\s\(agent\))/u.test(line))
+    && block.every((line) => /^(?:\s{2}❯\s|\s{4})[+*◇]\s|^\s{6,}\S/u.test(line));
+  return slashMenu || atMenu;
 }
 
 const isClaudeTurnLine = (line: string): boolean => USER_TURN_LINE.test(line) || /^[●⏺✻]\s/u.test(line);

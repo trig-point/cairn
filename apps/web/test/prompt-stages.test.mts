@@ -347,17 +347,3 @@ void test("a send the machine names as waiting outlives the receipt limit and ke
   pass();
   assert.equal(store.get(requestId)?.status, "sent");
 });
-
-void test("a delivery not-sent error shows Not sent and restores text and images without Held", () => {
-  const store = new SendStateStore({ now: () => "2026-09-27T22:00:00.000Z" });
-  for (const [id, message, notice, attachments] of [
-    ["empty-1", "Prompt not sent", "Not sent", undefined],
-    ["empty-img", "Image message was not sent.", "Image message was not sent.", [{ data: "aGk=" }] as never],
-  ] as const) {
-    store.begin({ requestId: id, kind: "prompt", nodeId: "machine-a", sessionId, text: "lost", delivery: "queue", ...(attachments === undefined ? {} : { attachments }) });
-    store.receive({ type: "error", requestId: id, code: "not-sent", message });
-    const record = store.get(id)!;
-    assert.deepEqual([record.deliveryOutcome, chatSentPrompts([record]), latestSendOutcomeLine([record]), heldSendOutcome(record)],
-      [undefined, [], { text: "Not sent", detail: message }, { kind: "refused", notice }], id);
-  }
-});

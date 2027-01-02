@@ -1860,7 +1860,7 @@ export type AcceptedActionResult = Readonly<{
  * What the connector saw after an image prompt to Claude Code: the prompt as the newest user turn
  * (confirmed), still in the composer at the last look (held), or neither (unconfirmed).
  */
-const PROMPT_SUBMISSIONS = ["confirmed", "held", "not-sent", "unconfirmed"] as const;
+const PROMPT_SUBMISSIONS = ["confirmed", "held", "unconfirmed"] as const;
 export type PromptSubmission = (typeof PROMPT_SUBMISSIONS)[number];
 
 export const SESSION_COMMAND_CAPABILITY = "agent.session-command";

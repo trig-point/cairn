@@ -4030,8 +4030,7 @@ export class ActionExecutor {
     // A marked prompt carries its mark out on every way, or its proof has nowhere to read from.
     const mark = transcriptMark === undefined ? {} : { transcriptMark };
     const base = imagesResult ?? { accepted: true };
-    if (prompted.submission === "confirmed" || prompted.submission === "held"
-      || prompted.submission === "not-sent" || prompted.submission === "unconfirmed") {
+    if (prompted.submission === "confirmed" || prompted.submission === "held" || prompted.submission === "unconfirmed") {
       return { ...base, submission: prompted.submission, ...mark };
     }
     return verifyText
@@ -4179,7 +4178,7 @@ export class ActionExecutor {
     delivery: PromptDeliveryTarget,
     text: string,
     imagePrompt?: ClaudeImagePrompt,
-  ): Promise<"ready" | "rest" | "held" | "not-sent"> {
+  ): Promise<"ready" | "rest" | "abort"> {
     const ceilingMs = delivery.kind === "codex"
       ? Math.min(PROMPT_DELIVERY_PASTE_WAIT_MS, Math.max(2_000, stripControlsForPaste(text).length * 4))
       : delivery.kind === "gemini" ? GEMINI_PRE_KEY_WAIT_MS : 2_000;
@@ -4187,16 +4186,14 @@ export class ActionExecutor {
     const reserveMs = PROMPT_SUBMIT_REPLY_RESERVE_MS + (delivery.kind === "gemini" ? INPUT_LINE_CHECK_MS : 0);
     const waitLimitMs = Math.min(ceilingMs, Math.max(0, entry.deadline.atMs - startedAt - reserveMs));
     const deadline = Deadline.at(startedAt + waitLimitMs, this.clock);
-    let everyReadingEmpty = true;
     for (let polls = 1; ; polls += 1) {
       const check = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, polls === 1);
       if (!("reason" in check)) return check.kind;
-      if (check.reason !== "screen-empty") everyReadingEmpty = false;
       const stop = deliveryDraftStopReason(entry, deadline)
         ?? (deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS ? "deadline-exceeded" : undefined);
       if (check.kind === "abort" || stop !== undefined) {
         this.logDeliveryDraftHold("wait", check, startedAt, waitLimitMs, polls, check.kind === "wait" ? stop : undefined);
-        return everyReadingEmpty ? "not-sent" : "held";
+        return "abort";
       }
       await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
     }
@@ -4280,8 +4277,8 @@ export class ActionExecutor {
         },
       } : windowsCodex ? { ...hooks, onWritten } : hooks);
     const draftState = await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt);
-    if (draftState === "held" || draftState === "not-sent") {
-      return { agent: undefined, submission: draftState };
+    if (draftState === "abort") {
+      return { agent: undefined, submission: "held" };
     }
     const result = await this.sendDeliveryKeys(entry, paneId, delivery, text, imagePrompt, windowsCodex);
     if (result.submission === "confirmed" && this.windowsCodexDrafts.get(paneId) === trackedDraft) {
@@ -4568,7 +4565,7 @@ export class ActionExecutor {
     }
     if (deliveryTarget !== undefined) {
       const submission = prompted.submission;
-      return submission === "confirmed" || submission === "held" || submission === "not-sent" || submission === "unconfirmed"
+      return submission === "confirmed" || submission === "held" || submission === "unconfirmed"
         ? { ...result, submission }
         : result;
     }
@@ -11220,7 +11217,7 @@ export class ActionExecutor {
       || request.payload.requireFailedTurn !== undefined ? "not-reached" : "unguarded");
     const submission = reply.outcome === "ok" ? asOptionalRecord(reply.result)?.submission : undefined;
     const submissionLabel = submission === "confirmed" ? "submitted"
-      : submission === "held" ? "still-in-box" : submission === "not-sent" ? "not-sent" : submission === "unconfirmed" ? "unconfirmed" : "not-checked";
+      : submission === "held" ? "still-in-box" : submission === "unconfirmed" ? "unconfirmed" : "not-checked";
     const verdict = `outcome=${reply.outcome}${"reason" in reply ? `:${reply.reason.code}` : ""}`;
     // A failing log sink never stops the reply it describes.
     try {
