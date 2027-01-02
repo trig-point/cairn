@@ -1352,8 +1352,8 @@ void test("starting and live frames use the stored Director role", () => {
   const mappingContext = {
     nodeId: "node-director",
     nameForTerminalId: () => undefined,
-    roleForRef: (ref: { node: string; value: string }) =>
-      ref.node === "node-director" && ref.value === "0d64dda8-17ab-4b62-85d7-726fb7ad7261" ? "director" as const : undefined,
+    roleForRefs: (refs: readonly { node: string; value: string }[]) =>
+      refs.some(ref => ref.node === "node-director" && ref.value === "0d64dda8-17ab-4b62-85d7-726fb7ad7261") ? "director" as const : undefined,
   };
   const director = rawAgent("director", {
     name: "cairn-director", role: "lane", cairn_agent_id: "0d64dda8-17ab-4b62-85d7-726fb7ad7261", cairn_agent_id_status: "bound",
@@ -1365,8 +1365,8 @@ void test("starting and live frames use the stored Director role", () => {
     ["director", "director"]);
   const sessionDesignation = {
     ...mappingContext,
-    roleForRef: (ref: { kind: string; value: string }) =>
-      ref.kind === "session" && ref.value === '["claude","session-director"]' ? "director" as const : undefined,
+    roleForRefs: (refs: readonly { kind: string; value: string }[]) =>
+      refs.some(ref => ref.kind === "session" && ref.value === '["claude","session-director"]') ? "director" as const : undefined,
   };
   const beforeResume = { ...director };
   delete beforeResume.cairn_agent_id;
@@ -1378,7 +1378,7 @@ void test("starting and live frames use the stored Director role", () => {
   let cairnRole: "director" | undefined;
   const consumer = new FeedConsumer([source], {
     heartbeatSilenceMs: 200,
-    roleForRef: (ref) => sessionDesignation.roleForRef(ref) ?? (ref.kind === "cairn" ? cairnRole : undefined),
+    roleForRefs: (refs) => sessionDesignation.roleForRefs(refs) ?? (refs.some(ref => ref.kind === "cairn") ? cairnRole : undefined),
   });
   const duplicate = rawAgent("duplicate", { agent_session: director.agent_session ?? null, role: "lane" });
   const rolesFor = (...agents: RawAgentSnapshot[]) => {
@@ -1388,10 +1388,10 @@ void test("starting and live frames use the stored Director role", () => {
   try {
     source.open();
     assert.deepEqual(rolesFor(beforeResume), ["director"]);
-    assert.deepEqual(rolesFor(director, duplicate), ["lane", "lane"]);
+    assert.deepEqual(rolesFor(director, duplicate), [undefined, undefined]);
     assert.deepEqual(rolesFor(director), ["director"]);
     cairnRole = "director";
-    assert.deepEqual(rolesFor(director, duplicate), ["director", "lane"]);
+    assert.deepEqual(rolesFor(director, duplicate), ["director", undefined]);
   } finally { consumer.close(); }
   const started = rawAgent("boss", { name: "boss", role: "lane", started_role: "orchestrator" });
   const bound = { ...started, cairn_agent_id: "boss-id", cairn_agent_id_status: "bound" as const };

@@ -29,7 +29,7 @@ type Roster = ReturnType<FeedConsumer["getRoster"]>;
 
 type OrchestratorWakeOptions = Readonly<{
   inbox: Pick<ReturnType<typeof hostInboxStorage>, "openEntriesForWake" | "setWakeProblem" | "urgentAttempt">;
-  recipients: (roster?: Roster) => readonly (HostInboxOwner & Readonly<{ target: (roster?: Roster) => Target | undefined }>)[];
+  recipients: (roster: Roster, designation: DirectorDesignation | null) => readonly (HostInboxOwner & Readonly<{ target: (roster?: Roster) => Target | undefined }>)[];
   onChange: (listener: () => void) => () => void;
   requireIdleComposerFor: (nodeId: string) => boolean;
 }>;
@@ -43,7 +43,7 @@ export type DirectorInboxWakeOptions = Readonly<{
     onDirectorChange: (listener: () => void) => () => void;
   }>;
   /** The designated director's live pane, or undefined when there is none. */
-  director: (roster?: Roster) => Target | undefined;
+  director: (roster?: Roster, designation?: DirectorDesignation | null) => Target | undefined;
   authority: Pick<MachineAuthorityRegistry, "holderOf" | "controlReadiness" | "onFenceAcknowledged">;
   isConnected: (nodeId: string) => boolean;
   holdsOperatorView: (ownerId: string) => boolean;
@@ -276,9 +276,11 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       let passRoster: Roster | undefined;
       const rosterForPass = () => passRoster ??= options.feed.getRoster({ completedOnly: true });
       try {
-        const ref = options.asks.readDirectorDesignation()?.ref;
-        if (ref !== undefined) stateOf({ kind: "director", ref, target: options.director });
-        if (orchestrators !== undefined) for (const owner of orchestrators.recipients(rosterForPass())) {
+        const designation = options.asks.readDirectorDesignation();
+        const ref = designation?.ref;
+        if (ref !== undefined) stateOf({ kind: "director", ref,
+          target: roster => options.director(roster, roster === passRoster && roster !== undefined ? designation : undefined) });
+        if (orchestrators !== undefined) for (const owner of orchestrators.recipients(rosterForPass(), designation)) {
           if (ref === undefined || ownerKey(ref) !== ownerKey(owner.ref)) stateOf({ ...orchestrators, ...owner, kind: "orchestrator" });
         }
       } catch (error: unknown) {
@@ -298,7 +300,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const key = ownerKey(ref);
     let passRoster: Roster | undefined;
     const rosterForPass = () => passRoster ??= options.feed.getRoster({ completedOnly: true });
-    const owner = orchestrators.recipients(rosterForPass()).find(candidate => ownerKey(candidate.ref) === key
+    const owner = orchestrators.recipients(rosterForPass(), options.asks.readDirectorDesignation()).find(candidate => ownerKey(candidate.ref) === key
       || (candidate.provenAlias !== undefined && ownerKey(candidate.provenAlias) === key));
     if (owner === undefined) return "pending";
     const state = stateOf({ ...orchestrators, ...owner, kind: "orchestrator" });

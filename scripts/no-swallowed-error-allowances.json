@@ -1836,8 +1836,8 @@
     "reason": "managedStartRefusal: catch without a binding; holdForPlacement: catch without a binding."
   },
   "packages/sidecar/src/compose.ts": {
-    "count": 2,
-    "reason": "composeSidecar: catch without a binding; roleForRef: catch without a binding."
+    "count": 1,
+    "reason": "composeSidecar: catch without a binding."
   },
   "packages/sidecar/src/connector-uplink/action-dispatcher.ts": {
     "count": 1,

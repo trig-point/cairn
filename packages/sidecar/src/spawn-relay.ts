@@ -116,7 +116,7 @@ function startGuideRole(
   // A resume keeps its stored role rather than deriving one from the flag or name.
   if (request.resumeSessionId !== undefined) return undefined;
   if (orchestratorRole === "set") return "orchestrator";
-  if (orchestratorRole === "not-set") return roleForAgentName(request.name);
+  if (orchestratorRole === "not-set") return "lane";
   return request.orchestrator === true ? "orchestrator" : roleForAgentName(request.name);
 }
 
@@ -370,7 +370,8 @@ export class SpawnRelay {
   private recordDirectorStart(request: Pick<PromptRelayFrame, "orchestrator" | "resumeSessionId">, spawned: AgentSpawnedMessage,
     director: ReturnType<DirectorStarts["check"]> | undefined): { orchestratorRole?: "set" | "not-set" } {
     if (director === undefined || "refused" in director || request.resumeSessionId !== undefined) return {};
-    const orchestratorRole = this.#options.director?.record(spawned, director, request.orchestrator === true);
+    const recorded = this.#options.director?.record(spawned, director, request.orchestrator === true && spawned.orchestratorRole !== "not-set");
+    const orchestratorRole = spawned.orchestratorRole ?? recorded;
     return orchestratorRole === undefined ? {} : { orchestratorRole };
   }
   /** Refuses a new start when no connected workspace has its ticket's team. */

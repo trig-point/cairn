@@ -316,8 +316,15 @@ void test("the host limits orchestrator stops to the named director and its crew
   const unread = { ...crewLane, parent_links_unavailable: true };
   const started = { ...unparented, cairn_agent_id: fromDirector.cairn_agent_id, cairn_agent_id_status: "bound" as const };
   identities.recordDirectorStart(NODE_ID, fromDirector.cairn_agent_id, { ref: directorRef, name: namedDirector.label });
+  identities.recordStartRole(NODE_ID, "default-lane", "lane");
+  identities.recordStartRole(NODE_ID, "default-orchestrator", "orchestrator");
 
   const cases = [
+    { target: rawAgent("a", { name: "x-orch", cairn_agent_id: "default-lane", cairn_agent_id_status: "bound" }), lane: true },
+    { target: rawAgent("a", { name: "lead", cairn_agent_id: "default-orchestrator", cairn_agent_id_status: "bound" }),
+      lane: true, reason: "only the named director can stop an orchestrator" },
+    { target: rawAgent("a"), lane: true, peers: [rawAgent("peer", { agent_session: rawAgent("a").agent_session })],
+      reason: "the agent role reference is shared" },
     { target: { ...targetRow, name: crewRow.name }, ownCrew: true },
     { target: { ...targetRow, parent_agent_id: crewRow.terminal_id } },
     { target: fromDirector },
@@ -372,7 +379,7 @@ void test("the host limits orchestrator stops to the named director and its crew
     { target: crewLane, crewStop: true, pane: crewLane.pane_id, reason: "cannot stop yourself" },
     { target: { ...crewLane, role: "director" as const }, crewStop: true, reason: "cannot stop a director" },
     { target: crewLane, crewStop: true, isDesignatedDirector: true, reason: "cannot stop a director" },
-    { target: { ...crewLane, name: "another-director" }, crewStop: true, reason: "cannot stop a director" },
+    { target: { ...crewLane, name: "another-director", role: undefined }, crewStop: true, reason: "cannot stop a director" },
     { target: crewLane, crewStop: true, child: true, reason: "run cairn director role set crew-lane first" },
     { target: { ...crewLane, name: "old-orch", role: undefined }, crewStop: true, reason: "run cairn director role set old-orch first" },
     { target: crewLane, crewStop: true, withLanesLeft: true, reason: "--with-lanes-left requires an orchestrator" },
@@ -385,7 +392,7 @@ void test("the host limits orchestrator stops to the named director and its crew
       badCrews: false, losesCrews: false, child: false, withLanesLeft: false, unreadableParent: false, offline: false,
       pending: false, unknown: false, badRole: false, callerBecomesTerminal: false, reason: undefined,
       dispatchUnread: false, missingStatus: false, isDesignatedDirector: false, clearRole: false,
-      daemonError: undefined, crewDowngraded: false, rosterThrows: false, auditRefusal: false, cairnRegistration: undefined, ...entry };
+      daemonError: undefined, crewDowngraded: false, rosterThrows: false, auditRefusal: false, cairnRegistration: undefined, peers: [], ...entry };
     const targetRef = saveTargetRole(identities, options.target, options.clearRole, options.cairnRegistration);
     const crew = saveCrewRole(identities, options.startedCrew ? fromDirector.cairn_agent_id : undefined, options.crewDowngraded);
     let unavailable = options.badCrews;
@@ -399,6 +406,7 @@ void test("the host limits orchestrator stops to the named director and its crew
       if (options.callerBecomesTerminal) protectedCaller = true;
       return closeForTest(close, options.unknown ? "unknown" : options.daemonError);
     }], [options.target, directorRow, ...(options.ownCrew ? [] : [crew]),
+      ...options.peers,
       ...(options.child || options.unreadableParent || options.dispatchUnread ? [{ ...childRow,
         parent_agent_id: options.dispatchUnread ? null : childRow.parent_agent_id,
         dispatch_roster_unavailable: options.dispatchUnread, parent_links_unavailable: options.unreadableParent }] : [])], {
@@ -406,9 +414,9 @@ void test("the host limits orchestrator stops to the named director and its crew
       identities: {
         resolvePaneIdentity: identities.resolvePaneIdentity.bind(identities),
         startedByDirector: identities.startedByDirector.bind(identities),
-        storedRoleForStop: refs => {
+        roleForRefs: (refs, designation) => {
           if (options.badRole) throw new Error("role record unreadable");
-          return identities.storedRoleForStop(refs);
+          return identities.roleForRefs(refs, designation);
         },
       },
       asks: {

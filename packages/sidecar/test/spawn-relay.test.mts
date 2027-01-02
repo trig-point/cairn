@@ -2023,6 +2023,7 @@ void test("an orchestrator start includes the role guide line once before the pa
     ["orch name on Windows", { ...frame, name: "crew-orch", workingDirectory: "C:\\work" }, {}, "crew-orch"],
     ["flag and orch name once", { ...frame, name: "crew-orch", orchestrator: true as const, senderPane: "director-pane" }, { director: directorSet }, "crew-orch"],
     ["flag not-set plain name", { ...frame, name: "lead", orchestrator: true as const, senderPane: "director-pane" }, { director: directorNotSet }, undefined],
+    ["flag not-set orchestrator name", { ...frame, name: "crew-orch", orchestrator: true as const, senderPane: "director-pane" }, { director: directorNotSet }, undefined],
     ["plain lane", { ...frame, name: "worker" }, {}, undefined],
   ] as const) {
     const prompt = await runBrief(request, optionsExtra);

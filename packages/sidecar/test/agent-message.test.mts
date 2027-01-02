@@ -61,10 +61,10 @@ function host(context: TestContext) {
     machines: () => MACHINES,
     savedCairnRefs: () => world.agents.filter(agent => agent.role !== undefined)
       .map(agent => ({ kind: "cairn" as const, node: agent.node, value: `c-${agent.name}` })),
-    savedRole: (ref: { value: string }) => {
+    savedRole: (refs: readonly { value: string }[]) => refs.map(ref => {
       if (world.roleUnread.has(ref.value)) throw new Error("role unavailable");
       return (ref.value === '["claude","s-a-orch"]' || ref.value === '["claude","s-first-orch"]') ? world.sessionRole : world.agents.find((agent) => `c-${agent.name}` === ref.value)?.role;
-    },
+    }).find(role => role !== undefined),
     hidden: (_node: string, pane: string) => (world.recordUnreadable || world.hiddenUnread.has(pane) ? undefined : world.hidden.has(pane)) };
   const hostInbox = hostInboxStorage(() => {
     if (world.inboxUnreadable) throw new Error("the inbox file can't be read");
@@ -122,6 +122,14 @@ function host(context: TestContext) {
 const LANE = "a lane writes only up its chain";
 const UNTOLD = "the host can't tell now who is under whom; try again";
 const ORCHESTRATOR = "an orchestrator writes only down its chain and to other orchestrators";
+
+void test("a shared session cannot grant orchestrator message rights", async context => {
+  const { listed, send, world } = host(context);
+  listed("lead").session = "s-a-orch";
+  listed("helper").session = "s-a-orch";
+  world.sessionRole = "orchestrator";
+  assert.equal((await send("lead", { agent: "b-orch" })).outcome, "refused");
+});
 
 void test("a queued parent message waits for its successor to appear in the completed roster", async context => {
   const { world, listed, send, recheck } = host(context);

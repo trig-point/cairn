@@ -894,6 +894,15 @@ void test("a plain lane with no role record is refused as a parent", async () =>
   await assertLocalSpawn(false, { parentName: "plain-lane", refusal: "Parent agent plain-lane is not an orchestrator and sits under none, so nothing can group beneath it" });
 });
 
+void test("a shared-session lane stays in its parent chain", async () => {
+  await assertLocalSpawn(false, { parentName: "plain-lane", underLeader: true, sharedSession: true });
+});
+
+void test("the composed host stores the selected role once per fresh start", async () => {
+  await assertLocalSpawn(false, { startRole: "lane" });
+  await assertLocalSpawn(false, { startRole: "orchestrator" });
+});
+
 void test("an unreadable sender identity store still allows grouping under the wire orchestrator", async () => {
   await assertLocalSpawn(false, { roleSeed: "unreadable" });
 });
@@ -920,15 +929,17 @@ void test("designation read failure preserves the saved role and reports renewed
   await assertLocalSpawn(false, { parentName: "cairn-director-gem", managed: "explicit", failingStore: "designation" });
 });
 
-void test("role read failure preserves the designation and reports renewed failure", async () => {
+void test("designation resolves the role without reading a corrupt explicit row", async () => {
   await assertLocalSpawn(false, { parentName: "cairn-director-gem", managed: "explicit", failingStore: "roles" });
 });
 
 type LocalSpawnOptions = {
   parentName?: string;
   roleSeed?: "designated" | "recorded" | "unreadable";
+  startRole?: "lane" | "orchestrator";
   managed?: "explicit" | "automatic";
   underLeader?: true;
+  sharedSession?: true;
   refusal?: string;
   failingStore?: "designation" | "roles";
   remoteLeader?: true;
@@ -963,7 +974,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
     const parentAgentId = "local-parent-terminal";
     const leaderId = options.underLeader ? "leader-terminal" : parentAgentId;
     const parentName = options.parentName ?? leaderName;
-    const childName = "spawn-routing-local-child";
+    const childName = options.startRole === "lane" ? "child-orch-picker" : "spawn-routing-local-child";
     const parentSession = "local-parent-session";
     const ref = { kind: "session", node: LOCAL_NODE_ID, value: JSON.stringify(["codex", parentSession]) } as const;
     const designation = JSON.stringify({ ref, label: parentName, updatedAt: "2026-12-12T00:00:00.000Z" });
@@ -978,7 +989,10 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
       pane_id: "local-parent-pane",
       workspace_id: "local-parent-workspace",
       agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: parentSession },
-    }, ...(options.underLeader && !options.remoteLeader ? [leader] : [])];
+    }, ...(options.underLeader && !options.remoteLeader ? [leader] : []), ...(options.sharedSession ? [{
+      terminal_id: "peer", agent_status: "working", agent: "codex", name: "peer", pane_id: "peer-pane",
+      workspace_id: "peer-workspace", agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: parentSession },
+    }] : [])];
     const daemon = new CompositionFeedServer(world.daemonSocketPath, { agents: options.remoteLeader ? [] : rosterAgents });
     await inPhase("daemon.ready", async () => (daemon.ready()));
     const rosterPath = join(world.root, "dispatch-roster.json");
@@ -1067,7 +1081,8 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
       const request = { requestId: "local-grouping-spawn", name: childName, kind: "codex", workingDirectory: ".", parentAgentId };
       const send = async (requestId: string, confirmation?: object, name = childName, startId = "0d64dda8-17ab-4b62-85d7-726fb7ad7261") => {
         browser.socket.send(JSON.stringify(options.managed === undefined
-          ? { ...request, requestId, name, type: "agent.spawn", nodeId: LOCAL_NODE_ID }
+          ? { ...request, requestId, name, type: "agent.spawn", nodeId: LOCAL_NODE_ID,
+            ...(options.startRole === "orchestrator" ? { orchestrator: true } : {}) }
           : { ...request, requestId, name, type: "agent.spawn.managed", parentNodeId: parentNode, placement: {
             mode: options.managed, version: "1", startId,
             ...(options.managed === "explicit" ? { nodeId: LOCAL_NODE_ID } : {}),
@@ -1082,10 +1097,12 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
         const path = failsDesignation ? `${world.statePath}.operator-asks` : `${world.statePath}.sender-identity.sqlite`;
         const update = failsDesignation ? "UPDATE director_designation SET record = ?" : "UPDATE agent_roles SET ref_json = ?";
         const diagnostic = failsDesignation ? "Director designation failed to load for parents" : "Sender identity store failed to read parent roles";
+        const validRecord = failsDesignation ? designation : JSON.stringify(ref);
+        const diagnosticCounts = failsDesignation ? [1, 1, 1, 2] : [0, 0, 0, 0];
         const database = new DatabaseSync(path);
         try {
           for (const [index, fail] of [true, true, false, true].entries()) {
-            database.prepare(update).run(fail ? "{" : failsDesignation ? designation : JSON.stringify(ref));
+            database.prepare(update).run(fail ? "{" : validRecord);
             const name = `${childName}-${index}`;
             const startId = `0d64dda8-17ab-4b62-85d7-726fb7ad727${index}`;
             const offer = await send(`store-offer-${index}`, undefined, name, startId);
@@ -1101,7 +1118,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
                 await reconnect();
               }
             }
-            assert.equal(world.diagnostics.filter(message => String(message).includes(diagnostic)).length, index === 3 ? 2 : 1);
+            assert.equal(world.diagnostics.filter(message => String(message).includes(diagnostic)).length, diagnosticCounts[index]);
           }
         } finally { database.close(); }
       }
@@ -1126,6 +1143,15 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
         assert.ok(spawnMessage?.type === "agent.spawned");
         assert.partialDeepStrictEqual(savedLaunch, { node_id: LOCAL_NODE_ID, pane_id: spawnMessage.paneId, phase: "pending" });
         assert.notEqual(spawnMessage.cairnAgentId, undefined);
+        if (options.startRole !== undefined) {
+          const database = new DatabaseSync(`${world.statePath}.sender-identity.sqlite`, { readOnly: true });
+          try {
+            const rows = database.prepare("SELECT node_id, cairn_agent_id, role FROM start_roles").all().map(row => ({ ...row }));
+            assert.deepEqual(rows, [{ node_id: LOCAL_NODE_ID, cairn_agent_id: spawnMessage.cairnAgentId, role: options.startRole }]);
+            assert.equal(spawnMessage.orchestratorRole, undefined);
+            console.log(`fresh_start_role=${rows[0]?.role} rows=${rows.length}`);
+          } finally { database.close(); }
+        }
         assert.equal(spawnMessage.cairnAgentIdStatus, "unrecorded");
         if (options.managed === undefined) assert.deepEqual(browser.messages
           .filter(message => message.requestId === request.requestId).map(message => message.type), ["agent.spawn.delivered", "agent.spawned"]);
@@ -1149,7 +1175,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
           browser.messages.find(
             (message) => message.type === "agent.state" && message.agentId === parentAgentId,
           )?.role,
-          options.roleSeed === "designated" || options.roleSeed === "recorded"
+          options.sharedSession ? undefined : options.roleSeed === "designated" || options.roleSeed === "recorded"
             ? "director"
             : parentName === leaderName ? "orchestrator" : "lane",
         );
@@ -2349,9 +2375,14 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
     const tuple = { source: "herdr:codex", agent: "codex", kind: "id", value: sessionId } as const;
     const rosterPath = join(world.root, "dispatch-roster.json");
     const identityPath = resolveAgentIdentitiesPath(rosterPath);
+    const checkResumeRole = mode === "direct" && savedEffort === undefined;
     const entries = selectedName !== parentName ? { [selectedName]: { parentName, parentNode: leaderNode } }
       : mode === "director" ? { [parentName]: { parentName: "above-orch", parentNode: LOCAL_NODE_ID } } : {};
     await writeFile(rosterPath, JSON.stringify({ version: 2, agents: entries }));
+    if (checkResumeRole) {
+      const roles = new SenderIdentityStore({ path: `${world.statePath}.sender-identity.sqlite` });
+      try { roles.recordStartRole(LOCAL_NODE_ID, keptId, "lane"); } finally { roles.close(); }
+    }
     assert.equal((await recordAgentIdentity(identityPath, { cairnAgentId: keptId, herdrSession: "compose", agentKind: "codex", tuple,
       ...(savedEffort === undefined ? {} : { launchSettings: { effort: savedEffort, permissionMode: "default" as const } }) }, [])).kind, "recorded");
     const leader = { terminal_id: parentAgentId, name: parentName, agent: "codex", agent_status: "working",
@@ -2478,6 +2509,14 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
           assert.partialDeepStrictEqual(replay, { result: { cairnAgentId: started.agentId, occurrenceId: started.occurrenceId } });
         }
         assert.equal(daemon.requestsFor("workspace.create").length, 1);
+        if (checkResumeRole) {
+          const database = new DatabaseSync(`${world.statePath}.sender-identity.sqlite`, { readOnly: true });
+          try {
+            const roles = database.prepare("SELECT cairn_agent_id, role FROM start_roles").all().map(row => ({ ...row }));
+            assert.deepEqual(roles, [{ cairn_agent_id: keptId, role: "lane" }]);
+            console.log(`resumed_role=${roles[0]?.role} new_rows=${roles.length - 1}`);
+          } finally { database.close(); }
+        }
         assert.partialDeepStrictEqual(savedLaunch, { node_id: LOCAL_NODE_ID, pane_id: "spawned-local-pane", phase: "pending" });
         const reader = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
         try {

@@ -58,7 +58,8 @@ const ORCHESTRATOR_CAIRN_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
 const RESUMED_SESSION = "11111111-1111-4111-8111-111111111111";
 
 async function startedPlacement(parent: SpawnParentRecord, spawn: Readonly<{ parentAgentId: string | null; resumeSessionId?: string }>,
-  storedRoleFor?: SpawnHandlerOptions["storedRoleFor"], orchestrator?: true, resumeRolesFor?: SpawnHandlerOptions["resumeRolesFor"]) {
+  storedRoleFor?: SpawnHandlerOptions["storedRoleFor"], orchestrator?: true, resumeRolesFor?: SpawnHandlerOptions["resumeRolesFor"],
+  roleProof?: Pick<SpawnHandlerOptions, "recordStartRole" | "onDiagnostic"> & { expectNotSet?: true }) {
   const started: Array<Readonly<{ agentRole?: string | null; parentAgentId?: string | null; resumeRoles?: Readonly<Record<string, string>> }>> = [];
   const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
@@ -85,13 +86,31 @@ async function startedPlacement(parent: SpawnParentRecord, spawn: Readonly<{ par
     resumeFor: () => true,
     ...(storedRoleFor === undefined ? {} : { storedRoleFor }),
     ...(resumeRolesFor === undefined ? {} : { resumeRolesFor }),
+    ...roleProof,
   });
   const response = await handler.handleClientMessage({
     type: "agent.spawn", requestId: "placement", nodeId: "machine-a", name: "boss", kind: "claude", workingDirectory: "/repo", ...spawn,
   }, orchestrator === undefined ? undefined : { ownerId: "node:machine-a", orchestrator });
   assert.equal(response.type, "agent.spawned", JSON.stringify(response));
+  assert.equal(response.orchestratorRole, roleProof?.expectNotSet === true ? "not-set" : undefined);
   return started;
 }
+
+void test("a failed start role write logs the failure and starts with lane privileges", async () => {
+  const diagnostics: string[] = [];
+  const roleProof = {
+    recordStartRole: () => { throw new Error("fixture store is read only"); },
+    onDiagnostic: (message: string) => { diagnostics.push(message); },
+  };
+  const spawn = { parentAgentId: null };
+  assert.deepEqual(await startedPlacement(orchestrator, spawn, undefined, undefined, undefined, roleProof),
+    [{ agentRole: null, parentAgentId: null }]);
+  assert.deepEqual(await startedPlacement(orchestrator, spawn, undefined, true, undefined, { ...roleProof, expectNotSet: true }),
+    [{ agentRole: "lane", parentAgentId: null }]);
+  assert.equal(diagnostics.length, 2);
+  assert.match(diagnostics[0]!, /^Could not save start role lane .*fixture store is read only/u);
+  assert.match(diagnostics[1]!, /^Could not save start role orchestrator .*fixture store is read only/u);
+});
 
 void test("a spawn's role and parent on the wire follow the evidence: found, null only for a known absence, nothing otherwise", async (context) => {
   const directory = mkdtempSync(join(tmpdir(), "cairn-spawn-role-"));

@@ -29,7 +29,7 @@ const modelPattern = new RegExp(AGENT_REPORT_MODEL_PATTERN, "u");
  */
 export type SnapshotMappingContext = Readonly<{
   nodeId: string;
-  roleForRef?: ((ref: AgentParentLink["ref"], terminalId: string) => AgentStateMessage["role"]) | undefined;
+  roleForRefs?: ((refs: readonly AgentParentLink["ref"][], terminalId: string) => AgentRole | "unreadable" | "ambiguous" | undefined) | undefined;
   nameForTerminalId: (terminalId: string) => string | undefined;
   /** What this process recorded when it spawned the agent; absent for every other launch. */
   launchRecordFor?: LaunchRecordLookup;
@@ -224,15 +224,16 @@ export function roleField(
   sessionId: string | null,
   mappingContext: SnapshotMappingContext | undefined,
 ): Readonly<{ role?: AgentRole }> {
-  const lookup = mappingContext?.roleForRef;
+  const lookup = mappingContext?.roleForRefs;
   if (mappingContext === undefined || lookup === undefined) return snapshot.role === undefined ? {} : { role: snapshot.role };
   const sessionIdentity = { nodeId: mappingContext.nodeId, agentKind: agentKindForSnapshot(snapshot), sessionId };
   const ref = stableAgentRef({ ...sessionIdentity, ...cairnAgentIdFields(snapshot) });
   const sessionRef = ref?.kind === "cairn" ? stableAgentRef(sessionIdentity) : undefined;
   // Once the Cairn ID is bound the start's role no longer speaks, or "Use name" would bring it back.
   const startedRole = ref?.kind === "cairn" ? undefined : snapshot.started_role;
-  const role = (ref === undefined ? undefined : lookup(ref, snapshot.terminal_id))
-    ?? (sessionRef === undefined ? undefined : lookup(sessionRef, snapshot.terminal_id)) ?? startedRole ?? snapshot.role;
+  const stored = lookup([ref, sessionRef].filter(candidate => candidate !== undefined), snapshot.terminal_id);
+  if (stored === "ambiguous") return {};
+  const role = stored === "unreadable" ? snapshot.role : stored ?? startedRole ?? snapshot.role;
   return role === undefined ? {} : { role };
 }
 
